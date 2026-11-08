@@ -1,0 +1,118 @@
+//! In-memory provider for offline work and tests; forgets everything on restart.
+
+use std::sync::{Mutex, MutexGuard};
+
+use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeNotebook {
+    pub id: NotebookId,
+    pub title: String,
+}
+
+#[derive(Default)]
+pub struct FakeProvider {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: u64,
+    notebooks: Vec<Notebook>,
+}
+
+struct Notebook {
+    id: NotebookId,
+    title: String,
+    sources: Vec<Source>,
+}
+
+struct Source {
+    info: SourceInfo,
+    content: String,
+}
+
+impl FakeProvider {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn source_content(&self, notebook: &NotebookId, source: &SourceId) -> Option<String> {
+        let state = self.lock();
+        let notebook = state.notebooks.iter().find(|n| &n.id == notebook)?;
+        notebook
+            .sources
+            .iter()
+            .find(|s| &s.info.id == source)
+            .map(|s| s.content.clone())
+    }
+
+    /// Notebooks in creation order.
+    pub fn notebooks(&self) -> Vec<FakeNotebook> {
+        self.lock()
+            .notebooks
+            .iter()
+            .map(|n| FakeNotebook {
+                id: n.id.clone(),
+                title: n.title.clone(),
+            })
+            .collect()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl State {
+    fn issue_id(&mut self, prefix: &str) -> String {
+        self.next_id += 1;
+        format!("{prefix}-{}", self.next_id)
+    }
+
+    fn notebook_mut(&mut self, id: &NotebookId) -> Result<&mut Notebook, ProviderError> {
+        self.notebooks
+            .iter_mut()
+            .find(|n| &n.id == id)
+            .ok_or_else(|| ProviderError::NotebookNotFound(id.clone()))
+    }
+}
+
+impl NotebookProvider for FakeProvider {
+    fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
+        let mut state = self.lock();
+        let id = NotebookId(state.issue_id("fake-notebook"));
+        state.notebooks.push(Notebook {
+            id: id.clone(),
+            title: title.into(),
+            sources: Vec::new(),
+        });
+        Ok(id)
+    }
+
+    fn add_source(
+        &self,
+        notebook: &NotebookId,
+        title: &str,
+        content: &str,
+    ) -> Result<SourceId, ProviderError> {
+        let mut state = self.lock();
+        let id = SourceId(state.issue_id("fake-source"));
+        state.notebook_mut(notebook)?.sources.push(Source {
+            info: SourceInfo {
+                id: id.clone(),
+                title: title.into(),
+            },
+            content: content.into(),
+        });
+        Ok(id)
+    }
+
+    fn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError> {
+        let mut state = self.lock();
+        let notebook = state.notebook_mut(notebook)?;
+        Ok(notebook.sources.iter().map(|s| s.info.clone()).collect())
+    }
+}
