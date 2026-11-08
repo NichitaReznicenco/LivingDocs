@@ -1,0 +1,208 @@
+//! Reconciler: compares the manifest with the notebook's live sources and applies the writes.
+//!
+//! The manifest is saved after every provider write, and the live source list is compared with
+//! it first, so a sync cut short at any write is finished by the next one.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::composer::PackageOutcome;
+use crate::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
+use crate::package::Package;
+use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+use crate::sync::{PackageStatus, PackageSummary, SyncError, SyncTarget, VANISHED_REASON};
+
+pub(crate) struct Reconciler<'a> {
+    key: &'a Path,
+    project: &'a str,
+    provider: &'a dyn NotebookProvider,
+    store: &'a FileManifestStore,
+    manifest: Manifest,
+    live: Vec<SourceInfo>,
+}
+
+impl<'a> Reconciler<'a> {
+    /// A notebook the manifest points to but the provider no longer has is forgotten together
+    /// with the whole manifest, so the sync starts over in a fresh one.
+    pub(crate) fn open_or_reset(
+        target: &'a SyncTarget,
+        provider: &'a dyn NotebookProvider,
+        store: &'a FileManifestStore,
+    ) -> Result<Self, SyncError> {
+        let mut manifest = store.load(target.key)?;
+        let live = match &manifest.notebook {
+            None => Vec::new(),
+            Some(notebook) => match provider.list_sources(notebook) {
+                Ok(live) => live,
+                Err(ProviderError::NotebookNotFound(_)) => {
+                    manifest = Manifest::default();
+                    store.save(target.key, &manifest)?;
+                    Vec::new()
+                }
+                Err(error) => return Err(error.into()),
+            },
+        };
+        Ok(Self {
+            key: target.key,
+            project: target.project,
+            provider,
+            store,
+            manifest,
+            live,
+        })
+    }
+
+    pub(crate) fn apply(&mut self, outcome: PackageOutcome) -> Result<PackageSummary, SyncError> {
+        let (name, status) = match outcome {
+            PackageOutcome::Ready(package) => {
+                let status = self.upload(&package)?;
+                (package.name, status)
+            }
+            PackageOutcome::Skipped { name, reason } => {
+                let status = if self.manifest.packages.contains_key(&name) {
+                    self.remove(&name, &reason)?
+                } else {
+                    PackageStatus::Skipped { reason }
+                };
+                (name, status)
+            }
+            PackageOutcome::Failed { name, reason } => (name, PackageStatus::Failed { reason }),
+        };
+        self.delete_orphans(&name)?;
+        Ok(PackageSummary { name, status })
+    }
+
+    /// Removes every manifest package that is not among `current`.
+    pub(crate) fn remove_vanished(
+        &mut self,
+        current: &BTreeSet<String>,
+    ) -> Result<Vec<PackageSummary>, SyncError> {
+        let vanished: Vec<String> = self
+            .manifest
+            .packages
+            .keys()
+            .filter(|name| !current.contains(*name))
+            .cloned()
+            .collect();
+        let mut removed = Vec::with_capacity(vanished.len());
+        for name in vanished {
+            let status = self.remove(&name, VANISHED_REASON)?;
+            self.delete_orphans(&name)?;
+            removed.push(PackageSummary { name, status });
+        }
+        Ok(removed)
+    }
+
+    /// `None` keeps the previous last sync: a failed package means the notebook does not match
+    /// HEAD yet, so it must keep looking stale.
+    pub(crate) fn finish(mut self, last_sync: Option<LastSync>) -> Result<(), SyncError> {
+        if last_sync.is_some() {
+            self.manifest.last_sync = last_sync;
+        }
+        self.save()
+    }
+
+    /// Adds the new source before deleting the old one, so the notebook never lacks the package.
+    fn upload(&mut self, package: &Package) -> Result<PackageStatus, SyncError> {
+        let previous = self.live_entry(&package.name);
+        if let Some(entry) = &previous
+            && entry.content_hash == package.content_hash
+        {
+            return Ok(PackageStatus::Unchanged {
+                source_id: entry.source_id.clone(),
+            });
+        }
+        let source_id = self.add(package)?;
+        Ok(match previous {
+            Some(old) => {
+                self.delete(&old.source_id)?;
+                PackageStatus::Replaced { source_id }
+            }
+            None => PackageStatus::Added { source_id },
+        })
+    }
+
+    fn add(&mut self, package: &Package) -> Result<SourceId, SyncError> {
+        let notebook = self.notebook()?;
+        let source_id = self
+            .provider
+            .add_source(&notebook, &package.name, &package.text)?;
+        self.live.push(SourceInfo {
+            id: source_id.clone(),
+            title: package.name.clone(),
+        });
+        self.manifest.packages.insert(
+            package.name.clone(),
+            PackageEntry {
+                content_hash: package.content_hash.clone(),
+                source_id: source_id.clone(),
+            },
+        );
+        self.save()?;
+        Ok(source_id)
+    }
+
+    /// Deletes the source before forgetting it, so a cut-short removal is retried next time.
+    fn remove(&mut self, name: &str, reason: &str) -> Result<PackageStatus, SyncError> {
+        if let Some(entry) = self.live_entry(name) {
+            self.delete(&entry.source_id)?;
+        }
+        self.manifest.packages.remove(name);
+        self.save()?;
+        Ok(PackageStatus::Removed {
+            reason: reason.to_string(),
+        })
+    }
+
+    /// The manifest entry for `name`, but only while its source is still in the notebook.
+    fn live_entry(&self, name: &str) -> Option<PackageEntry> {
+        self.manifest
+            .packages
+            .get(name)
+            .filter(|entry| self.live.iter().any(|s| s.id == entry.source_id))
+            .cloned()
+    }
+
+    /// Sources titled like one of our packages that the manifest does not point to were left
+    /// by an interrupted sync; sources with other titles belong to the user and stay.
+    fn delete_orphans(&mut self, name: &str) -> Result<(), SyncError> {
+        let kept = self.manifest.packages.get(name).map(|e| e.source_id.clone());
+        let orphans: Vec<SourceId> = self
+            .live
+            .iter()
+            .filter(|s| s.title == name && Some(&s.id) != kept.as_ref())
+            .map(|s| s.id.clone())
+            .collect();
+        for orphan in orphans {
+            self.delete(&orphan)?;
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, source: &SourceId) -> Result<(), SyncError> {
+        let Some(notebook) = self.manifest.notebook.clone() else {
+            return Ok(());
+        };
+        match self.provider.delete_source(&notebook, source) {
+            Ok(()) | Err(ProviderError::SourceNotFound { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.live.retain(|s| &s.id != source);
+        Ok(())
+    }
+
+    /// Creates the project's notebook lazily, on the first package that needs it.
+    fn notebook(&mut self) -> Result<NotebookId, SyncError> {
+        if let Some(notebook) = &self.manifest.notebook {
+            return Ok(notebook.clone());
+        }
+        let notebook = self.provider.create_notebook(self.project)?;
+        self.manifest.notebook = Some(notebook.clone());
+        self.save()?;
+        Ok(notebook)
+    }
+
+    fn save(&self) -> Result<(), SyncError> {
+        Ok(self.store.save(self.key, &self.manifest)?)
+    }
+}
