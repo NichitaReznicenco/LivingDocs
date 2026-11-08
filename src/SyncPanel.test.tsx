@@ -1,48 +1,95 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 
-import type { CommandError, SyncSummary } from "./api";
+import type { CommandError, Freshness, SyncSummary } from "./api";
 import { SyncPanel } from "./SyncPanel";
 
 type SyncHandler = (root: string) => SyncSummary | Promise<SyncSummary>;
+type FreshnessHandler = (root: string) => Freshness;
 
-function mockBackend(onSync: SyncHandler, defaultRoot: string | null = "D:\\LivingDocs") {
+const upToDate: FreshnessHandler = () => ({ state: "up_to_date" });
+
+function mockBackend(
+  onSync: SyncHandler,
+  defaultRoot: string | null = "D:\\LivingDocs",
+  onFreshness: FreshnessHandler = upToDate,
+) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "default_project_root") return defaultRoot;
     if (cmd === "sync") return onSync((args as { root: string }).root);
+    if (cmd === "notebook_freshness") return onFreshness((args as { root: string }).root);
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
 }
 
 const syncButton = () => screen.getByRole("button", { name: "Синхронизировать" });
+const staleWarning = /Блокнот устарел/;
 
-async function syncWithDefaultRoot() {
+async function renderWithDefaultRoot() {
   const user = userEvent.setup();
   render(<SyncPanel />);
   await waitFor(() => expect(screen.getByLabelText("Папка проекта")).toHaveValue("D:\\LivingDocs"));
+  return user;
+}
+
+async function syncWithDefaultRoot() {
+  const user = await renderWithDefaultRoot();
   await user.click(syncButton());
   return user;
 }
 
 const summary = (packages: SyncSummary["packages"]): SyncSummary => ({ project: "LivingDocs", packages });
 
+const freshnessChecks = (calls: Array<{ cmd: string }>) =>
+  calls.filter((call) => call.cmd === "notebook_freshness").length;
+
 describe("SyncPanel", () => {
-  it("syncs the default project root and shows the glossary as synced", async () => {
+  it("syncs the default project root and shows the glossary as added", async () => {
     const calls = mockBackend(() =>
-      summary([{ name: "Глоссарий домена", status: "synced", source_id: "fake-source-2" }]),
+      summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]),
     );
 
     await syncWithDefaultRoot();
 
     const item = await screen.findByRole("listitem");
-    expect(item).toHaveTextContent("Глоссарий домена");
-    expect(item).toHaveTextContent("синхронизирован");
+    expect(item).toHaveTextContent("Глоссарий домена — добавлен");
     expect(calls).toContainEqual({ cmd: "sync", args: { root: "D:\\LivingDocs" } });
+  });
+
+  it("counts changed and unchanged packages", async () => {
+    mockBackend(() =>
+      summary([
+        { name: "Обзор проекта", status: "unchanged", source_id: "s1" },
+        { name: "Глоссарий домена", status: "unchanged", source_id: "s2" },
+        { name: "Архитектурные решения", status: "replaced", source_id: "s9" },
+        { name: "История разработки 2026-11", status: "unchanged", source_id: "s4" },
+        { name: "Спеки и тикеты", status: "unchanged", source_id: "s5" },
+      ]),
+    );
+
+    await syncWithDefaultRoot();
+
+    expect(await screen.findByText("изменено 1, без изменений 4")).toBeInTheDocument();
+    expect(screen.getByText(/Архитектурные решения/)).toHaveTextContent("Архитектурные решения — заменён");
+  });
+
+  it("shows a removed package with its reason", async () => {
+    mockBackend(() =>
+      summary([
+        { name: "Глоссарий домена", status: "unchanged", source_id: "s2" },
+        { name: "Спеки и тикеты", status: "removed", reason: "пакета больше нет" },
+      ]),
+    );
+
+    await syncWithDefaultRoot();
+
+    expect(await screen.findByText("без изменений 1, удалено 1")).toBeInTheDocument();
+    expect(screen.getByText(/Спеки и тикеты/)).toHaveTextContent("Спеки и тикеты — удалён: пакета больше нет");
   });
 
   it("shows a skipped package with its reason", async () => {
@@ -98,5 +145,53 @@ describe("SyncPanel", () => {
     await user.click(syncButton());
 
     await waitFor(() => expect(calls).toContainEqual({ cmd: "sync", args: { root: "D:\\Other" } }));
+  });
+
+  it("warns on open when the repository has commits newer than the last sync", async () => {
+    const calls = mockBackend(() => summary([]), "D:\\LivingDocs", () => ({ state: "stale" }));
+
+    await renderWithDefaultRoot();
+
+    expect(await screen.findByText(staleWarning)).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "notebook_freshness", args: { root: "D:\\LivingDocs" } });
+  });
+
+  it("does not warn when the notebook is up to date", async () => {
+    const calls = mockBackend(() => summary([]));
+
+    await renderWithDefaultRoot();
+
+    await waitFor(() => expect(freshnessChecks(calls)).toBe(1));
+    expect(screen.queryByText(staleWarning)).not.toBeInTheDocument();
+  });
+
+  it("drops the warning once a sync brings the notebook up to date", async () => {
+    let state: Freshness["state"] = "stale";
+    mockBackend(
+      () => {
+        state = "up_to_date";
+        return summary([]);
+      },
+      "D:\\LivingDocs",
+      () => ({ state }),
+    );
+
+    const user = await renderWithDefaultRoot();
+    expect(await screen.findByText(staleWarning)).toBeInTheDocument();
+    await user.click(syncButton());
+
+    await waitFor(() => expect(screen.queryByText(staleWarning)).not.toBeInTheDocument());
+  });
+
+  it("rechecks freshness when the window regains focus", async () => {
+    let state: Freshness["state"] = "up_to_date";
+    const calls = mockBackend(() => summary([]), "D:\\LivingDocs", () => ({ state }));
+
+    await renderWithDefaultRoot();
+    await waitFor(() => expect(freshnessChecks(calls)).toBe(1));
+    state = "stale";
+    fireEvent.focus(window);
+
+    expect(await screen.findByText(staleWarning)).toBeInTheDocument();
   });
 });

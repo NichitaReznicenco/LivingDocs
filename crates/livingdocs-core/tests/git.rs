@@ -1,30 +1,9 @@
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
-use livingdocs_core::git::{commit_label, toplevel};
+mod common;
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
-
-fn init_repo(dir: &Path) {
-    git(dir, &["init", "-q"]);
-    git(dir, &["config", "user.email", "test@example.invalid"]);
-    git(dir, &["config", "user.name", "Test"]);
-    git(dir, &["config", "commit.gpgsign", "false"]);
-}
+use common::{git, init_repo};
+use livingdocs_core::git::{commit_label, head_sha, toplevel};
 
 fn committed_repo() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -174,6 +153,27 @@ fn toplevel_of_nested_folder_is_repository_root() {
         fs::canonicalize(found).unwrap(),
         fs::canonicalize(dir.path()).unwrap()
     );
+}
+
+#[test]
+fn head_sha_is_the_full_commit_sha() {
+    let (dir, short_sha) = committed_repo();
+
+    let head = head_sha(dir.path()).expect("head inside a repository");
+
+    assert_eq!(head, git(dir.path(), &["rev-parse", "HEAD"]));
+    assert_eq!(head.len(), 40, "{head}");
+    assert!(head.starts_with(&short_sha), "{head} vs {short_sha}");
+}
+
+#[test]
+fn head_sha_is_none_without_commits_or_outside_git() {
+    let empty_repo = tempfile::tempdir().unwrap();
+    init_repo(empty_repo.path());
+    let plain_folder = tempfile::tempdir().unwrap();
+
+    assert_eq!(head_sha(empty_repo.path()), None);
+    assert_eq!(head_sha(plain_folder.path()), None);
 }
 
 #[test]

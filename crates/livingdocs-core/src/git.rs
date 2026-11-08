@@ -28,6 +28,11 @@ pub fn commit_label(root: &Path, files: &[String]) -> String {
     }
 }
 
+/// Full HEAD sha; `None` outside git or before the first commit.
+pub fn head_sha(root: &Path) -> Option<String> {
+    run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+}
+
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
     run_git(dir, &["rev-parse", "--show-toplevel"])
         .map(|path| PathBuf::from(path.replace('/', MAIN_SEPARATOR_STR)))

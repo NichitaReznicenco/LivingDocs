@@ -109,10 +109,28 @@ body {
   background: var(--card);
 }
 
-.package--synced {
+.stale {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--warn);
+  background: var(--card);
+}
+
+.tally {
+  margin: 0 0 10px;
+  color: var(--muted);
+}
+
+.package--added,
+.package--replaced {
   border-left-color: var(--ok);
 }
 
+.package--unchanged {
+  border-left-color: var(--border);
+}
+
+.package--removed,
 .package--skipped {
   border-left-color: var(--warn);
 }

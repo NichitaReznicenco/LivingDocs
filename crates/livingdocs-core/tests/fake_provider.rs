@@ -1,5 +1,5 @@
-use livingdocs_core::fake_provider::{FakeNotebook, FakeProvider};
-use livingdocs_core::provider::{NotebookId, NotebookProvider, ProviderError, SourceInfo};
+use livingdocs_core::fake_provider::{FakeNotebook, FakeProvider, WriteOp};
+use livingdocs_core::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
 
 #[test]
 fn remembers_added_sources_per_notebook() {
@@ -62,5 +62,65 @@ fn unknown_notebook_is_an_error() {
     assert_eq!(
         provider.list_sources(&missing),
         Err(ProviderError::NotebookNotFound(missing.clone()))
+    );
+}
+
+#[test]
+fn deletes_only_the_given_source() {
+    let provider = FakeProvider::new();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let doomed = provider.add_source(&notebook, "Глоссарий домена", "1").unwrap();
+    let kept = provider.add_source(&notebook, "Обзор проекта", "2").unwrap();
+
+    provider.delete_source(&notebook, &doomed).unwrap();
+
+    assert_eq!(
+        provider.list_sources(&notebook).unwrap(),
+        vec![SourceInfo {
+            id: kept,
+            title: "Обзор проекта".into()
+        }]
+    );
+    assert_eq!(provider.source_content(&notebook, &doomed), None);
+}
+
+#[test]
+fn deleting_unknown_source_is_an_error() {
+    let provider = FakeProvider::new();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let missing = SourceId("nope".into());
+
+    assert_eq!(
+        provider.delete_source(&notebook, &missing),
+        Err(ProviderError::SourceNotFound {
+            notebook: notebook.clone(),
+            source_id: missing
+        })
+    );
+}
+
+#[test]
+fn logs_writes_in_call_order_but_not_reads() {
+    let provider = FakeProvider::new();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let source = provider.add_source(&notebook, "Глоссарий домена", "1").unwrap();
+    provider.list_sources(&notebook).unwrap();
+    provider.delete_source(&notebook, &source).unwrap();
+
+    assert_eq!(
+        provider.writes(),
+        vec![
+            WriteOp::CreateNotebook {
+                title: "LivingDocs".into()
+            },
+            WriteOp::AddSource {
+                notebook: notebook.clone(),
+                title: "Глоссарий домена".into()
+            },
+            WriteOp::DeleteSource {
+                notebook,
+                source
+            },
+        ]
     );
 }

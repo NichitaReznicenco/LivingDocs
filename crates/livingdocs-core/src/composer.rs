@@ -6,7 +6,7 @@ use std::path::Path;
 
 use chrono::{DateTime, FixedOffset};
 
-use crate::package::{Header, Package, render};
+use crate::package::{Header, Package, content_hash, render};
 
 pub const GLOSSARY_NAME: &str = "Глоссарий домена";
 const GLOSSARY_FILE: &str = "CONTEXT.md";
@@ -26,6 +26,15 @@ pub enum PackageOutcome {
     Ready(Package),
     Skipped { name: String, reason: String },
     Failed { name: String, reason: String },
+}
+
+impl PackageOutcome {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Ready(package) => &package.name,
+            Self::Skipped { name, .. } | Self::Failed { name, .. } => name,
+        }
+    }
 }
 
 pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
@@ -60,6 +69,7 @@ fn glossary(ctx: &BuildContext) -> PackageOutcome {
         name: GLOSSARY_NAME.into(),
         document_files,
         text: render(&header, &body),
+        content_hash: content_hash(&body),
     })
 }
 

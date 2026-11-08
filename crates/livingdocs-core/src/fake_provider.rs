@@ -10,6 +10,14 @@ pub struct FakeNotebook {
     pub title: String,
 }
 
+/// A provider call that changes the notebook side, in call order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteOp {
+    CreateNotebook { title: String },
+    AddSource { notebook: NotebookId, title: String },
+    DeleteSource { notebook: NotebookId, source: SourceId },
+}
+
 #[derive(Default)]
 pub struct FakeProvider {
     state: Mutex<State>,
@@ -19,6 +27,7 @@ pub struct FakeProvider {
 struct State {
     next_id: u64,
     notebooks: Vec<Notebook>,
+    writes: Vec<WriteOp>,
 }
 
 struct Notebook {
@@ -59,6 +68,11 @@ impl FakeProvider {
             .collect()
     }
 
+    /// Successful writes since creation, oldest first.
+    pub fn writes(&self) -> Vec<WriteOp> {
+        self.lock().writes.clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
@@ -89,6 +103,9 @@ impl NotebookProvider for FakeProvider {
             title: title.into(),
             sources: Vec::new(),
         });
+        state.writes.push(WriteOp::CreateNotebook {
+            title: title.into(),
+        });
         Ok(id)
     }
 
@@ -107,6 +124,10 @@ impl NotebookProvider for FakeProvider {
             },
             content: content.into(),
         });
+        state.writes.push(WriteOp::AddSource {
+            notebook: notebook.clone(),
+            title: title.into(),
+        });
         Ok(id)
     }
 
@@ -114,5 +135,23 @@ impl NotebookProvider for FakeProvider {
         let mut state = self.lock();
         let notebook = state.notebook_mut(notebook)?;
         Ok(notebook.sources.iter().map(|s| s.info.clone()).collect())
+    }
+
+    fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError> {
+        let mut state = self.lock();
+        let sources = &mut state.notebook_mut(notebook)?.sources;
+        let index = sources
+            .iter()
+            .position(|s| &s.info.id == source)
+            .ok_or_else(|| ProviderError::SourceNotFound {
+                notebook: notebook.clone(),
+                source_id: source.clone(),
+            })?;
+        sources.remove(index);
+        state.writes.push(WriteOp::DeleteSource {
+            notebook: notebook.clone(),
+            source: source.clone(),
+        });
+        Ok(())
     }
 }

@@ -3,14 +3,18 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::built_at;
+use common::{built_at, commit_all, init_repo};
 use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::provider::{
     NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
 use livingdocs_core::sync::{
-    NotebookRegistry, PackageStatus, PackageSummary, SyncError, SyncSummary, sync_project,
+    Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary, notebook_freshness,
+    sync_project,
 };
+
+const GLOSSARY: &str = "# LivingDocs\n\nПакет — единица компоновки.\n";
 
 /// A project folder literally named `LivingDocs`, outside any git repository.
 fn project(with_context: bool) -> (tempfile::TempDir, PathBuf) {
@@ -18,13 +22,24 @@ fn project(with_context: bool) -> (tempfile::TempDir, PathBuf) {
     let root = dir.path().join("LivingDocs");
     fs::create_dir(&root).unwrap();
     if with_context {
-        fs::write(
-            root.join("CONTEXT.md"),
-            "# LivingDocs\n\nПакет — единица компоновки.\n",
-        )
-        .unwrap();
+        fs::write(root.join("CONTEXT.md"), GLOSSARY).unwrap();
     }
     (dir, root)
+}
+
+/// The same project, made a git repository with one commit.
+fn committed_project() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = project(true);
+    init_repo(&root);
+    commit_all(&root, "init");
+    (dir, root)
+}
+
+/// Manifests live with the app, apart from any project folder.
+fn app_store() -> (tempfile::TempDir, FileManifestStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(dir.path().join("manifests"));
+    (dir, store)
 }
 
 fn notebook_titles(provider: &FakeProvider) -> Vec<String> {
@@ -32,12 +47,12 @@ fn notebook_titles(provider: &FakeProvider) -> Vec<String> {
 }
 
 #[test]
-fn glossary_reaches_the_provider_and_is_reported_synced() {
+fn glossary_reaches_the_provider_and_is_reported_added() {
     let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    let mut registry = NotebookRegistry::default();
 
-    let summary = sync_project(&root, &provider, &mut registry, built_at()).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
 
     let notebooks = provider.notebooks();
     assert_eq!(notebook_titles(&provider), vec!["LivingDocs"]);
@@ -50,7 +65,7 @@ fn glossary_reaches_the_provider_and_is_reported_synced() {
             project: "LivingDocs".into(),
             packages: vec![PackageSummary {
                 name: "Глоссарий домена".into(),
-                status: PackageStatus::Synced {
+                status: PackageStatus::Added {
                     source_id: sources[0].id.clone()
                 },
             }],
@@ -72,12 +87,60 @@ fn glossary_reaches_the_provider_and_is_reported_synced() {
 }
 
 #[test]
+fn repeated_sync_keeps_one_source_and_reports_it_unchanged() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    let later = chrono::DateTime::parse_from_rfc3339("2026-11-09T10:00:00+02:00").unwrap();
+
+    let summary = sync_project(&root, &provider, &store, later).unwrap();
+
+    let notebook = &provider.notebooks()[0];
+    let sources = provider.list_sources(&notebook.id).unwrap();
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(
+        summary.packages[0].status,
+        PackageStatus::Unchanged {
+            source_id: sources[0].id.clone()
+        }
+    );
+}
+
+#[test]
+fn edited_glossary_is_replaced() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nНовый термин.\n").unwrap();
+
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let notebook = &provider.notebooks()[0];
+    let sources = provider.list_sources(&notebook.id).unwrap();
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(
+        summary.packages[0].status,
+        PackageStatus::Replaced {
+            source_id: sources[0].id.clone()
+        }
+    );
+    assert!(
+        provider
+            .source_content(&notebook.id, &sources[0].id)
+            .unwrap()
+            .ends_with("Новый термин.\n")
+    );
+}
+
+#[test]
 fn missing_context_is_reported_skipped_and_creates_no_notebook() {
     let (_tmp, root) = project(false);
+    let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    let mut registry = NotebookRegistry::default();
 
-    let summary = sync_project(&root, &provider, &mut registry, built_at()).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
 
     assert_eq!(
         summary.packages,
@@ -94,11 +157,11 @@ fn missing_context_is_reported_skipped_and_creates_no_notebook() {
 #[test]
 fn missing_root_is_an_error_with_readable_message() {
     let (tmp, _) = project(false);
+    let (_app, store) = app_store();
     let typo = tmp.path().join("LivingDox");
     let provider = FakeProvider::new();
-    let mut registry = NotebookRegistry::default();
 
-    let error = sync_project(&typo, &provider, &mut registry, built_at()).unwrap_err();
+    let error = sync_project(&typo, &provider, &store, built_at()).unwrap_err();
 
     assert!(matches!(error, SyncError::RootNotFound(_)), "{error:?}");
     assert_eq!(
@@ -111,27 +174,14 @@ fn missing_root_is_an_error_with_readable_message() {
 fn one_notebook_per_project_across_syncs() {
     let (_tmp_a, root_a) = project(true);
     let (_tmp_b, root_b) = project(true);
+    let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    let mut registry = NotebookRegistry::default();
 
-    sync_project(&root_a, &provider, &mut registry, built_at()).unwrap();
-    sync_project(&root_a, &provider, &mut registry, built_at()).unwrap();
-    sync_project(&root_b, &provider, &mut registry, built_at()).unwrap();
+    sync_project(&root_a, &provider, &store, built_at()).unwrap();
+    sync_project(&root_a, &provider, &store, built_at()).unwrap();
+    sync_project(&root_b, &provider, &store, built_at()).unwrap();
 
     assert_eq!(notebook_titles(&provider), vec!["LivingDocs", "LivingDocs"]);
-}
-
-#[test]
-fn repeated_sync_duplicates_the_source_until_the_manifest_exists() {
-    let (_tmp, root) = project(true);
-    let provider = FakeProvider::new();
-    let mut registry = NotebookRegistry::default();
-
-    sync_project(&root, &provider, &mut registry, built_at()).unwrap();
-    sync_project(&root, &provider, &mut registry, built_at()).unwrap();
-
-    let notebook = &provider.notebooks()[0];
-    assert_eq!(provider.list_sources(&notebook.id).unwrap().len(), 2);
 }
 
 #[cfg(windows)]
@@ -139,10 +189,10 @@ fn repeated_sync_duplicates_the_source_until_the_manifest_exists() {
 fn drive_root_is_named_as_typed() {
     let tmp = tempfile::tempdir().unwrap();
     let drive = tmp.path().ancestors().last().unwrap().to_path_buf();
+    let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    let mut registry = NotebookRegistry::default();
 
-    let summary = sync_project(&drive, &provider, &mut registry, built_at()).unwrap();
+    let summary = sync_project(&drive, &provider, &store, built_at()).unwrap();
 
     assert_eq!(summary.project, drive.display().to_string());
 }
@@ -161,20 +211,87 @@ impl NotebookProvider for UnreachableProvider {
     }
 
     fn list_sources(&self, _: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError> {
-        unreachable!("sync does not list sources")
+        unreachable!("no notebook was created")
+    }
+
+    fn delete_source(&self, _: &NotebookId, _: &SourceId) -> Result<(), ProviderError> {
+        unreachable!("no notebook was created")
     }
 }
 
 #[test]
 fn provider_failure_fails_the_whole_sync() {
     let (_tmp, root) = project(true);
-    let mut registry = NotebookRegistry::default();
+    let (_app, store) = app_store();
 
-    let error = sync_project(&root, &UnreachableProvider, &mut registry, built_at()).unwrap_err();
+    let error = sync_project(&root, &UnreachableProvider, &store, built_at()).unwrap_err();
 
     assert!(matches!(error, SyncError::Provider(_)), "{error:?}");
     assert_eq!(
         error.to_string(),
         "Блокнот недоступен: блокнот offline не найден"
     );
+}
+
+#[test]
+fn project_outside_git_has_no_freshness_to_report() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
+
+    assert_eq!(
+        notebook_freshness(&root, &store).unwrap(),
+        Freshness::Untracked
+    );
+}
+
+#[test]
+fn committed_project_never_synced() {
+    let (_tmp, root) = committed_project();
+    let (_app, store) = app_store();
+
+    assert_eq!(
+        notebook_freshness(&root, &store).unwrap(),
+        Freshness::NeverSynced
+    );
+}
+
+#[test]
+fn notebook_is_up_to_date_right_after_sync() {
+    let (_tmp, root) = committed_project();
+    let (_app, store) = app_store();
+    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
+
+    assert_eq!(
+        notebook_freshness(&root, &store).unwrap(),
+        Freshness::UpToDate
+    );
+}
+
+#[test]
+fn new_commit_makes_the_notebook_stale_until_the_next_sync() {
+    let (_tmp, root) = committed_project();
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+    commit_all(&root, "code only");
+
+    assert_eq!(notebook_freshness(&root, &store).unwrap(), Freshness::Stale);
+
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    assert_eq!(
+        notebook_freshness(&root, &store).unwrap(),
+        Freshness::UpToDate
+    );
+}
+
+#[test]
+fn freshness_of_missing_root_is_an_error() {
+    let (tmp, _) = project(false);
+    let (_app, store) = app_store();
+
+    let error = notebook_freshness(&tmp.path().join("LivingDox"), &store).unwrap_err();
+
+    assert!(matches!(error, SyncError::RootNotFound(_)), "{error:?}");
 }

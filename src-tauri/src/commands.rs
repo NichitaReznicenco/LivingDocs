@@ -1,28 +1,42 @@
 //! Tauri commands: a thin adapter from IPC to livingdocs-core.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
-use livingdocs_core::sync::{NotebookRegistry, SyncError, SyncSummary, sync_project};
+use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::sync::{self as core_sync, Freshness, SyncError, SyncSummary};
 use serde::Serialize;
 use tauri::State;
 
-#[derive(Default)]
 pub struct AppState {
     provider: FakeProvider,
-    registry: Mutex<NotebookRegistry>,
+    manifests: FileManifestStore,
+    /// One sync at a time: two overlapping syncs of a project would race on its manifest.
+    sync_lock: Mutex<()>,
 }
 
 impl AppState {
+    pub fn new(manifest_dir: PathBuf) -> Self {
+        Self {
+            provider: FakeProvider::new(),
+            manifests: FileManifestStore::new(manifest_dir),
+            sync_lock: Mutex::new(()),
+        }
+    }
+
     fn sync(&self, root: &Path) -> Result<SyncSummary, SyncError> {
-        let mut registry = self
-            .registry
+        let _guard = self
+            .sync_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let built_at = chrono::Local::now().fixed_offset();
-        sync_project(root, &self.provider, &mut registry, built_at)
+        core_sync::sync_project(root, &self.provider, &self.manifests, built_at)
+    }
+
+    fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
+        core_sync::notebook_freshness(root, &self.manifests)
     }
 }
 
@@ -31,6 +45,7 @@ impl AppState {
 pub enum ErrorKind {
     RootNotFound,
     Provider,
+    Manifest,
     Internal,
 }
 
@@ -45,6 +60,7 @@ impl From<SyncError> for CommandError {
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
             SyncError::Provider(_) => ErrorKind::Provider,
+            SyncError::Manifest(_) => ErrorKind::Manifest,
         };
         Self {
             kind,
@@ -85,13 +101,48 @@ pub async fn sync(
         .map_err(CommandError::from)
 }
 
+#[tauri::command]
+pub async fn notebook_freshness(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Freshness, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.freshness(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
+    use livingdocs_core::manifest::ManifestError;
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn manifest_errors_reach_the_ui_labelled_manifest() {
+        let error = CommandError::from(SyncError::Manifest(ManifestError::Corrupt {
+            path: PathBuf::from("C:\\manifests\\ab.json"),
+            reason: "EOF while parsing".into(),
+        }));
+
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({
+                "kind": "manifest",
+                "message": "Ошибка манифеста: манифест C:\\manifests\\ab.json повреждён: EOF while parsing"
+            })
+        );
+    }
+
+    #[test]
+    fn freshness_reaches_the_ui_as_a_tagged_state() {
+        assert_eq!(
+            serde_json::to_value(Freshness::Stale).unwrap(),
+            json!({ "state": "stale" })
+        );
+    }
 
     #[test]
     fn sync_errors_reach_the_ui_as_kind_and_message() {

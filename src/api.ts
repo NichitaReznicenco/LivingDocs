@@ -1,9 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type PackageStatus =
-  | { status: "synced"; source_id: string }
+  | { status: "added"; source_id: string }
+  | { status: "replaced"; source_id: string }
+  | { status: "unchanged"; source_id: string }
+  | { status: "removed"; reason: string }
   | { status: "skipped"; reason: string }
   | { status: "failed"; reason: string };
+
+export type Freshness = { state: "untracked" | "never_synced" | "up_to_date" | "stale" };
 
 export type PackageSummary = { name: string } & PackageStatus;
 
@@ -13,7 +18,7 @@ export type SyncSummary = {
 };
 
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "internal";
+  kind: "root_not_found" | "provider" | "manifest" | "internal";
   message: string;
 };
 
@@ -23,6 +28,10 @@ export function defaultProjectRoot(): Promise<string | null> {
 
 export function syncProject(root: string): Promise<SyncSummary> {
   return invoke<SyncSummary>("sync", { root });
+}
+
+export function notebookFreshness(root: string): Promise<Freshness> {
+  return invoke<Freshness>("notebook_freshness", { root });
 }
 
 /** Normalizes an invoke rejection: a serialized CommandError or anything else. */
