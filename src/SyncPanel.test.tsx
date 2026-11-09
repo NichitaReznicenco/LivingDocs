@@ -18,8 +18,8 @@ function mockBackend(
   onSync: SyncHandler,
   defaultRoot: string | null = "D:\\LivingDocs",
   onFreshness: FreshnessHandler = upToDate,
-  settings: Settings = fakeSettings,
-  onSaveSettings: () => null = () => null,
+  settings: Settings | Promise<Settings> = fakeSettings,
+  onSaveSettings: () => null | Promise<null> = () => null,
   onBackground: BackgroundHandler = () => null,
 ) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
@@ -206,6 +206,72 @@ describe("SyncPanel", () => {
     expect(await screen.findByText(staleWarning)).toBeInTheDocument();
   });
 
+  it("shows a damaged manifest found by the freshness check until a check succeeds", async () => {
+    const damaged: CommandError = {
+      kind: "manifest",
+      message: "Ошибка манифеста: манифест C:\\manifests\\ab.json повреждён: EOF while parsing",
+    };
+    let failure: CommandError | null = damaged;
+    mockBackend(() => summary([]), "D:\\LivingDocs", () => {
+      if (failure) throw failure;
+      return { state: "up_to_date" };
+    });
+
+    await renderWithDefaultRoot();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("манифест C:\\manifests\\ab.json повреждён");
+    failure = null;
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("drops the damaged manifest message once another folder is typed", async () => {
+    const damaged: CommandError = { kind: "manifest", message: "Ошибка манифеста: манифест ab.json повреждён" };
+    mockBackend(() => summary([]), "D:\\LivingDocs", () => {
+      throw damaged;
+    });
+    const user = await renderWithDefaultRoot();
+    expect(await screen.findByRole("alert")).toHaveTextContent("ab.json повреждён");
+
+    await user.type(screen.getByLabelText("Папка проекта"), "-007");
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a damaged manifest once when the sync and the freshness check both hit it", async () => {
+    const damaged: CommandError = { kind: "manifest", message: "Ошибка манифеста: манифест ab.json повреждён" };
+    const calls = mockBackend(
+      () => {
+        throw damaged;
+      },
+      "D:\\LivingDocs",
+      () => {
+        throw damaged;
+      },
+    );
+    const user = await renderWithDefaultRoot();
+    await waitFor(() => expect(freshnessChecks(calls)).toBe(1));
+
+    await user.click(syncButton());
+
+    await waitFor(() => expect(freshnessChecks(calls)).toBe(2));
+    await act(async () => {});
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("stays quiet when the freshness check cannot find the folder being typed", async () => {
+    const missing: CommandError = { kind: "root_not_found", message: "Папка проекта не найдена: D:\\LivingDo" };
+    const calls = mockBackend(() => summary([]), "D:\\LivingDocs", () => {
+      throw missing;
+    });
+
+    await renderWithDefaultRoot();
+
+    await waitFor(() => expect(freshnessChecks(calls)).toBe(1));
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("hides the summary while another folder is typed and shows it again for the synced one", async () => {
     mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]));
     const user = await syncWithDefaultRoot();
@@ -310,6 +376,57 @@ describe("SyncPanel", () => {
       expect(screen.getByLabelText("Путь к notebooklm")).toBeInTheDocument();
     });
 
+    it("says settings are loading until they arrive", async () => {
+      let deliver: (settings: Settings) => void = () => {};
+      mockBackend(
+        () => summary([]),
+        "D:\\LivingDocs",
+        upToDate,
+        new Promise<Settings>((resolve) => (deliver = resolve)),
+      );
+      await renderWithDefaultRoot();
+
+      expect(screen.getByText("Загрузка настроек…")).toBeInTheDocument();
+      expect(screen.queryByRole("combobox", { name: "Провайдер" })).not.toBeInTheDocument();
+
+      await act(async () => deliver(fakeSettings));
+
+      expect(await providerSelect()).toHaveValue("fake");
+      expect(screen.queryByText("Загрузка настроек…")).not.toBeInTheDocument();
+    });
+
+    it("holds notebook actions until a provider switch is saved, then syncs with the new provider", async () => {
+      let finishSaving: (value: null) => void = () => {};
+      const calls = mockBackend(
+        () => summary([]),
+        "D:\\LivingDocs",
+        upToDate,
+        fakeSettings,
+        () => new Promise<null>((resolve) => (finishSaving = resolve)),
+      );
+      const user = await renderWithDefaultRoot();
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      const askButton = screen.getByRole("button", { name: "Спросить" });
+      const infographicButton = await screen.findByRole("button", { name: "Инфографика" });
+
+      await user.selectOptions(await providerSelect(), "notebooklm");
+
+      await waitFor(() => expect(savedSettings(calls)).toHaveLength(1));
+      expect(syncButton()).toBeDisabled();
+      expect(askButton).toBeDisabled();
+      expect(infographicButton).toBeDisabled();
+      expect(await providerSelect()).toBeDisabled();
+
+      await act(async () => finishSaving(null));
+
+      await waitFor(() => expect(syncButton()).toBeEnabled());
+      expect(askButton).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Инфографика" })).toBeEnabled();
+      await user.click(syncButton());
+      const order = calls.map((call) => call.cmd).filter((cmd) => cmd === "save_settings" || cmd === "sync");
+      expect(order).toEqual(["save_settings", "sync"]);
+    });
+
     it("keeps showing the provider in use when saving the choice fails", async () => {
       mockBackend(() => summary([]), "D:\\LivingDocs", upToDate, fakeSettings, () => {
         const error: CommandError = { kind: "internal", message: "Внутренняя ошибка: настройки не сохранены" };
@@ -321,6 +438,8 @@ describe("SyncPanel", () => {
 
       expect(await screen.findByText("Внутренняя ошибка: настройки не сохранены")).toBeInTheDocument();
       expect(await providerSelect()).toHaveValue("fake");
+      expect(await providerSelect()).toBeEnabled();
+      expect(syncButton()).toBeEnabled();
       expect(screen.queryByLabelText("Путь к notebooklm")).not.toBeInTheDocument();
     });
 

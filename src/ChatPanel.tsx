@@ -97,8 +97,19 @@ function TurnView({ turn }: { turn: Turn }) {
   );
 }
 
-/** Questions to the project's notebook; the history lives only as long as the window. */
-export function ChatPanel({ root, provider }: { root: string; provider: Settings["provider"] | null }) {
+/**
+ * Questions to the project's notebook; the history lives only as long as the window.
+ * `blocked` holds asking while the provider choice is still being saved.
+ */
+export function ChatPanel({
+  root,
+  provider,
+  blocked = false,
+}: {
+  root: string;
+  provider: Settings["provider"] | null;
+  blocked?: boolean;
+}) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const lastId = useRef(0);
@@ -111,7 +122,7 @@ export function ChatPanel({ root, provider }: { root: string; provider: Settings
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const asked = question.trim();
-    if (asked === "" || waiting) return;
+    if (asked === "" || waiting || blocked) return;
     const id = ++lastId.current;
     const project = root.trim();
     setTurns((current) => [...current, { id, question: asked, askedOf: askedOf(project, provider), state: "pending" }]);
@@ -142,7 +153,7 @@ export function ChatPanel({ root, provider }: { root: string; provider: Settings
             onChange={(event) => setQuestion(event.currentTarget.value)}
             placeholder="Почему ядро на Rust?"
           />
-          <button type="submit" disabled={waiting || question.trim() === "" || root.trim() === ""}>
+          <button type="submit" disabled={waiting || blocked || question.trim() === "" || root.trim() === ""}>
             Спросить
           </button>
         </div>

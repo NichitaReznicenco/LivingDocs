@@ -54,8 +54,19 @@ function folderName(root: string): string {
   return root.split(/[\\/]/).filter(Boolean).pop() ?? root;
 }
 
-/** Generates the project's infographic on request only: each run takes minutes and spends quota. */
-export function InfographicPanel({ root, provider }: { root: string; provider: Settings["provider"] | null }) {
+/**
+ * Generates the project's infographic on request only: each run takes minutes and spends quota.
+ * `blocked` holds generation while the provider choice is still being saved.
+ */
+export function InfographicPanel({
+  root,
+  provider,
+  blocked = false,
+}: {
+  root: string;
+  provider: Settings["provider"] | null;
+  blocked?: boolean;
+}) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
   const [kept, setKept] = useState<Kept | null>(null);
@@ -65,6 +76,7 @@ export function InfographicPanel({ root, provider }: { root: string; provider: S
   if (!supported) return null;
 
   async function generate() {
+    if (blocked) return;
     const requested = root.trim();
     setRun({ state: "generating" });
     try {
@@ -82,7 +94,7 @@ export function InfographicPanel({ root, provider }: { root: string; provider: S
     <section aria-label="Инфографика" className="infographic">
       <h2>Медиа</h2>
       <div className="row">
-        <button type="button" onClick={() => void generate()} disabled={generating || root.trim() === ""}>
+        <button type="button" onClick={() => void generate()} disabled={generating || blocked || root.trim() === ""}>
           Инфографика
         </button>
       </div>

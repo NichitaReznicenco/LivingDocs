@@ -9,6 +9,7 @@ import {
   defaultProjectRoot,
   errorMessage,
   getSettings,
+  isCommandError,
   lastBackgroundSync,
   notebookFreshness,
   saveSettings,
@@ -51,9 +52,15 @@ function tally(packages: PackageSummary[]): string {
     .join(", ");
 }
 
-/** Tracks whether the notebook is stale; only the latest check may update the flag. */
+/**
+ * Tracks whether the notebook is stale; only the latest check may update the result.
+ * `problem` is a damaged manifest with the folder it was found for, cleared by the next successful
+ * check. Other failures stay quiet: checks run on focus while a path may be half typed, and a
+ * sync reports them anyway.
+ */
 function useStaleNotebook() {
   const [stale, setStale] = useState(false);
+  const [problem, setProblem] = useState<{ root: string; message: string } | null>(null);
   const latestCheck = useRef(0);
 
   const check = useCallback((root: string) => {
@@ -62,14 +69,18 @@ function useStaleNotebook() {
     const id = ++latestCheck.current;
     notebookFreshness(trimmed)
       .then((freshness) => {
-        if (id === latestCheck.current) setStale(freshness.state === "stale");
+        if (id !== latestCheck.current) return;
+        setStale(freshness.state === "stale");
+        setProblem(null);
       })
-      .catch(() => {
-        if (id === latestCheck.current) setStale(false);
+      .catch((failure) => {
+        if (id !== latestCheck.current) return;
+        setStale(false);
+        setProblem(isCommandError(failure, "manifest") ? { root: trimmed, message: errorMessage(failure) } : null);
       });
   }, []);
 
-  return { stale, check };
+  return { stale, problem, check };
 }
 
 const BACKGROUND_POLL_MS = 5000;
@@ -124,17 +135,23 @@ function useBackgroundSync(root: string, onRecord: (root: string, record: Backgr
 /**
  * Provider choice; the path is saved on blur so typing does not write settings per keystroke.
  * `onProvider` hears the provider in use: once loaded and after every kept change.
+ * `onSaving` brackets every write, so notebook actions wait for the provider they will use; the
+ * form itself is locked meanwhile, so two writes never overlap.
  */
 function ProviderSettings({
   onSaved,
   onProvider,
+  onSaving,
 }: {
   onSaved: () => void;
   onProvider: (provider: Settings["provider"]) => void;
+  onSaving: (saving: boolean) => void;
 }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,12 +171,20 @@ function ProviderSettings({
   }, []);
 
   if (!settings) {
-    return error ? <p className="error">{error}</p> : null;
+    return error ? (
+      <p className="error">{error}</p>
+    ) : (
+      <p className="settings-loading">Загрузка настроек…</p>
+    );
   }
 
   /** Applied only once the backend has kept it, so the form never shows a provider not in use. */
   async function save(next: Settings) {
+    if (savingNow.current) return;
+    savingNow.current = true;
     setError(null);
+    setSaving(true);
+    onSaving(true);
     try {
       await saveSettings(next);
       setSettings(next);
@@ -167,6 +192,10 @@ function ProviderSettings({
       onSaved();
     } catch (failure) {
       setError(errorMessage(failure));
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
+      onSaving(false);
     }
   }
 
@@ -181,6 +210,7 @@ function ProviderSettings({
       <select
         id="provider"
         value={settings.provider}
+        disabled={saving}
         onChange={(event) => void save({ ...settings, provider: event.currentTarget.value as Settings["provider"] })}
       >
         <option value="fake">Фейковый (без сети)</option>
@@ -192,6 +222,7 @@ function ProviderSettings({
           <input
             id="notebooklm-path"
             value={path}
+            disabled={saving}
             onChange={(event) => setPath(event.currentTarget.value)}
             onBlur={savePath}
             placeholder="пусто — искать notebooklm в PATH"
@@ -212,7 +243,8 @@ export function SyncPanel() {
   const [synced, setSynced] = useState<{ root: string; summary: SyncSummary; background?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [provider, setProvider] = useState<Settings["provider"] | null>(null);
-  const { stale, check } = useStaleNotebook();
+  const [savingSettings, setSavingSettings] = useState(false);
+  const { stale, problem: freshnessProblem, check } = useStaleNotebook();
   const rootRef = useRef(root);
   rootRef.current = root;
   const markShown = useBackgroundSync(root.trim(), (polledRoot, record) => {
@@ -248,6 +280,7 @@ export function SyncPanel() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (savingSettings) return;
     setBusy(true);
     setError(null);
     setSynced(null);
@@ -265,6 +298,10 @@ export function SyncPanel() {
 
   const shown = synced !== null && synced.root === root.trim() ? synced : null;
   const summary = shown?.summary ?? null;
+  const manifestProblem =
+    freshnessProblem !== null && freshnessProblem.root === root.trim() && freshnessProblem.message !== error
+      ? freshnessProblem.message
+      : null;
 
   return (
     <main className="panel">
@@ -279,17 +316,23 @@ export function SyncPanel() {
             placeholder="D:\\projects\\my-app"
             spellCheck={false}
           />
-          <button type="submit" disabled={busy || root.trim() === ""}>
+          <button type="submit" disabled={busy || savingSettings || root.trim() === ""}>
             {busy ? "Синхронизация…" : "Синхронизировать"}
           </button>
         </div>
       </form>
 
-      <ProviderSettings onSaved={() => check(rootRef.current)} onProvider={setProvider} />
+      <ProviderSettings onSaved={() => check(rootRef.current)} onProvider={setProvider} onSaving={setSavingSettings} />
 
       {stale && (
         <p role="status" className="stale">
           Блокнот устарел: в репозитории есть коммиты новее последней синхронизации.
+        </p>
+      )}
+
+      {manifestProblem && (
+        <p role="alert" className="error">
+          {manifestProblem}
         </p>
       )}
 
@@ -314,9 +357,9 @@ export function SyncPanel() {
         </section>
       )}
 
-      <ChatPanel root={root} provider={provider} />
+      <ChatPanel root={root} provider={provider} blocked={savingSettings} />
 
-      <InfographicPanel root={root} provider={provider} />
+      <InfographicPanel root={root} provider={provider} blocked={savingSettings} />
     </main>
   );
 }
