@@ -1,5 +1,7 @@
 # LivingDocs
 
+[![CI](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml)
+
 Десктоп-приложение, которое держит знания о проекте в блокноте Gemini Notebook (бывший NotebookLM). Claude Code по ходу работы пишет спеки, тикеты, ADR, журнал и глоссарий; LivingDocs собирает их в пакеты, синхронизирует с блокнотом и даёт задавать вопросы по проекту с цитатами и получать медиа.
 
 ## Что умеет
