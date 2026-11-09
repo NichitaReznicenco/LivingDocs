@@ -2,7 +2,7 @@ use std::fs;
 
 use livingdocs_core::fake_provider::{FakeNotebook, FakeProvider, WriteOp};
 use livingdocs_core::provider::{
-    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+    Answer, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
 };
 
 #[test]
@@ -259,7 +259,9 @@ fn infographic_is_a_prepared_png_written_to_the_destination() {
     let destination = dir.path().join("infographic.png");
 
     let media = provider.media().expect("the fake provider generates media");
-    media.infographic(&notebook, &destination).unwrap();
+    media
+        .generate(MediaKind::Infographic, &notebook, &destination)
+        .unwrap();
 
     let image = fs::read(&destination).unwrap();
     assert!(
@@ -279,7 +281,7 @@ fn infographic_of_an_unknown_notebook_is_not_found_and_writes_nothing() {
     let result = provider
         .media()
         .unwrap()
-        .infographic(&unknown, &destination);
+        .generate(MediaKind::Infographic, &unknown, &destination);
 
     assert_eq!(result, Err(ProviderError::NotebookNotFound(unknown)));
     assert!(!destination.exists());

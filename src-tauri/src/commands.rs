@@ -11,9 +11,9 @@ use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::media::{self, KeptInfographic, MediaStore};
+use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
-use livingdocs_core::provider::NotebookProvider;
+use livingdocs_core::provider::{MediaKind, NotebookProvider};
 use livingdocs_core::sync::{self as core_sync, Freshness, PackageStatus, SyncError, SyncSummary};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -37,7 +37,7 @@ enum LockWait {
 const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
 const SETTINGS_FILE: &str = "settings.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
-const MEDIA_BUSY: &str = "Инфографика уже генерируется — дождитесь результата";
+const MEDIA_BUSY: &str = "Медиа уже генерируется — дождитесь результата";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook.
@@ -53,8 +53,9 @@ pub struct AppState {
     /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
     /// on a project's manifest. A file lock, since the hook runs in a process of its own.
     sync_lock_path: PathBuf,
-    /// The kept image a generation is writing, if one runs. One at a time, since each spends the
-    /// provider's media quota for minutes; it outlives a window reload, so the window asks here.
+    /// The kept file a generation is writing, if one runs. One at a time, whatever the kind, since
+    /// each spends the provider's media quota for minutes; it outlives a window reload, so the
+    /// window asks here.
     generating: Mutex<Option<PathBuf>>,
 }
 
@@ -82,12 +83,12 @@ pub struct InfographicImage {
     made_at: String,
 }
 
-/// What the window shows on opening: the latest image, and whether a generation still runs,
-/// since it outlives a window reload.
+/// What the window shows on opening: the project's latest media, and which kind is being
+/// generated for it now, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
-pub struct InfographicState {
-    image: Option<InfographicImage>,
-    generating: bool,
+pub struct MediaState {
+    infographic: Option<InfographicImage>,
+    generating: Option<MediaKind>,
 }
 
 impl AppState {
@@ -241,41 +242,54 @@ impl AppState {
         })
     }
 
-    /// Refuses at once while another generation runs, instead of queueing a second one.
     fn infographic(&self, root: &Path) -> Result<InfographicImage, CommandError> {
+        let kept = self.generate(root, MediaKind::Infographic)?;
+        infographic_image(&kept).map_err(|error| {
+            CommandError::internal(format!(
+                "инфографика {} не прочитана: {error}",
+                kept.path.display()
+            ))
+        })
+    }
+
+    /// Refuses at once while another generation of any kind runs, instead of queueing one more.
+    fn generate(&self, root: &Path, kind: MediaKind) -> Result<KeptMedia, CommandError> {
         let key = core_sync::project_key(root)?;
         let (path, kept) = self.with_provider(|provider, manifests, choice| {
             let media = self.media_for(choice);
-            let _generating = self.start_generating(media.infographic_path(&key))?;
-            let path = media::project_infographic(root, provider, manifests, &media)?;
-            Ok::<_, CommandError>((path, media.kept_infographic(&key)))
+            let _generating = self.start_generating(media.path(&key, kind))?;
+            let path = media::project_media(root, kind, provider, manifests, &media)?;
+            Ok::<_, CommandError>((path, media.kept(&key, kind)))
         })?;
-        let unread = |reason: &dyn std::fmt::Display| {
+        kept.ok_or_else(|| {
             CommandError::internal(format!(
-                "инфографика {} не прочитана: {reason}",
+                "медиа {} не найдено после генерации",
                 path.display()
             ))
-        };
-        let kept = kept.ok_or_else(|| unread(&"файла нет"))?;
-        infographic_image(&kept).map_err(|error| unread(&error))
+        })
     }
 
     /// Reads only what is kept on disk: no provider call, no quota spent. A folder that is gone
-    /// or an image that cannot be read leaves the panel empty rather than failing it.
-    fn infographic_state(&self, root: &Path) -> InfographicState {
+    /// or a file that cannot be read leaves the panel empty rather than failing it.
+    fn media_state(&self, root: &Path) -> MediaState {
         let Ok(key) = core_sync::project_key(root) else {
-            return InfographicState {
-                image: None,
-                generating: false,
+            return MediaState {
+                infographic: None,
+                generating: None,
             };
         };
         let media = self.media_for(self.settings().provider);
-        let target = media.infographic_path(&key);
-        let generating = lock(&self.generating).as_deref() == Some(target.as_path());
-        let image = media
-            .kept_infographic(&key)
+        let target = lock(&self.generating).clone();
+        let generating = MediaKind::ALL
+            .into_iter()
+            .find(|&kind| target.as_deref() == Some(media.path(&key, kind).as_path()));
+        let infographic = media
+            .kept(&key, MediaKind::Infographic)
             .and_then(|kept| infographic_image(&kept).ok());
-        InfographicState { image, generating }
+        MediaState {
+            infographic,
+            generating,
+        }
     }
 
     fn start_generating(&self, target: PathBuf) -> Result<GeneratingMark<'_>, CommandError> {
@@ -325,7 +339,7 @@ fn background_report(summary: &SyncSummary) -> (HeadlessExit, String) {
     (exit, report)
 }
 
-fn infographic_image(kept: &KeptInfographic) -> std::io::Result<InfographicImage> {
+fn infographic_image(kept: &KeptMedia) -> std::io::Result<InfographicImage> {
     let image = fs::read(&kept.path)?;
     Ok(InfographicImage {
         path: kept.path.display().to_string(),
@@ -444,12 +458,12 @@ pub async fn infographic(
 }
 
 #[tauri::command]
-pub async fn infographic_state(
+pub async fn media_state(
     root: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<InfographicState, CommandError> {
+) -> Result<MediaState, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.infographic_state(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.media_state(Path::new(&root)))
         .await
         .map_err(CommandError::internal)
 }
@@ -650,7 +664,7 @@ mod tests {
             serde_json::to_value(error).unwrap(),
             json!({
                 "kind": "busy",
-                "message": "Инфографика уже генерируется — дождитесь результата"
+                "message": "Медиа уже генерируется — дождитесь результата"
             })
         );
     }
@@ -661,13 +675,13 @@ mod tests {
         let (project, root) = project_with_glossary();
         let state = AppState::new(data.path());
 
-        let before = state.infographic_state(&root);
-        let missing = state.infographic_state(&project.path().join("gone"));
+        let before = state.media_state(&root);
+        let missing = state.media_state(&project.path().join("gone"));
 
         for answer in [before, missing] {
             assert_eq!(
                 serde_json::to_value(answer).unwrap(),
-                json!({ "image": null, "generating": false })
+                json!({ "infographic": null, "generating": null })
             );
         }
     }
@@ -680,10 +694,12 @@ mod tests {
         state.sync(&root).unwrap();
         let generated = state.infographic(&root).unwrap();
 
-        let answer = state.infographic_state(&root);
+        let answer = state.media_state(&root);
 
-        assert!(!answer.generating);
-        let image = answer.image.expect("the generated infographic is kept");
+        assert_eq!(answer.generating, None);
+        let image = answer
+            .infographic
+            .expect("the generated infographic is kept");
         assert_eq!(image.path, generated.path);
         assert!(
             image.data_url.starts_with("data:image/png;base64,iVBOR"),
@@ -711,10 +727,10 @@ mod tests {
         let kept = state.infographic(&root).unwrap();
         let _generating = state.start_generating(PathBuf::from(&kept.path)).unwrap();
 
-        let answer = state.infographic_state(&root);
+        let answer = state.media_state(&root);
 
-        assert!(answer.generating);
-        assert!(answer.image.is_some());
+        assert_eq!(answer.generating, Some(MediaKind::Infographic));
+        assert!(answer.infographic.is_some());
     }
 
     #[test]
@@ -730,13 +746,13 @@ mod tests {
             .unwrap();
 
         assert!(
-            !state.infographic_state(&root).generating,
+            state.media_state(&root).generating.is_none(),
             "another project"
         );
 
         state.set_settings(real_provider_without_cli()).unwrap();
         assert!(
-            !state.infographic_state(&other_root).generating,
+            state.media_state(&other_root).generating.is_none(),
             "the same project at another provider"
         );
     }
@@ -751,7 +767,7 @@ mod tests {
 
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        assert!(state.infographic_state(&root).image.is_none());
+        assert!(state.media_state(&root).infographic.is_none());
     }
 
     #[test]
@@ -763,9 +779,9 @@ mod tests {
         let generated = state.infographic(&root).unwrap();
         fs::write(&generated.path, b"not a png").unwrap();
 
-        let answer = state.infographic_state(&root);
+        let answer = state.media_state(&root);
 
-        assert!(answer.image.is_some(), "{answer:?}");
+        assert!(answer.infographic.is_some(), "{answer:?}");
     }
 
     fn real_provider_without_cli() -> Settings {

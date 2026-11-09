@@ -3,13 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, InfographicImage, InfographicState } from "./api";
-import { InfographicPanel } from "./InfographicPanel";
+import type { CommandError, InfographicImage, MediaState } from "./api";
+import { MediaPanel } from "./MediaPanel";
 
 type GenerateHandler = () => InfographicImage | Promise<InfographicImage>;
-type StateHandler = (root: string) => InfographicState | Promise<InfographicState>;
+type StateHandler = (root: string) => MediaState | Promise<MediaState>;
 
-const nothingKept: InfographicState = { image: null, generating: false };
+const nothingKept: MediaState = { infographic: null, generating: null };
 
 function mockMedia(onGenerate: GenerateHandler, { supported = true, onState = (() => nothingKept) as StateHandler } = {}) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
@@ -17,7 +17,7 @@ function mockMedia(onGenerate: GenerateHandler, { supported = true, onState = ((
     calls.push({ cmd, args });
     if (cmd === "media_supported") return supported;
     if (cmd === "infographic") return onGenerate();
-    if (cmd === "infographic_state") return onState((args as { root: string }).root);
+    if (cmd === "media_state") return onState((args as { root: string }).root);
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -43,18 +43,18 @@ const rateLimited: CommandError = {
 const generateButton = () => screen.findByRole("button", { name: "Инфографика" });
 
 function renderPanel(root = "D:\\LivingDocs") {
-  return render(<InfographicPanel root={root} provider="fake" />);
+  return render(<MediaPanel root={root} provider="fake" />);
 }
 
 function stateCalls(calls: Array<{ cmd: string; args: unknown }>) {
-  return calls.filter((call) => call.cmd === "infographic_state");
+  return calls.filter((call) => call.cmd === "media_state");
 }
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("InfographicPanel", () => {
+describe("MediaPanel", () => {
   it("shows that generation is running, then the image and where it was saved", async () => {
     let release: (done: InfographicImage) => void = () => {};
     const calls = mockMedia(() => new Promise((resolve) => (release = resolve)));
@@ -132,18 +132,18 @@ describe("InfographicPanel", () => {
         kept.set("D:\\LivingDocs", image);
         return image;
       },
-      { onState: (root) => ({ image: kept.get(root) ?? null, generating: false }) },
+      { onState: (root) => ({ infographic: kept.get(root) ?? null, generating: null }) },
     );
     const user = userEvent.setup();
-    const { rerender } = render(<InfographicPanel root={"D:\\LivingDocs"} provider="fake" />);
+    const { rerender } = render(<MediaPanel root={"D:\\LivingDocs"} provider="fake" />);
     await user.click(await generateButton());
     expect(await screen.findByRole("img")).toBeInTheDocument();
 
-    rerender(<InfographicPanel root={"D:\\Other"} provider="fake" />);
+    rerender(<MediaPanel root={"D:\\Other"} provider="fake" />);
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.queryByText(/Сохранено/)).not.toBeInTheDocument();
 
-    rerender(<InfographicPanel root={"D:\\LivingDocs"} provider="fake" />);
+    rerender(<MediaPanel root={"D:\\LivingDocs"} provider="fake" />);
     expect(await screen.findByRole("img", { name: "Инфографика проекта LivingDocs" })).toBeInTheDocument();
   });
 
@@ -170,7 +170,7 @@ describe("InfographicPanel", () => {
 
   describe("after the window opens again", () => {
     it("shows the project's kept infographic and when it was made", async () => {
-      const calls = mockMedia(() => image, { onState: () => ({ image, generating: false }) });
+      const calls = mockMedia(() => image, { onState: () => ({ infographic: image, generating: null }) });
       renderPanel();
 
       const shown = await screen.findByRole("img", { name: "Инфографика проекта LivingDocs" });
@@ -178,27 +178,27 @@ describe("InfographicPanel", () => {
       expect(shown).toHaveAttribute("src", image.data_url);
       expect(screen.getByText(`Сохранено: ${image.path}`)).toBeInTheDocument();
       expect(screen.getByText("сделана 09.11.2026 22:41")).toBeInTheDocument();
-      expect(stateCalls(calls)).toContainEqual({ cmd: "infographic_state", args: { root: "D:\\LivingDocs" } });
+      expect(stateCalls(calls)).toContainEqual({ cmd: "media_state", args: { root: "D:\\LivingDocs" } });
       expect(calls.some((call) => call.cmd === "infographic")).toBe(false);
       expect(await generateButton()).toBeEnabled();
     });
 
     it("shows another folder's own infographic, or none, and the first one again on return", async () => {
       const kept: Record<string, InfographicImage> = { "D:\\LivingDocs": image, "D:\\Other": otherImage };
-      mockMedia(() => image, { onState: (root) => ({ image: kept[root] ?? null, generating: false }) });
+      mockMedia(() => image, { onState: (root) => ({ infographic: kept[root] ?? null, generating: null }) });
       const { rerender } = renderPanel();
       expect(await screen.findByRole("img")).toHaveAttribute("src", image.data_url);
 
-      rerender(<InfographicPanel root={"D:\\Other"} provider="fake" />);
+      rerender(<MediaPanel root={"D:\\Other"} provider="fake" />);
       expect(await screen.findByRole("img", { name: "Инфографика проекта Other" })).toHaveAttribute(
         "src",
         otherImage.data_url,
       );
 
-      rerender(<InfographicPanel root={"D:\\Empty"} provider="fake" />);
+      rerender(<MediaPanel root={"D:\\Empty"} provider="fake" />);
       await vi.waitFor(() => expect(screen.queryByRole("img")).not.toBeInTheDocument());
 
-      rerender(<InfographicPanel root={"D:\\LivingDocs"} provider="fake" />);
+      rerender(<MediaPanel root={"D:\\LivingDocs"} provider="fake" />);
       expect(await screen.findByRole("img", { name: "Инфографика проекта LivingDocs" })).toHaveAttribute(
         "src",
         image.data_url,
@@ -208,13 +208,13 @@ describe("InfographicPanel", () => {
     it("asks again for the kept infographic when the provider changes", async () => {
       let provider: "fake" | "notebooklm" = "fake";
       const calls = mockMedia(() => image, {
-        onState: () => ({ image: provider === "fake" ? image : null, generating: false }),
+        onState: () => ({ infographic: provider === "fake" ? image : null, generating: null }),
       });
       const { rerender } = renderPanel();
       expect(await screen.findByRole("img")).toBeInTheDocument();
 
       provider = "notebooklm";
-      rerender(<InfographicPanel root={"D:\\LivingDocs"} provider="notebooklm" />);
+      rerender(<MediaPanel root={"D:\\LivingDocs"} provider="notebooklm" />);
 
       await vi.waitFor(() => expect(screen.queryByRole("img")).not.toBeInTheDocument());
       expect(stateCalls(calls).length).toBeGreaterThanOrEqual(2);
@@ -225,7 +225,7 @@ describe("InfographicPanel", () => {
       vi.useFakeTimers();
       let generating = true;
       mockMedia(() => image, {
-        onState: () => (generating ? { image: null, generating: true } : { image, generating: false }),
+        onState: () => (generating ? { infographic: null, generating: "infographic" } : { infographic: image, generating: null }),
       });
       renderPanel();
       await act(async () => {});
@@ -251,7 +251,7 @@ describe("InfographicPanel", () => {
     });
 
     it("drops an image that cannot be shown and keeps the button available", async () => {
-      mockMedia(() => image, { onState: () => ({ image, generating: false }) });
+      mockMedia(() => image, { onState: () => ({ infographic: image, generating: null }) });
       renderPanel();
 
       fireEvent.error(await screen.findByRole("img"));
@@ -275,13 +275,13 @@ describe("InfographicPanel", () => {
     it("does not let a run finishing after a folder switch take the new folder's image away", async () => {
       let release: (done: InfographicImage) => void = () => {};
       mockMedia(() => new Promise((resolve) => (release = resolve)), {
-        onState: (root) => ({ image: root === "D:\\Other" ? otherImage : null, generating: false }),
+        onState: (root) => ({ infographic: root === "D:\\Other" ? otherImage : null, generating: null }),
       });
       const user = userEvent.setup();
       const { rerender } = renderPanel();
       await user.click(await generateButton());
 
-      rerender(<InfographicPanel root={"D:\\Other"} provider="fake" />);
+      rerender(<MediaPanel root={"D:\\Other"} provider="fake" />);
       expect(await screen.findByRole("img")).toHaveAttribute("src", otherImage.data_url);
       await act(async () => release(image));
 
@@ -292,23 +292,23 @@ describe("InfographicPanel", () => {
     });
 
     it("drops the status of a generation still running once the folder is cleared", async () => {
-      mockMedia(() => image, { onState: () => ({ image: null, generating: true }) });
+      mockMedia(() => image, { onState: () => ({ infographic: null, generating: "infographic" }) });
       const { rerender } = renderPanel();
       expect(await screen.findByRole("status")).toHaveTextContent("Инфографика генерируется…");
 
-      rerender(<InfographicPanel root="" provider="fake" />);
+      rerender(<MediaPanel root="" provider="fake" />);
 
       await vi.waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
     });
 
     it("keeps waiting for a running generation when one lookup fails", async () => {
       vi.useFakeTimers();
-      const answers: Array<() => InfographicState | Promise<InfographicState>> = [
-        () => ({ image: null, generating: true }),
+      const answers: Array<() => MediaState | Promise<MediaState>> = [
+        () => ({ infographic: null, generating: "infographic" }),
         () => Promise.reject(new Error("ipc hiccup")),
-        () => ({ image, generating: false }),
+        () => ({ infographic: image, generating: null }),
       ];
-      mockMedia(() => image, { onState: () => (answers.shift() ?? (() => ({ image, generating: false })))() });
+      mockMedia(() => image, { onState: () => (answers.shift() ?? (() => ({ infographic: image, generating: null })))() });
       renderPanel();
       await act(async () => {});
       await act(async () => {});
@@ -335,14 +335,14 @@ describe("InfographicPanel", () => {
           generatingFor = "D:\\LivingDocs";
           return new Promise(() => {});
         },
-        { onState: (root) => ({ image: null, generating: root === generatingFor }) },
+        { onState: (root) => ({ infographic: null, generating: root === generatingFor ? "infographic" : null }) },
       );
       const user = userEvent.setup();
       const { rerender } = renderPanel();
       await user.click(await generateButton());
 
-      rerender(<InfographicPanel root={"D:\\Other"} provider="fake" />);
-      rerender(<InfographicPanel root={"D:\\LivingDocs"} provider="fake" />);
+      rerender(<MediaPanel root={"D:\\Other"} provider="fake" />);
+      rerender(<MediaPanel root={"D:\\LivingDocs"} provider="fake" />);
       await vi.waitFor(() =>
         expect(stateCalls(calls).filter((call) => (call.args as { root: string }).root === "D:\\LivingDocs")).toHaveLength(2),
       );
@@ -352,7 +352,7 @@ describe("InfographicPanel", () => {
     });
 
     it("does not let a late answer about the kept infographic undo a run the user started", async () => {
-      let answerState: (state: InfographicState) => void = () => {};
+      let answerState: (state: MediaState) => void = () => {};
       const calls = mockMedia(() => image, {
         onState: () => new Promise((resolve) => (answerState = resolve)),
       });
@@ -363,7 +363,7 @@ describe("InfographicPanel", () => {
       await user.click(await generateButton());
       expect(await screen.findByRole("img")).toHaveAttribute("src", image.data_url);
 
-      await act(async () => answerState({ image: null, generating: true }));
+      await act(async () => answerState({ infographic: null, generating: "infographic" }));
 
       expect(screen.getByRole("img")).toHaveAttribute("src", image.data_url);
       expect(screen.queryByRole("status")).not.toBeInTheDocument();

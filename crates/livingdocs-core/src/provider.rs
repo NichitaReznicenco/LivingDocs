@@ -77,10 +77,27 @@ pub enum ProviderError {
     Failed(String),
 }
 
+/// What a notebook can generate from its sources on request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    /// A PNG image.
+    Infographic,
+}
+
+impl MediaKind {
+    pub const ALL: [MediaKind; 1] = [MediaKind::Infographic];
+}
+
 /// Media the notebook generates from its sources on request; each call takes minutes.
 pub trait MediaGenerator {
-    /// Writes the infographic image (PNG) to `destination`, replacing any file there.
-    fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError>;
+    /// Writes the media of `kind` to `destination`, replacing any file there.
+    fn generate(
+        &self,
+        kind: MediaKind,
+        notebook: &NotebookId,
+        destination: &Path,
+    ) -> Result<(), ProviderError>;
 }
 
 /// Blocking by design: real providers shell out to `notebooklm` and wait for it.

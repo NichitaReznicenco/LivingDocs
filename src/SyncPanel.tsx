@@ -16,7 +16,7 @@ import {
   syncProject,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
-import { InfographicPanel } from "./InfographicPanel";
+import { MediaPanel } from "./MediaPanel";
 
 function statusText(report: PackageSummary): string {
   switch (report.status) {
@@ -359,7 +359,7 @@ export function SyncPanel() {
 
       <ChatPanel root={root} provider={provider} blocked={savingSettings} />
 
-      <InfographicPanel root={root} provider={provider} blocked={savingSettings} />
+      <MediaPanel root={root} provider={provider} blocked={savingSettings} />
     </main>
   );
 }

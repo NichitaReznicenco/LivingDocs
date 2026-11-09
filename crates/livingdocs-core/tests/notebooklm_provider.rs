@@ -7,7 +7,7 @@ use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
 };
 use livingdocs_core::provider::{
-    NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+    MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
 
 #[test]
@@ -358,7 +358,11 @@ fn infographic_with(
     let runner = ScriptedRunner::replying(replies);
     let provider = NotebookLmProvider::new(&runner);
     let media = provider.media().expect("the real provider generates media");
-    let result = media.infographic(&notebook(), Path::new(r"C:\media\infographic.png.part"));
+    let result = media.generate(
+        MediaKind::Infographic,
+        &notebook(),
+        Path::new(r"C:\media\infographic.png.part"),
+    );
     (result, runner.calls())
 }
 

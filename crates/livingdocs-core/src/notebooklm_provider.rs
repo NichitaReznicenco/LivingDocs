@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::provider::{
-    Answer, MediaGenerator, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
-    SourceInfo,
+    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
+    SourceId, SourceInfo,
 };
 
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
@@ -22,7 +22,7 @@ const SERVER_NOT_FOUND: &str = "rejected this request (not found)";
 const EXCERPT_CHARS: usize = 300;
 
 /// `artifact wait` budget; the prototype's infographic took 130 s.
-const MEDIA_READY_TIMEOUT_SECS: u32 = 900;
+const INFOGRAPHIC_READY_TIMEOUT_SECS: u32 = 900;
 
 const MEDIA_LANGUAGE: &str = "ru";
 
@@ -343,77 +343,118 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
 impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
     /// Started without `--wait` and awaited by `artifact wait`, so no single call hangs for minutes
     /// without a budget of its own; `task_id` doubles as the artifact id.
-    fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError> {
-        let artifact = self.start_infographic(notebook)?;
-        self.wait_for_artifact(&notebook.0, &artifact)?;
-        self.download_infographic(&notebook.0, &artifact, destination)
+    fn generate(
+        &self,
+        kind: MediaKind,
+        notebook: &NotebookId,
+        destination: &Path,
+    ) -> Result<(), ProviderError> {
+        let recipe = MediaRecipe::of(kind);
+        let artifact = self.start_generation(&recipe, notebook)?;
+        self.wait_for_artifact(&recipe, &notebook.0, &artifact)?;
+        self.download(&recipe, &notebook.0, &artifact, destination)
     }
 }
 
-/// The steps of one generation; a failure after the start reads "инфографика не сгенерирована".
+/// How one kind of media is asked for, awaited and named in errors.
+struct MediaRecipe {
+    command: &'static str,
+    brief: &'static str,
+    options: &'static [&'static str],
+    ready_timeout_secs: u32,
+    not_generated: &'static str,
+}
+
+impl MediaRecipe {
+    fn of(kind: MediaKind) -> Self {
+        match kind {
+            MediaKind::Infographic => Self {
+                command: "infographic",
+                brief: INFOGRAPHIC_BRIEF,
+                options: &[],
+                ready_timeout_secs: INFOGRAPHIC_READY_TIMEOUT_SECS,
+                not_generated: "инфографика не сгенерирована",
+            },
+        }
+    }
+}
+
+/// The steps of one generation; a failure after the start names the media not generated.
 impl<R: CliRunner> NotebookLmProvider<R> {
-    fn start_infographic(&self, notebook: &NotebookId) -> Result<String, ProviderError> {
+    fn start_generation(
+        &self,
+        recipe: &MediaRecipe,
+        notebook: &NotebookId,
+    ) -> Result<String, ProviderError> {
+        let mut args = vec!["generate", recipe.command, recipe.brief];
+        args.extend_from_slice(recipe.options);
+        args.extend_from_slice(&["--language", MEDIA_LANGUAGE, "-n", &notebook.0, "--json"]);
         let started: Started = self.call(
-            &[
-                "generate",
-                "infographic",
-                INFOGRAPHIC_BRIEF,
-                "--language",
-                MEDIA_LANGUAGE,
-                "-n",
-                &notebook.0,
-                "--json",
-            ],
+            &args,
             None,
             Some(ProviderError::NotebookNotFound(notebook.clone())),
         )?;
         Ok(started.task_id)
     }
 
-    fn wait_for_artifact(&self, notebook: &str, artifact: &str) -> Result<(), ProviderError> {
-        let timeout = MEDIA_READY_TIMEOUT_SECS.to_string();
-        self.media_step(&[
-            "artifact",
-            "wait",
-            artifact,
-            "-n",
-            notebook,
-            "--timeout",
-            &timeout,
-            "--json",
-        ])
+    fn wait_for_artifact(
+        &self,
+        recipe: &MediaRecipe,
+        notebook: &str,
+        artifact: &str,
+    ) -> Result<(), ProviderError> {
+        let timeout = recipe.ready_timeout_secs.to_string();
+        self.media_step(
+            recipe,
+            &[
+                "artifact",
+                "wait",
+                artifact,
+                "-n",
+                notebook,
+                "--timeout",
+                &timeout,
+                "--json",
+            ],
+        )
     }
 
-    fn download_infographic(
+    fn download(
         &self,
+        recipe: &MediaRecipe,
         notebook: &str,
         artifact: &str,
         destination: &Path,
     ) -> Result<(), ProviderError> {
         let destination = destination.display().to_string();
-        self.media_step(&[
-            "download",
-            "infographic",
-            &destination,
-            "-a",
-            artifact,
-            "--force",
-            "-n",
-            notebook,
-            "--json",
-        ])
+        self.media_step(
+            recipe,
+            &[
+                "download",
+                recipe.command,
+                &destination,
+                "-a",
+                artifact,
+                "--force",
+                "-n",
+                notebook,
+                "--json",
+            ],
+        )
     }
 
-    fn media_step(&self, args: &[&str]) -> Result<(), ProviderError> {
-        let _: Ignored = self.call(args, None, None).map_err(not_generated)?;
+    fn media_step(&self, recipe: &MediaRecipe, args: &[&str]) -> Result<(), ProviderError> {
+        let _: Ignored = self
+            .call(args, None, None)
+            .map_err(|error| not_generated(recipe, error))?;
         Ok(())
     }
 }
 
-fn not_generated(error: ProviderError) -> ProviderError {
+fn not_generated(recipe: &MediaRecipe, error: ProviderError) -> ProviderError {
     match error {
         ProviderError::Failed(reason) => {
-            ProviderError::Failed(format!("инфографика не сгенерирована: {reason}"))
+            ProviderError::Failed(format!("{}: {reason}", recipe.not_generated))
         }
         other => other,
     }

@@ -1,16 +1,21 @@
-//! Media: generates the project's infographic from its notebook and keeps the latest image.
+//! Media: generates the project's media from its notebook and keeps the latest of each kind.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::manifest::FileManifestStore;
-use crate::provider::{NotebookProvider, ProviderError};
+use crate::provider::{MediaKind, NotebookProvider, ProviderError};
 use crate::store_file::project_key_name;
 use crate::sync::{SyncError, lost_notebook_is_not_synced, project_key, synced_notebook};
 
-const INFOGRAPHIC_FILE: &str = "infographic.png";
-const PARTIAL_EXTENSION: &str = "png.part";
+const PARTIAL_SUFFIX: &str = ".part";
+
+fn kept_file_name(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Infographic => "infographic.png",
+    }
+}
 
 /// Where generated media lives: one folder per project, keyed like the manifests.
 pub struct MediaStore {
@@ -22,31 +27,32 @@ impl MediaStore {
         Self { dir: dir.into() }
     }
 
-    pub fn infographic_path(&self, project_key: &Path) -> PathBuf {
+    pub fn path(&self, project_key: &Path, kind: MediaKind) -> PathBuf {
         self.dir
             .join(project_key_name(project_key))
-            .join(INFOGRAPHIC_FILE)
+            .join(kept_file_name(kind))
     }
 
-    /// The project's latest infographic, if one was ever kept; `made_at` is when it landed.
-    pub fn kept_infographic(&self, project_key: &Path) -> Option<KeptInfographic> {
-        let path = self.infographic_path(project_key);
+    /// The project's latest media of this kind, if one was ever kept; `made_at` is when it landed.
+    pub fn kept(&self, project_key: &Path, kind: MediaKind) -> Option<KeptMedia> {
+        let path = self.path(project_key, kind);
         let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
         let made_at = metadata.modified().ok()?;
-        Some(KeptInfographic { path, made_at })
+        Some(KeptMedia { path, made_at })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeptInfographic {
+pub struct KeptMedia {
     pub path: PathBuf,
     pub made_at: SystemTime,
 }
 
-/// Generates into a side file and renames it over the kept image only on success, so a failed
-/// or cut-off generation leaves the previous infographic as it was.
-pub fn project_infographic(
+/// Generates into a side file and renames it over the kept one only on success, so a failed
+/// or cut-off generation leaves the previous media as it was.
+pub fn project_media(
     root: &Path,
+    kind: MediaKind,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
     media: &MediaStore,
@@ -56,13 +62,13 @@ pub fn project_infographic(
     let notebook = synced_notebook(&manifest)?;
     let generator = provider.media().ok_or(ProviderError::MediaUnsupported)?;
 
-    let path = media.infographic_path(&key);
+    let path = media.path(&key, kind);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(SyncError::MediaStore)?;
     }
-    let partial = path.with_extension(PARTIAL_EXTENSION);
+    let partial = path.with_file_name(format!("{}{PARTIAL_SUFFIX}", kept_file_name(kind)));
     let kept = generator
-        .infographic(notebook, &partial)
+        .generate(kind, notebook, &partial)
         .map_err(lost_notebook_is_not_synced)
         .and_then(|()| fs::rename(&partial, &path).map_err(SyncError::MediaStore));
     if kept.is_err() {

@@ -43,10 +43,12 @@ export type InfographicImage = {
   made_at: string;
 };
 
-/** The project's latest infographic at the current provider, and whether a generation is running now. */
-export type InfographicState = {
-  image: InfographicImage | null;
-  generating: boolean;
+export type MediaKind = "infographic";
+
+/** The project's latest media at the current provider, and which kind is being generated for it now. */
+export type MediaState = {
+  infographic: InfographicImage | null;
+  generating: MediaKind | null;
 };
 
 /** What the last sync run without a window (the Claude Code `Stop` hook) did to this project. */
@@ -92,8 +94,8 @@ export function generateInfographic(root: string): Promise<InfographicImage> {
   return invoke<InfographicImage>("infographic", { root });
 }
 
-export function infographicState(root: string): Promise<InfographicState> {
-  return invoke<InfographicState>("infographic_state", { root });
+export function mediaState(root: string): Promise<MediaState> {
+  return invoke<MediaState>("media_state", { root });
 }
 
 export function mediaSupported(): Promise<boolean> {

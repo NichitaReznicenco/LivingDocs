@@ -33,7 +33,7 @@ function mockBackend(
     if (cmd === "last_background_sync") return onBackground((args as { root: string }).root);
     if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
     if (cmd === "media_supported") return true;
-    if (cmd === "infographic_state") return { image: null, generating: false };
+    if (cmd === "media_state") return { infographic: null, generating: null };
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;

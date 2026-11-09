@@ -5,8 +5,8 @@ import {
   Settings,
   errorMessage,
   generateInfographic,
-  infographicState,
   isCommandError,
+  mediaState,
   mediaSupported,
 } from "./api";
 
@@ -85,7 +85,7 @@ function folderName(root: string): string {
  * Generates the project's infographic on request only: each run takes minutes and spends quota.
  * `blocked` holds generation while the provider choice is still being saved.
  */
-export function InfographicPanel({
+export function MediaPanel({
   root,
   provider,
   blocked = false,
@@ -118,15 +118,15 @@ export function InfographicPanel({
     const stale = () => cancelled || runsStarted.current !== runsAtStart;
 
     function look() {
-      infographicState(requestedRoot)
+      mediaState(requestedRoot)
         .then((state) => {
           if (stale()) return;
           setKept(
-            state.image === null
+            state.infographic === null
               ? null
-              : { root: requestedRoot, provider: lookedUpWith, project: folderName(requestedRoot), image: state.image },
+              : { root: requestedRoot, provider: lookedUpWith, project: folderName(requestedRoot), image: state.infographic },
           );
-          resuming = state.generating;
+          resuming = state.generating !== null;
           if (resuming) {
             setRun((current) => (current.state === "generating" ? current : { state: "resumed" }));
             poll = setTimeout(look, RESUMED_POLL_MS);

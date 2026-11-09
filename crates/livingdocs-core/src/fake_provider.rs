@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::provider::{
-    Answer, MediaGenerator, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
-    SourceInfo,
+    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
+    SourceId, SourceInfo,
 };
 
 /// Shorter words ("на", "что") match almost every line and say nothing about the question.
@@ -225,8 +225,14 @@ impl NotebookProvider for FakeProvider {
 }
 
 impl MediaGenerator for FakeProvider {
-    fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError> {
+    fn generate(
+        &self,
+        kind: MediaKind,
+        notebook: &NotebookId,
+        destination: &Path,
+    ) -> Result<(), ProviderError> {
         self.lock().notebook_mut(notebook)?;
+        let MediaKind::Infographic = kind;
         std::fs::write(destination, PREPARED_INFOGRAPHIC)
             .map_err(|error| ProviderError::Failed(format!("инфографика не сохранена: {error}")))
     }
