@@ -344,8 +344,15 @@ impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
     /// Started without `--wait` and awaited by `artifact wait`, so no single call hangs for minutes
     /// without a budget of its own; `task_id` doubles as the artifact id.
     fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError> {
-        let missing_notebook = Some(ProviderError::NotebookNotFound(notebook.clone()));
-        let notebook = notebook.0.as_str();
+        let artifact = self.start_infographic(notebook)?;
+        self.wait_for_artifact(&notebook.0, &artifact)?;
+        self.download_infographic(&notebook.0, &artifact, destination)
+    }
+}
+
+/// The steps of one generation; a failure after the start reads "инфографика не сгенерирована".
+impl<R: CliRunner> NotebookLmProvider<R> {
+    fn start_infographic(&self, notebook: &NotebookId) -> Result<String, ProviderError> {
         let started: Started = self.call(
             &[
                 "generate",
@@ -354,48 +361,51 @@ impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
                 "--language",
                 MEDIA_LANGUAGE,
                 "-n",
-                notebook,
+                &notebook.0,
                 "--json",
             ],
             None,
-            missing_notebook,
+            Some(ProviderError::NotebookNotFound(notebook.clone())),
         )?;
-        let artifact = started.task_id;
+        Ok(started.task_id)
+    }
+
+    fn wait_for_artifact(&self, notebook: &str, artifact: &str) -> Result<(), ProviderError> {
         let timeout = MEDIA_READY_TIMEOUT_SECS.to_string();
-        let _: Ignored = self
-            .call(
-                &[
-                    "artifact",
-                    "wait",
-                    &artifact,
-                    "-n",
-                    notebook,
-                    "--timeout",
-                    &timeout,
-                    "--json",
-                ],
-                None,
-                None,
-            )
-            .map_err(not_generated)?;
+        self.media_step(&[
+            "artifact",
+            "wait",
+            artifact,
+            "-n",
+            notebook,
+            "--timeout",
+            &timeout,
+            "--json",
+        ])
+    }
+
+    fn download_infographic(
+        &self,
+        notebook: &str,
+        artifact: &str,
+        destination: &Path,
+    ) -> Result<(), ProviderError> {
         let destination = destination.display().to_string();
-        let _: Ignored = self
-            .call(
-                &[
-                    "download",
-                    "infographic",
-                    &destination,
-                    "-a",
-                    &artifact,
-                    "--force",
-                    "-n",
-                    notebook,
-                    "--json",
-                ],
-                None,
-                None,
-            )
-            .map_err(not_generated)?;
+        self.media_step(&[
+            "download",
+            "infographic",
+            &destination,
+            "-a",
+            artifact,
+            "--force",
+            "-n",
+            notebook,
+            "--json",
+        ])
+    }
+
+    fn media_step(&self, args: &[&str]) -> Result<(), ProviderError> {
+        let _: Ignored = self.call(args, None, None).map_err(not_generated)?;
         Ok(())
     }
 }

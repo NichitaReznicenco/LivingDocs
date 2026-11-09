@@ -10,7 +10,7 @@ type Kept = { root: string; project: string; image: InfographicImage };
 const SECOND_MS = 1000;
 
 /** "1:05" */
-function clock(seconds: number): string {
+function formatElapsed(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
@@ -88,7 +88,7 @@ export function InfographicPanel({ root, provider }: { root: string; provider: S
       </div>
       {generating && (
         <p role="status" className="infographic-wait">
-          Инфографика генерируется — обычно 2–3 минуты · {clock(elapsed)}
+          Инфографика генерируется — обычно 2–3 минуты · {formatElapsed(elapsed)}
         </p>
       )}
       {run.state === "failed" &&
