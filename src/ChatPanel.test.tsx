@@ -41,7 +41,7 @@ async function ask(user: ReturnType<typeof userEvent.setup>, question: string) {
 
 function renderPanel() {
   const user = userEvent.setup();
-  render(<ChatPanel root={"D:\\LivingDocs"} />);
+  render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
   return user;
 }
 
@@ -122,6 +122,47 @@ describe("ChatPanel", () => {
     await ask(user, "Почему ядро на Rust?");
 
     expect(await screen.findByText("[1] источник вне проекта")).toBeInTheDocument();
+  });
+
+  it("captions every question with the project and provider it was asked of", async () => {
+    mockAsk((question) => ({ answer: `Ответ на «${question}»`, citations: [] }));
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel root={"D:\\LivingDocs-007\\"} provider="fake" />);
+
+    await ask(user, "Что такое пакет?");
+    await screen.findByText("Ответ на «Что такое пакет?»");
+    rerender(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" />);
+    await ask(user, "Что такое манифест?");
+    await screen.findByText("Ответ на «Что такое манифест?»");
+
+    expect(screen.getByText("LivingDocs-007 · Фейковый")).toBeInTheDocument();
+    expect(screen.getByText("LivingDocs · Gemini Notebook")).toBeInTheDocument();
+  });
+
+  it("renders bold, inline code and headings of the notebook's Markdown without raw markers", async () => {
+    mockAsk(() => ({
+      answer: "**Манифест** — запись `manifest.json` [1].\n## Итог\nВсё.",
+      citations: [
+        {
+          number: 1,
+          package: "Архитектурные решения",
+          commit: "abc1234",
+          built_at: "2026-11-09 10:00 +02:00",
+          cited_text: "# Ядро на Rust, блокнот через `notebooklm-py`",
+        },
+      ],
+    }));
+    const user = renderPanel();
+
+    await ask(user, "Что такое манифест?");
+
+    const answer = await screen.findByText((_, element) => element?.classList.contains("chat-answer") ?? false);
+    expect(answer.querySelector("strong")).toHaveTextContent("Манифест");
+    expect(answer.querySelector("code")).toHaveTextContent("manifest.json");
+    expect(answer.textContent).toBe("Манифест — запись manifest.json [1].\nИтог\nВсё.");
+    const quote = screen.getByRole("blockquote");
+    expect(quote.textContent).toBe("Ядро на Rust, блокнот через notebooklm-py");
+    expect(quote.querySelector("code")).toHaveTextContent("notebooklm-py");
   });
 
   it("does not ask an empty question", async () => {

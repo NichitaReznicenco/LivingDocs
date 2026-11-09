@@ -69,8 +69,17 @@ function useStaleNotebook() {
   return { stale, check };
 }
 
-/** Provider choice; the path is saved on blur so typing does not write settings per keystroke. */
-function ProviderSettings({ onSaved }: { onSaved: () => void }) {
+/**
+ * Provider choice; the path is saved on blur so typing does not write settings per keystroke.
+ * `onProvider` hears the provider in use: once loaded and after every kept change.
+ */
+function ProviderSettings({
+  onSaved,
+  onProvider,
+}: {
+  onSaved: () => void;
+  onProvider: (provider: Settings["provider"]) => void;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +91,7 @@ function ProviderSettings({ onSaved }: { onSaved: () => void }) {
         if (cancelled) return;
         setSettings(loaded);
         setPath(loaded.notebooklm_path ?? "");
+        onProvider(loaded.provider);
       })
       .catch((failure) => {
         if (!cancelled) setError(errorMessage(failure));
@@ -101,6 +111,7 @@ function ProviderSettings({ onSaved }: { onSaved: () => void }) {
     try {
       await saveSettings(next);
       setSettings(next);
+      onProvider(next.provider);
       onSaved();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -144,8 +155,10 @@ function ProviderSettings({ onSaved }: { onSaved: () => void }) {
 export function SyncPanel() {
   const [root, setRoot] = useState("");
   const [busy, setBusy] = useState(false);
-  const [summary, setSummary] = useState<SyncSummary | null>(null);
+  /** The summary with the folder it was synced from; shown only while that folder is typed. */
+  const [synced, setSynced] = useState<{ root: string; summary: SyncSummary } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [provider, setProvider] = useState<Settings["provider"] | null>(null);
   const { stale, check } = useStaleNotebook();
   const rootRef = useRef(root);
   rootRef.current = root;
@@ -174,9 +187,10 @@ export function SyncPanel() {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    setSummary(null);
+    setSynced(null);
+    const syncedRoot = root.trim();
     try {
-      setSummary(await syncProject(root.trim()));
+      setSynced({ root: syncedRoot, summary: await syncProject(syncedRoot) });
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -184,6 +198,8 @@ export function SyncPanel() {
       check(root);
     }
   }
+
+  const summary = synced !== null && synced.root === root.trim() ? synced.summary : null;
 
   return (
     <main className="panel">
@@ -204,7 +220,7 @@ export function SyncPanel() {
         </div>
       </form>
 
-      <ProviderSettings onSaved={() => check(rootRef.current)} />
+      <ProviderSettings onSaved={() => check(rootRef.current)} onProvider={setProvider} />
 
       {stale && (
         <p role="status" className="stale">
@@ -232,7 +248,7 @@ export function SyncPanel() {
         </section>
       )}
 
-      <ChatPanel root={root} />
+      <ChatPanel root={root} provider={provider} />
     </main>
   );
 }

@@ -28,6 +28,7 @@ function mockBackend(
     if (cmd === "save_settings") return onSaveSettings();
     if (cmd === "sync") return onSync((args as { root: string }).root);
     if (cmd === "notebook_freshness") return onFreshness((args as { root: string }).root);
+    if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -201,6 +202,19 @@ describe("SyncPanel", () => {
     expect(await screen.findByText(staleWarning)).toBeInTheDocument();
   });
 
+  it("hides the summary while another folder is typed and shows it again for the synced one", async () => {
+    mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]));
+    const user = await syncWithDefaultRoot();
+    const report = () => screen.queryByRole("region", { name: "Итог синхронизации" });
+    await waitFor(() => expect(report()).toBeInTheDocument());
+
+    await user.type(screen.getByLabelText("Папка проекта"), "-007");
+    expect(report()).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Папка проекта"), "{Backspace>4/}");
+    expect(report()).toBeInTheDocument();
+  });
+
   describe("provider", () => {
     const providerSelect = () => screen.findByRole("combobox", { name: "Провайдер" });
     const savedSettings = (calls: Array<{ cmd: string; args: unknown }>) =>
@@ -234,6 +248,22 @@ describe("SyncPanel", () => {
       expect(await screen.findByText("Внутренняя ошибка: настройки не сохранены")).toBeInTheDocument();
       expect(await providerSelect()).toHaveValue("fake");
       expect(screen.queryByLabelText("Путь к notebooklm")).not.toBeInTheDocument();
+    });
+
+    it("captions chat questions with the project folder and the provider in use", async () => {
+      mockBackend(() => summary([]));
+      const user = await renderWithDefaultRoot();
+      expect(await providerSelect()).toHaveValue("fake");
+
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+      expect(await screen.findByText("LivingDocs · Фейковый")).toBeInTheDocument();
+
+      await user.selectOptions(await providerSelect(), "notebooklm");
+      await screen.findByLabelText("Путь к notebooklm");
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое манифест?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+      expect(await screen.findByText("LivingDocs · Gemini Notebook")).toBeInTheDocument();
     });
 
     it("saves the CLI path once the field loses focus", async () => {

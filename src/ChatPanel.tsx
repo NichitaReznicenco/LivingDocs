@@ -1,12 +1,42 @@
 import { FormEvent, useRef, useState } from "react";
 
-import { ChatAnswer, Citation, askNotebook, errorMessage, isCommandError } from "./api";
+import { ChatAnswer, Citation, Settings, askNotebook, errorMessage, isCommandError } from "./api";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
   | { state: "failed"; message: string; notSynced: boolean };
 
-type Turn = { id: number; question: string } & ({ state: "pending" } | Outcome);
+type Turn = { id: number; question: string; askedOf: string } & ({ state: "pending" } | Outcome);
+
+const PROVIDER_NAMES: Record<Settings["provider"], string> = {
+  fake: "Фейковый",
+  notebooklm: "Gemini Notebook",
+};
+
+/** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
+function askedOf(root: string, provider: Settings["provider"] | null): string {
+  const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+  return provider === null ? folder : `${folder} · ${PROVIDER_NAMES[provider]}`;
+}
+
+const INLINE_MARKUP = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/;
+const HEADING_MARK = /^#{1,6}\s+/gm;
+
+/**
+ * The bit of Markdown the notebook writes: **bold**, `code`, and `#` headings shown as plain lines.
+ * Built from React elements only, so notebook text can never inject markup.
+ */
+function NotebookText({ text }: { text: string }) {
+  const parts = text.replace(HEADING_MARK, "").split(INLINE_MARKUP);
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (index % 2 === 0) return part;
+        return part.startsWith("**") ? <strong key={index}>{part.slice(2, -2)}</strong> : <code key={index}>{part.slice(1, -1)}</code>;
+      })}
+    </>
+  );
+}
 
 /** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
 function citationLabel(citation: Citation): string {
@@ -23,13 +53,17 @@ function citationLabel(citation: Citation): string {
 function AnswerView({ answer }: { answer: ChatAnswer }) {
   return (
     <>
-      <p className="chat-answer">{answer.answer}</p>
+      <p className="chat-answer">
+        <NotebookText text={answer.answer} />
+      </p>
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => (
             <li key={`${citation.number}-${index}`} className="citation">
               <span className="citation-label">{citationLabel(citation)}</span>
-              <blockquote>{citation.cited_text}</blockquote>
+              <blockquote>
+                <NotebookText text={citation.cited_text} />
+              </blockquote>
             </li>
           ))}
         </ol>
@@ -41,6 +75,7 @@ function AnswerView({ answer }: { answer: ChatAnswer }) {
 function TurnView({ turn }: { turn: Turn }) {
   return (
     <li className="chat-turn">
+      <p className="chat-asked-of">{turn.askedOf}</p>
       <p className="chat-question">{turn.question}</p>
       {turn.state === "pending" && (
         <p role="status" className="chat-wait">
@@ -63,7 +98,7 @@ function TurnView({ turn }: { turn: Turn }) {
 }
 
 /** Questions to the project's notebook; the history lives only as long as the window. */
-export function ChatPanel({ root }: { root: string }) {
+export function ChatPanel({ root, provider }: { root: string; provider: Settings["provider"] | null }) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const lastId = useRef(0);
@@ -78,10 +113,11 @@ export function ChatPanel({ root }: { root: string }) {
     const asked = question.trim();
     if (asked === "" || waiting) return;
     const id = ++lastId.current;
-    setTurns((current) => [...current, { id, question: asked, state: "pending" }]);
+    const project = root.trim();
+    setTurns((current) => [...current, { id, question: asked, askedOf: askedOf(project, provider), state: "pending" }]);
     setQuestion("");
     try {
-      settle(id, { state: "answered", answer: await askNotebook(root.trim(), asked) });
+      settle(id, { state: "answered", answer: await askNotebook(project, asked) });
     } catch (failure) {
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
