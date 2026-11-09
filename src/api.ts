@@ -72,3 +72,8 @@ export function errorMessage(error: unknown): string {
   }
   return String(error);
 }
+
+/** Whether an invoke rejection is a serialized CommandError of the given kind. */
+export function isCommandError(error: unknown, kind: CommandError["kind"]): boolean {
+  return typeof error === "object" && error !== null && (error as CommandError).kind === kind;
+}

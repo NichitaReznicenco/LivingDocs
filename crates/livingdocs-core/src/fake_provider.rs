@@ -217,6 +217,7 @@ fn question_words(question: &str) -> Vec<String> {
 }
 
 /// The first of the lines sharing the most words with the question, with that count.
+/// Lines are walked in reverse because `max_by_key` keeps the last of equal maxima.
 fn best_line<'a>(content: &'a str, words: &[String]) -> Option<(usize, &'a str)> {
     content
         .lines()

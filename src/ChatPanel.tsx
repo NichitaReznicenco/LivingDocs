@@ -1,16 +1,12 @@
 import { FormEvent, useRef, useState } from "react";
 
-import { ChatAnswer, Citation, CommandError, askNotebook, errorMessage } from "./api";
+import { ChatAnswer, Citation, askNotebook, errorMessage, isCommandError } from "./api";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
   | { state: "failed"; message: string; notSynced: boolean };
 
 type Turn = { id: number; question: string } & ({ state: "pending" } | Outcome);
-
-function isNotSynced(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as CommandError).kind === "not_synced";
-}
 
 /** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
 function citationLabel(citation: Citation): string {
@@ -87,7 +83,7 @@ export function ChatPanel({ root }: { root: string }) {
     try {
       settle(id, { state: "answered", answer: await askNotebook(root.trim(), asked) });
     } catch (failure) {
-      settle(id, { state: "failed", message: errorMessage(failure), notSynced: isNotSynced(failure) });
+      settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
   }
 
