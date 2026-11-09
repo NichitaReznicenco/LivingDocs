@@ -254,25 +254,25 @@ body {
   overflow: hidden;
 }
 
-.infographic {
+.media {
   margin-top: 24px;
 }
 
-.infographic-wait {
+.media-wait {
   margin: 8px 0 0;
   color: var(--muted);
 }
 
-.infographic .error,
-.infographic .chat-hint {
+.media .error,
+.media .chat-hint {
   margin-top: 8px;
 }
 
-.infographic-result {
+.media-result {
   margin: 12px 0 0;
 }
 
-.infographic-result img {
+.media-result img {
   display: block;
   max-width: 100%;
   height: auto;
@@ -280,7 +280,12 @@ body {
   border-radius: 6px;
 }
 
-.infographic-result figcaption {
+.media-result audio {
+  display: block;
+  width: 100%;
+}
+
+.media-result figcaption {
   margin-top: 6px;
   font-size: 12px;
   color: var(--muted);

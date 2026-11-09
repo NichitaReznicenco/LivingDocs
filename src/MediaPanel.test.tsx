@@ -1,23 +1,37 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, InfographicImage, MediaState } from "./api";
+import type { CommandError, InfographicImage, MediaState, PodcastAudio } from "./api";
 import { MediaPanel } from "./MediaPanel";
 
 type GenerateHandler = () => InfographicImage | Promise<InfographicImage>;
-type StateHandler = (root: string) => MediaState | Promise<MediaState>;
+type PodcastHandler = () => PodcastAudio | Promise<PodcastAudio>;
+/** A state answer; `podcast` left out means none is kept. */
+type StateAnswer = Omit<MediaState, "podcast"> & { podcast?: PodcastAudio | null };
+type StateHandler = (root: string) => StateAnswer | Promise<StateAnswer>;
 
-const nothingKept: MediaState = { infographic: null, generating: null };
+const nothingKept: StateAnswer = { infographic: null, generating: null };
 
-function mockMedia(onGenerate: GenerateHandler, { supported = true, onState = (() => nothingKept) as StateHandler } = {}) {
+const noPodcast: PodcastHandler = () => Promise.reject(new Error("no podcast scripted"));
+
+function mockMedia(
+  onGenerate: GenerateHandler,
+  {
+    supported = true,
+    onState = (() => nothingKept) as StateHandler,
+    onPodcast = noPodcast,
+  }: { supported?: boolean; onState?: StateHandler; onPodcast?: PodcastHandler } = {},
+) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "media_supported") return supported;
     if (cmd === "infographic") return onGenerate();
-    if (cmd === "media_state") return onState((args as { root: string }).root);
+    if (cmd === "podcast") return onPodcast();
+    if (cmd === "media_state")
+      return Promise.resolve(onState((args as { root: string }).root)).then((state) => ({ podcast: null, ...state }));
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -303,7 +317,7 @@ describe("MediaPanel", () => {
 
     it("keeps waiting for a running generation when one lookup fails", async () => {
       vi.useFakeTimers();
-      const answers: Array<() => MediaState | Promise<MediaState>> = [
+      const answers: Array<() => StateAnswer | Promise<StateAnswer>> = [
         () => ({ infographic: null, generating: "infographic" }),
         () => Promise.reject(new Error("ipc hiccup")),
         () => ({ infographic: image, generating: null }),
@@ -352,7 +366,7 @@ describe("MediaPanel", () => {
     });
 
     it("does not let a late answer about the kept infographic undo a run the user started", async () => {
-      let answerState: (state: MediaState) => void = () => {};
+      let answerState: (state: StateAnswer) => void = () => {};
       const calls = mockMedia(() => image, {
         onState: () => new Promise((resolve) => (answerState = resolve)),
       });
@@ -368,6 +382,111 @@ describe("MediaPanel", () => {
       expect(screen.getByRole("img")).toHaveAttribute("src", image.data_url);
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
       expect(await generateButton()).toBeEnabled();
+    });
+  });
+
+  describe("podcast", () => {
+    const podcast: PodcastAudio = {
+      path: "C:\\Users\\me\\AppData\\Roaming\\dev.livingdocs.desktop\\media\\fake\\ab12\\podcast.m4a",
+      made_at: "2026-11-10T01:05:00+03:00",
+    };
+    const podcastButton = () => screen.findByRole("button", { name: "Подкаст" });
+    const player = () => screen.findByLabelText("Подкаст проекта LivingDocs");
+
+    beforeEach(() => {
+      mockConvertFileSrc("windows");
+    });
+
+    it("shows that the podcast takes tens of minutes, then a player for the saved file", async () => {
+      let release: (done: PodcastAudio) => void = () => {};
+      const calls = mockMedia(() => image, { onPodcast: () => new Promise((resolve) => (release = resolve)) });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await podcastButton());
+
+      expect(await screen.findByRole("status")).toHaveTextContent("Подкаст генерируется — обычно 10–30 минут · 0:00");
+      expect(await podcastButton()).toBeDisabled();
+      expect(await generateButton()).toBeDisabled();
+      expect(calls).toContainEqual({ cmd: "podcast", args: { root: "D:\\LivingDocs" } });
+
+      release(podcast);
+
+      const audio = await player();
+      expect(audio.tagName).toBe("AUDIO");
+      expect(audio.getAttribute("src")).toMatch(/^http:\/\/asset\.localhost\/C%3A%5CUsers%5C.*podcast\.m4a\?v=/);
+      expect(screen.getByText(`Сохранено: ${podcast.path}`)).toBeInTheDocument();
+      expect(screen.getByText("сделан 10.11.2026 01:05")).toBeInTheDocument();
+      expect(await podcastButton()).toBeEnabled();
+      expect(await generateButton()).toBeEnabled();
+    });
+
+    it("keeps the podcast unavailable while the infographic is generating", async () => {
+      mockMedia(() => new Promise(() => {}));
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await generateButton());
+
+      expect(await podcastButton()).toBeDisabled();
+    });
+
+    it("explains a podcast that was not ready in time and lets the user try again", async () => {
+      const timedOut: CommandError = {
+        kind: "provider",
+        message: "Блокнот недоступен: Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже",
+      };
+      mockMedia(() => image, { onPodcast: () => Promise.reject(timedOut) });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await podcastButton());
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("не успел сгенерировать подкаст за 45 минут");
+      expect(await podcastButton()).toBeEnabled();
+    });
+
+    it("hides the podcast button when the provider cannot generate media", async () => {
+      const calls = mockMedia(() => image, { supported: false });
+      renderPanel();
+
+      await vi.waitFor(() => expect(calls.some((call) => call.cmd === "media_supported")).toBe(true));
+      await act(async () => {});
+
+      expect(screen.queryByRole("button", { name: "Подкаст" })).not.toBeInTheDocument();
+    });
+
+    it("plays the project's kept podcast after the window opens again", async () => {
+      mockMedia(() => image, { onState: () => ({ infographic: null, podcast, generating: null }) });
+      renderPanel();
+
+      expect(await player()).toBeInTheDocument();
+      expect(screen.getByText("сделан 10.11.2026 01:05")).toBeInTheDocument();
+    });
+
+    it("shows a podcast still being generated after the window opens, then its player", async () => {
+      vi.useFakeTimers();
+      let generating = true;
+      mockMedia(() => image, {
+        onState: () =>
+          generating
+            ? { infographic: null, podcast: null, generating: "podcast" }
+            : { infographic: null, podcast, generating: null },
+      });
+      renderPanel();
+      await act(async () => {});
+
+      expect(screen.getByRole("status")).toHaveTextContent("Подкаст генерируется…");
+      expect(screen.getByRole("button", { name: "Подкаст" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Инфографика" })).toBeDisabled();
+
+      generating = false;
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Подкаст проекта LivingDocs")).toBeInTheDocument();
     });
   });
 });

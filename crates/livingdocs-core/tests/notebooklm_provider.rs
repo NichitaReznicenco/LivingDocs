@@ -445,8 +445,142 @@ fn infographic_without_login_asks_to_log_in() {
 }
 
 #[test]
+fn infographic_not_ready_in_time_says_how_long_it_waited() {
+    let (result, calls) = infographic_with([
+        ok("18-generate-infographic-started"),
+        exit(1, "24-artifact-wait-timeout"),
+    ]);
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        ProviderError::MediaTimedOut {
+            kind: MediaKind::Infographic,
+            minutes: 15
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "Gemini Notebook не успел сгенерировать инфографику за 15 минут. Попробуйте позже"
+    );
+    assert_eq!(calls.len(), 2, "nothing is downloaded");
+}
+
+#[test]
 fn infographic_of_a_missing_notebook_reports_it_not_found() {
     let (result, _) = infographic_with([exit(1, "15-list-missing-notebook")]);
 
     assert_eq!(result, Err(ProviderError::NotebookNotFound(notebook())));
+}
+
+const PODCAST_TASK: &str = "09fd235d-30be-4765-8ee8-430f83c3f89f";
+
+fn podcast_with(
+    replies: impl IntoIterator<Item = CliOutput>,
+) -> (Result<(), ProviderError>, Vec<Call>) {
+    let runner = ScriptedRunner::replying(replies);
+    let provider = NotebookLmProvider::new(&runner);
+    let media = provider.media().expect("the real provider generates media");
+    let result = media.generate(
+        MediaKind::Podcast,
+        &notebook(),
+        Path::new(r"C:\media\podcast.m4a.part"),
+    );
+    (result, runner.calls())
+}
+
+#[test]
+fn podcast_is_a_russian_audio_overview_awaited_up_to_45_minutes_then_downloaded() {
+    let (result, calls) = podcast_with([
+        ok("22-generate-audio-started"),
+        ok("19-artifact-wait-completed"),
+        ok("23-download-audio"),
+    ]);
+
+    assert_eq!(result, Ok(()));
+    let called: Vec<Vec<String>> = calls.into_iter().map(|call| call.args).collect();
+    assert_eq!(
+        called,
+        vec![
+            args(&[
+                "generate",
+                "audio",
+                "Расскажи о проекте слушателю, который видит его впервые: какую задачу он решает, \
+                 как он устроен, какие решения в нём приняты и почему",
+                "--format",
+                "deep-dive",
+                "--length",
+                "default",
+                "--language",
+                "ru",
+                "-n",
+                NOTEBOOK,
+                "--json"
+            ]),
+            args(&[
+                "artifact",
+                "wait",
+                PODCAST_TASK,
+                "-n",
+                NOTEBOOK,
+                "--timeout",
+                "2700",
+                "--json"
+            ]),
+            args(&[
+                "download",
+                "audio",
+                r"C:\media\podcast.m4a.part",
+                "-a",
+                PODCAST_TASK,
+                "--force",
+                "-n",
+                NOTEBOOK,
+                "--json"
+            ]),
+        ]
+    );
+}
+
+#[test]
+fn podcast_over_the_generation_limit_says_so_without_waiting() {
+    let (result, calls) = podcast_with([exit(1, "21-generate-rate-limited")]);
+
+    assert_eq!(result, Err(ProviderError::RateLimited));
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
+fn podcast_that_fails_on_the_server_is_not_downloaded() {
+    let (result, calls) = podcast_with([
+        ok("22-generate-audio-started"),
+        exit(1, "20-artifact-wait-failed"),
+    ]);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("подкаст не сгенерирован"), "{error}");
+    assert!(error.contains("Generation failed on the server"), "{error}");
+    assert_eq!(calls.len(), 2);
+}
+
+#[test]
+fn podcast_not_ready_in_time_says_how_long_it_waited() {
+    let (result, calls) = podcast_with([
+        ok("22-generate-audio-started"),
+        exit(1, "24-artifact-wait-timeout"),
+    ]);
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        ProviderError::MediaTimedOut {
+            kind: MediaKind::Podcast,
+            minutes: 45
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже"
+    );
+    assert_eq!(calls.len(), 2, "nothing is downloaded");
 }

@@ -43,11 +43,18 @@ export type InfographicImage = {
   made_at: string;
 };
 
-export type MediaKind = "infographic";
+export type MediaKind = "infographic" | "podcast";
+
+/** The kept podcast: its m4a file on disk, played through the asset protocol, and when it was made (RFC 3339). */
+export type PodcastAudio = {
+  path: string;
+  made_at: string;
+};
 
 /** The project's latest media at the current provider, and which kind is being generated for it now. */
 export type MediaState = {
   infographic: InfographicImage | null;
+  podcast: PodcastAudio | null;
   generating: MediaKind | null;
 };
 
@@ -92,6 +99,10 @@ export function askNotebook(root: string, question: string): Promise<ChatAnswer>
 
 export function generateInfographic(root: string): Promise<InfographicImage> {
   return invoke<InfographicImage>("infographic", { root });
+}
+
+export function generatePodcast(root: string): Promise<PodcastAudio> {
+  return invoke<PodcastAudio>("podcast", { root });
 }
 
 export function mediaState(root: string): Promise<MediaState> {

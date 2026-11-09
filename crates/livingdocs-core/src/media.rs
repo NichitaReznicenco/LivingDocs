@@ -14,6 +14,7 @@ const PARTIAL_SUFFIX: &str = ".part";
 fn kept_file_name(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Infographic => "infographic.png",
+        MediaKind::Podcast => "podcast.m4a",
     }
 }
 

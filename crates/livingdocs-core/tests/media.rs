@@ -16,6 +16,9 @@ use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// An MPEG-4 file opens with a box whose type, at bytes 4..8, is `ftyp`.
+const MP4_FILE_TYPE_BOX: &[u8] = b"ftyp";
+
 struct App {
     _dir: tempfile::TempDir,
     manifests: FileManifestStore,
@@ -148,6 +151,71 @@ fn infographic_of_a_synced_project_is_kept_in_the_media_store() {
         path,
         "the same project keeps one infographic"
     );
+}
+
+#[test]
+fn podcast_of_a_synced_project_is_kept_as_m4a_beside_the_infographic() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+
+    let podcast = project_media(
+        &root,
+        MediaKind::Podcast,
+        &provider,
+        &app.manifests,
+        &app.media,
+    )
+    .unwrap();
+    let infographic = project_media(
+        &root,
+        MediaKind::Infographic,
+        &provider,
+        &app.manifests,
+        &app.media,
+    )
+    .unwrap();
+
+    assert_eq!(podcast.file_name().unwrap(), "podcast.m4a");
+    assert_eq!(podcast.parent(), infographic.parent());
+    assert_eq!(&fs::read(&podcast).unwrap()[4..8], MP4_FILE_TYPE_BOX);
+    let kept = app
+        .media
+        .kept(&project_key(&root).unwrap(), MediaKind::Podcast)
+        .expect("the generated podcast is kept");
+    assert_eq!(kept.path, podcast);
+}
+
+#[test]
+fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    synced(&root, &fake, &app);
+    let path = project_media(&root, MediaKind::Podcast, &fake, &app.manifests, &app.media).unwrap();
+    let previous = fs::read(&path).unwrap();
+    let broken = WithMedia {
+        fake: &fake,
+        media: Some(&BrokenMedia),
+    };
+
+    let error = project_media(
+        &root,
+        MediaKind::Podcast,
+        &broken,
+        &app.manifests,
+        &app.media,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("сервер упал"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), previous);
+    let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers, vec!["podcast.m4a"]);
 }
 
 #[test]

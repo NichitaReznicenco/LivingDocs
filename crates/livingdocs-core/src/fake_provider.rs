@@ -17,6 +17,9 @@ const NO_ANSWER: &str = "В источниках проекта нет отве�
 
 const PREPARED_INFOGRAPHIC: &[u8] = include_bytes!("../assets/fake-infographic.png");
 
+/// A three-note chime, AAC in MPEG-4 like the real audio overview.
+const PREPARED_PODCAST: &[u8] = include_bytes!("../assets/fake-podcast.m4a");
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeNotebook {
     pub id: NotebookId,
@@ -232,9 +235,12 @@ impl MediaGenerator for FakeProvider {
         destination: &Path,
     ) -> Result<(), ProviderError> {
         self.lock().notebook_mut(notebook)?;
-        let MediaKind::Infographic = kind;
-        std::fs::write(destination, PREPARED_INFOGRAPHIC)
-            .map_err(|error| ProviderError::Failed(format!("инфографика не сохранена: {error}")))
+        let (prepared, not_saved) = match kind {
+            MediaKind::Infographic => (PREPARED_INFOGRAPHIC, "инфографика не сохранена"),
+            MediaKind::Podcast => (PREPARED_PODCAST, "подкаст не сохранён"),
+        };
+        std::fs::write(destination, prepared)
+            .map_err(|error| ProviderError::Failed(format!("{not_saved}: {error}")))
     }
 }
 

@@ -73,6 +73,12 @@ pub enum ProviderError {
     RateLimited,
     #[error("провайдер не умеет генерировать медиа")]
     MediaUnsupported,
+    #[error(
+        "Gemini Notebook не успел сгенерировать {} за {}. Попробуйте позже",
+        .kind.accusative(),
+        minutes_ru(*.minutes)
+    )]
+    MediaTimedOut { kind: MediaKind, minutes: u32 },
     #[error("{0}")]
     Failed(String),
 }
@@ -83,10 +89,31 @@ pub enum ProviderError {
 pub enum MediaKind {
     /// A PNG image.
     Infographic,
+    /// An audio overview: two hosts discussing the sources, an MPEG-4 audio file (m4a).
+    Podcast,
 }
 
 impl MediaKind {
-    pub const ALL: [MediaKind; 1] = [MediaKind::Infographic];
+    pub const ALL: [MediaKind; 2] = [MediaKind::Infographic, MediaKind::Podcast];
+
+    /// "инфографику", "подкаст": as the object of "сгенерировать".
+    pub fn accusative(self) -> &'static str {
+        match self {
+            MediaKind::Infographic => "инфографику",
+            MediaKind::Podcast => "подкаст",
+        }
+    }
+}
+
+/// "1 минуту", "3 минуты", "45 минут".
+fn minutes_ru(minutes: u32) -> String {
+    let word = match (minutes % 10, minutes % 100) {
+        (_, 11..=14) => "минут",
+        (1, _) => "минуту",
+        (2..=4, _) => "минуты",
+        _ => "минут",
+    };
+    format!("{minutes} {word}")
 }
 
 /// Media the notebook generates from its sources on request; each call takes minutes.

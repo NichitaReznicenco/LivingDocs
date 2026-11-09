@@ -272,6 +272,22 @@ fn infographic_is_a_prepared_png_written_to_the_destination() {
 }
 
 #[test]
+fn podcast_is_a_prepared_m4a_written_to_the_destination() {
+    let provider = FakeProvider::new();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("podcast.m4a");
+
+    let media = provider.media().expect("the fake provider generates media");
+    media
+        .generate(MediaKind::Podcast, &notebook, &destination)
+        .unwrap();
+
+    let audio = fs::read(&destination).unwrap();
+    assert_eq!(&audio[4..8], b"ftyp", "{:?}", &audio[..8.min(audio.len())]);
+}
+
+#[test]
 fn infographic_of_an_unknown_notebook_is_not_found_and_writes_nothing() {
     let provider = FakeProvider::new();
     let dir = tempfile::tempdir().unwrap();

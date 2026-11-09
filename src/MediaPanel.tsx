@@ -1,10 +1,14 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
 import {
   InfographicImage,
+  MediaKind,
+  PodcastAudio,
   Settings,
   errorMessage,
   generateInfographic,
+  generatePodcast,
   isCommandError,
   mediaState,
   mediaSupported,
@@ -13,16 +17,21 @@ import {
 /** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
 type Run =
   | { state: "idle" }
-  | { state: "generating" }
-  | { state: "resumed" }
+  | { state: "generating"; kind: MediaKind }
+  | { state: "resumed"; kind: MediaKind }
   | { state: "failed"; message: string; notSynced: boolean };
 
-/** The latest image with the folder and provider it belongs to; a failed run later does not take it away. */
-type Kept = { root: string; provider: Settings["provider"]; project: string; image: InfographicImage };
+/** The latest media of one kind with the folder and provider it belongs to; a failed run later does not take it away. */
+type Kept<T> = { root: string; provider: Settings["provider"]; project: string; item: T };
 
 const SECOND_MS = 1000;
 const RESUMED_POLL_MS = 3000;
 const RFC3339_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
+
+const KINDS: Record<MediaKind, { button: string; running: string; usually: string }> = {
+  infographic: { button: "Инфографика", running: "Инфографика генерируется", usually: "обычно 2–3 минуты" },
+  podcast: { button: "Подкаст", running: "Подкаст генерируется", usually: "обычно 10–30 минут" },
+};
 
 /** "09.11.2026 22:41", read off the backend's local time as written, whatever the window's time zone. */
 function formatMadeAt(madeAt: string): string {
@@ -38,7 +47,12 @@ function formatElapsed(seconds: number): string {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** Asked again on every provider switch; unknown counts as unsupported, so the button stays hidden. */
+/** The kept file through the asset protocol; `made_at` keeps a regenerated file from being served from cache. */
+function podcastSource(podcast: PodcastAudio): string {
+  return `${convertFileSrc(podcast.path)}?v=${encodeURIComponent(podcast.made_at)}`;
+}
+
+/** Asked again on every provider switch; unknown counts as unsupported, so the buttons stay hidden. */
 function useMediaSupported(provider: Settings["provider"] | null): boolean {
   const [supported, setSupported] = useState(false);
 
@@ -82,8 +96,8 @@ function folderName(root: string): string {
 }
 
 /**
- * Generates the project's infographic on request only: each run takes minutes and spends quota.
- * `blocked` holds generation while the provider choice is still being saved.
+ * Generates the project's media on request only: each run takes minutes and spends quota, so one
+ * runs at a time whatever its kind. `blocked` holds generation while the provider choice is still being saved.
  */
 export function MediaPanel({
   root,
@@ -96,7 +110,8 @@ export function MediaPanel({
 }) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
-  const [kept, setKept] = useState<Kept | null>(null);
+  const [image, setImage] = useState<Kept<InfographicImage> | null>(null);
+  const [podcast, setPodcast] = useState<Kept<PodcastAudio> | null>(null);
   const runsStarted = useRef(0);
   const target = useRef({ root: "", provider });
   const generating = run.state === "generating";
@@ -116,19 +131,20 @@ export function MediaPanel({
     let resuming = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     const stale = () => cancelled || runsStarted.current !== runsAtStart;
+    function owned<T>(item: T | null): Kept<T> | null {
+      return item === null ? null : { root: requestedRoot, provider: lookedUpWith, project: folderName(requestedRoot), item };
+    }
 
     function look() {
       mediaState(requestedRoot)
         .then((state) => {
           if (stale()) return;
-          setKept(
-            state.infographic === null
-              ? null
-              : { root: requestedRoot, provider: lookedUpWith, project: folderName(requestedRoot), image: state.infographic },
-          );
-          resuming = state.generating !== null;
-          if (resuming) {
-            setRun((current) => (current.state === "generating" ? current : { state: "resumed" }));
+          setImage(owned(state.infographic));
+          setPodcast(owned(state.podcast));
+          const running = state.generating;
+          resuming = running !== null;
+          if (running !== null) {
+            setRun((current) => (current.state === "generating" ? current : { state: "resumed", kind: running }));
             poll = setTimeout(look, RESUMED_POLL_MS);
           } else {
             setRun(endResumed);
@@ -148,40 +164,56 @@ export function MediaPanel({
 
   if (!supported) return null;
 
-  async function generate() {
+  async function generate(kind: MediaKind) {
     if (blocked || provider === null) return;
     const requested = requestedRoot;
     const madeWith = provider;
+    const owner = { root: requested, provider: madeWith, project: folderName(requested) };
+    const stillShown = () => target.current.root === requested && target.current.provider === madeWith;
     runsStarted.current += 1;
-    setRun({ state: "generating" });
+    setRun({ state: "generating", kind });
     try {
-      const image = await generateInfographic(requested);
-      const stillShown = target.current.root === requested && target.current.provider === madeWith;
-      if (stillShown) setKept({ root: requested, provider: madeWith, project: folderName(requested), image });
+      if (kind === "infographic") {
+        const item = await generateInfographic(requested);
+        if (stillShown()) setImage({ ...owner, item });
+      } else {
+        const item = await generatePodcast(requested);
+        if (stillShown()) setPodcast({ ...owner, item });
+      }
       setRun({ state: "idle" });
     } catch (failure) {
       setRun({ state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
   }
 
-  const shown = kept !== null && kept.root === requestedRoot && kept.provider === provider ? kept : null;
+  const belongsHere = <T,>(kept: Kept<T> | null) =>
+    kept !== null && kept.root === requestedRoot && kept.provider === provider ? kept : null;
+  const shownImage = belongsHere(image);
+  const shownPodcast = belongsHere(podcast);
 
   return (
-    <section aria-label="Инфографика" className="infographic">
+    <section aria-label="Медиа" className="media">
       <h2>Медиа</h2>
       <div className="row">
-        <button type="button" onClick={() => void generate()} disabled={busy || blocked || requestedRoot === ""}>
-          Инфографика
-        </button>
+        {(Object.keys(KINDS) as MediaKind[]).map((kind) => (
+          <button
+            key={kind}
+            type="button"
+            onClick={() => void generate(kind)}
+            disabled={busy || blocked || requestedRoot === ""}
+          >
+            {KINDS[kind].button}
+          </button>
+        ))}
       </div>
-      {generating && (
-        <p role="status" className="infographic-wait">
-          Инфографика генерируется — обычно 2–3 минуты · {formatElapsed(elapsed)}
+      {run.state === "generating" && (
+        <p role="status" className="media-wait">
+          {KINDS[run.kind].running} — {KINDS[run.kind].usually} · {formatElapsed(elapsed)}
         </p>
       )}
       {run.state === "resumed" && (
-        <p role="status" className="infographic-wait">
-          Инфографика генерируется…
+        <p role="status" className="media-wait">
+          {KINDS[run.kind].running}…
         </p>
       )}
       {run.state === "failed" &&
@@ -194,15 +226,23 @@ export function MediaPanel({
             {run.message}
           </p>
         ))}
-      {shown && (
-        <figure className="infographic-result">
+      {shownImage && (
+        <figure className="media-result">
           <img
-            src={shown.image.data_url}
-            alt={`Инфографика проекта ${shown.project}`}
-            onError={() => setKept((current) => (current === shown ? null : current))}
+            src={shownImage.item.data_url}
+            alt={`Инфографика проекта ${shownImage.project}`}
+            onError={() => setImage((current) => (current === shownImage ? null : current))}
           />
           <figcaption>
-            <span>Сохранено: {shown.image.path}</span> · <span>сделана {formatMadeAt(shown.image.made_at)}</span>
+            <span>Сохранено: {shownImage.item.path}</span> · <span>сделана {formatMadeAt(shownImage.item.made_at)}</span>
+          </figcaption>
+        </figure>
+      )}
+      {shownPodcast && (
+        <figure className="media-result">
+          <audio controls preload="metadata" src={podcastSource(shownPodcast.item)} aria-label={`Подкаст проекта ${shownPodcast.project}`} />
+          <figcaption>
+            <span>Сохранено: {shownPodcast.item.path}</span> · <span>сделан {formatMadeAt(shownPodcast.item.made_at)}</span>
           </figcaption>
         </figure>
       )}

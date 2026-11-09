@@ -24,10 +24,22 @@ const EXCERPT_CHARS: usize = 300;
 /// `artifact wait` budget; the prototype's infographic took 130 s.
 const INFOGRAPHIC_READY_TIMEOUT_SECS: u32 = 900;
 
+/// `artifact wait` budget for an audio overview, which takes tens of minutes.
+const PODCAST_READY_TIMEOUT_SECS: u32 = 2700;
+
+const SECS_PER_MINUTE: u32 = 60;
+
 const MEDIA_LANGUAGE: &str = "ru";
 
 /// What the infographic should show; the notebook already holds only this project's sources.
 const INFOGRAPHIC_BRIEF: &str = "Ключевые понятия, архитектура и решения проекта";
+
+/// What the hosts should talk about; the notebook already holds only this project's sources.
+const PODCAST_BRIEF: &str = "Расскажи о проекте слушателю, который видит его впервые: какую задачу он решает, \
+                             как он устроен, какие решения в нём приняты и почему";
+
+/// notebooklm-py reports an `artifact wait` that ran out of budget with this status, exit code 1.
+const TIMED_OUT_STATUS: &str = "timeout";
 
 /// What one CLI call left behind; `exit_code` is `None` when the process was killed by a signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +133,6 @@ impl<R: CliRunner> NotebookLmProvider<R> {
         Self { runner }
     }
 
-    /// JSON on stdout whatever the exit code; `missing` is what "not found" means for this call.
     fn call<T: DeserializeOwned>(
         &self,
         args: &[&str],
@@ -129,21 +140,39 @@ impl<R: CliRunner> NotebookLmProvider<R> {
         missing: Option<ProviderError>,
     ) -> Result<T, ProviderError> {
         let output = self.runner.run(args, stdin)?;
-        let reply: serde_json::Value =
-            serde_json::from_str(&output.stdout).map_err(|_| unreadable_reply(args, &output))?;
-        if reply.get("error") == Some(&serde_json::Value::Bool(true)) {
-            return Err(classify(&reply, missing));
-        }
-        if output.exit_code != Some(0) {
-            return Err(
-                match reply.get("error").and_then(serde_json::Value::as_str) {
-                    Some(reason) => ProviderError::Failed(reason.to_string()),
-                    None => unreadable_reply(args, &output),
-                },
-            );
-        }
-        serde_json::from_value(reply).map_err(|_| unreadable_reply(args, &output))
+        read_reply(args, &output, missing)
     }
+}
+
+/// JSON on stdout whatever the exit code; `missing` is what "not found" means for this call.
+fn read_reply<T: DeserializeOwned>(
+    args: &[&str],
+    output: &CliOutput,
+    missing: Option<ProviderError>,
+) -> Result<T, ProviderError> {
+    let reply = json_reply(args, output)?;
+    if reply.get("error") == Some(&serde_json::Value::Bool(true)) {
+        return Err(classify(&reply, missing));
+    }
+    if output.exit_code != Some(0) {
+        return Err(
+            match reply.get("error").and_then(serde_json::Value::as_str) {
+                Some(reason) => ProviderError::Failed(reason.to_string()),
+                None => unreadable_reply(args, output),
+            },
+        );
+    }
+    serde_json::from_value(reply).map_err(|_| unreadable_reply(args, output))
+}
+
+fn json_reply(args: &[&str], output: &CliOutput) -> Result<serde_json::Value, ProviderError> {
+    serde_json::from_str(&output.stdout).map_err(|_| unreadable_reply(args, output))
+}
+
+/// A failed `wait` whose reply says it ran out of time rather than that the generation failed.
+fn timed_out(args: &[&str], output: &CliOutput) -> bool {
+    output.exit_code != Some(0)
+        && json_reply(args, output).is_ok_and(|reply| reply["status"] == TIMED_OUT_STATUS)
 }
 
 fn not_ready(title: &str, error: ProviderError) -> ProviderError {
@@ -356,8 +385,10 @@ impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
     }
 }
 
-/// How one kind of media is asked for, awaited and named in errors.
+/// How one kind of media is asked for, awaited and named in errors; `command` is the CLI's word
+/// for the kind in both `generate` and `download`.
 struct MediaRecipe {
+    kind: MediaKind,
     command: &'static str,
     brief: &'static str,
     options: &'static [&'static str],
@@ -369,11 +400,20 @@ impl MediaRecipe {
     fn of(kind: MediaKind) -> Self {
         match kind {
             MediaKind::Infographic => Self {
+                kind,
                 command: "infographic",
                 brief: INFOGRAPHIC_BRIEF,
                 options: &[],
                 ready_timeout_secs: INFOGRAPHIC_READY_TIMEOUT_SECS,
                 not_generated: "инфографика не сгенерирована",
+            },
+            MediaKind::Podcast => Self {
+                kind,
+                command: "audio",
+                brief: PODCAST_BRIEF,
+                options: &["--format", "deep-dive", "--length", "default"],
+                ready_timeout_secs: PODCAST_READY_TIMEOUT_SECS,
+                not_generated: "подкаст не сгенерирован",
             },
         }
     }
@@ -404,19 +444,26 @@ impl<R: CliRunner> NotebookLmProvider<R> {
         artifact: &str,
     ) -> Result<(), ProviderError> {
         let timeout = recipe.ready_timeout_secs.to_string();
-        self.media_step(
-            recipe,
-            &[
-                "artifact",
-                "wait",
-                artifact,
-                "-n",
-                notebook,
-                "--timeout",
-                &timeout,
-                "--json",
-            ],
-        )
+        let args = [
+            "artifact",
+            "wait",
+            artifact,
+            "-n",
+            notebook,
+            "--timeout",
+            &timeout,
+            "--json",
+        ];
+        let output = self.runner.run(&args, None)?;
+        if timed_out(&args, &output) {
+            return Err(ProviderError::MediaTimedOut {
+                kind: recipe.kind,
+                minutes: recipe.ready_timeout_secs / SECS_PER_MINUTE,
+            });
+        }
+        let _: Ignored =
+            read_reply(&args, &output, None).map_err(|error| not_generated(recipe, error))?;
+        Ok(())
     }
 
     fn download(

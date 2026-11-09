@@ -83,11 +83,20 @@ pub struct InfographicImage {
     made_at: String,
 }
 
+/// The kept podcast: where it lies on disk, for the window to play through the asset protocol
+/// (tens of megabytes would not fit an IPC reply), and when it was made (RFC 3339, local time).
+#[derive(Debug, Serialize)]
+pub struct PodcastAudio {
+    path: String,
+    made_at: String,
+}
+
 /// What the window shows on opening: the project's latest media, and which kind is being
 /// generated for it now, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
 pub struct MediaState {
     infographic: Option<InfographicImage>,
+    podcast: Option<PodcastAudio>,
     generating: Option<MediaKind>,
 }
 
@@ -252,6 +261,11 @@ impl AppState {
         })
     }
 
+    fn podcast(&self, root: &Path) -> Result<PodcastAudio, CommandError> {
+        self.generate(root, MediaKind::Podcast)
+            .map(|kept| podcast_audio(&kept))
+    }
+
     /// Refuses at once while another generation of any kind runs, instead of queueing one more.
     fn generate(&self, root: &Path, kind: MediaKind) -> Result<KeptMedia, CommandError> {
         let key = core_sync::project_key(root)?;
@@ -275,6 +289,7 @@ impl AppState {
         let Ok(key) = core_sync::project_key(root) else {
             return MediaState {
                 infographic: None,
+                podcast: None,
                 generating: None,
             };
         };
@@ -286,8 +301,12 @@ impl AppState {
         let infographic = media
             .kept(&key, MediaKind::Infographic)
             .and_then(|kept| infographic_image(&kept).ok());
+        let podcast = media
+            .kept(&key, MediaKind::Podcast)
+            .map(|kept| podcast_audio(&kept));
         MediaState {
             infographic,
+            podcast,
             generating,
         }
     }
@@ -344,10 +363,21 @@ fn infographic_image(kept: &KeptMedia) -> std::io::Result<InfographicImage> {
     Ok(InfographicImage {
         path: kept.path.display().to_string(),
         data_url: format!("{PNG_DATA_URL_PREFIX}{}", STANDARD.encode(image)),
-        made_at: chrono::DateTime::<chrono::Local>::from(kept.made_at)
-            .fixed_offset()
-            .to_rfc3339(),
+        made_at: local_rfc3339(kept.made_at),
     })
+}
+
+fn podcast_audio(kept: &KeptMedia) -> PodcastAudio {
+    PodcastAudio {
+        path: kept.path.display().to_string(),
+        made_at: local_rfc3339(kept.made_at),
+    }
+}
+
+fn local_rfc3339(time: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Local>::from(time)
+        .fixed_offset()
+        .to_rfc3339()
 }
 
 /// Without a home folder there is no artifact store; the composer then skips its packages.
@@ -453,6 +483,17 @@ pub async fn infographic(
 ) -> Result<InfographicImage, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.infographic(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn podcast(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<PodcastAudio, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.podcast(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -681,7 +722,7 @@ mod tests {
         for answer in [before, missing] {
             assert_eq!(
                 serde_json::to_value(answer).unwrap(),
-                json!({ "infographic": null, "generating": null })
+                json!({ "infographic": null, "podcast": null, "generating": null })
             );
         }
     }
@@ -782,6 +823,74 @@ mod tests {
         let answer = state.media_state(&root);
 
         assert!(answer.infographic.is_some(), "{answer:?}");
+    }
+
+    #[test]
+    fn podcast_after_a_sync_is_kept_per_provider_as_m4a_and_sent_as_its_path() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let podcast = state.podcast(&root).unwrap();
+
+        let path = Path::new(&podcast.path);
+        assert!(
+            path.starts_with(data.path().join("media").join("fake")),
+            "{}",
+            podcast.path
+        );
+        assert_eq!(path.file_name().unwrap(), "podcast.m4a");
+        assert!(path.is_file(), "{}", podcast.path);
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&podcast.made_at).is_ok(),
+            "made_at: {:?}",
+            podcast.made_at
+        );
+    }
+
+    #[test]
+    fn podcast_before_any_sync_hints_to_sync_first() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state.podcast(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
+    }
+
+    #[test]
+    fn podcast_while_the_infographic_is_generating_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let image = state.infographic(&root).unwrap();
+        let _generating = state.start_generating(PathBuf::from(&image.path)).unwrap();
+
+        let error = state.podcast(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
+    }
+
+    #[test]
+    fn kept_podcast_and_its_running_generation_reach_the_window() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let generated = state.podcast(&root).unwrap();
+        let _generating = state
+            .start_generating(PathBuf::from(&generated.path))
+            .unwrap();
+
+        let answer = state.media_state(&root);
+
+        assert_eq!(answer.generating, Some(MediaKind::Podcast));
+        let podcast = answer.podcast.expect("the generated podcast is kept");
+        assert_eq!(podcast.path, generated.path);
+        assert!(answer.infographic.is_none(), "no infographic was made");
     }
 
     fn real_provider_without_cli() -> Settings {

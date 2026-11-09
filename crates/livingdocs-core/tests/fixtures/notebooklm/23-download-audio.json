@@ -1,0 +1,10 @@
+{
+  "operation": "download_single",
+  "artifact": {
+    "id": "09fd235d-30be-4765-8ee8-430f83c3f89f",
+    "title": "Как LivingDocs превращает документацию в собеседника",
+    "selection_reason": "matched by ID: 09fd235d-30be-4765-8ee8-430f83c3f89f"
+  },
+  "output_path": "C:\\media\\podcast.m4a.part",
+  "status": "downloaded"
+}
