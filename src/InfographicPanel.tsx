@@ -1,13 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { InfographicImage, Settings, errorMessage, generateInfographic, isCommandError, mediaSupported } from "./api";
+import {
+  InfographicImage,
+  Settings,
+  errorMessage,
+  generateInfographic,
+  infographicState,
+  isCommandError,
+  mediaSupported,
+} from "./api";
 
-type Run = { state: "idle" } | { state: "generating" } | { state: "failed"; message: string; notSynced: boolean };
+/** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
+type Run =
+  | { state: "idle" }
+  | { state: "generating" }
+  | { state: "resumed" }
+  | { state: "failed"; message: string; notSynced: boolean };
 
-/** The latest image with the folder it was made for; a failed run later does not take it away. */
-type Kept = { root: string; project: string; image: InfographicImage };
+/** The latest image with the folder and provider it belongs to; a failed run later does not take it away. */
+type Kept = { root: string; provider: Settings["provider"]; project: string; image: InfographicImage };
 
 const SECOND_MS = 1000;
+const RESUMED_POLL_MS = 3000;
+const RFC3339_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
+
+/** "09.11.2026 22:41", read off the backend's local time as written, whatever the window's time zone. */
+function formatMadeAt(madeAt: string): string {
+  const parts = RFC3339_MINUTE.exec(madeAt);
+  if (parts === null) return madeAt;
+  const [, year, month, day, hour, minute] = parts;
+  return `${day}.${month}.${year} ${hour}:${minute}`;
+}
 
 /** "1:05" */
 function formatElapsed(seconds: number): string {
@@ -50,6 +73,10 @@ function useElapsedSeconds(running: boolean): number {
   return seconds;
 }
 
+function endResumed(current: Run): Run {
+  return current.state === "resumed" ? { state: "idle" } : current;
+}
+
 function folderName(root: string): string {
   return root.split(/[\\/]/).filter(Boolean).pop() ?? root;
 }
@@ -70,37 +97,91 @@ export function InfographicPanel({
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
   const [kept, setKept] = useState<Kept | null>(null);
+  const runsStarted = useRef(0);
+  const target = useRef({ root: "", provider });
   const generating = run.state === "generating";
+  const busy = generating || run.state === "resumed";
   const elapsed = useElapsedSeconds(generating);
+  const requestedRoot = root.trim();
+  target.current = { root: requestedRoot, provider };
+
+  useEffect(() => {
+    if (!supported || provider === null || requestedRoot === "") {
+      setRun(endResumed);
+      return;
+    }
+    const lookedUpWith = provider;
+    const runsAtStart = runsStarted.current;
+    let cancelled = false;
+    let resuming = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    const stale = () => cancelled || runsStarted.current !== runsAtStart;
+
+    function look() {
+      infographicState(requestedRoot)
+        .then((state) => {
+          if (stale()) return;
+          setKept(
+            state.image === null
+              ? null
+              : { root: requestedRoot, provider: lookedUpWith, project: folderName(requestedRoot), image: state.image },
+          );
+          resuming = state.generating;
+          if (resuming) {
+            setRun((current) => (current.state === "generating" ? current : { state: "resumed" }));
+            poll = setTimeout(look, RESUMED_POLL_MS);
+          } else {
+            setRun(endResumed);
+          }
+        })
+        .catch(() => {
+          if (!stale() && resuming) poll = setTimeout(look, RESUMED_POLL_MS);
+        });
+    }
+
+    look();
+    return () => {
+      cancelled = true;
+      clearTimeout(poll);
+    };
+  }, [supported, provider, requestedRoot]);
 
   if (!supported) return null;
 
   async function generate() {
-    if (blocked) return;
-    const requested = root.trim();
+    if (blocked || provider === null) return;
+    const requested = requestedRoot;
+    const madeWith = provider;
+    runsStarted.current += 1;
     setRun({ state: "generating" });
     try {
       const image = await generateInfographic(requested);
-      setKept({ root: requested, project: folderName(requested), image });
+      const stillShown = target.current.root === requested && target.current.provider === madeWith;
+      if (stillShown) setKept({ root: requested, provider: madeWith, project: folderName(requested), image });
       setRun({ state: "idle" });
     } catch (failure) {
       setRun({ state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
   }
 
-  const shown = kept !== null && kept.root === root.trim() ? kept : null;
+  const shown = kept !== null && kept.root === requestedRoot && kept.provider === provider ? kept : null;
 
   return (
     <section aria-label="Инфографика" className="infographic">
       <h2>Медиа</h2>
       <div className="row">
-        <button type="button" onClick={() => void generate()} disabled={generating || blocked || root.trim() === ""}>
+        <button type="button" onClick={() => void generate()} disabled={busy || blocked || requestedRoot === ""}>
           Инфографика
         </button>
       </div>
       {generating && (
         <p role="status" className="infographic-wait">
           Инфографика генерируется — обычно 2–3 минуты · {formatElapsed(elapsed)}
+        </p>
+      )}
+      {run.state === "resumed" && (
+        <p role="status" className="infographic-wait">
+          Инфографика генерируется…
         </p>
       )}
       {run.state === "failed" &&
@@ -115,8 +196,14 @@ export function InfographicPanel({
         ))}
       {shown && (
         <figure className="infographic-result">
-          <img src={shown.image.data_url} alt={`Инфографика проекта ${shown.project}`} />
-          <figcaption>Сохранено: {shown.image.path}</figcaption>
+          <img
+            src={shown.image.data_url}
+            alt={`Инфографика проекта ${shown.project}`}
+            onError={() => setKept((current) => (current === shown ? null : current))}
+          />
+          <figcaption>
+            <span>Сохранено: {shown.image.path}</span> · <span>сделана {formatMadeAt(shown.image.made_at)}</span>
+          </figcaption>
         </figure>
       )}
     </section>

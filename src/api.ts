@@ -36,10 +36,17 @@ export type ChatAnswer = {
   citations: Citation[];
 };
 
-/** The kept infographic: its file on disk and the image itself as a `data:` URL. */
+/** The kept infographic: its file on disk, the image itself as a `data:` URL, and when it was made (RFC 3339). */
 export type InfographicImage = {
   path: string;
   data_url: string;
+  made_at: string;
+};
+
+/** The project's latest infographic at the current provider, and whether a generation is running now. */
+export type InfographicState = {
+  image: InfographicImage | null;
+  generating: boolean;
 };
 
 /** What the last sync run without a window (the Claude Code `Stop` hook) did to this project. */
@@ -83,6 +90,10 @@ export function askNotebook(root: string, question: string): Promise<ChatAnswer>
 
 export function generateInfographic(root: string): Promise<InfographicImage> {
   return invoke<InfographicImage>("infographic", { root });
+}
+
+export function infographicState(root: string): Promise<InfographicState> {
+  return invoke<InfographicState>("infographic_state", { root });
 }
 
 export function mediaSupported(): Promise<boolean> {

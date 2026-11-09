@@ -2,6 +2,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use common::built_at;
 use livingdocs_core::fake_provider::FakeProvider;
@@ -10,7 +11,7 @@ use livingdocs_core::media::{MediaStore, project_infographic};
 use livingdocs_core::provider::{
     Answer, MediaGenerator, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
-use livingdocs_core::sync::{SyncError, sync_project};
+use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -214,6 +215,63 @@ fn notebook_gone_from_the_provider_is_not_synced() {
     let result = project_infographic(&root, &restarted, &app.manifests, &app.media);
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
+}
+
+#[test]
+fn nothing_is_kept_before_the_first_infographic() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    synced(&root, &FakeProvider::new(), &app);
+
+    assert_eq!(
+        app.media.kept_infographic(&project_key(&root).unwrap()),
+        None
+    );
+}
+
+#[test]
+fn generated_infographic_is_found_again_with_the_time_it_was_made() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+    let path = project_infographic(&root, &provider, &app.manifests, &app.media).unwrap();
+
+    let kept = app
+        .media
+        .kept_infographic(&project_key(&root).unwrap())
+        .expect("the generated infographic is kept");
+
+    assert_eq!(kept.path, path);
+    let age = SystemTime::now()
+        .duration_since(kept.made_at)
+        .unwrap_or_default();
+    assert!(age < Duration::from_secs(60), "made {age:?} ago");
+}
+
+#[test]
+fn another_project_does_not_see_the_infographic() {
+    let app = app();
+    let provider = FakeProvider::new();
+    let (_one, first) = project("LivingDocs");
+    let (_two, second) = project("Other");
+    synced(&first, &provider, &app);
+    project_infographic(&first, &provider, &app.manifests, &app.media).unwrap();
+
+    assert_eq!(
+        app.media.kept_infographic(&project_key(&second).unwrap()),
+        None
+    );
+}
+
+#[test]
+fn folder_in_place_of_the_image_is_not_an_infographic() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let key = project_key(&root).unwrap();
+    fs::create_dir_all(app.media.infographic_path(&key)).unwrap();
+
+    assert_eq!(app.media.kept_infographic(&key), None);
 }
 
 #[test]

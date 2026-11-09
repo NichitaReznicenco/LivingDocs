@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::manifest::FileManifestStore;
 use crate::provider::{NotebookProvider, ProviderError};
@@ -26,6 +27,20 @@ impl MediaStore {
             .join(project_key_name(project_key))
             .join(INFOGRAPHIC_FILE)
     }
+
+    /// The project's latest infographic, if one was ever kept; `made_at` is when it landed.
+    pub fn kept_infographic(&self, project_key: &Path) -> Option<KeptInfographic> {
+        let path = self.infographic_path(project_key);
+        let metadata = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        let made_at = metadata.modified().ok()?;
+        Some(KeptInfographic { path, made_at })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptInfographic {
+    pub path: PathBuf,
+    pub made_at: SystemTime,
 }
 
 /// Generates into a side file and renames it over the kept image only on success, so a failed

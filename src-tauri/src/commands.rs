@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,7 +11,7 @@ use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::media::{self, MediaStore};
+use livingdocs_core::media::{self, KeptInfographic, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::provider::NotebookProvider;
 use livingdocs_core::sync::{self as core_sync, Freshness, PackageStatus, SyncError, SyncSummary};
@@ -37,6 +37,7 @@ enum LockWait {
 const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
 const SETTINGS_FILE: &str = "settings.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
+const MEDIA_BUSY: &str = "Инфографика уже генерируется — дождитесь результата";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook.
@@ -52,15 +53,41 @@ pub struct AppState {
     /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
     /// on a project's manifest. A file lock, since the hook runs in a process of its own.
     sync_lock_path: PathBuf,
-    /// One generation at a time: each one spends the provider's media quota for minutes.
-    media_lock: Mutex<()>,
+    /// The kept image a generation is writing, if one runs. One at a time, since each spends the
+    /// provider's media quota for minutes; it outlives a window reload, so the window asks here.
+    generating: Mutex<Option<PathBuf>>,
 }
 
-/// The kept infographic: where it lies on disk and the image itself, ready for an `<img>`.
+/// Clears the running generation when it ends, however it ends.
+struct GeneratingMark<'a>(&'a Mutex<Option<PathBuf>>);
+
+impl Drop for GeneratingMark<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The kept infographic: where it lies on disk, the image itself, ready for an `<img>`, and when
+/// it was made (RFC 3339, local time).
 #[derive(Debug, Serialize)]
 pub struct InfographicImage {
     path: String,
     data_url: String,
+    made_at: String,
+}
+
+/// What the window shows on opening: the latest image, and whether a generation still runs,
+/// since it outlives a window reload.
+#[derive(Debug, Serialize)]
+pub struct InfographicState {
+    image: Option<InfographicImage>,
+    generating: bool,
 }
 
 impl AppState {
@@ -75,7 +102,7 @@ impl AppState {
             settings_store,
             settings: Mutex::new(settings),
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
-            media_lock: Mutex::new(()),
+            generating: Mutex::new(None),
         }
     }
 
@@ -93,9 +120,7 @@ impl AppState {
     }
 
     fn lock_settings(&self) -> std::sync::MutexGuard<'_, Settings> {
-        self.settings
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.settings)
     }
 
     /// Reads the settings afresh on every call, so a switch applies to the next sync.
@@ -218,28 +243,54 @@ impl AppState {
 
     /// Refuses at once while another generation runs, instead of queueing a second one.
     fn infographic(&self, root: &Path) -> Result<InfographicImage, CommandError> {
-        let _generating = match self.media_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                return Err(CommandError::busy(
-                    "Инфографика уже генерируется — дождитесь результата",
-                ));
-            }
-        };
+        let key = core_sync::project_key(root)?;
         let path = self.with_provider(|provider, manifests, choice| {
-            media::project_infographic(root, provider, manifests, &self.media_for(choice))
+            let media = self.media_for(choice);
+            let _generating = self.start_generating(media.infographic_path(&key))?;
+            media::project_infographic(root, provider, manifests, &media)
+                .map_err(CommandError::from)
         })?;
-        let image = fs::read(&path).map_err(|error| {
-            CommandError::internal(format!(
-                "инфографика {} не прочитана: {error}",
-                path.display()
-            ))
-        })?;
-        Ok(InfographicImage {
-            path: path.display().to_string(),
-            data_url: format!("{PNG_DATA_URL_PREFIX}{}", STANDARD.encode(image)),
-        })
+        fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .and_then(|made_at| {
+                infographic_image(&KeptInfographic {
+                    path: path.clone(),
+                    made_at,
+                })
+            })
+            .map_err(|error| {
+                CommandError::internal(format!(
+                    "инфографика {} не прочитана: {error}",
+                    path.display()
+                ))
+            })
+    }
+
+    /// Reads only what is kept on disk: no provider call, no quota spent. A folder that is gone
+    /// or an image that cannot be read leaves the panel empty rather than failing it.
+    fn infographic_state(&self, root: &Path) -> InfographicState {
+        let Ok(key) = core_sync::project_key(root) else {
+            return InfographicState {
+                image: None,
+                generating: false,
+            };
+        };
+        let media = self.media_for(self.settings().provider);
+        let target = media.infographic_path(&key);
+        let generating = lock(&self.generating).as_deref() == Some(target.as_path());
+        let image = media
+            .kept_infographic(&key)
+            .and_then(|kept| infographic_image(&kept).ok());
+        InfographicState { image, generating }
+    }
+
+    fn start_generating(&self, target: PathBuf) -> Result<GeneratingMark<'_>, CommandError> {
+        let mut generating = lock(&self.generating);
+        if generating.is_some() {
+            return Err(CommandError::busy(MEDIA_BUSY));
+        }
+        *generating = Some(target);
+        Ok(GeneratingMark(&self.generating))
     }
 
     fn media_supported(&self) -> bool {
@@ -278,6 +329,17 @@ fn background_report(summary: &SyncSummary) -> (HeadlessExit, String) {
         summary.packages.len()
     );
     (exit, report)
+}
+
+fn infographic_image(kept: &KeptInfographic) -> std::io::Result<InfographicImage> {
+    let image = fs::read(&kept.path)?;
+    Ok(InfographicImage {
+        path: kept.path.display().to_string(),
+        data_url: format!("{PNG_DATA_URL_PREFIX}{}", STANDARD.encode(image)),
+        made_at: chrono::DateTime::<chrono::Local>::from(kept.made_at)
+            .fixed_offset()
+            .to_rfc3339(),
+    })
 }
 
 /// Without a home folder there is no artifact store; the composer then skips its packages.
@@ -385,6 +447,17 @@ pub async fn infographic(
     tauri::async_runtime::spawn_blocking(move || state.infographic(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn infographic_state(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<InfographicState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.infographic_state(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
 }
 
 /// What the last `Stop`-hook sync did to this project, for the window's poll.
@@ -573,7 +646,9 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        let _generating = state.media_lock.lock().unwrap();
+        let _generating = state
+            .start_generating(PathBuf::from("another project's image"))
+            .unwrap();
 
         let error = state.infographic(&root).unwrap_err();
 
@@ -584,6 +659,119 @@ mod tests {
                 "message": "Инфографика уже генерируется — дождитесь результата"
             })
         );
+    }
+
+    #[test]
+    fn nothing_is_kept_before_any_sync_or_for_a_missing_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let before = state.infographic_state(&root);
+        let missing = state.infographic_state(&project.path().join("gone"));
+
+        for answer in [before, missing] {
+            assert_eq!(
+                serde_json::to_value(answer).unwrap(),
+                json!({ "image": null, "generating": false })
+            );
+        }
+    }
+
+    #[test]
+    fn kept_infographic_is_found_again_with_when_it_was_made() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let generated = state.infographic(&root).unwrap();
+
+        let answer = state.infographic_state(&root);
+
+        assert!(!answer.generating);
+        let image = answer.image.expect("the generated infographic is kept");
+        assert_eq!(image.path, generated.path);
+        assert!(
+            image.data_url.starts_with("data:image/png;base64,iVBOR"),
+            "{}",
+            &image.data_url[..40.min(image.data_url.len())]
+        );
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&image.made_at).is_ok(),
+            "made_at: {:?}",
+            image.made_at
+        );
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&generated.made_at).is_ok(),
+            "a fresh run says when it was made too: {:?}",
+            generated.made_at
+        );
+    }
+
+    #[test]
+    fn generation_still_running_is_reported_along_with_the_kept_image() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let kept = state.infographic(&root).unwrap();
+        let _generating = state.start_generating(PathBuf::from(&kept.path)).unwrap();
+
+        let answer = state.infographic_state(&root);
+
+        assert!(answer.generating);
+        assert!(answer.image.is_some());
+    }
+
+    #[test]
+    fn generation_for_another_project_or_provider_is_not_this_ones() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, other_root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&other_root).unwrap();
+        let other_image = state.infographic(&other_root).unwrap();
+        let _generating = state
+            .start_generating(PathBuf::from(&other_image.path))
+            .unwrap();
+
+        assert!(
+            !state.infographic_state(&root).generating,
+            "another project"
+        );
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+        assert!(
+            !state.infographic_state(&other_root).generating,
+            "the same project at another provider"
+        );
+    }
+
+    #[test]
+    fn kept_infographic_belongs_to_the_provider_that_made_it() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        state.infographic(&root).unwrap();
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert!(state.infographic_state(&root).image.is_none());
+    }
+
+    #[test]
+    fn damaged_image_file_is_still_handed_over_for_the_window_to_judge() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let generated = state.infographic(&root).unwrap();
+        fs::write(&generated.path, b"not a png").unwrap();
+
+        let answer = state.infographic_state(&root);
+
+        assert!(answer.image.is_some(), "{answer:?}");
     }
 
     fn real_provider_without_cli() -> Settings {

@@ -42,6 +42,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::last_background_sync,
             commands::ask,
             commands::infographic,
+            commands::infographic_state,
             commands::media_supported,
             commands::get_settings,
             commands::save_settings
