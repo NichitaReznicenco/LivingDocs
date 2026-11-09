@@ -1,0 +1,62 @@
+# Разработка
+
+## Сборка и запуск
+
+```powershell
+npm install
+npm run tauri dev          # окно с горячей перезагрузкой UI
+cargo build -p livingdocs  # exe для хука Stop: target\debug\livingdocs.exe
+```
+
+Холодная сборка свежего checkout занимает около 10 минут. На машине с 6 ГБ памяти собирайте и тестируйте с `-j 2`.
+
+## Тесты
+
+```powershell
+cargo test --workspace      # ядро и Tauri-слой
+npx tsc --noEmit            # типы UI
+npm test                    # vitest + Testing Library
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+CI (`.github/workflows/ci.yml`) на каждый push в `main` и каждый PR гоняет то же самое на `windows-latest`: задача Rust (fmt, clippy, test) и задача UI (tsc, vitest).
+
+### Где какие тесты
+
+| Что | Где | Как |
+|---|---|---|
+| Компоновщик, манифест, синхронизация, сверка, чат, медиа | `crates/livingdocs-core/tests/*.rs` | Через публичный API с `FakeProvider` и временными папками |
+| CLI-адаптер | `tests/notebooklm_provider.rs` | `ScriptedRunner` отдаёт заранее записанные ответы CLI из `tests/fixtures/notebooklm/*.json` и проверяет аргументы вызовов |
+| Команды окна | `src-tauri/src/commands.rs` (`mod tests`) | `AppState` на временной папке данных |
+| Окно | `src/*.test.tsx` | `mockIPC` и `mockConvertFileSrc` из `@tauri-apps/api/mocks`, запросы по ролям и подписям |
+
+Фикстуры CLI в основном записаны с живого `notebooklm-py` 0.8.6. Исключения — `22-generate-audio-started`, `23-download-audio` и `24-artifact-wait-timeout`: они выведены из исходников библиотеки (`_run_generate`, `download_single`, `artifact wait`). При первом живом подкасте их стоит сверить.
+
+### Заготовленные медиа фейкового провайдера
+
+- `crates/livingdocs-core/assets/fake-infographic.png`;
+- `crates/livingdocs-core/assets/fake-podcast.m4a` — трёхнотный звон 3 с, AAC в MPEG-4, ~33 КБ. Сделан из сгенерированного WAV через Windows Media Foundation (`MediaTranscoder`, профиль `CreateM4a`), потому что ffmpeg на машине разработки нет.
+
+## Живая проверка окна
+
+Playwright и Chrome MCP до окна Tauri не достают, поэтому окно WebView2 проверяется через Chrome DevTools Protocol:
+
+```powershell
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
+npm run tauri dev
+```
+
+Дальше маленький Node-скрипт открывает `http://127.0.0.1:9222/json/list` и вызывает `Runtime.evaluate` или `Page.captureScreenshot`. Для управляемых полей React значение ставится через нативный setter (`HTMLInputElement.prototype.value`), а затем отправляется событие `input`.
+
+Окно пишет настоящие данные в `%APPDATA%\dev.livingdocs.desktop`. Перед проверкой сохраните копию `settings.json`, после — верните. Не откатывайте `manifests\notebooklm` после реальной синхронизации: он уже описывает живой блокнот.
+
+## Как добавить вид медиа
+
+1. Вариант в `MediaKind` (ядро) и имя файла в `media.rs`.
+2. `MediaRecipe` в `notebooklm_provider.rs`: слово CLI, бриф, опции, бюджет ожидания.
+3. Заготовка в `fake_provider.rs`.
+4. Поле в `MediaState` и команда в `commands.rs`, регистрация в `lib.rs`.
+5. Кнопка в `KINDS` и показ результата в `MediaPanel.tsx`.
+
+Тесты на каждый шаг — по образцу подкаста. Следующий кандидат — видео (тикет 018).
