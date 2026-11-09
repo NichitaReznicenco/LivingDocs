@@ -171,7 +171,11 @@ impl<'a> Reconciler<'a> {
     /// Sources titled like one of our packages that the manifest does not point to were left
     /// by an interrupted sync; sources with other titles belong to the user and stay.
     fn delete_orphans(&mut self, name: &str) -> Result<(), SyncError> {
-        let kept = self.manifest.packages.get(name).map(|e| e.source_id.clone());
+        let kept = self
+            .manifest
+            .packages
+            .get(name)
+            .map(|e| e.source_id.clone());
         let orphans: Vec<SourceId> = self
             .live
             .iter()

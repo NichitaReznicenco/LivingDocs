@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use livingdocs_core::manifest::{FileManifestStore, LastSync, Manifest, ManifestError, PackageEntry};
+use livingdocs_core::manifest::{
+    FileManifestStore, LastSync, Manifest, ManifestError, PackageEntry,
+};
 use livingdocs_core::provider::{NotebookId, SourceId};
 
 fn synced_manifest() -> Manifest {
@@ -101,9 +103,14 @@ fn corrupt_manifest_is_an_error_naming_the_file() {
 
     let error = store.load(key).unwrap_err();
 
-    assert!(matches!(&error, ManifestError::Corrupt { path, .. } if path == &file), "{error:?}");
     assert!(
-        error.to_string().starts_with(&format!("манифест {} повреждён: ", file.display())),
+        matches!(&error, ManifestError::Corrupt { path, .. } if path == &file),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("манифест {} повреждён: ", file.display())),
         "{error}"
     );
 }

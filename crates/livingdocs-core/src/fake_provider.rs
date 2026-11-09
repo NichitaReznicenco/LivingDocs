@@ -26,9 +26,17 @@ pub struct FakeNotebook {
 /// A provider call that changes the notebook side, in call order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteOp {
-    CreateNotebook { title: String },
-    AddSource { notebook: NotebookId, title: String },
-    DeleteSource { notebook: NotebookId, source: SourceId },
+    CreateNotebook {
+        title: String,
+    },
+    AddSource {
+        notebook: NotebookId,
+        title: String,
+    },
+    DeleteSource {
+        notebook: NotebookId,
+        source: SourceId,
+    },
 }
 
 #[derive(Default)]

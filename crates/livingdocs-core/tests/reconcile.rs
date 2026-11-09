@@ -579,10 +579,7 @@ struct FlakyProvider<'a> {
 }
 
 impl FlakyProvider<'_> {
-    fn write<T>(
-        &self,
-        op: impl FnOnce() -> Result<T, ProviderError>,
-    ) -> Result<T, ProviderError> {
+    fn write<T>(&self, op: impl FnOnce() -> Result<T, ProviderError>) -> Result<T, ProviderError> {
         let attempt = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt >= self.fail_at {
             return Err(ProviderError::Failed("связь оборвалась".into()));
@@ -632,7 +629,10 @@ fn interrupted_sync_is_completed_by_the_next_one() {
         bench.sync(&provider, changed_set()).unwrap();
         provider.writes().len() - before
     };
-    assert_eq!(healthy_writes, 4, "replace B (2) + add D (1) + remove C (1)");
+    assert_eq!(
+        healthy_writes, 4,
+        "replace B (2) + add D (1) + remove C (1)"
+    );
 
     for fail_at in 1..=healthy_writes {
         let bench = Bench::new();
@@ -669,10 +669,6 @@ fn interrupted_sync_is_completed_by_the_next_one() {
         }
         let before = provider.writes().len();
         bench.sync(&provider, changed_set()).unwrap();
-        assert_eq!(
-            writes_after(&provider, before),
-            vec![],
-            "fail_at={fail_at}"
-        );
+        assert_eq!(writes_after(&provider, before), vec![], "fail_at={fail_at}");
     }
 }

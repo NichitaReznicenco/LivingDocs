@@ -73,8 +73,12 @@ fn unknown_notebook_is_an_error() {
 fn deletes_only_the_given_source() {
     let provider = FakeProvider::new();
     let notebook = provider.create_notebook("LivingDocs").unwrap();
-    let doomed = provider.add_source(&notebook, "Глоссарий домена", "1").unwrap();
-    let kept = provider.add_source(&notebook, "Обзор проекта", "2").unwrap();
+    let doomed = provider
+        .add_source(&notebook, "Глоссарий домена", "1")
+        .unwrap();
+    let kept = provider
+        .add_source(&notebook, "Обзор проекта", "2")
+        .unwrap();
 
     provider.delete_source(&notebook, &doomed).unwrap();
 
@@ -107,7 +111,9 @@ fn deleting_unknown_source_is_an_error() {
 fn logs_writes_in_call_order_but_not_reads() {
     let provider = FakeProvider::new();
     let notebook = provider.create_notebook("LivingDocs").unwrap();
-    let source = provider.add_source(&notebook, "Глоссарий домена", "1").unwrap();
+    let source = provider
+        .add_source(&notebook, "Глоссарий домена", "1")
+        .unwrap();
     provider.list_sources(&notebook).unwrap();
     provider.delete_source(&notebook, &source).unwrap();
 
@@ -121,10 +127,7 @@ fn logs_writes_in_call_order_but_not_reads() {
                 notebook: notebook.clone(),
                 title: "Глоссарий домена".into()
             },
-            WriteOp::DeleteSource {
-                notebook,
-                source
-            },
+            WriteOp::DeleteSource { notebook, source },
         ]
     );
 }
