@@ -1,7 +1,7 @@
 //! Real provider: drives the `notebooklm` CLI (notebooklm-py) as a child process, JSON in and out.
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::provider::{
-    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+    Answer, MediaGenerator, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
+    SourceInfo,
 };
 
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
@@ -19,6 +20,14 @@ const SOURCE_READY_TIMEOUT_SECS: u32 = 300;
 const SERVER_NOT_FOUND: &str = "rejected this request (not found)";
 
 const EXCERPT_CHARS: usize = 300;
+
+/// `artifact wait` budget; the prototype's infographic took 130 s.
+const MEDIA_READY_TIMEOUT_SECS: u32 = 900;
+
+const MEDIA_LANGUAGE: &str = "ru";
+
+/// What the infographic should show; the notebook already holds only this project's sources.
+const INFOGRAPHIC_BRIEF: &str = "Ключевые понятия, архитектура и решения проекта";
 
 /// What one CLI call left behind; `exit_code` is `None` when the process was killed by a signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +164,7 @@ fn classify(reply: &serde_json::Value, missing: Option<ProviderError>) -> Provid
     match missing {
         _ if code.starts_with("AUTH_") => ProviderError::AuthRequired,
         _ if code == "NETWORK_ERROR" => ProviderError::Network(message),
+        _ if code == "RATE_LIMITED" => ProviderError::RateLimited,
         Some(missing) if is_missing => missing,
         _ => ProviderError::Failed(message),
     }
@@ -204,6 +214,11 @@ struct ListedSource {
 
 #[derive(Deserialize)]
 struct Ignored {}
+
+#[derive(Deserialize)]
+struct Started {
+    task_id: String,
+}
 
 #[derive(Deserialize)]
 struct Asked {
@@ -318,5 +333,78 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
                 })
                 .collect(),
         })
+    }
+
+    fn media(&self) -> Option<&dyn MediaGenerator> {
+        Some(self)
+    }
+}
+
+impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
+    /// Started without `--wait` and awaited by `artifact wait`, so no single call hangs for minutes
+    /// without a budget of its own; `task_id` doubles as the artifact id.
+    fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError> {
+        let missing_notebook = Some(ProviderError::NotebookNotFound(notebook.clone()));
+        let notebook = notebook.0.as_str();
+        let started: Started = self.call(
+            &[
+                "generate",
+                "infographic",
+                INFOGRAPHIC_BRIEF,
+                "--language",
+                MEDIA_LANGUAGE,
+                "-n",
+                notebook,
+                "--json",
+            ],
+            None,
+            missing_notebook,
+        )?;
+        let artifact = started.task_id;
+        let timeout = MEDIA_READY_TIMEOUT_SECS.to_string();
+        let _: Ignored = self
+            .call(
+                &[
+                    "artifact",
+                    "wait",
+                    &artifact,
+                    "-n",
+                    notebook,
+                    "--timeout",
+                    &timeout,
+                    "--json",
+                ],
+                None,
+                None,
+            )
+            .map_err(not_generated)?;
+        let destination = destination.display().to_string();
+        let _: Ignored = self
+            .call(
+                &[
+                    "download",
+                    "infographic",
+                    &destination,
+                    "-a",
+                    &artifact,
+                    "--force",
+                    "-n",
+                    notebook,
+                    "--json",
+                ],
+                None,
+                None,
+            )
+            .map_err(not_generated)?;
+        Ok(())
+    }
+}
+
+fn not_generated(error: ProviderError) -> ProviderError {
+    match error {
+        ProviderError::Failed(reason) => {
+            ProviderError::Failed(format!("инфографика не сгенерирована: {reason}"))
+        }
+        other => other,
     }
 }

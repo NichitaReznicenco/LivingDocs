@@ -1,0 +1,237 @@
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::built_at;
+use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::media::{MediaStore, project_infographic};
+use livingdocs_core::provider::{
+    Answer, MediaGenerator, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+};
+use livingdocs_core::sync::{SyncError, sync_project};
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+struct App {
+    _dir: tempfile::TempDir,
+    manifests: FileManifestStore,
+    media: MediaStore,
+    media_dir: PathBuf,
+}
+
+fn app() -> App {
+    let dir = tempfile::tempdir().unwrap();
+    let media_dir = dir.path().join("media");
+    App {
+        manifests: FileManifestStore::new(dir.path().join("manifests")),
+        media: MediaStore::new(&media_dir),
+        media_dir,
+        _dir: dir,
+    }
+}
+
+fn project(name: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(name);
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("CONTEXT.md"),
+        "# Глоссарий\n\nПакет — единица компоновки.\n",
+    )
+    .unwrap();
+    (dir, root)
+}
+
+fn synced(root: &Path, provider: &dyn NotebookProvider, app: &App) {
+    sync_project(root, None, provider, &app.manifests, built_at()).unwrap();
+}
+
+/// The fake notebook with its media swapped for `media` (or none at all).
+struct WithMedia<'a> {
+    fake: &'a FakeProvider,
+    media: Option<&'a (dyn MediaGenerator + Sync)>,
+}
+
+impl NotebookProvider for WithMedia<'_> {
+    fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
+        self.fake.create_notebook(title)
+    }
+
+    fn add_source(
+        &self,
+        notebook: &NotebookId,
+        title: &str,
+        content: &str,
+    ) -> Result<SourceId, ProviderError> {
+        self.fake.add_source(notebook, title, content)
+    }
+
+    fn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError> {
+        self.fake.list_sources(notebook)
+    }
+
+    fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError> {
+        self.fake.delete_source(notebook, source)
+    }
+
+    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
+        self.fake.ask(notebook, question)
+    }
+
+    fn media(&self) -> Option<&dyn MediaGenerator> {
+        self.media.map(|media| media as &dyn MediaGenerator)
+    }
+}
+
+/// Leaves a half-written file behind and fails, like a download cut off midway.
+struct BrokenMedia;
+
+impl MediaGenerator for BrokenMedia {
+    fn infographic(&self, _notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError> {
+        fs::write(destination, b"\x89PNG half").unwrap();
+        Err(ProviderError::Failed(
+            "инфографика не сгенерирована: сервер упал".into(),
+        ))
+    }
+}
+
+struct UntouchableMedia;
+
+impl MediaGenerator for UntouchableMedia {
+    fn infographic(
+        &self,
+        _notebook: &NotebookId,
+        _destination: &Path,
+    ) -> Result<(), ProviderError> {
+        panic!("the provider must not be asked for media");
+    }
+}
+
+#[test]
+fn infographic_of_a_synced_project_is_kept_in_the_media_store() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+
+    let path = project_infographic(&root, &provider, &app.manifests, &app.media).unwrap();
+
+    assert!(path.starts_with(&app.media_dir), "{}", path.display());
+    assert_eq!(path.file_name().unwrap(), "infographic.png");
+    assert!(fs::read(&path).unwrap().starts_with(PNG_SIGNATURE));
+    assert_eq!(
+        project_infographic(&root, &provider, &app.manifests, &app.media).unwrap(),
+        path,
+        "the same project keeps one infographic"
+    );
+}
+
+#[test]
+fn each_project_has_its_own_infographic() {
+    let app = app();
+    let provider = FakeProvider::new();
+    let (_one, first) = project("LivingDocs");
+    let (_two, second) = project("Other");
+    synced(&first, &provider, &app);
+    synced(&second, &provider, &app);
+
+    let first_path = project_infographic(&first, &provider, &app.manifests, &app.media).unwrap();
+    let second_path = project_infographic(&second, &provider, &app.manifests, &app.media).unwrap();
+
+    assert_ne!(first_path, second_path);
+}
+
+#[test]
+fn project_never_synced_is_not_synced_and_the_provider_is_not_asked() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    let provider = WithMedia {
+        fake: &fake,
+        media: Some(&UntouchableMedia),
+    };
+
+    let result = project_infographic(&root, &provider, &app.manifests, &app.media);
+
+    assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
+}
+
+#[test]
+fn failed_generation_keeps_the_previous_infographic_and_leaves_no_partial_file() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    synced(&root, &fake, &app);
+    let path = project_infographic(&root, &fake, &app.manifests, &app.media).unwrap();
+    let previous = fs::read(&path).unwrap();
+    let broken = WithMedia {
+        fake: &fake,
+        media: Some(&BrokenMedia),
+    };
+
+    let error = project_infographic(&root, &broken, &app.manifests, &app.media).unwrap_err();
+
+    assert!(error.to_string().contains("сервер упал"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), previous);
+    let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers, vec!["infographic.png"]);
+}
+
+#[test]
+fn provider_without_media_is_reported_unsupported() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    let provider = WithMedia {
+        fake: &fake,
+        media: None,
+    };
+    synced(&root, &provider, &app);
+
+    let result = project_infographic(&root, &provider, &app.manifests, &app.media);
+
+    assert!(
+        matches!(
+            result,
+            Err(SyncError::Provider(ProviderError::MediaUnsupported))
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn notebook_gone_from_the_provider_is_not_synced() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    synced(&root, &FakeProvider::new(), &app);
+    let restarted = FakeProvider::new();
+
+    let result = project_infographic(&root, &restarted, &app.manifests, &app.media);
+
+    assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
+}
+
+#[test]
+fn image_that_cannot_be_put_in_place_leaves_no_partial_file() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+    let kept = app
+        .media
+        .infographic_path(&fs::canonicalize(&root).unwrap());
+    fs::create_dir_all(kept.join("blocker")).unwrap();
+
+    let result = project_infographic(&root, &provider, &app.manifests, &app.media);
+
+    assert!(
+        matches!(result, Err(SyncError::MediaStore(_))),
+        "{result:?}"
+    );
+    assert!(!kept.with_extension("png.part").exists());
+}

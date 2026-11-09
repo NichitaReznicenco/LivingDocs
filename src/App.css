@@ -253,3 +253,36 @@ body {
   line-clamp: 3;
   overflow: hidden;
 }
+
+.infographic {
+  margin-top: 24px;
+}
+
+.infographic-wait {
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+
+.infographic .error,
+.infographic .chat-hint {
+  margin-top: 8px;
+}
+
+.infographic-result {
+  margin: 12px 0 0;
+}
+
+.infographic-result img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.infographic-result figcaption {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

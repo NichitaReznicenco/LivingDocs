@@ -29,6 +29,7 @@ function mockBackend(
     if (cmd === "sync") return onSync((args as { root: string }).root);
     if (cmd === "notebook_freshness") return onFreshness((args as { root: string }).root);
     if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
+    if (cmd === "media_supported") return true;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;

@@ -13,6 +13,7 @@ import {
   syncProject,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
+import { InfographicPanel } from "./InfographicPanel";
 
 function statusText(report: PackageSummary): string {
   switch (report.status) {
@@ -249,6 +250,8 @@ export function SyncPanel() {
       )}
 
       <ChatPanel root={root} provider={provider} />
+
+      <InfographicPanel root={root} provider={provider} />
     </main>
   );
 }

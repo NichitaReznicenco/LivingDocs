@@ -1,6 +1,7 @@
 //! NotebookProvider: the single seam through which LivingDocs reaches a notebook.
 
 use std::fmt;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -68,8 +69,18 @@ pub enum ProviderError {
          `pip install \"notebooklm-py[browser]==0.8.6\"` или укажите путь к notebooklm.exe в настройках"
     )]
     NotInstalled { program: String },
+    #[error("Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов")]
+    RateLimited,
+    #[error("провайдер не умеет генерировать медиа")]
+    MediaUnsupported,
     #[error("{0}")]
     Failed(String),
+}
+
+/// Media the notebook generates from its sources on request; each call takes minutes.
+pub trait MediaGenerator {
+    /// Writes the infographic image (PNG) to `destination`, replacing any file there.
+    fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError>;
 }
 
 /// Blocking by design: real providers shell out to `notebooklm` and wait for it.
@@ -89,4 +100,9 @@ pub trait NotebookProvider: Send + Sync {
 
     /// Answers only from the notebook's sources.
     fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError>;
+
+    /// `None` for a provider that cannot generate media.
+    fn media(&self) -> Option<&dyn MediaGenerator> {
+        None
+    }
 }

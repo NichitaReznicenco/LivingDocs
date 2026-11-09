@@ -36,8 +36,14 @@ export type ChatAnswer = {
   citations: Citation[];
 };
 
+/** The kept infographic: its file on disk and the image itself as a `data:` URL. */
+export type InfographicImage = {
+  path: string;
+  data_url: string;
+};
+
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "internal";
+  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "internal";
   message: string;
 };
 
@@ -63,6 +69,14 @@ export function notebookFreshness(root: string): Promise<Freshness> {
 
 export function askNotebook(root: string, question: string): Promise<ChatAnswer> {
   return invoke<ChatAnswer>("ask", { root, question });
+}
+
+export function generateInfographic(root: string): Promise<InfographicImage> {
+  return invoke<InfographicImage>("infographic", { root });
+}
+
+export function mediaSupported(): Promise<boolean> {
+  return invoke<boolean>("media_supported");
 }
 
 /** Normalizes an invoke rejection: a serialized CommandError or anything else. */

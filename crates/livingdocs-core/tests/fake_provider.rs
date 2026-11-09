@@ -1,3 +1,5 @@
+use std::fs;
+
 use livingdocs_core::fake_provider::{FakeNotebook, FakeProvider, WriteOp};
 use livingdocs_core::provider::{
     Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
@@ -242,4 +244,40 @@ fn ask_cites_at_most_three_sources() {
         answer.text,
         "Фейковый блокнот: ответ найден в «Обзор проекта» [1], «Глоссарий домена» [2], «Архитектурные решения» [3]."
     );
+}
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+#[test]
+fn infographic_is_a_prepared_png_written_to_the_destination() {
+    let provider = FakeProvider::new();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("infographic.png");
+
+    let media = provider.media().expect("the fake provider generates media");
+    media.infographic(&notebook, &destination).unwrap();
+
+    let image = fs::read(&destination).unwrap();
+    assert!(
+        image.starts_with(PNG_SIGNATURE),
+        "{:?}",
+        &image[..8.min(image.len())]
+    );
+}
+
+#[test]
+fn infographic_of_an_unknown_notebook_is_not_found_and_writes_nothing() {
+    let provider = FakeProvider::new();
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("infographic.png");
+    let unknown = NotebookId("fake-notebook-404".into());
+
+    let result = provider
+        .media()
+        .unwrap()
+        .infographic(&unknown, &destination);
+
+    assert_eq!(result, Err(ProviderError::NotebookNotFound(unknown)));
+    assert!(!destination.exists());
 }

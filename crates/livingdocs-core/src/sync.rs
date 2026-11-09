@@ -10,8 +10,8 @@ use thiserror::Error;
 
 use crate::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
 use crate::git;
-use crate::manifest::{FileManifestStore, LastSync, ManifestError};
-use crate::provider::{NotebookProvider, ProviderError, SourceId};
+use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
+use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId};
 use crate::reconcile::Reconciler;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,6 +87,24 @@ pub enum SyncError {
     Manifest(#[from] ManifestError),
     #[error("Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»")]
     NotSynced,
+    #[error("Файл медиа не сохранён: {0}")]
+    MediaStore(std::io::Error),
+}
+
+/// The notebook a finished sync left in the manifest; without one there is nothing to work from.
+pub(crate) fn synced_notebook(manifest: &Manifest) -> Result<&NotebookId, SyncError> {
+    match &manifest.notebook {
+        Some(notebook) if !manifest.packages.is_empty() => Ok(notebook),
+        _ => Err(SyncError::NotSynced),
+    }
+}
+
+/// A notebook the provider no longer knows (the fake one after a restart) needs a new sync.
+pub(crate) fn lost_notebook_is_not_synced(error: ProviderError) -> SyncError {
+    match error {
+        ProviderError::NotebookNotFound(_) => SyncError::NotSynced,
+        other => other.into(),
+    }
 }
 
 pub fn sync_project(

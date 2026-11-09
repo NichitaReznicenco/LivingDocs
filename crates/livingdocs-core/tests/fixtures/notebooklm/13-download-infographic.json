@@ -1,0 +1,10 @@
+{
+  "operation": "download_single",
+  "artifact": {
+    "id": "5f33105b-e0ef-4aa4-bd2d-9a8b8c40e5a9",
+    "title": "Архитектура и ключевые понятия системы",
+    "selection_reason": "matched by ID: 5f33105b-e0ef-4aa4-bd2d-9a8b8c40e5a9"
+  },
+  "output_path": "C:\\Users\\rezni\\.claude-workspace\\D--LivingDocs\\research\\002-notebook-link\\samples\\infographic.png",
+  "status": "downloaded"
+}

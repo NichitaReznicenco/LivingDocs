@@ -1,5 +1,7 @@
 mod common;
 
+use std::path::Path;
+
 use common::scripted_cli::{Call, ScriptedRunner, args, exit, ok};
 use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
@@ -346,4 +348,101 @@ fn asking_a_missing_notebook_reports_it_not_found() {
         NotebookLmProvider::new(&runner).ask(&notebook(), "Почему ядро на Rust?"),
         Err(ProviderError::NotebookNotFound(notebook()))
     );
+}
+
+const INFOGRAPHIC_TASK: &str = "5f33105b-e0ef-4aa4-bd2d-9a8b8c40e5a9";
+
+fn infographic_with(
+    replies: impl IntoIterator<Item = CliOutput>,
+) -> (Result<(), ProviderError>, Vec<Call>) {
+    let runner = ScriptedRunner::replying(replies);
+    let provider = NotebookLmProvider::new(&runner);
+    let media = provider.media().expect("the real provider generates media");
+    let result = media.infographic(&notebook(), Path::new(r"C:\media\infographic.png.part"));
+    (result, runner.calls())
+}
+
+#[test]
+fn infographic_starts_the_generation_waits_for_it_and_downloads_the_image() {
+    let (result, calls) = infographic_with([
+        ok("18-generate-infographic-started"),
+        ok("19-artifact-wait-completed"),
+        ok("13-download-infographic"),
+    ]);
+
+    assert_eq!(result, Ok(()));
+    let called: Vec<Vec<String>> = calls.into_iter().map(|call| call.args).collect();
+    assert_eq!(
+        called,
+        vec![
+            args(&[
+                "generate",
+                "infographic",
+                "Ключевые понятия, архитектура и решения проекта",
+                "--language",
+                "ru",
+                "-n",
+                NOTEBOOK,
+                "--json"
+            ]),
+            args(&[
+                "artifact",
+                "wait",
+                INFOGRAPHIC_TASK,
+                "-n",
+                NOTEBOOK,
+                "--timeout",
+                "900",
+                "--json"
+            ]),
+            args(&[
+                "download",
+                "infographic",
+                r"C:\media\infographic.png.part",
+                "-a",
+                INFOGRAPHIC_TASK,
+                "--force",
+                "-n",
+                NOTEBOOK,
+                "--json"
+            ]),
+        ]
+    );
+}
+
+#[test]
+fn infographic_over_the_generation_limit_says_so_without_waiting() {
+    let (result, calls) = infographic_with([exit(1, "21-generate-rate-limited")]);
+
+    let error = result.unwrap_err();
+    assert_eq!(error, ProviderError::RateLimited);
+    assert!(error.to_string().contains("лимит генерации"), "{error}");
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
+fn infographic_that_fails_on_the_server_is_not_downloaded() {
+    let (result, calls) = infographic_with([
+        ok("18-generate-infographic-started"),
+        exit(1, "20-artifact-wait-failed"),
+    ]);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("инфографика не сгенерирована"), "{error}");
+    assert!(error.contains("Generation failed on the server"), "{error}");
+    assert_eq!(calls.len(), 2);
+}
+
+#[test]
+fn infographic_without_login_asks_to_log_in() {
+    let (result, _) = infographic_with([exit(1, "14-auth-expired")]);
+
+    assert_eq!(result, Err(ProviderError::AuthRequired));
+}
+
+#[test]
+fn infographic_of_a_missing_notebook_reports_it_not_found() {
+    let (result, _) = infographic_with([exit(1, "15-list-missing-notebook")]);
+
+    assert_eq!(result, Err(ProviderError::NotebookNotFound(notebook())));
 }

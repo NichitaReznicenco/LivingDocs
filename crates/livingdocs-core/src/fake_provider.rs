@@ -1,9 +1,11 @@
 //! In-memory provider for offline work and tests; forgets everything on restart.
 
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::provider::{
-    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+    Answer, MediaGenerator, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
+    SourceInfo,
 };
 
 /// Shorter words ("на", "что") match almost every line and say nothing about the question.
@@ -12,6 +14,8 @@ const MIN_QUESTION_WORD_CHARS: usize = 4;
 const MAX_CITED_SOURCES: usize = 3;
 
 const NO_ANSWER: &str = "В источниках проекта нет ответа на этот вопрос.";
+
+const PREPARED_INFOGRAPHIC: &[u8] = include_bytes!("../assets/fake-infographic.png");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeNotebook {
@@ -205,6 +209,18 @@ impl NotebookProvider for FakeProvider {
             text: format!("Фейковый блокнот: ответ найден в {cited}."),
             references,
         })
+    }
+
+    fn media(&self) -> Option<&dyn MediaGenerator> {
+        Some(self)
+    }
+}
+
+impl MediaGenerator for FakeProvider {
+    fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError> {
+        self.lock().notebook_mut(notebook)?;
+        std::fs::write(destination, PREPARED_INFOGRAPHIC)
+            .map_err(|error| ProviderError::Failed(format!("инфографика не сохранена: {error}")))
     }
 }
 

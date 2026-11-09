@@ -4,6 +4,7 @@ pub mod composer;
 pub mod fake_provider;
 pub mod git;
 pub mod manifest;
+pub mod media;
 pub mod notebooklm_provider;
 pub mod package;
 pub mod provider;

@@ -5,8 +5,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::manifest::{FileManifestStore, Manifest};
-use crate::provider::{NotebookProvider, ProviderError, Reference};
-use crate::sync::{SyncError, project_key};
+use crate::provider::{NotebookProvider, Reference};
+use crate::sync::{SyncError, lost_notebook_is_not_synced, project_key, synced_notebook};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChatAnswer {
@@ -33,16 +33,10 @@ pub fn ask_project(
     store: &FileManifestStore,
 ) -> Result<ChatAnswer, SyncError> {
     let manifest = store.load(&project_key(root)?)?;
-    let notebook = match &manifest.notebook {
-        Some(notebook) if !manifest.packages.is_empty() => notebook,
-        _ => return Err(SyncError::NotSynced),
-    };
+    let notebook = synced_notebook(&manifest)?;
     let answer = provider
         .ask(notebook, question)
-        .map_err(|error| match error {
-            ProviderError::NotebookNotFound(_) => SyncError::NotSynced,
-            other => other.into(),
-        })?;
+        .map_err(lost_notebook_is_not_synced)?;
     Ok(ChatAnswer {
         answer: answer.text,
         citations: answer

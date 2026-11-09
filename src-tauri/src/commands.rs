@@ -1,13 +1,17 @@
 //! Tauri commands: a thin adapter from IPC to livingdocs-core.
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::artifact_store;
 use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::media::{self, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::provider::NotebookProvider;
 use livingdocs_core::sync::{self as core_sync, Freshness, SyncError, SyncSummary};
@@ -17,17 +21,30 @@ use tauri::State;
 use crate::settings::{ProviderChoice, Settings, SettingsStore};
 
 const MANIFEST_DIR: &str = "manifests";
+const MEDIA_DIR: &str = "media";
 const SETTINGS_FILE: &str = "settings.json";
+const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook.
     fake: FakeProvider,
     /// One manifest folder per provider: a fake notebook id must never reset the real manifest.
     manifest_root: PathBuf,
+    /// One media folder per provider, for the same reason.
+    media_root: PathBuf,
     settings_store: SettingsStore,
     settings: Mutex<Settings>,
     /// One sync at a time: two overlapping syncs of a project would race on its manifest.
     sync_lock: Mutex<()>,
+    /// One generation at a time: each one spends the provider's media quota for minutes.
+    media_lock: Mutex<()>,
+}
+
+/// The kept infographic: where it lies on disk and the image itself, ready for an `<img>`.
+#[derive(Debug, Serialize)]
+pub struct InfographicImage {
+    path: String,
+    data_url: String,
 }
 
 impl AppState {
@@ -37,9 +54,11 @@ impl AppState {
         Self {
             fake: FakeProvider::new(),
             manifest_root: data_dir.join(MANIFEST_DIR),
+            media_root: data_dir.join(MEDIA_DIR),
             settings_store,
             settings: Mutex::new(settings),
             sync_lock: Mutex::new(()),
+            media_lock: Mutex::new(()),
         }
     }
 
@@ -65,15 +84,16 @@ impl AppState {
     /// Reads the settings afresh on every call, so a switch applies to the next sync.
     fn with_provider<T>(
         &self,
-        run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore) -> T,
+        run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
     ) -> T {
         let settings = self.settings();
-        let manifests = self.manifests_for(settings.provider);
-        match settings.provider {
-            ProviderChoice::Fake => run(&self.fake, &manifests),
+        let choice = settings.provider;
+        let manifests = self.manifests_for(choice);
+        match choice {
+            ProviderChoice::Fake => run(&self.fake, &manifests, choice),
             ProviderChoice::NotebookLm => {
                 let runner = ProcessRunner::new(settings.notebooklm_program());
-                run(&NotebookLmProvider::new(runner), &manifests)
+                run(&NotebookLmProvider::new(runner), &manifests, choice)
             }
         }
     }
@@ -85,16 +105,50 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let built_at = chrono::Local::now().fixed_offset();
         let artifacts = project_artifacts(root);
-        self.with_provider(|provider, manifests| {
+        self.with_provider(|provider, manifests, _| {
             core_sync::sync_project(root, artifacts.as_deref(), provider, manifests, built_at)
         })
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
     fn ask(&self, root: &Path, question: &str) -> Result<ChatAnswer, SyncError> {
-        self.with_provider(|provider, manifests| {
+        self.with_provider(|provider, manifests, _| {
             chat::ask_project(root, question, provider, manifests)
         })
+    }
+
+    /// Refuses at once while another generation runs, instead of queueing a second one.
+    fn infographic(&self, root: &Path) -> Result<InfographicImage, CommandError> {
+        let _generating = match self.media_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(CommandError::busy(
+                    "Инфографика уже генерируется — дождитесь результата",
+                ));
+            }
+        };
+        let path = self.with_provider(|provider, manifests, choice| {
+            media::project_infographic(root, provider, manifests, &self.media_for(choice))
+        })?;
+        let image = fs::read(&path).map_err(|error| {
+            CommandError::internal(format!(
+                "инфографика {} не прочитана: {error}",
+                path.display()
+            ))
+        })?;
+        Ok(InfographicImage {
+            path: path.display().to_string(),
+            data_url: format!("{PNG_DATA_URL_PREFIX}{}", STANDARD.encode(image)),
+        })
+    }
+
+    fn media_supported(&self) -> bool {
+        self.with_provider(|provider, _, _| provider.media().is_some())
+    }
+
+    fn media_for(&self, provider: ProviderChoice) -> MediaStore {
+        MediaStore::new(self.media_root.join(provider.key()))
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
@@ -119,6 +173,7 @@ pub enum ErrorKind {
     Provider,
     Manifest,
     NotSynced,
+    Busy,
     Internal,
 }
 
@@ -135,6 +190,7 @@ impl From<SyncError> for CommandError {
             SyncError::Provider(_) => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
+            SyncError::MediaStore(_) => ErrorKind::Internal,
         };
         Self {
             kind,
@@ -148,6 +204,13 @@ impl CommandError {
         Self {
             kind: ErrorKind::Internal,
             message: format!("Внутренняя ошибка: {error}"),
+        }
+    }
+
+    fn busy(message: &str) -> Self {
+        Self {
+            kind: ErrorKind::Busy,
+            message: message.to_string(),
         }
     }
 }
@@ -186,6 +249,22 @@ pub async fn ask(
         .await
         .map_err(CommandError::internal)?
         .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn infographic(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<InfographicImage, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.infographic(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub fn media_supported(state: State<'_, Arc<AppState>>) -> bool {
+    state.media_supported()
 }
 
 #[tauri::command]
@@ -308,6 +387,70 @@ mod tests {
                 "message": "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
             })
         );
+    }
+
+    #[test]
+    fn infographic_after_a_sync_is_kept_per_provider_and_sent_as_a_png_data_url() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let image = state.infographic(&root).unwrap();
+
+        assert!(
+            Path::new(&image.path).starts_with(data.path().join("media").join("fake")),
+            "{}",
+            image.path
+        );
+        assert!(Path::new(&image.path).is_file(), "{}", image.path);
+        assert!(
+            image.data_url.starts_with("data:image/png;base64,iVBOR"),
+            "{}",
+            &image.data_url[..40.min(image.data_url.len())]
+        );
+    }
+
+    #[test]
+    fn infographic_before_any_sync_hints_to_sync_first() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state.infographic(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotSynced);
+        assert!(
+            error.message.contains("Синхронизировать"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn second_infographic_while_one_is_generating_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let _generating = state.media_lock.lock().unwrap();
+
+        let error = state.infographic(&root).unwrap_err();
+
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({
+                "kind": "busy",
+                "message": "Инфографика уже генерируется — дождитесь результата"
+            })
+        );
+    }
+
+    #[test]
+    fn fake_provider_supports_media() {
+        let data = tempfile::tempdir().unwrap();
+
+        assert!(AppState::new(data.path()).media_supported());
     }
 
     #[test]

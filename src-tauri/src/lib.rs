@@ -19,6 +19,8 @@ pub fn run() {
             commands::sync,
             commands::notebook_freshness,
             commands::ask,
+            commands::infographic,
+            commands::media_supported,
             commands::get_settings,
             commands::save_settings
         ])
