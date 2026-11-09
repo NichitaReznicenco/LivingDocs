@@ -244,26 +244,20 @@ impl AppState {
     /// Refuses at once while another generation runs, instead of queueing a second one.
     fn infographic(&self, root: &Path) -> Result<InfographicImage, CommandError> {
         let key = core_sync::project_key(root)?;
-        let path = self.with_provider(|provider, manifests, choice| {
+        let (path, kept) = self.with_provider(|provider, manifests, choice| {
             let media = self.media_for(choice);
             let _generating = self.start_generating(media.infographic_path(&key))?;
-            media::project_infographic(root, provider, manifests, &media)
-                .map_err(CommandError::from)
+            let path = media::project_infographic(root, provider, manifests, &media)?;
+            Ok::<_, CommandError>((path, media.kept_infographic(&key)))
         })?;
-        fs::metadata(&path)
-            .and_then(|metadata| metadata.modified())
-            .and_then(|made_at| {
-                infographic_image(&KeptInfographic {
-                    path: path.clone(),
-                    made_at,
-                })
-            })
-            .map_err(|error| {
-                CommandError::internal(format!(
-                    "инфографика {} не прочитана: {error}",
-                    path.display()
-                ))
-            })
+        let unread = |reason: &dyn std::fmt::Display| {
+            CommandError::internal(format!(
+                "инфографика {} не прочитана: {reason}",
+                path.display()
+            ))
+        };
+        let kept = kept.ok_or_else(|| unread(&"файла нет"))?;
+        infographic_image(&kept).map_err(|error| unread(&error))
     }
 
     /// Reads only what is kept on disk: no provider call, no quota spent. A folder that is gone
