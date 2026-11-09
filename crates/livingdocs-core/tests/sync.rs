@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{built_at, commit_all, init_repo};
 use livingdocs_core::fake_provider::FakeProvider;
@@ -42,6 +42,19 @@ fn app_store() -> (tempfile::TempDir, FileManifestStore) {
     (dir, store)
 }
 
+/// An artifact store path next to the project that nothing creates.
+fn no_artifacts(root: &Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("no-artifacts")
+}
+
+fn glossary_summary(summary: &SyncSummary) -> &PackageSummary {
+    summary
+        .packages
+        .iter()
+        .find(|package| package.name == "Глоссарий домена")
+        .unwrap_or_else(|| panic!("no glossary in {summary:?}"))
+}
+
 fn notebook_titles(provider: &FakeProvider) -> Vec<String> {
     provider.notebooks().into_iter().map(|n| n.title).collect()
 }
@@ -52,23 +65,21 @@ fn glossary_reaches_the_provider_and_is_reported_added() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
 
     let notebooks = provider.notebooks();
     assert_eq!(notebook_titles(&provider), vec!["LivingDocs"]);
     let sources = provider.list_sources(&notebooks[0].id).unwrap();
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].title, "Глоссарий домена");
+    assert_eq!(summary.project, "LivingDocs");
     assert_eq!(
-        summary,
-        SyncSummary {
-            project: "LivingDocs".into(),
-            packages: vec![PackageSummary {
-                name: "Глоссарий домена".into(),
-                status: PackageStatus::Added {
-                    source_id: sources[0].id.clone()
-                },
-            }],
+        glossary_summary(&summary),
+        &PackageSummary {
+            name: "Глоссарий домена".into(),
+            status: PackageStatus::Added {
+                source_id: sources[0].id.clone()
+            },
         }
     );
     assert_eq!(
@@ -91,16 +102,16 @@ fn repeated_sync_keeps_one_source_and_reports_it_unchanged() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    sync_project(&root, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
     let later = chrono::DateTime::parse_from_rfc3339("2026-11-09T10:00:00+02:00").unwrap();
 
-    let summary = sync_project(&root, &provider, &store, later).unwrap();
+    let summary = sync_project(&root, &no_artifacts(&root), &provider, &store, later).unwrap();
 
     let notebook = &provider.notebooks()[0];
     let sources = provider.list_sources(&notebook.id).unwrap();
     assert_eq!(sources.len(), 1, "{sources:?}");
     assert_eq!(
-        summary.packages[0].status,
+        glossary_summary(&summary).status,
         PackageStatus::Unchanged {
             source_id: sources[0].id.clone()
         }
@@ -112,16 +123,16 @@ fn edited_glossary_is_replaced() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    sync_project(&root, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
     fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nНовый термин.\n").unwrap();
 
-    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
 
     let notebook = &provider.notebooks()[0];
     let sources = provider.list_sources(&notebook.id).unwrap();
     assert_eq!(sources.len(), 1, "{sources:?}");
     assert_eq!(
-        summary.packages[0].status,
+        glossary_summary(&summary).status,
         PackageStatus::Replaced {
             source_id: sources[0].id.clone()
         }
@@ -140,16 +151,23 @@ fn missing_context_is_reported_skipped_and_creates_no_notebook() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
 
     assert_eq!(
-        summary.packages,
-        vec![PackageSummary {
+        glossary_summary(&summary),
+        &PackageSummary {
             name: "Глоссарий домена".into(),
             status: PackageStatus::Skipped {
                 reason: "нет CONTEXT.md".into()
             },
-        }]
+        }
+    );
+    assert!(
+        summary
+            .packages
+            .iter()
+            .all(|package| matches!(package.status, PackageStatus::Skipped { .. })),
+        "{summary:?}"
     );
     assert!(provider.notebooks().is_empty());
 }
@@ -161,7 +179,8 @@ fn missing_root_is_an_error_with_readable_message() {
     let typo = tmp.path().join("LivingDox");
     let provider = FakeProvider::new();
 
-    let error = sync_project(&typo, &provider, &store, built_at()).unwrap_err();
+    let error =
+        sync_project(&typo, &no_artifacts(&typo), &provider, &store, built_at()).unwrap_err();
 
     assert!(matches!(error, SyncError::RootNotFound(_)), "{error:?}");
     assert_eq!(
@@ -177,9 +196,30 @@ fn one_notebook_per_project_across_syncs() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    sync_project(&root_a, &provider, &store, built_at()).unwrap();
-    sync_project(&root_a, &provider, &store, built_at()).unwrap();
-    sync_project(&root_b, &provider, &store, built_at()).unwrap();
+    sync_project(
+        &root_a,
+        &no_artifacts(&root_a),
+        &provider,
+        &store,
+        built_at(),
+    )
+    .unwrap();
+    sync_project(
+        &root_a,
+        &no_artifacts(&root_a),
+        &provider,
+        &store,
+        built_at(),
+    )
+    .unwrap();
+    sync_project(
+        &root_b,
+        &no_artifacts(&root_b),
+        &provider,
+        &store,
+        built_at(),
+    )
+    .unwrap();
 
     assert_eq!(notebook_titles(&provider), vec!["LivingDocs", "LivingDocs"]);
 }
@@ -192,7 +232,8 @@ fn drive_root_is_named_as_typed() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&drive, &provider, &store, built_at()).unwrap();
+    let summary =
+        sync_project(&drive, &no_artifacts(&drive), &provider, &store, built_at()).unwrap();
 
     assert_eq!(summary.project, drive.display().to_string());
 }
@@ -224,7 +265,14 @@ fn provider_failure_fails_the_whole_sync() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
 
-    let error = sync_project(&root, &UnreachableProvider, &store, built_at()).unwrap_err();
+    let error = sync_project(
+        &root,
+        &no_artifacts(&root),
+        &UnreachableProvider,
+        &store,
+        built_at(),
+    )
+    .unwrap_err();
 
     assert!(matches!(error, SyncError::Provider(_)), "{error:?}");
     assert_eq!(
@@ -237,7 +285,14 @@ fn provider_failure_fails_the_whole_sync() {
 fn project_outside_git_has_no_freshness_to_report() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
-    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
+    sync_project(
+        &root,
+        &no_artifacts(&root),
+        &FakeProvider::new(),
+        &store,
+        built_at(),
+    )
+    .unwrap();
 
     assert_eq!(
         notebook_freshness(&root, &store).unwrap(),
@@ -260,7 +315,14 @@ fn committed_project_never_synced() {
 fn notebook_is_up_to_date_right_after_sync() {
     let (_tmp, root) = committed_project();
     let (_app, store) = app_store();
-    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
+    sync_project(
+        &root,
+        &no_artifacts(&root),
+        &FakeProvider::new(),
+        &store,
+        built_at(),
+    )
+    .unwrap();
 
     assert_eq!(
         notebook_freshness(&root, &store).unwrap(),
@@ -273,13 +335,13 @@ fn new_commit_makes_the_notebook_stale_until_the_next_sync() {
     let (_tmp, root) = committed_project();
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    sync_project(&root, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
     fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
     commit_all(&root, "code only");
 
     assert_eq!(notebook_freshness(&root, &store).unwrap(), Freshness::Stale);
 
-    sync_project(&root, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &no_artifacts(&root), &provider, &store, built_at()).unwrap();
     assert_eq!(
         notebook_freshness(&root, &store).unwrap(),
         Freshness::UpToDate
@@ -294,4 +356,56 @@ fn freshness_of_missing_root_is_an_error() {
     let error = notebook_freshness(&tmp.path().join("LivingDox"), &store).unwrap_err();
 
     assert!(matches!(error, SyncError::RootNotFound(_)), "{error:?}");
+}
+
+#[test]
+fn every_ready_package_from_both_roots_reaches_the_notebook_in_catalog_order() {
+    let (tmp, root) = project(true);
+    let (_app, store) = app_store();
+    let artifacts = tmp.path().join("artifacts");
+    fs::create_dir_all(artifacts.join("journal/2026-11-08")).unwrap();
+    fs::write(artifacts.join("journal/2026-11-08/day.md"), "# День\n").unwrap();
+    fs::create_dir_all(artifacts.join("issues")).unwrap();
+    fs::write(artifacts.join("issues/001-first.md"), "# 001\n").unwrap();
+    let provider = FakeProvider::new();
+
+    let summary = sync_project(&root, &artifacts, &provider, &store, built_at()).unwrap();
+
+    let notebook = &provider.notebooks()[0];
+    let titles: Vec<String> = provider
+        .list_sources(&notebook.id)
+        .unwrap()
+        .into_iter()
+        .map(|source| source.title)
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Глоссарий домена",
+            "История разработки 2026-11",
+            "Спеки и тикеты"
+        ]
+    );
+    let statuses: Vec<(&str, &str)> = summary
+        .packages
+        .iter()
+        .map(|package| {
+            let status = match package.status {
+                PackageStatus::Added { .. } => "added",
+                PackageStatus::Skipped { .. } => "skipped",
+                _ => "other",
+            };
+            (package.name.as_str(), status)
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("Обзор проекта", "skipped"),
+            ("Глоссарий домена", "added"),
+            ("Архитектурные решения", "skipped"),
+            ("История разработки 2026-11", "added"),
+            ("Спеки и тикеты", "added"),
+        ]
+    );
 }

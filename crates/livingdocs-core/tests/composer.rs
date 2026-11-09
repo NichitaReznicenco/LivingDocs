@@ -1,46 +1,191 @@
 use std::cell::RefCell;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod common;
 
 use chrono::DateTime;
 use common::built_at;
-use livingdocs_core::composer::{BuildContext, PackageOutcome, compose};
+use livingdocs_core::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
 use livingdocs_core::package::Package;
 
-/// `Get-FileHash -Algorithm SHA256` of the UTF-8 glossary body used below.
+/// `sha256sum` of the UTF-8 bodies of the literal packages below.
 const GLOSSARY_BODY_SHA256: &str =
     "50762a22f99805d1e55dfdf939d36788fe900a7ae1dac11f0d9b7ba22f824578";
+const OVERVIEW_BODY_SHA256: &str =
+    "312cf308a6cad999dbdf6633554deef72bd99749ee0e11c9ff6c6573cc4793f8";
+const DECISIONS_BODY_SHA256: &str =
+    "5b3762d6401c1c66de7471e0b063ee72d7923f0faa15dcc7b463b1938aa4d87f";
+const HISTORY_BODY_SHA256: &str =
+    "ba9a55ea325f99efec1cb50003f40ce8aa9e37200638760beeee07f2c7a50eae";
+const SPECS_BODY_SHA256: &str = "955dff0400467d827af2129f328cfe882e16cf3014a45af35993826d22e7fd8c";
 
-fn compose_in(root: &Path, commit_label: &dyn Fn(&[String]) -> String) -> Vec<PackageOutcome> {
-    compose(&BuildContext {
-        root,
-        project: "LivingDocs",
-        built_at: built_at(),
-        commit_label,
-    })
+struct Project {
+    _tmp: tempfile::TempDir,
+    repo: PathBuf,
+    store: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let store = tmp.path().join("store");
+        fs::create_dir(&repo).unwrap();
+        fs::create_dir(&store).unwrap();
+        Self {
+            _tmp: tmp,
+            repo,
+            store,
+        }
+    }
+
+    fn repo_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
+        write_file(&self.repo, relative, contents);
+        self
+    }
+
+    fn store_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
+        write_file(&self.store, relative, contents);
+        self
+    }
+
+    fn compose(&self) -> Vec<PackageOutcome> {
+        self.compose_with(&|_| "abc1234".into(), DEFAULT_MAX_PACKAGE_BYTES)
+    }
+
+    fn compose_with(
+        &self,
+        commit_label: &dyn Fn(&[String]) -> String,
+        max_package_bytes: usize,
+    ) -> Vec<PackageOutcome> {
+        compose(&BuildContext {
+            repo: &self.repo,
+            artifacts: &self.store,
+            project: "LivingDocs",
+            built_at: built_at(),
+            max_package_bytes,
+            commit_label,
+        })
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: impl AsRef<[u8]>) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn names(outcomes: &[PackageOutcome]) -> Vec<&str> {
+    outcomes
+        .iter()
+        .map(|outcome| match outcome {
+            PackageOutcome::Ready(package) => package.name.as_str(),
+            PackageOutcome::Skipped { name, .. } | PackageOutcome::Failed { name, .. } => {
+                name.as_str()
+            }
+        })
+        .collect()
+}
+
+fn outcome<'a>(outcomes: &'a [PackageOutcome], name: &str) -> &'a PackageOutcome {
+    let position = names(outcomes).iter().position(|n| *n == name);
+    &outcomes[position.unwrap_or_else(|| panic!("no package {name:?} in {outcomes:?}"))]
+}
+
+fn ready<'a>(outcomes: &'a [PackageOutcome], name: &str) -> &'a Package {
+    match outcome(outcomes, name) {
+        PackageOutcome::Ready(package) => package,
+        other => panic!("expected ready {name:?}, got {other:?}"),
+    }
+}
+
+fn skipped(name: &str, reason: &str) -> PackageOutcome {
+    PackageOutcome::Skipped {
+        name: name.into(),
+        reason: reason.into(),
+    }
+}
+
+#[test]
+fn empty_project_skips_every_catalog_package_with_reason_in_catalog_order() {
+    let project = Project::new();
+
+    assert_eq!(
+        project.compose(),
+        vec![
+            skipped("Обзор проекта", "нет README.md"),
+            skipped("Глоссарий домена", "нет CONTEXT.md"),
+            skipped("Архитектурные решения", "нет ADR в docs/adr"),
+            skipped("История разработки", "нет журналов в journal/"),
+            skipped("Спеки и тикеты", "нет specs/ и issues/"),
+        ]
+    );
+}
+
+#[test]
+fn missing_artifact_store_skips_store_packages() {
+    let project = Project::new();
+    fs::remove_dir(&project.store).unwrap();
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        outcome(&outcomes, "История разработки"),
+        &skipped("История разработки", "нет хранилища артефактов")
+    );
+    assert_eq!(
+        outcome(&outcomes, "Спеки и тикеты"),
+        &skipped("Спеки и тикеты", "нет хранилища артефактов")
+    );
+}
+
+#[test]
+fn project_overview_is_the_readme_verbatim_under_a_header() {
+    let project = Project::new();
+    project.repo_file("README.md", "# LivingDocs\n\nСинхронизация знаний.\n");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        ready(&outcomes, "Обзор проекта"),
+        &Package {
+            name: "Обзор проекта".into(),
+            document_files: vec!["README.md".into()],
+            text: "---\n\
+                   проект: LivingDocs\n\
+                   содержимое: обзор проекта (README.md)\n\
+                   коммит: abc1234\n\
+                   дата сборки: 2026-11-08 03:46 +02:00\n\
+                   ---\n\
+                   \n\
+                   # LivingDocs\n\nСинхронизация знаний.\n"
+                .into(),
+            content_hash: OVERVIEW_BODY_SHA256.into(),
+        }
+    );
 }
 
 #[test]
 fn glossary_package_has_header_with_project_contents_commit_and_build_date() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("CONTEXT.md"),
+    let project = Project::new();
+    project.repo_file(
+        "CONTEXT.md",
         "# LivingDocs\n\nПакет — единица компоновки.\n",
-    )
-    .unwrap();
+    );
     let asked_files = RefCell::new(Vec::new());
     let label = |files: &[String]| {
-        asked_files.replace(files.to_vec());
+        if files == ["CONTEXT.md"] {
+            asked_files.replace(files.to_vec());
+        }
         "abc1234".to_string()
     };
 
-    let outcomes = compose_in(dir.path(), &label);
+    let outcomes = project.compose_with(&label, DEFAULT_MAX_PACKAGE_BYTES);
 
     assert_eq!(
-        outcomes,
-        vec![PackageOutcome::Ready(Package {
+        ready(&outcomes, "Глоссарий домена"),
+        &Package {
             name: "Глоссарий домена".into(),
             document_files: vec!["CONTEXT.md".into()],
             text: "---\n\
@@ -53,86 +198,512 @@ fn glossary_package_has_header_with_project_contents_commit_and_build_date() {
                    # LivingDocs\n\nПакет — единица компоновки.\n"
                 .into(),
             content_hash: GLOSSARY_BODY_SHA256.into(),
-        })]
+        }
     );
     assert_eq!(asked_files.into_inner(), vec!["CONTEXT.md".to_string()]);
 }
 
 #[test]
 fn glossary_body_drops_utf8_byte_order_mark() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("CONTEXT.md"), "\u{feff}# Глоссарий\n").unwrap();
+    let project = Project::new();
+    project.repo_file("CONTEXT.md", "\u{feff}# Глоссарий\n");
 
-    let outcomes = compose_in(dir.path(), &|_| "abc1234".into());
+    let outcomes = project.compose();
 
-    let PackageOutcome::Ready(package) = &outcomes[0] else {
-        panic!("expected ready package, got {outcomes:?}");
-    };
-    assert!(
-        package.text.ends_with("---\n\n# Глоссарий\n"),
-        "{}",
-        package.text
-    );
-}
-
-#[test]
-fn missing_context_file_skips_glossary_with_reason() {
-    let dir = tempfile::tempdir().unwrap();
-
-    let outcomes = compose_in(dir.path(), &|_| "abc1234".into());
-
-    assert_eq!(
-        outcomes,
-        vec![PackageOutcome::Skipped {
-            name: "Глоссарий домена".into(),
-            reason: "нет CONTEXT.md".into(),
-        }]
-    );
+    let text = &ready(&outcomes, "Глоссарий домена").text;
+    assert!(text.ends_with("---\n\n# Глоссарий\n"), "{text}");
 }
 
 #[test]
 fn non_utf8_context_file_fails_glossary_with_reason() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("CONTEXT.md"),
-        [0xCF, 0xE0, 0xEA, 0xE5, 0xF2],
-    )
-    .unwrap();
+    let project = Project::new();
+    project.repo_file("CONTEXT.md", [0xCF, 0xE0, 0xEA, 0xE5, 0xF2]);
 
-    let outcomes = compose_in(dir.path(), &|_| "abc1234".into());
+    let outcomes = project.compose();
 
     assert_eq!(
-        outcomes,
-        vec![PackageOutcome::Failed {
+        outcome(&outcomes, "Глоссарий домена"),
+        &PackageOutcome::Failed {
             name: "Глоссарий домена".into(),
             reason: "CONTEXT.md не в кодировке UTF-8".into(),
-        }]
+        }
     );
 }
 
 #[test]
-fn content_hash_ignores_build_date_and_commit() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("CONTEXT.md"),
-        "# LivingDocs\n\nПакет — единица компоновки.\n",
-    )
-    .unwrap();
+fn decisions_are_one_package_newest_first_with_file_markers() {
+    let project = Project::new();
+    project
+        .repo_file("docs/adr/0001-rust-core.md", "# Ядро на Rust\n")
+        .repo_file("docs/adr/0002-manifest.md", "# Манифест\n")
+        .repo_file("docs/adr/notes.txt", "не ADR")
+        .repo_file("docs/adr/.draft.md", "черновик");
+    let asked = RefCell::new(Vec::new());
+    let label = |files: &[String]| {
+        asked.borrow_mut().push(files.to_vec());
+        "abc1234".to_string()
+    };
 
-    let first = compose_in(dir.path(), &|_| "abc1234".into());
+    let outcomes = project.compose_with(&label, DEFAULT_MAX_PACKAGE_BYTES);
+
+    let decision_files = vec![
+        "docs/adr/0002-manifest.md".to_string(),
+        "docs/adr/0001-rust-core.md".to_string(),
+    ];
+    assert_eq!(
+        ready(&outcomes, "Архитектурные решения"),
+        &Package {
+            name: "Архитектурные решения".into(),
+            document_files: decision_files.clone(),
+            text: "---\n\
+                   проект: LivingDocs\n\
+                   содержимое: архитектурные решения (docs/adr), новые сверху\n\
+                   коммит: abc1234\n\
+                   дата сборки: 2026-11-08 03:46 +02:00\n\
+                   ---\n\
+                   \n\
+                   === файл: docs/adr/0002-manifest.md ===\n\
+                   \n\
+                   # Манифест\n\
+                   \n\
+                   === файл: docs/adr/0001-rust-core.md ===\n\
+                   \n\
+                   # Ядро на Rust\n"
+                .into(),
+            content_hash: DECISIONS_BODY_SHA256.into(),
+        }
+    );
+    assert!(asked.into_inner().contains(&decision_files));
+}
+
+/// Marks any non-empty file list as edited, so a header shows whether files were passed.
+fn label_marking_files(files: &[String]) -> String {
+    if files.is_empty() {
+        "abc1234".into()
+    } else {
+        "abc1234 + незакоммиченные правки".into()
+    }
+}
+
+#[test]
+fn journals_become_one_history_package_per_month_in_date_order() {
+    let project = Project::new();
+    project
+        .store_file(
+            "journal/2026-11-08/first-sync.md",
+            "# Первая синхронизация\n",
+        )
+        .store_file("journal/2026-11-08/first-sync.html", "<html>")
+        .store_file("journal/2026-11-08/first-sync.json", "{}")
+        .store_file("journal/2026-11-08/raw/notes.md", "вложенная папка")
+        .store_file("journal/2026-11-07/001-rust-toolchain.md", "# Тулчейн\n")
+        .store_file("journal/2026-10-30/kickoff.md", "# Старт\n")
+        .store_file("journal/index.md", "# Оглавление\n")
+        .store_file("journal/drafts/idea.md", "не дата");
+
+    let outcomes = project.compose_with(&label_marking_files, DEFAULT_MAX_PACKAGE_BYTES);
+
+    assert_eq!(
+        names(&outcomes),
+        vec![
+            "Обзор проекта",
+            "Глоссарий домена",
+            "Архитектурные решения",
+            "История разработки 2026-10",
+            "История разработки 2026-11",
+            "Спеки и тикеты",
+        ]
+    );
+    assert_eq!(
+        ready(&outcomes, "История разработки 2026-10").document_files,
+        vec!["journal/2026-10-30/kickoff.md".to_string()]
+    );
+    assert_eq!(
+        ready(&outcomes, "История разработки 2026-11"),
+        &Package {
+            name: "История разработки 2026-11".into(),
+            document_files: vec![
+                "journal/2026-11-07/001-rust-toolchain.md".into(),
+                "journal/2026-11-08/first-sync.md".into(),
+            ],
+            text: "---\n\
+                   проект: LivingDocs\n\
+                   содержимое: журнал разработки за 2026-11 (journal/)\n\
+                   коммит: abc1234\n\
+                   дата сборки: 2026-11-08 03:46 +02:00\n\
+                   ---\n\
+                   \n\
+                   === файл: journal/2026-11-07/001-rust-toolchain.md ===\n\
+                   \n\
+                   # Тулчейн\n\
+                   \n\
+                   === файл: journal/2026-11-08/first-sync.md ===\n\
+                   \n\
+                   # Первая синхронизация\n"
+                .into(),
+            content_hash: HISTORY_BODY_SHA256.into(),
+        }
+    );
+}
+
+#[test]
+fn specs_then_tickets_form_one_package() {
+    let project = Project::new();
+    project
+        .store_file("specs/sync.md", "# Spec синхронизации\n")
+        .store_file("issues/002-second.md", "# 002\n")
+        .store_file("issues/001-first.md", "# 001\n");
+
+    let outcomes = project.compose_with(&label_marking_files, DEFAULT_MAX_PACKAGE_BYTES);
+
+    assert_eq!(
+        ready(&outcomes, "Спеки и тикеты"),
+        &Package {
+            name: "Спеки и тикеты".into(),
+            document_files: vec![
+                "specs/sync.md".into(),
+                "issues/001-first.md".into(),
+                "issues/002-second.md".into(),
+            ],
+            text: "---\n\
+                   проект: LivingDocs\n\
+                   содержимое: спецификации и тикеты (specs/, issues/)\n\
+                   коммит: abc1234\n\
+                   дата сборки: 2026-11-08 03:46 +02:00\n\
+                   ---\n\
+                   \n\
+                   === файл: specs/sync.md ===\n\
+                   \n\
+                   # Spec синхронизации\n\
+                   \n\
+                   === файл: issues/001-first.md ===\n\
+                   \n\
+                   # 001\n\
+                   \n\
+                   === файл: issues/002-second.md ===\n\
+                   \n\
+                   # 002\n"
+                .into(),
+            content_hash: SPECS_BODY_SHA256.into(),
+        }
+    );
+}
+
+#[test]
+fn tickets_alone_still_form_the_specs_package() {
+    let project = Project::new();
+    project.store_file("issues/001-first.md", "# 001\n");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        ready(&outcomes, "Спеки и тикеты").document_files,
+        vec!["issues/001-first.md".to_string()]
+    );
+}
+
+fn ready_texts(outcomes: &[PackageOutcome]) -> String {
+    outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            PackageOutcome::Ready(package) => Some(package.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn nothing_outside_the_allowlist_reaches_any_package() {
+    let project = Project::new();
+    project
+        .repo_file("README.md", "# Обзор\n")
+        .repo_file("CONTEXT.md", "# Глоссарий\n")
+        .repo_file("docs/adr/0001-core.md", "# ADR\n")
+        .repo_file(".env", "LEAK-REPO-ENV")
+        .repo_file(".env.local", "LEAK-REPO-ENV-LOCAL")
+        .repo_file("docs/adr/.env.md", "LEAK-HIDDEN-MD")
+        .repo_file("docs/adr/id_rsa.pem", "LEAK-PEM")
+        .repo_file("docs/adr/server.key", "LEAK-KEY")
+        .repo_file("docs/adr/drafts/0003-draft.md", "LEAK-NESTED")
+        .repo_file("docs/guide.md", "LEAK-OTHER-DOCS")
+        .repo_file("src/main.rs", "LEAK-CODE")
+        .store_file("journal/2026-11-08/day.md", "# День\n")
+        .store_file("journal/2026-11-08/.env", "LEAK-STORE-ENV")
+        .store_file("issues/001-first.md", "# 001\n")
+        .store_file("agents/domain.md", "LEAK-AGENTS")
+        .store_file("research/note.md", "LEAK-RESEARCH")
+        .store_file("research/.venv/lib/site.py", "LEAK-VENV");
+
+    let outcomes = project.compose();
+
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, PackageOutcome::Ready(_))),
+        "{outcomes:?}"
+    );
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+}
+
+#[test]
+fn symlinked_document_is_not_followed_out_of_the_root() {
+    let project = Project::new();
+    let outside = project.repo.parent().unwrap().join("secret.md");
+    fs::write(&outside, "LEAK-THROUGH-LINK").unwrap();
+    project.repo_file("docs/adr/0001-core.md", "# ADR\n");
+    let link = project.repo.join("docs/adr/0002-link.md");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&outside, &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link);
+    if let Err(error) = made {
+        eprintln!("SKIPPED symlinked_document_is_not_followed_out_of_the_root: {error}");
+        return;
+    }
+
+    let outcomes = project.compose();
+
+    let decisions = ready(&outcomes, "Архитектурные решения");
+    assert_eq!(
+        decisions.document_files,
+        vec!["docs/adr/0001-core.md".to_string()]
+    );
+    assert!(!decisions.text.contains("LEAK"), "{}", decisions.text);
+}
+
+#[test]
+fn token_lines_are_cut_from_documents_before_packaging() {
+    let project = Project::new();
+    let token = format!("github_pat_{}_{}", "1A".repeat(11), "z".repeat(59));
+    project
+        .store_file(
+            "journal/2026-11-08/day.md",
+            format!("# День\nPAT: {token}\nДальше по плану.\n"),
+        )
+        .repo_file(
+            "CONTEXT.md",
+            format!("# Глоссарий\nsecret = {}\n", "s".repeat(20)),
+        );
+
+    let outcomes = project.compose();
+
+    let history = &ready(&outcomes, "История разработки 2026-11").text;
+    assert!(!history.contains(&token), "{history}");
+    assert!(
+        history.ends_with("# День\n[строка вырезана: похожа на секрет]\nДальше по плану.\n"),
+        "{history}"
+    );
+    let glossary = &ready(&outcomes, "Глоссарий домена").text;
+    assert!(
+        glossary.ends_with("# Глоссарий\n[строка вырезана: похожа на секрет]\n"),
+        "{glossary}"
+    );
+}
+
+fn body(package: &Package) -> &str {
+    package
+        .text
+        .split_once("\n---\n\n")
+        .map(|(_, body)| body)
+        .unwrap_or_else(|| panic!("no header in {}", package.text))
+}
+
+fn header_line<'a>(package: &'a Package, key: &str) -> &'a str {
+    package
+        .text
+        .lines()
+        .find(|line| line.starts_with(key))
+        .unwrap_or_else(|| panic!("no {key} in {}", package.text))
+}
+
+#[test]
+fn oversized_package_splits_at_document_boundaries_into_named_parts() {
+    let project = Project::new();
+    // Each section is 147 bytes: a 38-byte marker block and a 109-byte document.
+    for number in 1..=3 {
+        project.repo_file(
+            &format!("docs/adr/000{number}-x.md"),
+            format!("# ADR {number}\n{}\n", "а".repeat(50)),
+        );
+    }
+
+    let outcomes = project.compose_with(&|_| "abc1234".into(), 300);
+
+    let first = ready(&outcomes, "Архитектурные решения (часть 1 из 2)");
+    let second = ready(&outcomes, "Архитектурные решения (часть 2 из 2)");
+    assert!(!names(&outcomes).contains(&"Архитектурные решения"));
+    assert_eq!(
+        first.document_files,
+        vec![
+            "docs/adr/0003-x.md".to_string(),
+            "docs/adr/0002-x.md".to_string()
+        ]
+    );
+    assert_eq!(
+        second.document_files,
+        vec!["docs/adr/0001-x.md".to_string()]
+    );
+    assert_eq!(
+        header_line(first, "содержимое:"),
+        "содержимое: архитектурные решения (docs/adr), новые сверху, часть 1 из 2"
+    );
+    assert_eq!(body(first).len(), 295);
+    assert!(body(second).starts_with("=== файл: docs/adr/0001-x.md ===\n\n# ADR 1\n"));
+}
+
+#[test]
+fn document_larger_than_the_limit_splits_by_lines_under_repeated_marker() {
+    let project = Project::new();
+    // A 46-byte marker block leaves 254 bytes per part: five 48-byte lines.
+    let lines: Vec<String> = (10..20)
+        .map(|n| format!("строка {n}: {}", "x".repeat(30)))
+        .collect();
+    project.store_file("journal/2026-11-08/long.md", lines.join("\n") + "\n");
+
+    let outcomes = project.compose_with(&|_| "abc1234".into(), 300);
+
+    let marker = "=== файл: journal/2026-11-08/long.md ===\n\n";
+    let parts: Vec<&Package> = (1..=2)
+        .map(|i| {
+            ready(
+                &outcomes,
+                &format!("История разработки 2026-11 (часть {i} из 2)"),
+            )
+        })
+        .collect();
+    let mut restored = Vec::new();
+    for part in &parts {
+        assert_eq!(
+            part.document_files,
+            vec!["journal/2026-11-08/long.md".to_string()]
+        );
+        let rest = body(part)
+            .strip_prefix(marker)
+            .unwrap_or_else(|| panic!("no marker in {}", part.text));
+        assert!(body(part).len() <= 300, "{}", body(part).len());
+        restored.extend(rest.lines().map(str::to_string));
+    }
+    assert_eq!(restored, lines);
+}
+
+#[test]
+fn content_hash_ignores_build_date_and_commit() {
+    let project = Project::new();
+    project.repo_file(
+        "CONTEXT.md",
+        "# LivingDocs\n\nПакет — единица компоновки.\n",
+    );
+
+    let first = project.compose();
     let later = compose(&BuildContext {
-        root: dir.path(),
+        repo: &project.repo,
+        artifacts: &project.store,
         project: "LivingDocs",
         built_at: DateTime::parse_from_rfc3339("2026-12-01T10:00:00+02:00").unwrap(),
+        max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
         commit_label: &|_| "def5678 + незакоммиченные правки".into(),
     });
 
-    let hashes: Vec<&str> = [&first[0], &later[0]]
-        .iter()
-        .map(|outcome| match outcome {
-            PackageOutcome::Ready(package) => package.content_hash.as_str(),
-            other => panic!("expected ready package, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(hashes, vec![GLOSSARY_BODY_SHA256, GLOSSARY_BODY_SHA256]);
+    let hashes = [
+        ready(&first, "Глоссарий домена").content_hash.as_str(),
+        ready(&later, "Глоссарий домена").content_hash.as_str(),
+    ];
+    assert_eq!(hashes, [GLOSSARY_BODY_SHA256, GLOSSARY_BODY_SHA256]);
+}
+
+#[test]
+fn each_part_of_a_split_package_hashes_only_its_own_body() {
+    let project = Project::new();
+    for number in 1..=3 {
+        project.repo_file(
+            &format!("docs/adr/000{number}-x.md"),
+            format!("# ADR {number}\n{}\n", "а".repeat(50)),
+        );
+    }
+
+    let outcomes = project.compose_with(&|_| "abc1234".into(), 300);
+
+    let first = ready(&outcomes, "Архитектурные решения (часть 1 из 2)");
+    let second = ready(&outcomes, "Архитектурные решения (часть 2 из 2)");
+    assert_ne!(first.content_hash, second.content_hash);
+    assert_eq!(first.content_hash.len(), 64);
+}
+
+#[cfg(windows)]
+fn link(target: &Path, link: &Path) -> std::io::Result<()> {
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+#[cfg(unix)]
+fn link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[test]
+fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
+    let project = Project::new();
+    let outside = project.repo.parent().unwrap().join("outside");
+    write_file(&outside, "notes.md", "LEAK-LINKED-README");
+    write_file(&outside, "adr/0001-x.md", "LEAK-LINKED-ADR");
+    write_file(&outside, "journal/2026-11-08/day.md", "LEAK-LINKED-JOURNAL");
+    fs::create_dir_all(project.repo.join("docs")).unwrap();
+    let links = [
+        (outside.join("notes.md"), project.repo.join("README.md")),
+        (outside.join("adr"), project.repo.join("docs/adr")),
+        (outside.join("journal"), project.store.join("journal")),
+    ];
+    for (target, path) in &links {
+        if let Err(error) = link(target, path) {
+            eprintln!("SKIPPED linked_catalog_files_and_folders: {error}");
+            return;
+        }
+    }
+
+    let outcomes = project.compose();
+
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+    assert_eq!(
+        outcome(&outcomes, "Обзор проекта"),
+        &skipped("Обзор проекта", "README.md — ссылка, не читается")
+    );
+    assert_eq!(
+        outcome(&outcomes, "Архитектурные решения"),
+        &skipped("Архитектурные решения", "нет ADR в docs/adr")
+    );
+    assert_eq!(
+        outcome(&outcomes, "История разработки"),
+        &skipped("История разработки", "нет журналов в journal/")
+    );
+}
+
+#[test]
+fn only_zero_padded_real_dates_name_journal_folders() {
+    let project = Project::new();
+    project
+        .store_file("journal/2026-1-5/unpadded.md", "LEAK-UNPADDED")
+        .store_file("journal/1-1-1/short.md", "LEAK-SHORT")
+        .store_file("journal/2026-02-30/impossible.md", "LEAK-IMPOSSIBLE")
+        .store_file("journal/2026-11-08/day.md", "# День\n");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        names(&outcomes),
+        vec![
+            "Обзор проекта",
+            "Глоссарий домена",
+            "Архитектурные решения",
+            "История разработки 2026-11",
+            "Спеки и тикеты",
+        ]
+    );
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
 }

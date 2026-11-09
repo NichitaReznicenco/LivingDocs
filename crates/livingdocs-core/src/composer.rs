@@ -1,23 +1,32 @@
 //! Composer: builds packages from project documents.
+//!
+//! Only the allowlisted catalog is read: `README.md`, `CONTEXT.md` and `docs/adr/*.md` from the
+//! repository, `journal/<YYYY-MM-DD>/*.md`, `specs/*.md` and `issues/*.md` from the artifact
+//! store. Every document passes secret redaction before it is packaged.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, NaiveDate};
 
 use crate::package::{Header, Package, content_hash, render};
+use crate::secrets::redact;
 
-pub const GLOSSARY_NAME: &str = "Глоссарий домена";
-const GLOSSARY_FILE: &str = "CONTEXT.md";
-const GLOSSARY_CONTENTS: &str = "глоссарий предметной области (CONTEXT.md)";
+/// Comfortably below the notebook's per-source limit of 500 000 words.
+pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 1_000_000;
 const BYTE_ORDER_MARK: char = '\u{feff}';
+const NO_ARTIFACTS: &str = "нет хранилища артефактов";
 
 pub struct BuildContext<'a> {
-    pub root: &'a Path,
+    pub repo: &'a Path,
+    pub artifacts: &'a Path,
     pub project: &'a str,
     pub built_at: DateTime<FixedOffset>,
-    /// Commit label for the given package source files (relative to `root`).
+    /// Upper bound for a package body; larger packages are split into parts.
+    pub max_package_bytes: usize,
+    /// Commit label for the given repository document files (relative to `repo`).
     pub commit_label: &'a dyn Fn(&[String]) -> String,
 }
 
@@ -37,56 +46,385 @@ impl PackageOutcome {
     }
 }
 
-pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    vec![glossary(ctx)]
+/// A package made of exactly one repository file, whose text becomes the body verbatim.
+struct SingleFilePackage {
+    name: &'static str,
+    file: &'static str,
+    contents: &'static str,
 }
 
-fn glossary(ctx: &BuildContext) -> PackageOutcome {
-    let body = match read_document(ctx.root, GLOSSARY_FILE) {
-        Ok(body) => body,
+const OVERVIEW: SingleFilePackage = SingleFilePackage {
+    name: "Обзор проекта",
+    file: "README.md",
+    contents: "обзор проекта (README.md)",
+};
+
+const GLOSSARY: SingleFilePackage = SingleFilePackage {
+    name: "Глоссарий домена",
+    file: "CONTEXT.md",
+    contents: "глоссарий предметной области (CONTEXT.md)",
+};
+
+const MARKDOWN_EXTENSION: &str = ".md";
+const DECISIONS_NAME: &str = "Архитектурные решения";
+const DECISIONS_DIR: &str = "docs/adr";
+const HISTORY_DIR: &str = "journal";
+const JOURNAL_DAY_FORMAT: &str = "%Y-%m-%d";
+const JOURNAL_MONTH_FORMAT: &str = "%Y-%m";
+const HISTORY_NAME: &str = "История разработки";
+const SPECS_NAME: &str = "Спеки и тикеты";
+const SPECS_DIR: &str = "specs";
+const TICKETS_DIR: &str = "issues";
+const SECTION_SEPARATOR: &str = "\n";
+
+/// Every package of the catalog, in catalog order.
+pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    let mut outcomes = Vec::new();
+    outcomes.extend(single_file(ctx, &OVERVIEW));
+    outcomes.extend(single_file(ctx, &GLOSSARY));
+    outcomes.extend(decisions(ctx));
+    outcomes.extend(history(ctx));
+    outcomes.extend(specs_and_tickets(ctx));
+    outcomes
+}
+
+fn single_file(ctx: &BuildContext, spec: &SingleFilePackage) -> Vec<PackageOutcome> {
+    let text = match read_document(ctx.repo, spec.file) {
+        Ok(text) => text,
         Err(DocumentProblem::Missing) => {
-            return PackageOutcome::Skipped {
-                name: GLOSSARY_NAME.into(),
-                reason: format!("нет {GLOSSARY_FILE}"),
-            };
+            return vec![skipped(spec.name, &format!("нет {}", spec.file))];
         }
-        Err(DocumentProblem::Unreadable(reason)) => {
-            return PackageOutcome::Failed {
-                name: GLOSSARY_NAME.into(),
-                reason,
+        Err(DocumentProblem::Linked) => {
+            return vec![skipped(spec.name, &linked_reason(spec.file))];
+        }
+        Err(DocumentProblem::Unreadable(reason)) => return vec![failed(spec.name, reason)],
+    };
+    let draft = Draft {
+        origin: Origin::Repo,
+        layout: Layout::Verbatim,
+        name: spec.name,
+        contents: spec.contents,
+    };
+    let document = Document {
+        path: spec.file.to_string(),
+        text,
+    };
+    assemble(ctx, &draft, &[document])
+}
+
+/// All ADRs as one package; numbered file names put the newest first when reversed.
+fn decisions(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    let mut files = markdown_files(ctx.repo, DECISIONS_DIR);
+    if files.is_empty() {
+        return vec![skipped(DECISIONS_NAME, "нет ADR в docs/adr")];
+    }
+    files.reverse();
+    let draft = Draft::marked(
+        Origin::Repo,
+        DECISIONS_NAME,
+        "архитектурные решения (docs/adr), новые сверху",
+    );
+    read_and_assemble(ctx, &draft, &files)
+}
+
+/// One package per month from `journal/<YYYY-MM-DD>/*.md`, months and days in date order.
+fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    if !ctx.artifacts.is_dir() {
+        return vec![skipped(HISTORY_NAME, NO_ARTIFACTS)];
+    }
+    let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for day in journal_days(ctx.artifacts) {
+        let folder = day.format(JOURNAL_DAY_FORMAT);
+        let files = markdown_files(ctx.artifacts, &format!("{HISTORY_DIR}/{folder}"));
+        if !files.is_empty() {
+            let month = day.format(JOURNAL_MONTH_FORMAT).to_string();
+            months.entry(month).or_default().extend(files);
+        }
+    }
+    if months.is_empty() {
+        return vec![skipped(HISTORY_NAME, "нет журналов в journal/")];
+    }
+    months
+        .iter()
+        .flat_map(|(month, files)| {
+            let name = format!("{HISTORY_NAME} {month}");
+            let contents = format!("журнал разработки за {month} (journal/)");
+            read_and_assemble(
+                ctx,
+                &Draft::marked(Origin::Artifacts, &name, &contents),
+                files,
+            )
+        })
+        .collect()
+}
+
+/// Day folders of the journal named exactly `YYYY-MM-DD` with a real date, oldest first;
+/// links are not followed.
+fn journal_days(artifacts: &Path) -> Vec<NaiveDate> {
+    if !stays_inside(artifacts, HISTORY_DIR) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(artifacts.join(HISTORY_DIR)) else {
+        return Vec::new();
+    };
+    let mut days: Vec<NaiveDate> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| journal_day(&name))
+        .collect();
+    days.sort();
+    days
+}
+
+/// Lenient date parsing accepts `2026-1-5`; only the canonical spelling names a day folder.
+fn journal_day(name: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(name, JOURNAL_DAY_FORMAT)
+        .ok()
+        .filter(|day| day.format(JOURNAL_DAY_FORMAT).to_string() == name)
+}
+
+fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    if !ctx.artifacts.is_dir() {
+        return vec![skipped(SPECS_NAME, NO_ARTIFACTS)];
+    }
+    let mut files = markdown_files(ctx.artifacts, SPECS_DIR);
+    files.extend(markdown_files(ctx.artifacts, TICKETS_DIR));
+    if files.is_empty() {
+        return vec![skipped(SPECS_NAME, "нет specs/ и issues/")];
+    }
+    let draft = Draft::marked(
+        Origin::Artifacts,
+        SPECS_NAME,
+        "спецификации и тикеты (specs/, issues/)",
+    );
+    read_and_assemble(ctx, &draft, &files)
+}
+
+/// Regular, visible `*.md` files directly inside `dir`, as `dir/<name>`, sorted by name.
+/// Symlinks are never followed, so a link cannot pull a file from outside the root.
+fn markdown_files(root: &Path, dir: &str) -> Vec<String> {
+    if !stays_inside(root, dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(root.join(dir)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.') && name.ends_with(MARKDOWN_EXTENSION))
+        .map(|name| format!("{dir}/{name}"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Which root a package reads from. Artifact files are outside git, so they never mark the
+/// commit as edited: the header carries the repository HEAD as a point in time.
+#[derive(Clone, Copy)]
+enum Origin {
+    Repo,
+    Artifacts,
+}
+
+/// Verbatim: the single document is the body as is. Marked: each document under a
+/// `=== файл: <path> ===` line, documents separated by a blank line.
+#[derive(Clone, Copy)]
+enum Layout {
+    Verbatim,
+    Marked,
+}
+
+struct Draft<'a> {
+    origin: Origin,
+    layout: Layout,
+    name: &'a str,
+    contents: &'a str,
+}
+
+impl<'a> Draft<'a> {
+    fn marked(origin: Origin, name: &'a str, contents: &'a str) -> Self {
+        Self {
+            origin,
+            layout: Layout::Marked,
+            name,
+            contents,
+        }
+    }
+}
+
+struct Document {
+    path: String,
+    text: String,
+}
+
+#[derive(Default)]
+struct Part {
+    files: Vec<String>,
+    body: String,
+}
+
+fn read_and_assemble(ctx: &BuildContext, draft: &Draft, files: &[String]) -> Vec<PackageOutcome> {
+    let root = match draft.origin {
+        Origin::Repo => ctx.repo,
+        Origin::Artifacts => ctx.artifacts,
+    };
+    let mut documents = Vec::with_capacity(files.len());
+    for path in files {
+        match read_document(root, path) {
+            Ok(text) => documents.push(Document {
+                path: path.clone(),
+                text,
+            }),
+            Err(DocumentProblem::Missing) => {
+                return vec![failed(draft.name, format!("{path} исчез во время сборки"))];
+            }
+            Err(DocumentProblem::Linked) => return vec![failed(draft.name, linked_reason(path))],
+            Err(DocumentProblem::Unreadable(reason)) => return vec![failed(draft.name, reason)],
+        }
+    }
+    assemble(ctx, draft, &documents)
+}
+
+/// Renders the draft as one package, or as numbered parts when the body exceeds the limit.
+fn assemble(ctx: &BuildContext, draft: &Draft, documents: &[Document]) -> Vec<PackageOutcome> {
+    let parts = split_into_parts(documents, draft.layout, ctx.max_package_bytes);
+    let total = parts.len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let (name, contents) = if total == 1 {
+                (draft.name.to_string(), draft.contents.to_string())
+            } else {
+                let number = index + 1;
+                (
+                    format!("{} (часть {number} из {total})", draft.name),
+                    format!("{}, часть {number} из {total}", draft.contents),
+                )
             };
+            let commit = match draft.origin {
+                Origin::Repo => (ctx.commit_label)(&part.files),
+                Origin::Artifacts => (ctx.commit_label)(&[]),
+            };
+            let header = Header {
+                project: ctx.project,
+                contents: &contents,
+                commit: &commit,
+                built_at: ctx.built_at,
+            };
+            PackageOutcome::Ready(Package {
+                name,
+                text: render(&header, &part.body),
+                content_hash: content_hash(&part.body),
+                document_files: part.files,
+            })
+        })
+        .collect()
+}
+
+/// Packs sections greedily into parts of at most `limit` bytes. A document that alone exceeds
+/// the limit is cut at line boundaries; a single line longer than the limit stays whole.
+fn split_into_parts(documents: &[Document], layout: Layout, limit: usize) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut current = Part::default();
+    for document in documents {
+        for section in sections(document, layout, limit) {
+            let grown = current.body.len() + SECTION_SEPARATOR.len() + section.len();
+            if !current.files.is_empty() && grown > limit {
+                parts.push(std::mem::take(&mut current));
+            }
+            if !current.files.is_empty() {
+                current.body.push_str(SECTION_SEPARATOR);
+            }
+            current.body.push_str(&section);
+            if current.files.last() != Some(&document.path) {
+                current.files.push(document.path.clone());
+            }
+        }
+    }
+    if !current.files.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+fn sections(document: &Document, layout: Layout, limit: usize) -> Vec<String> {
+    let (prefix, text) = match layout {
+        Layout::Verbatim => (String::new(), document.text.clone()),
+        Layout::Marked => {
+            let mut text = document.text.clone();
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            (format!("=== файл: {} ===\n\n", document.path), text)
         }
     };
-    let document_files = vec![GLOSSARY_FILE.to_string()];
-    let commit = (ctx.commit_label)(&document_files);
-    let header = Header {
-        project: ctx.project,
-        contents: GLOSSARY_CONTENTS,
-        commit: &commit,
-        built_at: ctx.built_at,
-    };
-    PackageOutcome::Ready(Package {
-        name: GLOSSARY_NAME.into(),
-        document_files,
-        text: render(&header, &body),
-        content_hash: content_hash(&body),
-    })
+    if prefix.len() + text.len() <= limit {
+        return vec![prefix + &text];
+    }
+    let budget = limit.saturating_sub(prefix.len());
+    let mut chunks = Vec::new();
+    let mut chunk = String::new();
+    for line in text.split_inclusive('\n') {
+        if !chunk.is_empty() && chunk.len() + line.len() > budget {
+            chunks.push(format!("{prefix}{}", std::mem::take(&mut chunk)));
+        }
+        chunk.push_str(line);
+    }
+    if !chunk.is_empty() {
+        chunks.push(format!("{prefix}{chunk}"));
+    }
+    chunks
+}
+
+fn failed(name: &str, reason: String) -> PackageOutcome {
+    PackageOutcome::Failed {
+        name: name.into(),
+        reason,
+    }
+}
+
+fn skipped(name: &str, reason: &str) -> PackageOutcome {
+    PackageOutcome::Skipped {
+        name: name.into(),
+        reason: reason.into(),
+    }
+}
+
+fn linked_reason(path: &str) -> String {
+    format!("{path} — ссылка, не читается")
 }
 
 enum DocumentProblem {
     Missing,
+    Linked,
     Unreadable(String),
 }
 
+/// False when any component of `relative` under `root` is a symlink or junction, so no
+/// file or folder of the catalog can redirect reading outside its root.
+fn stays_inside(root: &Path, relative: &str) -> bool {
+    let mut path = root.to_path_buf();
+    Path::new(relative).components().all(|component| {
+        path.push(component);
+        !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    })
+}
+
+/// Reads a UTF-8 document without its byte order mark, with secret-looking lines cut out.
 fn read_document(root: &Path, relative: &str) -> Result<String, DocumentProblem> {
+    if !stays_inside(root, relative) {
+        return Err(DocumentProblem::Linked);
+    }
     let bytes = fs::read(root.join(relative)).map_err(|error| match error.kind() {
         ErrorKind::NotFound => DocumentProblem::Missing,
         _ => DocumentProblem::Unreadable(format!("не удалось прочитать {relative}: {error}")),
     })?;
     let text = String::from_utf8(bytes)
         .map_err(|_| DocumentProblem::Unreadable(format!("{relative} не в кодировке UTF-8")))?;
-    Ok(match text.strip_prefix(BYTE_ORDER_MARK) {
-        Some(rest) => rest.to_string(),
-        None => text,
-    })
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&text);
+    Ok(redact(text))
 }

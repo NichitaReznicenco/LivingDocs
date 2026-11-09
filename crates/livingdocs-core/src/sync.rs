@@ -8,7 +8,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::composer::{BuildContext, PackageOutcome, compose};
+use crate::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, ManifestError};
 use crate::provider::{NotebookProvider, ProviderError, SourceId};
@@ -89,6 +89,7 @@ pub enum SyncError {
 
 pub fn sync_project(
     root: &Path,
+    artifacts: &Path,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     built_at: DateTime<FixedOffset>,
@@ -98,9 +99,11 @@ pub fn sync_project(
     let head_commit = git::head_sha(root);
     let commit_label = |files: &[String]| git::commit_label(root, files);
     let outcomes = compose(&BuildContext {
-        root,
+        repo: root,
+        artifacts,
         project: &project,
         built_at,
+        max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
         commit_label: &commit_label,
     });
     let target = SyncTarget {

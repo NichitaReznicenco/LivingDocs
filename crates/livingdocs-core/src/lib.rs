@@ -5,4 +5,6 @@ pub mod manifest;
 pub mod package;
 pub mod provider;
 mod reconcile;
+pub mod secrets;
+pub mod store;
 pub mod sync;

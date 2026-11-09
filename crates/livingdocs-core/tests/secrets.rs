@@ -1,0 +1,81 @@
+use livingdocs_core::secrets::redact;
+
+const MARKER: &str = "[строка вырезана: похожа на секрет]";
+
+/// Token-shaped values are assembled at run time so the repository holds no secret literals.
+fn secret_lines() -> Vec<String> {
+    vec![
+        format!("токен: ghp_{}", "A1b2".repeat(9)),
+        format!("PAT github_pat_{}_{}", "1A".repeat(11), "z".repeat(59)),
+        format!("ключ {}{}", "AKIA", "IOSFODNN7EXAMPLE"),
+        format!("slack xoxb-{}-{}", "1234567890", "abcdefghijkl"),
+        format!("openai sk-{}", "x".repeat(32)),
+        format!("anthropic sk-ant-api03-{}", "y".repeat(40)),
+        format!("google AIza{}", "B".repeat(35)),
+        format!(
+            "jwt eyJ{}.eyJ{}.{}",
+            "h".repeat(20),
+            "p".repeat(20),
+            "s".repeat(20)
+        ),
+        format!("Authorization: Bearer {}", "t".repeat(24)),
+        "DATABASE_URL=postgres://admin:hunter2@db.local:5432/app".to_string(),
+        format!("API_KEY={}", "k".repeat(20)),
+        format!("password: \"{}\"", "p4ss".repeat(5)),
+        format!("private_key = {}", "0123456789abcdef".repeat(2)),
+        format!("ENCRYPTION_KEY={}", "e".repeat(24)),
+        format!("client_secret: \"{}\"", "c".repeat(20)),
+        format!("export GITHUB_TOKEN={}", "g".repeat(20)),
+    ]
+}
+
+#[test]
+fn each_token_shaped_line_is_replaced_by_the_marker_and_neighbours_stay() {
+    for line in secret_lines() {
+        let text = format!("до\n{line}\nпосле\n");
+
+        assert_eq!(
+            redact(&text),
+            format!("до\n{MARKER}\nпосле\n"),
+            "line: {line}"
+        );
+    }
+}
+
+#[test]
+fn private_key_block_becomes_a_single_marker() {
+    let text = "до\n\
+                -----BEGIN OPENSSH PRIVATE KEY-----\n\
+                b3BlbnNzaC1rZXktdjEAAAAA\n\
+                AAAAAAAABAAAAMwAAAAtzc2gtZW\n\
+                -----END OPENSSH PRIVATE KEY-----\n\
+                после\n";
+
+    assert_eq!(redact(text), format!("до\n{MARKER}\nпосле\n"));
+}
+
+#[test]
+fn unterminated_private_key_drops_everything_after_it() {
+    let text = "до\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nещё\n";
+
+    assert_eq!(redact(text), format!("до\n{MARKER}\n"));
+}
+
+#[test]
+fn crlf_line_endings_survive_redaction() {
+    let text = format!("до\r\nAPI_KEY={}\r\nпосле\r\n", "k".repeat(20));
+
+    assert_eq!(redact(&text), format!("до\r\n{MARKER}\r\nпосле\r\n"));
+}
+
+#[test]
+fn prose_about_tokens_and_hashes_is_left_alone() {
+    let text = "Токен (token) хранится в Git Credential Manager; password в чат не пишем.\n\
+                sk-ключи и API_KEY лежат в vault.\n\
+                TEST_SLOT_BYPASS=1 — только по просьбе.\n\
+                Коммит f27ae44, полный 0123456789abcdef0123456789abcdef01234567.\n\
+                См. https://github.com/NichitaReznicenco/LivingDocs/issues/4\n\
+                task-0123456789abcdefghijklmn\n";
+
+    assert_eq!(redact(text), text);
+}

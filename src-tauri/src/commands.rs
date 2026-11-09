@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::store::artifact_store;
 use livingdocs_core::sync::{self as core_sync, Freshness, SyncError, SyncSummary};
 use serde::Serialize;
 use tauri::State;
@@ -32,12 +33,20 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let built_at = chrono::Local::now().fixed_offset();
-        core_sync::sync_project(root, &self.provider, &self.manifests, built_at)
+        let artifacts = project_artifacts(root);
+        core_sync::sync_project(root, &artifacts, &self.provider, &self.manifests, built_at)
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
         core_sync::notebook_freshness(root, &self.manifests)
     }
+}
+
+/// Without a home folder there is no artifact store; the composer then skips its packages.
+fn project_artifacts(root: &Path) -> PathBuf {
+    std::env::home_dir()
+        .map(|home| artifact_store(&home, root))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
