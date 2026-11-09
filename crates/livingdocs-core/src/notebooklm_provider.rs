@@ -10,6 +10,14 @@ use serde::de::DeserializeOwned;
 
 use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
 
+/// `source wait` budget; the prototype saw sources ready within 7–9 s.
+const SOURCE_READY_TIMEOUT_SECS: u32 = 300;
+
+/// notebooklm-py 0.8.6 reports a missing notebook as `NOTEBOOKLM_ERROR` with this phrase.
+const SERVER_NOT_FOUND: &str = "rejected this request (not found)";
+
+const EXCERPT_CHARS: usize = 300;
+
 /// What one CLI call left behind; `exit_code` is `None` when the process was killed by a signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliOutput {
@@ -34,12 +42,21 @@ impl ProcessRunner {
             program: program.into(),
         }
     }
+
+    fn spawn_error(&self, error: &io::Error) -> ProviderError {
+        let program = self.program.display().to_string();
+        if error.kind() == io::ErrorKind::NotFound {
+            ProviderError::NotInstalled { program }
+        } else {
+            ProviderError::Failed(format!(
+                "не удалось запустить {program}: {error}. Укажите в настройках путь к notebooklm.exe"
+            ))
+        }
+    }
 }
 
 impl CliRunner for ProcessRunner {
-    /// Forces UTF-8 on the Python side: on a cp1251 console Cyrillic and emoji break otherwise.
-    /// Stdin is written from its own thread while stdout is drained, so a large package cannot
-    /// deadlock on a full pipe.
+    /// UTF-8 forced for Python; stdin written from its own thread so a full pipe cannot deadlock.
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<CliOutput, ProviderError> {
         let mut command = Command::new(&self.program);
         command
@@ -59,7 +76,6 @@ impl CliRunner for ProcessRunner {
         let pipe = child.stdin.take();
         let output = thread::scope(|scope| {
             if let (Some(mut pipe), Some(text)) = (pipe, stdin) {
-                // A write error means the CLI quit early; its own output says why.
                 scope.spawn(move || pipe.write_all(text.as_bytes()));
             }
             child.wait_with_output()
@@ -71,19 +87,6 @@ impl CliRunner for ProcessRunner {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
-    }
-}
-
-impl ProcessRunner {
-    fn spawn_error(&self, error: &io::Error) -> ProviderError {
-        let program = self.program.display().to_string();
-        if error.kind() == io::ErrorKind::NotFound {
-            ProviderError::NotInstalled { program }
-        } else {
-            ProviderError::Failed(format!(
-                "не удалось запустить {program}: {error}. Укажите в настройках путь к notebooklm.exe"
-            ))
-        }
     }
 }
 
@@ -107,8 +110,7 @@ impl<R: CliRunner> NotebookLmProvider<R> {
         Self { runner }
     }
 
-    /// The CLI answers in JSON on stdout whatever its exit code; an error carries `error: true`.
-    /// `missing` is what `NOT_FOUND` means for this call: which of the notebook or source is gone.
+    /// JSON on stdout whatever the exit code; `missing` is what "not found" means for this call.
     fn call<T: DeserializeOwned>(
         &self,
         args: &[&str],
@@ -142,10 +144,6 @@ fn not_ready(title: &str, error: ProviderError) -> ProviderError {
     }
 }
 
-/// How notebooklm-py 0.8.6 reports a missing notebook: not as `NOT_FOUND` but as a generic
-/// `NOTEBOOKLM_ERROR` wrapping the server's gRPC not-found rejection (checked live).
-const SERVER_NOT_FOUND: &str = "rejected this request (not found)";
-
 /// Maps the CLI error envelope `{error: true, code, message}` onto the provider's errors.
 fn classify(reply: &serde_json::Value, missing: Option<ProviderError>) -> ProviderError {
     let code = reply["code"].as_str().unwrap_or_default();
@@ -159,8 +157,6 @@ fn classify(reply: &serde_json::Value, missing: Option<ProviderError>) -> Provid
         _ => ProviderError::Failed(message),
     }
 }
-
-const EXCERPT_CHARS: usize = 300;
 
 fn unreadable_reply(args: &[&str], output: &CliOutput) -> ProviderError {
     let command = args.first().copied().unwrap_or_default();
@@ -207,17 +203,13 @@ struct ListedSource {
 #[derive(Deserialize)]
 struct Ignored {}
 
-/// `source wait` budget; the prototype saw sources ready within 7–9 s.
-const SOURCE_READY_TIMEOUT_SECS: &str = "300";
-
 impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
     fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
         let created: Created = self.call(&["create", title, "--json"], None, None)?;
         Ok(NotebookId(created.notebook.id))
     }
 
-    /// Text goes over stdin: a package can be far longer than the Windows command line allows.
-    /// Returns only once the source is ready, so a replaced package is never deleted too early.
+    /// Text goes over stdin (too long for argv); returns only once the source is ready.
     fn add_source(
         &self,
         notebook: &NotebookId,
@@ -234,6 +226,7 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
             missing_notebook,
         )?;
         let source = added.source.id;
+        let timeout = SOURCE_READY_TIMEOUT_SECS.to_string();
         let _: Ignored = self
             .call(
                 &[
@@ -243,7 +236,7 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
                     "-n",
                     notebook,
                     "--timeout",
-                    SOURCE_READY_TIMEOUT_SECS,
+                    &timeout,
                     "--json",
                 ],
                 None,

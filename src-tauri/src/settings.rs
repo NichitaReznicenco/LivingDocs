@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ProviderChoice {
     #[default]
+    #[serde(rename = "fake")]
     Fake,
-    Notebooklm,
+    #[serde(rename = "notebooklm")]
+    NotebookLm,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,11 +24,11 @@ pub struct Settings {
 }
 
 impl ProviderChoice {
-    /// Stable name for per-provider folders.
+    /// Stable name for per-provider folders; kept equal to the serde name by a test.
     pub fn key(self) -> &'static str {
         match self {
             Self::Fake => "fake",
-            Self::Notebooklm => "notebooklm",
+            Self::NotebookLm => "notebooklm",
         }
     }
 }
@@ -92,10 +93,17 @@ mod tests {
     }
 
     #[test]
+    fn folder_key_matches_the_saved_name() {
+        for choice in [ProviderChoice::Fake, ProviderChoice::NotebookLm] {
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.key());
+        }
+    }
+
+    #[test]
     fn saved_settings_survive_a_restart() {
         let (dir, store) = store();
         let chosen = Settings {
-            provider: ProviderChoice::Notebooklm,
+            provider: ProviderChoice::NotebookLm,
             notebooklm_path: Some("C:\\venv\\Scripts\\notebooklm.exe".into()),
         };
 
@@ -110,7 +118,7 @@ mod tests {
     #[test]
     fn blank_or_quoted_cli_path_is_normalised() {
         let with_path = |path: &str| Settings {
-            provider: ProviderChoice::Notebooklm,
+            provider: ProviderChoice::NotebookLm,
             notebooklm_path: Some(path.into()),
         };
 

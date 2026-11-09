@@ -269,8 +269,7 @@ fn listing_a_missing_notebook_reports_it_not_found() {
     );
 }
 
-/// Mistaking any server error for a lost notebook would reset the manifest and create a
-/// second real notebook, so only the server's "not found" rejection counts.
+/// A false "lost notebook" would reset the manifest and create a second real notebook.
 #[test]
 fn other_server_errors_do_not_count_as_a_lost_notebook() {
     let error = listing_fails_with(CliOutput {

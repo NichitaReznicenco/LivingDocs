@@ -67,10 +67,10 @@ impl AppState {
         run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore) -> T,
     ) -> T {
         let settings = self.settings();
-        let manifests = FileManifestStore::new(self.manifest_root.join(settings.provider.key()));
+        let manifests = self.manifests_for(settings.provider);
         match settings.provider {
             ProviderChoice::Fake => run(&self.fake, &manifests),
-            ProviderChoice::Notebooklm => {
+            ProviderChoice::NotebookLm => {
                 let runner = ProcessRunner::new(settings.notebooklm_program());
                 run(&NotebookLmProvider::new(runner), &manifests)
             }
@@ -90,7 +90,12 @@ impl AppState {
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
-        self.with_provider(|_, manifests| core_sync::notebook_freshness(root, manifests))
+        let manifests = self.manifests_for(self.settings().provider);
+        core_sync::notebook_freshness(root, &manifests)
+    }
+
+    fn manifests_for(&self, provider: ProviderChoice) -> FileManifestStore {
+        FileManifestStore::new(self.manifest_root.join(provider.key()))
     }
 }
 
@@ -217,7 +222,7 @@ mod tests {
 
         state
             .set_settings(Settings {
-                provider: ProviderChoice::Notebooklm,
+                provider: ProviderChoice::NotebookLm,
                 notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
             })
             .unwrap();
