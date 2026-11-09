@@ -18,6 +18,7 @@ pub fn run() {
             commands::default_project_root,
             commands::sync,
             commands::notebook_freshness,
+            commands::ask,
             commands::get_settings,
             commands::save_settings
         ])

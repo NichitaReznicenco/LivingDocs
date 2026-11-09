@@ -1,0 +1,75 @@
+{
+  "answer": "**Манифест** — это запись о последней синхронизации, в которой хранятся хеш содержимого каждого пакета и ID соответствующего ему источника в блокноте Gemini Notebook [1].\n\n**Ядро написано на Rust** по выбору автора проекта — альтернативный вариант реализации всего инструмента на Python был отклонён [2]. На Rust выполнены основные компоненты системы: компоновщик, манифест, алгоритмы синхронизации и десктоп-приложение на Tauri [3].\n\n💡 **Хотите подробнее разбрать, как устроен адаптер `NotebookProvider` и для чего в проекте применяется внешняя Python-библиотека?**",
+  "conversation_id": "ba856f0f-05cc-40fb-925a-e310d6806c31",
+  "turn_number": 3,
+  "is_follow_up": true,
+  "references": [
+    {
+      "source_id": "2737cbdc-8fdc-465a-8f01-b5b63585e7a9",
+      "citation_number": 1,
+      "cited_text": "Манифест — запись о последней синхронизации: хеш содержимого каждого пакета и id соответствующего источника в блокноте.Синхронизация — приведение блокнота в соответствие с текущими пакетами: заменяются только пакеты с изменившимся хешем, исчезнувшие удаляются.Провайдер — реализация доступа к блокноту за единым швом NotebookProvider: реальная через notebooklm-py или фейковая для работы без сети.",
+      "start_char": 658,
+      "end_char": 1055,
+      "chunk_id": "cebe6e04-ff09-4583-af86-5992a6856550",
+      "passage_id": null,
+      "answer_start_char": 658,
+      "answer_end_char": 1055,
+      "score": 1.0,
+      "fragment_start_char": 658,
+      "fragment_end_char": 1055,
+      "answer_anchor_start": 9,
+      "answer_anchor_end": 161
+    },
+    {
+      "source_id": "ecf1f2ab-07be-4162-a939-646210cf0296",
+      "citation_number": 2,
+      "cited_text": "Рассмотренные варианты: всё на Python (отклонено, ядро на Rust по выбору автора); протокол блокнота на Rust (отклонено: недели работы над недокументированным API); REST-режим notebooklm-py (запасной вариант внутри того же адаптера).Последствия: на машине пользователя должен быть установлен notebooklm-py зафиксированной версии и выполнен вход. Замена провайдера меняет только одну реализацию трейта.",
+      "start_char": 704,
+      "end_char": 1104,
+      "chunk_id": "e3f09b3a-4099-442e-8d4d-8d53e68ab5f7",
+      "passage_id": null,
+      "answer_start_char": 704,
+      "answer_end_char": 1104,
+      "score": 0.4,
+      "fragment_start_char": 704,
+      "fragment_end_char": 1104,
+      "answer_anchor_start": 184,
+      "answer_anchor_end": 285
+    },
+    {
+      "source_id": "ecf1f2ab-07be-4162-a939-646210cf0296",
+      "citation_number": 3,
+      "cited_text": "\n--------------------------------------------------------------------------------\nпроект: LivingDocs содержимое: архитектурные решения (docs/adr) коммит: proto-0001 дата сборки: 2026-11-07ADR-0001: ядро на Rust, блокнот через notebooklm-py за швом NotebookProviderСтатус: принято.У Gemini Notebook нет публичного API для личных аккаунтов. Есть Enterprise API и неофициальная библиотека notebooklm-py на Python, которая может сломаться без предупреждения. Компоновщик, манифест, синхронизация и десктоп-приложение на Tauri написаны на Rust. К блокноту обращаемся только через трейт NotebookProvider. Реальная реализация вызывает notebooklm-py как внешний процесс, рядом живёт фейковая для работы без сети.",
+      "start_char": 0,
+      "end_char": 704,
+      "chunk_id": "e4d13980-4b7b-4643-b69e-9dedf74bbeb6",
+      "passage_id": null,
+      "answer_start_char": 0,
+      "answer_end_char": 704,
+      "score": 0.8,
+      "fragment_start_char": 0,
+      "fragment_end_char": 704,
+      "answer_anchor_start": 285,
+      "answer_anchor_end": 410
+    }
+  ],
+  "turn_key": {
+    "session_id": "ba856f0f-05cc-40fb-925a-e310d6806c31",
+    "turn_id": "7db002f2-0a10-47ac-b655-d95d20fe6e9f",
+    "turn_code": 3609712708
+  },
+  "next_steps": [
+    {
+      "question": "Как устроен адаптер NotebookProvider?",
+      "type_code": 9
+    },
+    {
+      "question": "Для чего применяется библиотека notebooklm-py?",
+      "type_code": 9
+    },
+    {
+      "question": "Как работает процесс синхронизации пакетов?",
+      "type_code": 9
+    }
+  ]
+}

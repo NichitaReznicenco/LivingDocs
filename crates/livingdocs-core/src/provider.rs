@@ -31,6 +31,21 @@ pub struct SourceInfo {
     pub title: String,
 }
 
+/// The notebook's reply: `text` carries markers like `[1]` or `[2, 3]` for the references.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    pub text: String,
+    pub references: Vec<Reference>,
+}
+
+/// One citation marker: which source the claim came from and the fragment quoted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    pub number: u32,
+    pub source_id: SourceId,
+    pub cited_text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ProviderError {
@@ -71,4 +86,7 @@ pub trait NotebookProvider: Send + Sync {
     fn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError>;
 
     fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError>;
+
+    /// Answers only from the notebook's sources.
+    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError>;
 }

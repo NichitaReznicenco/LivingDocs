@@ -7,7 +7,7 @@ use common::{built_at, commit_all, init_repo};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::provider::{
-    NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+    Answer, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
 use livingdocs_core::sync::{
     Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary, notebook_freshness,
@@ -229,6 +229,10 @@ impl NotebookProvider for UnreachableProvider {
 
     fn delete_source(&self, _: &NotebookId, _: &SourceId) -> Result<(), ProviderError> {
         unreachable!("no notebook was created")
+    }
+
+    fn ask(&self, _: &NotebookId, _: &str) -> Result<Answer, ProviderError> {
+        unreachable!("sync never asks")
     }
 }
 

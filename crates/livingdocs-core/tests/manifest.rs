@@ -13,6 +13,8 @@ fn synced_manifest() -> Manifest {
             PackageEntry {
                 content_hash: "50762a22".into(),
                 source_id: SourceId("fake-source-2".into()),
+                commit: Some("f27ae44".into()),
+                built_at: Some("2026-11-08 03:46 +02:00".into()),
             },
         )]),
         last_sync: Some(LastSync {

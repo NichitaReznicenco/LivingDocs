@@ -1,5 +1,7 @@
 use livingdocs_core::fake_provider::{FakeNotebook, FakeProvider, WriteOp};
-use livingdocs_core::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+use livingdocs_core::provider::{
+    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+};
 
 #[test]
 fn remembers_added_sources_per_notebook() {
@@ -122,5 +124,122 @@ fn logs_writes_in_call_order_but_not_reads() {
                 source
             },
         ]
+    );
+}
+
+fn notebook_with_glossary_and_decisions(
+    provider: &FakeProvider,
+) -> (NotebookId, SourceId, SourceId) {
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let glossary = provider
+        .add_source(
+            &notebook,
+            "Глоссарий домена",
+            "# LivingDocs\nПакет — единица компоновки.\nМанифест — запись о последней синхронизации.",
+        )
+        .unwrap();
+    let decisions = provider
+        .add_source(
+            &notebook,
+            "Архитектурные решения",
+            "# ADR-0001\nЯдро на Rust, блокнот через notebooklm-py.\nСтатус: принято.",
+        )
+        .unwrap();
+    (notebook, glossary, decisions)
+}
+
+#[test]
+fn ask_cites_the_line_of_the_source_that_mentions_the_question() {
+    let provider = FakeProvider::new();
+    let (notebook, _, decisions) = notebook_with_glossary_and_decisions(&provider);
+
+    let answer = provider.ask(&notebook, "Почему ядро на Rust?").unwrap();
+
+    assert_eq!(
+        answer,
+        Answer {
+            text: "Фейковый блокнот: ответ найден в «Архитектурные решения» [1].".into(),
+            references: vec![Reference {
+                number: 1,
+                source_id: decisions,
+                cited_text: "Ядро на Rust, блокнот через notebooklm-py.".into(),
+            }],
+        }
+    );
+}
+
+#[test]
+fn ask_puts_the_source_matching_more_question_words_first() {
+    let provider = FakeProvider::new();
+    let (notebook, glossary, decisions) = notebook_with_glossary_and_decisions(&provider);
+
+    let answer = provider
+        .ask(
+            &notebook,
+            "Что такое манифест последней синхронизации и ядро?",
+        )
+        .unwrap();
+
+    let cited: Vec<(u32, SourceId)> = answer
+        .references
+        .into_iter()
+        .map(|r| (r.number, r.source_id))
+        .collect();
+    assert_eq!(cited, vec![(1, glossary), (2, decisions)]);
+    assert_eq!(
+        answer.text,
+        "Фейковый блокнот: ответ найден в «Глоссарий домена» [1], «Архитектурные решения» [2]."
+    );
+}
+
+#[test]
+fn ask_without_matching_sources_has_no_references() {
+    let provider = FakeProvider::new();
+    let (notebook, _, _) = notebook_with_glossary_and_decisions(&provider);
+
+    let answer = provider.ask(&notebook, "Какая погода в Кишинёве?").unwrap();
+
+    assert_eq!(
+        answer,
+        Answer {
+            text: "В источниках проекта нет ответа на этот вопрос.".into(),
+            references: vec![],
+        }
+    );
+}
+
+#[test]
+fn ask_in_an_unknown_notebook_reports_it_not_found() {
+    let provider = FakeProvider::new();
+    let missing = NotebookId("fake-notebook-404".into());
+
+    assert_eq!(
+        provider.ask(&missing, "Почему ядро на Rust?"),
+        Err(ProviderError::NotebookNotFound(missing))
+    );
+}
+
+#[test]
+fn ask_cites_at_most_three_sources() {
+    let provider = FakeProvider::new();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    for title in [
+        "Обзор проекта",
+        "Глоссарий домена",
+        "Архитектурные решения",
+        "Спеки и тикеты",
+    ] {
+        provider
+            .add_source(&notebook, title, "Манифест хранит отметку сборки.")
+            .unwrap();
+    }
+
+    let answer = provider.ask(&notebook, "Что хранит манифест?").unwrap();
+
+    let numbers: Vec<u32> = answer.references.iter().map(|r| r.number).collect();
+    assert_eq!(numbers, vec![1, 2, 3]);
+    assert_eq!(
+        answer.text,
+        "Фейковый блокнот: ответ найден в «Обзор проекта» [1], «Глоссарий домена» [2], «Архитектурные решения» [3]."
     );
 }

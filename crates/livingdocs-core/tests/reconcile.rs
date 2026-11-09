@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5,7 +6,9 @@ use livingdocs_core::composer::PackageOutcome;
 use livingdocs_core::fake_provider::{FakeProvider, WriteOp};
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::{Package, content_hash};
-use livingdocs_core::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+use livingdocs_core::provider::{
+    Answer, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+};
 use livingdocs_core::sync::{PackageStatus, SyncError, SyncSummary, SyncTarget, sync_packages};
 
 const PROJECT_KEY: &str = "D:\\LivingDocs";
@@ -52,6 +55,30 @@ impl Bench {
         sync_packages(&target, outcomes, provider, &self.store())
     }
 
+    /// (commit, build date) the manifest keeps for `name`.
+    fn build_stamp(&self, name: &str) -> (Option<String>, Option<String>) {
+        let manifest = self.store().load(Path::new(PROJECT_KEY)).unwrap();
+        let entry = &manifest.packages[name];
+        (entry.commit.clone(), entry.built_at.clone())
+    }
+
+    /// Rewrites the only manifest file the way the app wrote it before build stamps existed.
+    fn strip_build_stamps(&self) {
+        let files: Vec<PathBuf> = fs::read_dir(&self.manifests)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&files[0]).unwrap()).unwrap();
+        for entry in json["packages"].as_object_mut().unwrap().values_mut() {
+            let entry = entry.as_object_mut().unwrap();
+            entry.remove("commit");
+            entry.remove("built_at");
+        }
+        fs::write(&files[0], json.to_string()).unwrap();
+    }
+
     fn last_synced_commit(&self) -> Option<Option<String>> {
         self.store()
             .load(Path::new(PROJECT_KEY))
@@ -62,11 +89,17 @@ impl Bench {
 }
 
 fn ready(name: &str, body: &str) -> PackageOutcome {
+    built(name, body, "f27ae44", "2026-11-08 03:46 +02:00")
+}
+
+fn built(name: &str, body: &str, commit: &str, built_at: &str) -> PackageOutcome {
     PackageOutcome::Ready(Package {
         name: name.into(),
         document_files: vec![],
         text: format!("[{name}]\n{body}"),
         content_hash: content_hash(body),
+        commit: commit.into(),
+        built_at: built_at.into(),
     })
 }
 
@@ -363,6 +396,82 @@ fn failed_package_keeps_the_previous_synced_commit() {
 }
 
 #[test]
+fn added_package_records_the_commit_and_build_date_of_its_source() {
+    let bench = Bench::new();
+
+    bench
+        .sync(
+            &FakeProvider::new(),
+            vec![built("A", "a1", "9c1e5d2", "2026-11-09 10:00 +02:00")],
+        )
+        .unwrap();
+
+    assert_eq!(
+        bench.build_stamp("A"),
+        (
+            Some("9c1e5d2".into()),
+            Some("2026-11-09 10:00 +02:00".into())
+        )
+    );
+}
+
+#[test]
+fn unchanged_package_keeps_the_build_its_source_was_made_from() {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    bench
+        .sync(
+            &provider,
+            vec![built("A", "a1", "9c1e5d2", "2026-11-09 10:00 +02:00")],
+        )
+        .unwrap();
+
+    let summary = bench
+        .sync(
+            &provider,
+            vec![built("A", "a1", "4b7f0a8", "2026-11-10 12:30 +02:00")],
+        )
+        .unwrap();
+
+    assert!(
+        matches!(summary.packages[0].status, PackageStatus::Unchanged { .. }),
+        "{summary:?}"
+    );
+    assert_eq!(
+        bench.build_stamp("A"),
+        (
+            Some("9c1e5d2".into()),
+            Some("2026-11-09 10:00 +02:00".into())
+        )
+    );
+}
+
+#[test]
+fn package_synced_before_build_stamps_existed_is_uploaded_once_more() {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    bench.sync(&provider, abc()).unwrap();
+    bench.strip_build_stamps();
+
+    let summary = bench.sync(&provider, abc()).unwrap();
+
+    assert!(
+        summary
+            .packages
+            .iter()
+            .all(|p| matches!(p.status, PackageStatus::Replaced { .. })),
+        "{summary:?}"
+    );
+    assert_eq!(
+        bench.build_stamp("B"),
+        (
+            Some("f27ae44".into()),
+            Some("2026-11-08 03:46 +02:00".into())
+        )
+    );
+}
+
+#[test]
 fn manifest_survives_an_app_restart() {
     let bench = Bench::new();
     let provider = FakeProvider::new();
@@ -502,6 +611,10 @@ impl NotebookProvider for FlakyProvider<'_> {
 
     fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError> {
         self.write(|| self.inner.delete_source(notebook, source))
+    }
+
+    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
+        self.inner.ask(notebook, question)
     }
 }
 

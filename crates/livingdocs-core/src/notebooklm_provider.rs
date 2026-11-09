@@ -8,7 +8,9 @@ use std::thread;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+use crate::provider::{
+    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+};
 
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
 const SOURCE_READY_TIMEOUT_SECS: u32 = 300;
@@ -203,6 +205,20 @@ struct ListedSource {
 #[derive(Deserialize)]
 struct Ignored {}
 
+#[derive(Deserialize)]
+struct Asked {
+    answer: String,
+    #[serde(default)]
+    references: Vec<AskedReference>,
+}
+
+#[derive(Deserialize)]
+struct AskedReference {
+    citation_number: u32,
+    source_id: String,
+    cited_text: String,
+}
+
 impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
     fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
         let created: Created = self.call(&["create", title, "--json"], None, None)?;
@@ -280,5 +296,27 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
             }),
         )?;
         Ok(())
+    }
+
+    /// The question goes over stdin, so one starting with `-` is not taken for an option.
+    /// Without `--new` the notebook's server-side conversation simply continues.
+    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
+        let asked: Asked = self.call(
+            &["ask", "--prompt-file", "-", "-n", &notebook.0, "--json"],
+            Some(question),
+            Some(ProviderError::NotebookNotFound(notebook.clone())),
+        )?;
+        Ok(Answer {
+            text: asked.answer,
+            references: asked
+                .references
+                .into_iter()
+                .map(|r| Reference {
+                    number: r.citation_number,
+                    source_id: SourceId(r.source_id),
+                    cited_text: r.cited_text,
+                })
+                .collect(),
+        })
     }
 }

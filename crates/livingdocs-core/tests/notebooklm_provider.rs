@@ -1,78 +1,12 @@
-use std::collections::VecDeque;
-use std::fs;
-use std::path::Path;
-use std::sync::Mutex;
+mod common;
 
+use common::scripted_cli::{Call, ScriptedRunner, args, exit, ok};
 use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
 };
 use livingdocs_core::provider::{
     NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Call {
-    args: Vec<String>,
-    stdin: Option<String>,
-}
-
-/// Replays canned CLI outputs in order and records every call it receives.
-#[derive(Default)]
-struct ScriptedRunner {
-    replies: Mutex<VecDeque<CliOutput>>,
-    calls: Mutex<Vec<Call>>,
-}
-
-impl ScriptedRunner {
-    fn replying(replies: impl IntoIterator<Item = CliOutput>) -> Self {
-        Self {
-            replies: Mutex::new(replies.into_iter().collect()),
-            calls: Mutex::default(),
-        }
-    }
-
-    fn calls(&self) -> Vec<Call> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl CliRunner for &ScriptedRunner {
-    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<CliOutput, ProviderError> {
-        self.calls.lock().unwrap().push(Call {
-            args: args.iter().map(|a| a.to_string()).collect(),
-            stdin: stdin.map(str::to_string),
-        });
-        Ok(self
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("more CLI calls than scripted replies"))
-    }
-}
-
-fn fixture(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/notebooklm")
-        .join(format!("{name}.json"));
-    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-fn ok(name: &str) -> CliOutput {
-    exit(0, name)
-}
-
-fn exit(code: i32, name: &str) -> CliOutput {
-    CliOutput {
-        exit_code: Some(code),
-        stdout: fixture(name),
-        stderr: String::new(),
-    }
-}
-
-fn args(list: &[&str]) -> Vec<String> {
-    list.iter().map(|a| a.to_string()).collect()
-}
 
 #[test]
 fn create_notebook_returns_the_id_the_cli_reports() {
@@ -355,4 +289,61 @@ fn path_that_cannot_be_run_points_to_the_settings() {
         .to_string();
 
     assert!(error.contains("настройках"), "{error}");
+}
+
+const GLOSSARY_SOURCE: &str = "2737cbdc-8fdc-465a-8f01-b5b63585e7a9";
+const DECISIONS_SOURCE: &str = "ecf1f2ab-07be-4162-a939-646210cf0296";
+
+#[test]
+fn ask_sends_the_question_on_stdin_and_reads_every_reference() {
+    let runner = ScriptedRunner::replying([ok("10-ask-citations")]);
+    let provider = NotebookLmProvider::new(&runner);
+    let question = "Что такое манифест и почему ядро написано на Rust? Сошлись на источники.";
+
+    let answer = provider.ask(&notebook(), question).unwrap();
+
+    assert_eq!(
+        runner.calls(),
+        vec![Call {
+            args: args(&["ask", "--prompt-file", "-", "-n", NOTEBOOK, "--json"]),
+            stdin: Some(question.into()),
+        }]
+    );
+    assert!(
+        answer
+            .text
+            .starts_with("**Манифест** — это запись о последней синхронизации"),
+        "{}",
+        answer.text
+    );
+    let cited: Vec<(u32, &str)> = answer
+        .references
+        .iter()
+        .map(|r| (r.number, r.source_id.0.as_str()))
+        .collect();
+    assert_eq!(
+        cited,
+        vec![
+            (1, GLOSSARY_SOURCE),
+            (2, DECISIONS_SOURCE),
+            (3, DECISIONS_SOURCE)
+        ]
+    );
+    assert!(
+        answer.references[1]
+            .cited_text
+            .starts_with("Рассмотренные варианты: всё на Python"),
+        "{}",
+        answer.references[1].cited_text
+    );
+}
+
+#[test]
+fn asking_a_missing_notebook_reports_it_not_found() {
+    let runner = ScriptedRunner::replying([exit(1, "15-list-missing-notebook")]);
+
+    assert_eq!(
+        NotebookLmProvider::new(&runner).ask(&notebook(), "Почему ядро на Rust?"),
+        Err(ProviderError::NotebookNotFound(notebook()))
+    );
 }

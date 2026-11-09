@@ -1,0 +1,268 @@
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::scripted_cli::{ScriptedRunner, ok};
+use common::{built_at, commit_all, git, init_repo};
+use livingdocs_core::chat::{ChatAnswer, Citation, ask_project};
+use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
+use livingdocs_core::notebooklm_provider::NotebookLmProvider;
+use livingdocs_core::provider::{NotebookId, NotebookProvider, SourceId};
+use livingdocs_core::sync::{SyncError, sync_project};
+
+const GLOSSARY_SOURCE: &str = "2737cbdc-8fdc-465a-8f01-b5b63585e7a9";
+const DECISIONS_SOURCE: &str = "ecf1f2ab-07be-4162-a939-646210cf0296";
+const NOT_SYNCED: &str = "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»";
+
+fn project_root() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("LivingDocs");
+    fs::create_dir(&root).unwrap();
+    (dir, root)
+}
+
+fn app_store() -> (tempfile::TempDir, FileManifestStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(dir.path().join("manifests"));
+    (dir, store)
+}
+
+/// Files the manifest under the key a sync of `root` would use.
+fn save_manifest(store: &FileManifestStore, root: &Path, manifest: &Manifest) {
+    store
+        .save(&fs::canonicalize(root).unwrap(), manifest)
+        .unwrap();
+}
+
+fn entry(source: &str, commit: &str, built_at: &str) -> PackageEntry {
+    PackageEntry {
+        content_hash: "hash".into(),
+        source_id: SourceId(source.into()),
+        commit: Some(commit.into()),
+        built_at: Some(built_at.into()),
+    }
+}
+
+/// (number, package, commit, build date) of every citation.
+type CitationRow = (u32, Option<String>, Option<String>, Option<String>);
+
+fn rows(answer: &ChatAnswer) -> Vec<CitationRow> {
+    answer
+        .citations
+        .iter()
+        .map(|c: &Citation| {
+            (
+                c.number,
+                c.package.clone(),
+                c.commit.clone(),
+                c.built_at.clone(),
+            )
+        })
+        .collect()
+}
+
+fn row(number: u32, package: &str, commit: &str, built_at: &str) -> CitationRow {
+    (
+        number,
+        Some(package.into()),
+        Some(commit.into()),
+        Some(built_at.into()),
+    )
+}
+
+#[test]
+fn citations_of_a_sample_answer_name_the_package_commit_and_build_date() {
+    let (_project, root) = project_root();
+    let (_app, store) = app_store();
+    save_manifest(
+        &store,
+        &root,
+        &Manifest {
+            notebook: Some(NotebookId("25a31d2e-134e-4403-a2df-b511450d4ee7".into())),
+            packages: BTreeMap::from([
+                (
+                    "Глоссарий домена".to_string(),
+                    entry(GLOSSARY_SOURCE, "9c1e5d2", "2026-11-09 10:00 +02:00"),
+                ),
+                (
+                    "Архитектурные решения".to_string(),
+                    entry(DECISIONS_SOURCE, "4b7f0a8", "2026-11-08 03:46 +02:00"),
+                ),
+            ]),
+            last_sync: Some(LastSync {
+                commit: Some("9c1e5d2".into()),
+            }),
+        },
+    );
+    let runner = ScriptedRunner::replying([ok("10-ask-citations")]);
+
+    let answer = ask_project(
+        &root,
+        "Что такое манифест и почему ядро написано на Rust?",
+        &NotebookLmProvider::new(&runner),
+        &store,
+    )
+    .unwrap();
+
+    assert_eq!(
+        rows(&answer),
+        vec![
+            row(1, "Глоссарий домена", "9c1e5d2", "2026-11-09 10:00 +02:00"),
+            row(
+                2,
+                "Архитектурные решения",
+                "4b7f0a8",
+                "2026-11-08 03:46 +02:00"
+            ),
+            row(
+                3,
+                "Архитектурные решения",
+                "4b7f0a8",
+                "2026-11-08 03:46 +02:00"
+            ),
+        ]
+    );
+    assert!(
+        answer.answer.starts_with("**Манифест**"),
+        "{}",
+        answer.answer
+    );
+    assert!(
+        answer.citations[0]
+            .cited_text
+            .starts_with("Манифест — запись о последней синхронизации"),
+        "{}",
+        answer.citations[0].cited_text
+    );
+}
+
+#[test]
+fn project_never_synced_asks_to_sync_first_without_calling_the_notebook() {
+    let (_project, root) = project_root();
+    let (_app, store) = app_store();
+    let runner = ScriptedRunner::replying([]);
+
+    let error = ask_project(
+        &root,
+        "Почему ядро на Rust?",
+        &NotebookLmProvider::new(&runner),
+        &store,
+    )
+    .unwrap_err();
+
+    assert!(matches!(error, SyncError::NotSynced), "{error:?}");
+    assert_eq!(error.to_string(), NOT_SYNCED);
+    assert_eq!(runner.calls(), vec![]);
+}
+
+#[test]
+fn notebook_the_provider_no_longer_has_asks_to_sync_again() {
+    let (_project, root) = project_root();
+    let (_app, store) = app_store();
+    save_manifest(
+        &store,
+        &root,
+        &Manifest {
+            notebook: Some(NotebookId("fake-notebook-1".into())),
+            packages: BTreeMap::from([(
+                "Глоссарий домена".to_string(),
+                entry("fake-source-2", "9c1e5d2", "2026-11-09 10:00 +02:00"),
+            )]),
+            last_sync: None,
+        },
+    );
+    let restarted_fake = FakeProvider::new();
+
+    let error = ask_project(&root, "Почему ядро на Rust?", &restarted_fake, &store).unwrap_err();
+
+    assert!(matches!(error, SyncError::NotSynced), "{error:?}");
+}
+
+/// A committed project with a glossary and one ADR, synced to `provider`.
+fn synced_project_with_decision(
+    provider: &FakeProvider,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    tempfile::TempDir,
+    FileManifestStore,
+    String,
+) {
+    let (project, root) = project_root();
+    fs::write(
+        root.join("CONTEXT.md"),
+        "# LivingDocs\n\nПакет — единица компоновки.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs/adr")).unwrap();
+    fs::write(
+        root.join("docs/adr/0001-rust-core.md"),
+        "# ADR-0001\n\nЯдро на Rust, блокнот через notebooklm-py.\n",
+    )
+    .unwrap();
+    init_repo(&root);
+    commit_all(&root, "ADR-0001");
+    let commit = git(&root, &["rev-parse", "--short", "HEAD"]);
+    let (app, store) = app_store();
+    sync_project(&root, None, provider, &store, built_at()).unwrap();
+    (project, root, app, store, commit)
+}
+
+#[test]
+fn question_about_the_rust_core_cites_the_decision_and_its_commit() {
+    let provider = FakeProvider::new();
+    let (_project, root, _app, store, commit) = synced_project_with_decision(&provider);
+
+    let answer = ask_project(&root, "Почему ядро на Rust?", &provider, &store).unwrap();
+
+    assert_eq!(
+        rows(&answer),
+        vec![row(
+            1,
+            "Архитектурные решения",
+            &commit,
+            "2026-11-08 03:46 +02:00"
+        )]
+    );
+    assert_eq!(
+        answer.citations[0].cited_text,
+        "Ядро на Rust, блокнот через notebooklm-py."
+    );
+    assert!(
+        answer.answer.contains("«Архитектурные решения» [1]"),
+        "{}",
+        answer.answer
+    );
+}
+
+#[test]
+fn citation_of_a_source_added_outside_sync_has_no_package() {
+    let provider = FakeProvider::new();
+    let (_project, root, _app, store, commit) = synced_project_with_decision(&provider);
+    let notebook = provider.notebooks()[0].id.clone();
+    provider
+        .add_source(
+            &notebook,
+            "Заметки пользователя",
+            "Ядро на Rust выбрано автором.",
+        )
+        .unwrap();
+
+    let answer = ask_project(&root, "Почему ядро на Rust?", &provider, &store).unwrap();
+
+    assert_eq!(
+        rows(&answer),
+        vec![
+            row(
+                1,
+                "Архитектурные решения",
+                &commit,
+                "2026-11-08 03:46 +02:00"
+            ),
+            (2, None, None, None),
+        ]
+    );
+}

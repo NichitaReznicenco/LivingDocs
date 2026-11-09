@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use livingdocs_core::artifact_store;
+use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
@@ -89,6 +90,13 @@ impl AppState {
         })
     }
 
+    /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
+    fn ask(&self, root: &Path, question: &str) -> Result<ChatAnswer, SyncError> {
+        self.with_provider(|provider, manifests| {
+            chat::ask_project(root, question, provider, manifests)
+        })
+    }
+
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
         let manifests = self.manifests_for(self.settings().provider);
         core_sync::notebook_freshness(root, &manifests)
@@ -110,6 +118,7 @@ pub enum ErrorKind {
     RootNotFound,
     Provider,
     Manifest,
+    NotSynced,
     Internal,
 }
 
@@ -125,6 +134,7 @@ impl From<SyncError> for CommandError {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
             SyncError::Provider(_) => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
+            SyncError::NotSynced => ErrorKind::NotSynced,
         };
         Self {
             kind,
@@ -160,6 +170,19 @@ pub async fn sync(
 ) -> Result<SyncSummary, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.sync(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn ask(
+    root: String,
+    question: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ChatAnswer, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.ask(Path::new(&root), &question))
         .await
         .map_err(CommandError::internal)?
         .map_err(CommandError::from)
@@ -244,6 +267,47 @@ mod tests {
             "the fake notebook and its manifest must survive the round trip: {summary:?}"
         );
         assert!(data.path().join("manifests").join("fake").is_dir());
+    }
+
+    #[test]
+    fn asking_after_a_sync_cites_the_synced_package() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let answer = state.ask(&root, "Что такое пакет?").unwrap();
+
+        let mut citations = serde_json::to_value(&answer.citations).unwrap();
+        let built_at = citations[0]["built_at"].take();
+        assert!(built_at.is_string(), "{built_at}");
+        assert_eq!(
+            citations,
+            json!([{
+                "number": 1,
+                "package": "Глоссарий домена",
+                "commit": "вне git",
+                "built_at": null,
+                "cited_text": "Пакет — единица компоновки."
+            }])
+        );
+    }
+
+    #[test]
+    fn asking_before_any_sync_hints_to_sync_first() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = CommandError::from(state.ask(&root, "Что такое пакет?").unwrap_err());
+
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({
+                "kind": "not_synced",
+                "message": "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
+            })
+        );
     }
 
     #[test]

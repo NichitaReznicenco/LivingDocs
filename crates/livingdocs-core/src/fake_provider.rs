@@ -2,7 +2,16 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+use crate::provider::{
+    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+};
+
+/// Shorter words ("на", "что") match almost every line and say nothing about the question.
+const MIN_QUESTION_WORD_CHARS: usize = 4;
+
+const MAX_CITED_SOURCES: usize = 3;
+
+const NO_ANSWER: &str = "В источниках проекта нет ответа на этот вопрос.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeNotebook {
@@ -154,4 +163,69 @@ impl NotebookProvider for FakeProvider {
         });
         Ok(())
     }
+
+    /// Cites, per source, the line sharing the most words with the question; sources with
+    /// more shared words come first.
+    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
+        let mut state = self.lock();
+        let notebook = state.notebook_mut(notebook)?;
+        let words = question_words(question);
+        let mut hits: Vec<(usize, &Source, &str)> = notebook
+            .sources
+            .iter()
+            .filter_map(|source| {
+                best_line(&source.content, &words).map(|(score, line)| (score, source, line))
+            })
+            .collect();
+        if hits.is_empty() {
+            return Ok(Answer {
+                text: NO_ANSWER.into(),
+                references: Vec::new(),
+            });
+        }
+        hits.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
+        hits.truncate(MAX_CITED_SOURCES);
+
+        let cited = hits
+            .iter()
+            .zip(1..)
+            .map(|((_, source, _), number)| format!("«{}» [{number}]", source.info.title))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let references = hits
+            .into_iter()
+            .zip(1..)
+            .map(|((_, source, line), number)| Reference {
+                number,
+                source_id: source.info.id.clone(),
+                cited_text: line.to_string(),
+            })
+            .collect();
+        Ok(Answer {
+            text: format!("Фейковый блокнот: ответ найден в {cited}."),
+            references,
+        })
+    }
+}
+
+fn question_words(question: &str) -> Vec<String> {
+    question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= MIN_QUESTION_WORD_CHARS)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The first of the lines sharing the most words with the question, with that count.
+fn best_line<'a>(content: &'a str, words: &[String]) -> Option<(usize, &'a str)> {
+    content
+        .lines()
+        .rev()
+        .map(|line| {
+            let lower = line.to_lowercase();
+            let score = words.iter().filter(|w| lower.contains(w.as_str())).count();
+            (score, line.trim())
+        })
+        .filter(|(score, _)| *score > 0)
+        .max_by_key(|(score, _)| *score)
 }

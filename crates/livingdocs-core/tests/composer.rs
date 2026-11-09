@@ -162,6 +162,8 @@ fn project_overview_is_the_readme_verbatim_under_a_header() {
                    # LivingDocs\n\nСинхронизация знаний.\n"
                 .into(),
             content_hash: OVERVIEW_BODY_SHA256.into(),
+            commit: "abc1234".into(),
+            built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
 }
@@ -198,6 +200,8 @@ fn glossary_package_has_header_with_project_contents_commit_and_build_date() {
                    # LivingDocs\n\nПакет — единица компоновки.\n"
                 .into(),
             content_hash: GLOSSARY_BODY_SHA256.into(),
+            commit: "abc1234".into(),
+            built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
     assert_eq!(asked_files.into_inner(), vec!["CONTEXT.md".to_string()]);
@@ -271,6 +275,8 @@ fn decisions_are_one_package_newest_first_with_file_markers() {
                    # Ядро на Rust\n"
                 .into(),
             content_hash: DECISIONS_BODY_SHA256.into(),
+            commit: "abc1234".into(),
+            built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
     assert!(asked.into_inner().contains(&decision_files));
@@ -342,6 +348,8 @@ fn journals_become_one_history_package_per_month_in_date_order() {
                    # Первая синхронизация\n"
                 .into(),
             content_hash: HISTORY_BODY_SHA256.into(),
+            commit: "abc1234".into(),
+            built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
 }
@@ -385,6 +393,8 @@ fn specs_then_tickets_form_one_package() {
                    # 002\n"
                 .into(),
             content_hash: SPECS_BODY_SHA256.into(),
+            commit: "abc1234".into(),
+            built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
 }

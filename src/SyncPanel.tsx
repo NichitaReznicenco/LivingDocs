@@ -12,6 +12,7 @@ import {
   saveSettings,
   syncProject,
 } from "./api";
+import { ChatPanel } from "./ChatPanel";
 
 function statusText(report: PackageSummary): string {
   switch (report.status) {
@@ -230,6 +231,8 @@ export function SyncPanel() {
           </ul>
         </section>
       )}
+
+      <ChatPanel root={root} />
     </main>
   );
 }

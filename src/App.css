@@ -166,3 +166,75 @@ body {
 .package--failed {
   border-left-color: var(--bad);
 }
+
+.chat-form label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+
+.chat-history {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-turn {
+  margin-bottom: 16px;
+}
+
+.chat-question {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.chat-answer {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  white-space: pre-wrap;
+}
+
+.chat-wait {
+  margin: 0;
+  color: var(--muted);
+}
+
+.chat-hint {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--warn);
+  background: var(--card);
+}
+
+.chat-turn .error {
+  margin-top: 0;
+}
+
+.citations {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.citation {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.citation-label {
+  color: var(--muted);
+}
+
+.citation blockquote {
+  margin: 4px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}

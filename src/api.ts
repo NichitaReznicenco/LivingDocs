@@ -22,8 +22,22 @@ export type Settings = {
   notebooklm_path: string | null;
 };
 
+/** `package`, `commit` and `built_at` are null for a source the manifest does not know. */
+export type Citation = {
+  number: number;
+  package: string | null;
+  commit: string | null;
+  built_at: string | null;
+  cited_text: string;
+};
+
+export type ChatAnswer = {
+  answer: string;
+  citations: Citation[];
+};
+
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "manifest" | "internal";
+  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "internal";
   message: string;
 };
 
@@ -45,6 +59,10 @@ export function saveSettings(settings: Settings): Promise<void> {
 
 export function notebookFreshness(root: string): Promise<Freshness> {
   return invoke<Freshness>("notebook_freshness", { root });
+}
+
+export function askNotebook(root: string, question: string): Promise<ChatAnswer> {
+  return invoke<ChatAnswer>("ask", { root, question });
 }
 
 /** Normalizes an invoke rejection: a serialized CommandError or anything else. */

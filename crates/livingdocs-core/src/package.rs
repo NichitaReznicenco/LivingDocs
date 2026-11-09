@@ -20,6 +20,9 @@ pub struct Package {
     pub text: String,
     /// Hex SHA-256 of the body only, so a new build date or commit alone is not a change.
     pub content_hash: String,
+    /// The header's commit and build date, kept so a citation can name the build it came from.
+    pub commit: String,
+    pub built_at: String,
 }
 
 /// Renders the front-matter header followed by the body verbatim.
@@ -29,9 +32,14 @@ pub fn render(header: &Header, body: &str) -> String {
         header.project,
         header.contents,
         header.commit,
-        header.built_at.format(BUILT_AT_FORMAT),
+        format_built_at(header.built_at),
         body
     )
+}
+
+/// The build date exactly as the header shows it.
+pub fn format_built_at(built_at: DateTime<FixedOffset>) -> String {
+    built_at.format(BUILT_AT_FORMAT).to_string()
 }
 
 pub fn content_hash(body: &str) -> String {

@@ -23,6 +23,10 @@ pub struct Manifest {
 pub struct PackageEntry {
     pub content_hash: String,
     pub source_id: SourceId,
+    /// Commit and build date from the header of the source as uploaded; `None` in manifests
+    /// written before they were recorded.
+    pub commit: Option<String>,
+    pub built_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

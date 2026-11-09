@@ -85,6 +85,8 @@ pub enum SyncError {
     Provider(#[from] ProviderError),
     #[error("Ошибка манифеста: {0}")]
     Manifest(#[from] ManifestError),
+    #[error("Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»")]
+    NotSynced,
 }
 
 pub fn sync_project(
@@ -141,7 +143,7 @@ pub fn notebook_freshness(root: &Path, store: &FileManifestStore) -> Result<Fres
 
 /// Canonical root: a stable manifest key and the true-case folder name.
 /// Never handed to git or the composer — on Windows it is a `\\?\` path git cannot use.
-fn project_key(root: &Path) -> Result<PathBuf, SyncError> {
+pub(crate) fn project_key(root: &Path) -> Result<PathBuf, SyncError> {
     fs::canonicalize(root)
         .ok()
         .filter(|path| path.is_dir())

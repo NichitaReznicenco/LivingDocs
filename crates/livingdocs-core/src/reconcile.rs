@@ -103,10 +103,13 @@ impl<'a> Reconciler<'a> {
     }
 
     /// Adds the new source before deleting the old one, so the notebook never lacks the package.
+    /// An entry without a build stamp is uploaded again, so its citations can name a commit.
     fn upload(&mut self, package: &Package) -> Result<PackageStatus, SyncError> {
         let previous = self.live_entry(&package.name);
         if let Some(entry) = &previous
             && entry.content_hash == package.content_hash
+            && entry.commit.is_some()
+            && entry.built_at.is_some()
         {
             return Ok(PackageStatus::Unchanged {
                 source_id: entry.source_id.clone(),
@@ -136,6 +139,8 @@ impl<'a> Reconciler<'a> {
             PackageEntry {
                 content_hash: package.content_hash.clone(),
                 source_id: source_id.clone(),
+                commit: Some(package.commit.clone()),
+                built_at: Some(package.built_at.clone()),
             },
         );
         self.save()?;

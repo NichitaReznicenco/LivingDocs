@@ -11,7 +11,7 @@ use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
-use crate::package::{Header, Package, content_hash, render};
+use crate::package::{Header, Package, content_hash, format_built_at, render};
 use crate::secrets::redact;
 
 /// Comfortably below the notebook's per-source limit of 500 000 words.
@@ -326,6 +326,8 @@ fn assemble(ctx: &BuildContext, plan: &PackagePlan, documents: &[Document]) -> V
                 text: render(&header, &part.body),
                 content_hash: content_hash(&part.body),
                 document_files: part.files,
+                built_at: format_built_at(ctx.built_at),
+                commit,
             })
         })
         .collect()
