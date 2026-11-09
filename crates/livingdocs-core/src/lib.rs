@@ -1,3 +1,4 @@
+pub mod artifact_store;
 pub mod composer;
 pub mod fake_provider;
 pub mod git;
@@ -6,5 +7,4 @@ pub mod package;
 pub mod provider;
 mod reconcile;
 pub mod secrets;
-pub mod store;
 pub mod sync;

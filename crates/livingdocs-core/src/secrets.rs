@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-pub const REDACTED_LINE: &str = "[строка вырезана: похожа на секрет]";
+const REDACTED_LINE: &str = "[строка вырезана: похожа на секрет]";
 
 const SECRET_PATTERNS: &[&str] = &[
     r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}",

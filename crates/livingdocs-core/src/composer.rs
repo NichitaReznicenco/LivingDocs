@@ -21,7 +21,7 @@ const NO_ARTIFACTS: &str = "нет хранилища артефактов";
 
 pub struct BuildContext<'a> {
     pub repo: &'a Path,
-    pub artifacts: &'a Path,
+    pub artifacts: Option<&'a Path>,
     pub project: &'a str,
     pub built_at: DateTime<FixedOffset>,
     /// Upper bound for a package body; larger packages are split into parts.
@@ -88,28 +88,28 @@ pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
     outcomes
 }
 
-fn single_file(ctx: &BuildContext, spec: &SingleFilePackage) -> Vec<PackageOutcome> {
-    let text = match read_document(ctx.repo, spec.file) {
+fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOutcome> {
+    let text = match read_document(ctx.repo, package.file) {
         Ok(text) => text,
         Err(DocumentProblem::Missing) => {
-            return vec![skipped(spec.name, &format!("нет {}", spec.file))];
+            return vec![skipped(package.name, &format!("нет {}", package.file))];
         }
         Err(DocumentProblem::Linked) => {
-            return vec![skipped(spec.name, &linked_reason(spec.file))];
+            return vec![skipped(package.name, &linked_reason(package.file))];
         }
-        Err(DocumentProblem::Unreadable(reason)) => return vec![failed(spec.name, reason)],
+        Err(DocumentProblem::Unreadable(reason)) => return vec![failed(package.name, reason)],
     };
-    let draft = Draft {
+    let plan = PackagePlan {
         origin: Origin::Repo,
         layout: Layout::Verbatim,
-        name: spec.name,
-        contents: spec.contents,
+        name: package.name,
+        contents: package.contents,
     };
     let document = Document {
-        path: spec.file.to_string(),
+        path: package.file.to_string(),
         text,
     };
-    assemble(ctx, &draft, &[document])
+    assemble(ctx, &plan, &[document])
 }
 
 /// All ADRs as one package; numbered file names put the newest first when reversed.
@@ -119,23 +119,23 @@ fn decisions(ctx: &BuildContext) -> Vec<PackageOutcome> {
         return vec![skipped(DECISIONS_NAME, "нет ADR в docs/adr")];
     }
     files.reverse();
-    let draft = Draft::marked(
+    let plan = PackagePlan::marked(
         Origin::Repo,
         DECISIONS_NAME,
         "архитектурные решения (docs/adr), новые сверху",
     );
-    read_and_assemble(ctx, &draft, &files)
+    read_and_assemble(ctx, &plan, &files)
 }
 
 /// One package per month from `journal/<YYYY-MM-DD>/*.md`, months and days in date order.
 fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    if !ctx.artifacts.is_dir() {
+    let Some(artifacts) = existing_artifacts(ctx) else {
         return vec![skipped(HISTORY_NAME, NO_ARTIFACTS)];
-    }
+    };
     let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for day in journal_days(ctx.artifacts) {
+    for day in journal_days(artifacts) {
         let folder = day.format(JOURNAL_DAY_FORMAT);
-        let files = markdown_files(ctx.artifacts, &format!("{HISTORY_DIR}/{folder}"));
+        let files = markdown_files(artifacts, &format!("{HISTORY_DIR}/{folder}"));
         if !files.is_empty() {
             let month = day.format(JOURNAL_MONTH_FORMAT).to_string();
             months.entry(month).or_default().extend(files);
@@ -151,7 +151,7 @@ fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
             let contents = format!("журнал разработки за {month} (journal/)");
             read_and_assemble(
                 ctx,
-                &Draft::marked(Origin::Artifacts, &name, &contents),
+                &PackagePlan::marked(Origin::Artifacts(artifacts), &name, &contents),
                 files,
             )
         })
@@ -161,20 +161,10 @@ fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
 /// Day folders of the journal named exactly `YYYY-MM-DD` with a real date, oldest first;
 /// links are not followed.
 fn journal_days(artifacts: &Path) -> Vec<NaiveDate> {
-    if !stays_inside(artifacts, HISTORY_DIR) {
-        return Vec::new();
-    }
-    let Ok(entries) = fs::read_dir(artifacts.join(HISTORY_DIR)) else {
-        return Vec::new();
-    };
-    let mut days: Vec<NaiveDate> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter_map(|name| journal_day(&name))
-        .collect();
-    days.sort();
-    days
+    entry_names(artifacts, HISTORY_DIR, fs::FileType::is_dir)
+        .iter()
+        .filter_map(|name| journal_day(name))
+        .collect()
 }
 
 /// Lenient date parsing accepts `2026-1-5`; only the canonical spelling names a day folder.
@@ -185,48 +175,59 @@ fn journal_day(name: &str) -> Option<NaiveDate> {
 }
 
 fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    if !ctx.artifacts.is_dir() {
+    let Some(artifacts) = existing_artifacts(ctx) else {
         return vec![skipped(SPECS_NAME, NO_ARTIFACTS)];
-    }
-    let mut files = markdown_files(ctx.artifacts, SPECS_DIR);
-    files.extend(markdown_files(ctx.artifacts, TICKETS_DIR));
+    };
+    let mut files = markdown_files(artifacts, SPECS_DIR);
+    files.extend(markdown_files(artifacts, TICKETS_DIR));
     if files.is_empty() {
         return vec![skipped(SPECS_NAME, "нет specs/ и issues/")];
     }
-    let draft = Draft::marked(
-        Origin::Artifacts,
+    let plan = PackagePlan::marked(
+        Origin::Artifacts(artifacts),
         SPECS_NAME,
         "спецификации и тикеты (specs/, issues/)",
     );
-    read_and_assemble(ctx, &draft, &files)
+    read_and_assemble(ctx, &plan, &files)
+}
+
+fn existing_artifacts<'a>(ctx: &BuildContext<'a>) -> Option<&'a Path> {
+    ctx.artifacts.filter(|path| path.is_dir())
 }
 
 /// Regular, visible `*.md` files directly inside `dir`, as `dir/<name>`, sorted by name.
-/// Symlinks are never followed, so a link cannot pull a file from outside the root.
 fn markdown_files(root: &Path, dir: &str) -> Vec<String> {
+    entry_names(root, dir, fs::FileType::is_file)
+        .into_iter()
+        .filter(|name| !name.starts_with('.') && name.ends_with(MARKDOWN_EXTENSION))
+        .map(|name| format!("{dir}/{name}"))
+        .collect()
+}
+
+/// Sorted names of the entries directly inside `dir` whose own kind passes `keep`. Neither
+/// `dir` nor an entry is followed through a link, so nothing outside the root is listed.
+fn entry_names(root: &Path, dir: &str, keep: fn(&fs::FileType) -> bool) -> Vec<String> {
     if !stays_inside(root, dir) {
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(root.join(dir)) else {
         return Vec::new();
     };
-    let mut files: Vec<String> = entries
+    let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| entry.file_type().is_ok_and(|kind| keep(&kind)))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.') && name.ends_with(MARKDOWN_EXTENSION))
-        .map(|name| format!("{dir}/{name}"))
         .collect();
-    files.sort();
-    files
+    names.sort();
+    names
 }
 
 /// Which root a package reads from. Artifact files are outside git, so they never mark the
 /// commit as edited: the header carries the repository HEAD as a point in time.
 #[derive(Clone, Copy)]
-enum Origin {
+enum Origin<'a> {
     Repo,
-    Artifacts,
+    Artifacts(&'a Path),
 }
 
 /// Verbatim: the single document is the body as is. Marked: each document under a
@@ -237,15 +238,16 @@ enum Layout {
     Marked,
 }
 
-struct Draft<'a> {
-    origin: Origin,
+/// What a package is made of, before it is rendered and possibly split into parts.
+struct PackagePlan<'a> {
+    origin: Origin<'a>,
     layout: Layout,
     name: &'a str,
     contents: &'a str,
 }
 
-impl<'a> Draft<'a> {
-    fn marked(origin: Origin, name: &'a str, contents: &'a str) -> Self {
+impl<'a> PackagePlan<'a> {
+    fn marked(origin: Origin<'a>, name: &'a str, contents: &'a str) -> Self {
         Self {
             origin,
             layout: Layout::Marked,
@@ -266,10 +268,14 @@ struct Part {
     body: String,
 }
 
-fn read_and_assemble(ctx: &BuildContext, draft: &Draft, files: &[String]) -> Vec<PackageOutcome> {
-    let root = match draft.origin {
+fn read_and_assemble(
+    ctx: &BuildContext,
+    plan: &PackagePlan,
+    files: &[String],
+) -> Vec<PackageOutcome> {
+    let root = match plan.origin {
         Origin::Repo => ctx.repo,
-        Origin::Artifacts => ctx.artifacts,
+        Origin::Artifacts(artifacts) => artifacts,
     };
     let mut documents = Vec::with_capacity(files.len());
     for path in files {
@@ -279,35 +285,35 @@ fn read_and_assemble(ctx: &BuildContext, draft: &Draft, files: &[String]) -> Vec
                 text,
             }),
             Err(DocumentProblem::Missing) => {
-                return vec![failed(draft.name, format!("{path} исчез во время сборки"))];
+                return vec![failed(plan.name, format!("{path} исчез во время сборки"))];
             }
-            Err(DocumentProblem::Linked) => return vec![failed(draft.name, linked_reason(path))],
-            Err(DocumentProblem::Unreadable(reason)) => return vec![failed(draft.name, reason)],
+            Err(DocumentProblem::Linked) => return vec![failed(plan.name, linked_reason(path))],
+            Err(DocumentProblem::Unreadable(reason)) => return vec![failed(plan.name, reason)],
         }
     }
-    assemble(ctx, draft, &documents)
+    assemble(ctx, plan, &documents)
 }
 
-/// Renders the draft as one package, or as numbered parts when the body exceeds the limit.
-fn assemble(ctx: &BuildContext, draft: &Draft, documents: &[Document]) -> Vec<PackageOutcome> {
-    let parts = split_into_parts(documents, draft.layout, ctx.max_package_bytes);
+/// Renders the plan as one package, or as numbered parts when the body exceeds the limit.
+fn assemble(ctx: &BuildContext, plan: &PackagePlan, documents: &[Document]) -> Vec<PackageOutcome> {
+    let parts = split_into_parts(documents, plan.layout, ctx.max_package_bytes);
     let total = parts.len();
     parts
         .into_iter()
         .enumerate()
         .map(|(index, part)| {
             let (name, contents) = if total == 1 {
-                (draft.name.to_string(), draft.contents.to_string())
+                (plan.name.to_string(), plan.contents.to_string())
             } else {
                 let number = index + 1;
                 (
-                    format!("{} (часть {number} из {total})", draft.name),
-                    format!("{}, часть {number} из {total}", draft.contents),
+                    format!("{} (часть {number} из {total})", plan.name),
+                    format!("{}, часть {number} из {total}", plan.contents),
                 )
             };
-            let commit = match draft.origin {
+            let commit = match plan.origin {
                 Origin::Repo => (ctx.commit_label)(&part.files),
-                Origin::Artifacts => (ctx.commit_label)(&[]),
+                Origin::Artifacts(_) => (ctx.commit_label)(&[]),
             };
             let header = Header {
                 project: ctx.project,

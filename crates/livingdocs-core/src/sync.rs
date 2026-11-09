@@ -89,7 +89,7 @@ pub enum SyncError {
 
 pub fn sync_project(
     root: &Path,
-    artifacts: &Path,
+    artifacts: Option<&Path>,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     built_at: DateTime<FixedOffset>,

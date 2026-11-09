@@ -12,7 +12,7 @@ const VERBATIM_PREFIX: &str = r"\\?\";
 const VERBATIM_UNC_PREFIX: &str = r"\\?\UNC\";
 const UNC_PREFIX: &str = r"\\";
 
-pub fn artifact_store(home: &Path, repo: &Path) -> PathBuf {
+pub fn locate(home: &Path, repo: &Path) -> PathBuf {
     home.join(WORKSPACE_DIR).join(encode(&project_path(repo)))
 }
 

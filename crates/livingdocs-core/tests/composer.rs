@@ -23,20 +23,20 @@ const SPECS_BODY_SHA256: &str = "955dff0400467d827af2129f328cfe882e16cf3014a45af
 struct Project {
     _tmp: tempfile::TempDir,
     repo: PathBuf,
-    store: PathBuf,
+    artifacts: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
-        let store = tmp.path().join("store");
+        let artifacts = tmp.path().join("artifacts");
         fs::create_dir(&repo).unwrap();
-        fs::create_dir(&store).unwrap();
+        fs::create_dir(&artifacts).unwrap();
         Self {
             _tmp: tmp,
             repo,
-            store,
+            artifacts,
         }
     }
 
@@ -45,8 +45,8 @@ impl Project {
         self
     }
 
-    fn store_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
-        write_file(&self.store, relative, contents);
+    fn artifact_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
+        write_file(&self.artifacts, relative, contents);
         self
     }
 
@@ -61,7 +61,7 @@ impl Project {
     ) -> Vec<PackageOutcome> {
         compose(&BuildContext {
             repo: &self.repo,
-            artifacts: &self.store,
+            artifacts: Some(&self.artifacts),
             project: "LivingDocs",
             built_at: built_at(),
             max_package_bytes,
@@ -126,7 +126,7 @@ fn empty_project_skips_every_catalog_package_with_reason_in_catalog_order() {
 #[test]
 fn missing_artifact_store_skips_store_packages() {
     let project = Project::new();
-    fs::remove_dir(&project.store).unwrap();
+    fs::remove_dir(&project.artifacts).unwrap();
 
     let outcomes = project.compose();
 
@@ -289,17 +289,17 @@ fn label_marking_files(files: &[String]) -> String {
 fn journals_become_one_history_package_per_month_in_date_order() {
     let project = Project::new();
     project
-        .store_file(
+        .artifact_file(
             "journal/2026-11-08/first-sync.md",
             "# Первая синхронизация\n",
         )
-        .store_file("journal/2026-11-08/first-sync.html", "<html>")
-        .store_file("journal/2026-11-08/first-sync.json", "{}")
-        .store_file("journal/2026-11-08/raw/notes.md", "вложенная папка")
-        .store_file("journal/2026-11-07/001-rust-toolchain.md", "# Тулчейн\n")
-        .store_file("journal/2026-10-30/kickoff.md", "# Старт\n")
-        .store_file("journal/index.md", "# Оглавление\n")
-        .store_file("journal/drafts/idea.md", "не дата");
+        .artifact_file("journal/2026-11-08/first-sync.html", "<html>")
+        .artifact_file("journal/2026-11-08/first-sync.json", "{}")
+        .artifact_file("journal/2026-11-08/raw/notes.md", "вложенная папка")
+        .artifact_file("journal/2026-11-07/001-rust-toolchain.md", "# Тулчейн\n")
+        .artifact_file("journal/2026-10-30/kickoff.md", "# Старт\n")
+        .artifact_file("journal/index.md", "# Оглавление\n")
+        .artifact_file("journal/drafts/idea.md", "не дата");
 
     let outcomes = project.compose_with(&label_marking_files, DEFAULT_MAX_PACKAGE_BYTES);
 
@@ -350,9 +350,9 @@ fn journals_become_one_history_package_per_month_in_date_order() {
 fn specs_then_tickets_form_one_package() {
     let project = Project::new();
     project
-        .store_file("specs/sync.md", "# Spec синхронизации\n")
-        .store_file("issues/002-second.md", "# 002\n")
-        .store_file("issues/001-first.md", "# 001\n");
+        .artifact_file("specs/sync.md", "# Spec синхронизации\n")
+        .artifact_file("issues/002-second.md", "# 002\n")
+        .artifact_file("issues/001-first.md", "# 001\n");
 
     let outcomes = project.compose_with(&label_marking_files, DEFAULT_MAX_PACKAGE_BYTES);
 
@@ -392,7 +392,7 @@ fn specs_then_tickets_form_one_package() {
 #[test]
 fn tickets_alone_still_form_the_specs_package() {
     let project = Project::new();
-    project.store_file("issues/001-first.md", "# 001\n");
+    project.artifact_file("issues/001-first.md", "# 001\n");
 
     let outcomes = project.compose();
 
@@ -428,12 +428,12 @@ fn nothing_outside_the_allowlist_reaches_any_package() {
         .repo_file("docs/adr/drafts/0003-draft.md", "LEAK-NESTED")
         .repo_file("docs/guide.md", "LEAK-OTHER-DOCS")
         .repo_file("src/main.rs", "LEAK-CODE")
-        .store_file("journal/2026-11-08/day.md", "# День\n")
-        .store_file("journal/2026-11-08/.env", "LEAK-STORE-ENV")
-        .store_file("issues/001-first.md", "# 001\n")
-        .store_file("agents/domain.md", "LEAK-AGENTS")
-        .store_file("research/note.md", "LEAK-RESEARCH")
-        .store_file("research/.venv/lib/site.py", "LEAK-VENV");
+        .artifact_file("journal/2026-11-08/day.md", "# День\n")
+        .artifact_file("journal/2026-11-08/.env", "LEAK-STORE-ENV")
+        .artifact_file("issues/001-first.md", "# 001\n")
+        .artifact_file("agents/domain.md", "LEAK-AGENTS")
+        .artifact_file("research/note.md", "LEAK-RESEARCH")
+        .artifact_file("research/.venv/lib/site.py", "LEAK-VENV");
 
     let outcomes = project.compose();
 
@@ -478,7 +478,7 @@ fn token_lines_are_cut_from_documents_before_packaging() {
     let project = Project::new();
     let token = format!("github_pat_{}_{}", "1A".repeat(11), "z".repeat(59));
     project
-        .store_file(
+        .artifact_file(
             "journal/2026-11-08/day.md",
             format!("# День\nPAT: {token}\nДальше по плану.\n"),
         )
@@ -560,7 +560,7 @@ fn document_larger_than_the_limit_splits_by_lines_under_repeated_marker() {
     let lines: Vec<String> = (10..20)
         .map(|n| format!("строка {n}: {}", "x".repeat(30)))
         .collect();
-    project.store_file("journal/2026-11-08/long.md", lines.join("\n") + "\n");
+    project.artifact_file("journal/2026-11-08/long.md", lines.join("\n") + "\n");
 
     let outcomes = project.compose_with(&|_| "abc1234".into(), 300);
 
@@ -599,7 +599,7 @@ fn content_hash_ignores_build_date_and_commit() {
     let first = project.compose();
     let later = compose(&BuildContext {
         repo: &project.repo,
-        artifacts: &project.store,
+        artifacts: Some(&project.artifacts),
         project: "LivingDocs",
         built_at: DateTime::parse_from_rfc3339("2026-12-01T10:00:00+02:00").unwrap(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
@@ -656,7 +656,7 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
     let links = [
         (outside.join("notes.md"), project.repo.join("README.md")),
         (outside.join("adr"), project.repo.join("docs/adr")),
-        (outside.join("journal"), project.store.join("journal")),
+        (outside.join("journal"), project.artifacts.join("journal")),
     ];
     for (target, path) in &links {
         if let Err(error) = link(target, path) {
@@ -687,10 +687,10 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
 fn only_zero_padded_real_dates_name_journal_folders() {
     let project = Project::new();
     project
-        .store_file("journal/2026-1-5/unpadded.md", "LEAK-UNPADDED")
-        .store_file("journal/1-1-1/short.md", "LEAK-SHORT")
-        .store_file("journal/2026-02-30/impossible.md", "LEAK-IMPOSSIBLE")
-        .store_file("journal/2026-11-08/day.md", "# День\n");
+        .artifact_file("journal/2026-1-5/unpadded.md", "LEAK-UNPADDED")
+        .artifact_file("journal/1-1-1/short.md", "LEAK-SHORT")
+        .artifact_file("journal/2026-02-30/impossible.md", "LEAK-IMPOSSIBLE")
+        .artifact_file("journal/2026-11-08/day.md", "# День\n");
 
     let outcomes = project.compose();
 
