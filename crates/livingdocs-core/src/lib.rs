@@ -1,5 +1,5 @@
 pub mod artifact_store;
-pub mod chat;
+pub   mod chat ;
 pub mod composer;
 pub mod fake_provider;
 pub mod git;
