@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use livingdocs_core::package::hex_sha256;
+use livingdocs_core::store_file::{project_key_name, write_json_atomically};
 use livingdocs_core::sync::SyncSummary;
 use serde::{Deserialize, Serialize};
 
@@ -70,18 +70,13 @@ impl BackgroundStore {
         serde_json::from_str(&text).ok()
     }
 
-    /// Temp file plus rename, so a poll from the window never reads half a record.
+    /// Replaced whole, so a poll from the window never reads half a record.
     pub fn save(&self, project_key: &Path, record: &BackgroundRecord) -> io::Result<()> {
-        let json = serde_json::to_string_pretty(record).map_err(io::Error::other)?;
-        let path = self.path_for(project_key);
-        let temp = path.with_extension("json.tmp");
-        fs::create_dir_all(&self.dir)?;
-        fs::write(&temp, json)?;
-        fs::rename(&temp, &path)
+        write_json_atomically(&self.path_for(project_key), record)
     }
 
     fn path_for(&self, project_key: &Path) -> PathBuf {
-        let name = hex_sha256(project_key.as_os_str().as_encoded_bytes());
-        self.dir.join(format!("{name}.json"))
+        self.dir
+            .join(format!("{}.json", project_key_name(project_key)))
     }
 }

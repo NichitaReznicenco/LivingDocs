@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::manifest::FileManifestStore;
-use crate::package::hex_sha256;
 use crate::provider::{NotebookProvider, ProviderError};
+use crate::store_file::project_key_name;
 use crate::sync::{SyncError, lost_notebook_is_not_synced, project_key, synced_notebook};
 
 const INFOGRAPHIC_FILE: &str = "infographic.png";
@@ -22,8 +22,9 @@ impl MediaStore {
     }
 
     pub fn infographic_path(&self, project_key: &Path) -> PathBuf {
-        let folder = hex_sha256(project_key.as_os_str().as_encoded_bytes());
-        self.dir.join(folder).join(INFOGRAPHIC_FILE)
+        self.dir
+            .join(project_key_name(project_key))
+            .join(INFOGRAPHIC_FILE)
     }
 }
 

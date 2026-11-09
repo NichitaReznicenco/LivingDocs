@@ -10,4 +10,5 @@ pub mod package;
 pub mod provider;
 mod reconcile;
 pub mod secrets;
+pub mod store_file;
 pub mod sync;

@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use livingdocs_core::store_file::write_json_atomically;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,15 +64,9 @@ impl SettingsStore {
             .unwrap_or_default()
     }
 
-    /// Temp file plus rename, so a crash mid-write leaves the previous settings intact.
+    /// Replaced whole, so a crash mid-write leaves the previous settings intact.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
-        let json = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let temp = self.path.with_extension("json.tmp");
-        fs::write(&temp, json)?;
-        fs::rename(&temp, &self.path)
+        write_json_atomically(&self.path, settings)
     }
 }
 

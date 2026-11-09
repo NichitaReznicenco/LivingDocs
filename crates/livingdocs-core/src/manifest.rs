@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::package::hex_sha256;
 use crate::provider::{NotebookId, SourceId};
+use crate::store_file::{project_key_name, write_json_atomically};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -71,24 +71,15 @@ impl FileManifestStore {
         })
     }
 
-    /// Writes a sibling temp file and renames it over the old one, so a crash never leaves
-    /// half a manifest behind.
+    /// Replaced whole, so a crash never leaves half a manifest behind.
     pub fn save(&self, project_key: &Path, manifest: &Manifest) -> Result<(), ManifestError> {
         let path = self.path_for(project_key);
-        let json = serde_json::to_string_pretty(manifest).map_err(|error| ManifestError::Io {
-            path: path.clone(),
-            reason: error.to_string(),
-        })?;
-        let temp = path.with_extension("json.tmp");
-        fs::create_dir_all(&self.dir)
-            .and_then(|()| fs::write(&temp, json))
-            .and_then(|()| fs::rename(&temp, &path))
-            .map_err(|error| io_error(path, &error))
+        write_json_atomically(&path, manifest).map_err(|error| io_error(path, &error))
     }
 
     fn path_for(&self, project_key: &Path) -> PathBuf {
-        let name = hex_sha256(project_key.as_os_str().as_encoded_bytes());
-        self.dir.join(format!("{name}.json"))
+        self.dir
+            .join(format!("{}.json", project_key_name(project_key)))
     }
 }
 
