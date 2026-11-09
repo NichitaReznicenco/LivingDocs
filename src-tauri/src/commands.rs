@@ -14,14 +14,27 @@ use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::provider::NotebookProvider;
-use livingdocs_core::sync::{self as core_sync, Freshness, SyncError, SyncSummary};
-use serde::Serialize;
+use livingdocs_core::sync::{self as core_sync, Freshness, PackageStatus, SyncError, SyncSummary};
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::background::{
+    BackgroundOutcome, BackgroundRecord, BackgroundRun, BackgroundStore, HeadlessExit,
+};
 use crate::settings::{ProviderChoice, Settings, SettingsStore};
 
 const MANIFEST_DIR: &str = "manifests";
 const MEDIA_DIR: &str = "media";
+const BACKGROUND_DIR: &str = "background";
+const SYNC_LOCK_FILE: &str = "sync.lock";
+const SYNC_BUSY: &str = "Синхронизация уже идёт в фоне — дождитесь её итога";
+
+#[derive(Clone, Copy)]
+enum LockWait {
+    Wait,
+    Refuse,
+}
+const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
 const SETTINGS_FILE: &str = "settings.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 
@@ -32,10 +45,13 @@ pub struct AppState {
     manifest_root: PathBuf,
     /// One media folder per provider, for the same reason.
     media_root: PathBuf,
+    /// One folder of background sync records per provider, for the same reason.
+    background_root: PathBuf,
     settings_store: SettingsStore,
     settings: Mutex<Settings>,
-    /// One sync at a time: two overlapping syncs of a project would race on its manifest.
-    sync_lock: Mutex<()>,
+    /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
+    /// on a project's manifest. A file lock, since the hook runs in a process of its own.
+    sync_lock_path: PathBuf,
     /// One generation at a time: each one spends the provider's media quota for minutes.
     media_lock: Mutex<()>,
 }
@@ -55,9 +71,10 @@ impl AppState {
             fake: FakeProvider::new(),
             manifest_root: data_dir.join(MANIFEST_DIR),
             media_root: data_dir.join(MEDIA_DIR),
+            background_root: data_dir.join(BACKGROUND_DIR),
             settings_store,
             settings: Mutex::new(settings),
-            sync_lock: Mutex::new(()),
+            sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
             media_lock: Mutex::new(()),
         }
     }
@@ -98,16 +115,98 @@ impl AppState {
         }
     }
 
-    fn sync(&self, root: &Path) -> Result<SyncSummary, SyncError> {
-        let _guard = self
-            .sync_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    /// The window refuses at once while another sync runs, rather than freeze its button behind
+    /// a `Stop`-hook sync that may take minutes.
+    fn sync(&self, root: &Path) -> Result<SyncSummary, CommandError> {
+        let _lock = self.lock_sync(LockWait::Refuse)?;
+        self.sync_holding_lock(root)
+    }
+
+    fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         let built_at = chrono::Local::now().fixed_offset();
         let artifacts = project_artifacts(root);
         self.with_provider(|provider, manifests, _| {
             core_sync::sync_project(root, artifacts.as_deref(), provider, manifests, built_at)
         })
+        .map_err(CommandError::from)
+    }
+
+    /// One sync at a time across processes; the OS drops the lock with the file, even if its
+    /// holder dies.
+    fn lock_sync(&self, wait: LockWait) -> Result<fs::File, CommandError> {
+        let unavailable = |error: std::io::Error| {
+            CommandError::internal(format!("блокировка синхронизации недоступна: {error}"))
+        };
+        if let Some(dir) = self.sync_lock_path.parent() {
+            fs::create_dir_all(dir).map_err(unavailable)?;
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.sync_lock_path)
+            .map_err(unavailable)?;
+        match wait {
+            LockWait::Wait => file.lock().map_err(unavailable)?,
+            LockWait::Refuse => match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(CommandError::busy(SYNC_BUSY));
+                }
+                Err(fs::TryLockError::Error(error)) => return Err(unavailable(error)),
+            },
+        }
+        Ok(file)
+    }
+
+    /// A sync for the `Stop` hook: waits its turn, never uses the fake provider (its notebook
+    /// lives only in the window's memory), and keeps the lock until its record is written, so
+    /// records land in the order the syncs ran.
+    pub fn sync_in_background(&self, root: &Path) -> BackgroundRun {
+        let lock = self.lock_sync(LockWait::Wait);
+        let result = match (&lock, self.settings().provider) {
+            (Err(error), _) => Err(error.clone()),
+            (Ok(_), ProviderChoice::Fake) => Err(CommandError::provider(FAKE_IN_BACKGROUND)),
+            (Ok(_), ProviderChoice::NotebookLm) => self.sync_holding_lock(root),
+        };
+        let run = self.finish_background(root, result);
+        drop(lock);
+        run
+    }
+
+    /// Without a canonical root (the folder is gone) there is nowhere to file a record.
+    fn finish_background(
+        &self,
+        root: &Path,
+        result: Result<SyncSummary, CommandError>,
+    ) -> BackgroundRun {
+        let (exit, mut report) = match &result {
+            Ok(summary) => background_report(summary),
+            Err(error) => (HeadlessExit::NotSynced, error.message.clone()),
+        };
+        if let Ok(key) = core_sync::project_key(root) {
+            let record = BackgroundRecord {
+                root: root.display().to_string(),
+                finished_at: chrono::Local::now().fixed_offset().to_rfc3339(),
+                outcome: match result {
+                    Ok(summary) => BackgroundOutcome::Synced { summary },
+                    Err(error) => BackgroundOutcome::Failed { error },
+                },
+            };
+            if let Err(error) = self.background_store().save(&key, &record) {
+                report.push_str(&format!("; итог для окна не записан: {error}"));
+            }
+        }
+        BackgroundRun { exit, report }
+    }
+
+    pub fn last_background_sync(&self, root: &Path) -> Option<BackgroundRecord> {
+        let key = core_sync::project_key(root).ok()?;
+        self.background_store().load(&key)
+    }
+
+    fn background_store(&self) -> BackgroundStore {
+        BackgroundStore::new(self.background_root.join(self.settings().provider.key()))
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
@@ -161,12 +260,32 @@ impl AppState {
     }
 }
 
+/// "Проект LivingDocs: пакетов 5, с ошибкой 1"; any failed package makes the exit code partial.
+fn background_report(summary: &SyncSummary) -> (HeadlessExit, String) {
+    let failed = summary
+        .packages
+        .iter()
+        .filter(|package| matches!(package.status, PackageStatus::Failed { .. }))
+        .count();
+    let exit = if failed == 0 {
+        HeadlessExit::Synced
+    } else {
+        HeadlessExit::PartlySynced
+    };
+    let report = format!(
+        "Проект {}: пакетов {}, с ошибкой {failed}",
+        summary.project,
+        summary.packages.len()
+    );
+    (exit, report)
+}
+
 /// Without a home folder there is no artifact store; the composer then skips its packages.
 fn project_artifacts(root: &Path) -> Option<PathBuf> {
     std::env::home_dir().map(|home| artifact_store::locate(&home, root))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     RootNotFound,
@@ -177,7 +296,7 @@ pub enum ErrorKind {
     Internal,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandError {
     kind: ErrorKind,
     message: String,
@@ -204,6 +323,13 @@ impl CommandError {
         Self {
             kind: ErrorKind::Internal,
             message: format!("Внутренняя ошибка: {error}"),
+        }
+    }
+
+    fn provider(message: &str) -> Self {
+        Self {
+            kind: ErrorKind::Provider,
+            message: message.to_string(),
         }
     }
 
@@ -235,7 +361,6 @@ pub async fn sync(
     tauri::async_runtime::spawn_blocking(move || state.sync(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
-        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -260,6 +385,18 @@ pub async fn infographic(
     tauri::async_runtime::spawn_blocking(move || state.infographic(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// What the last `Stop`-hook sync did to this project, for the window's poll.
+#[tauri::command]
+pub async fn last_background_sync(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<BackgroundRecord>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.last_background_sync(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command]
@@ -295,9 +432,12 @@ pub async fn notebook_freshness(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     use livingdocs_core::manifest::ManifestError;
-    use livingdocs_core::sync::PackageStatus;
+    use livingdocs_core::sync::{PackageStatus, PackageSummary};
     use serde_json::json;
 
     use super::*;
@@ -328,7 +468,7 @@ mod tests {
                 notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
             })
             .unwrap();
-        let error = CommandError::from(state.sync(&root).unwrap_err());
+        let error = state.sync(&root).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Provider);
         assert!(
             error.message.contains("notebooklm-py[browser]==0.8.6"),
@@ -444,6 +584,179 @@ mod tests {
                 "message": "Инфографика уже генерируется — дождитесь результата"
             })
         );
+    }
+
+    fn real_provider_without_cli() -> Settings {
+        Settings {
+            provider: ProviderChoice::NotebookLm,
+            notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
+        }
+    }
+
+    #[test]
+    fn finished_background_sync_is_recorded_for_the_window_and_exits_0() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let summary = state.sync(&root).unwrap();
+
+        let run = state.finish_background(&root, Ok(summary.clone()));
+
+        assert_eq!(run.exit.code(), 0);
+        let record = state
+            .last_background_sync(&root)
+            .expect("a record for the window");
+        assert_eq!(record.root, root.display().to_string());
+        assert_eq!(record.outcome, BackgroundOutcome::Synced { summary });
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&record.finished_at).is_ok(),
+            "{}",
+            record.finished_at
+        );
+    }
+
+    #[test]
+    fn background_sync_with_a_failed_package_exits_3() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let summary = SyncSummary {
+            project: "LivingDocs".into(),
+            packages: vec![PackageSummary {
+                name: "Глоссарий домена".into(),
+                status: PackageStatus::Failed {
+                    reason: "CONTEXT.md не в кодировке UTF-8".into(),
+                },
+            }],
+        };
+
+        let run = state.finish_background(&root, Ok(summary));
+
+        assert_eq!(run.exit.code(), 3);
+        assert_eq!(run.report, "Проект LivingDocs: пакетов 1, с ошибкой 1");
+    }
+
+    #[test]
+    fn background_sync_the_notebook_refuses_exits_1_and_records_the_error() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let run = state.sync_in_background(&root);
+
+        assert_eq!(run.exit.code(), 1);
+        let record = state
+            .last_background_sync(&root)
+            .expect("a record for the window");
+        let BackgroundOutcome::Failed { error } = record.outcome else {
+            panic!("expected a failed record: {record:?}");
+        };
+        assert_eq!(error.kind, ErrorKind::Provider);
+        assert_eq!(run.report, error.message);
+    }
+
+    #[test]
+    fn background_sync_refuses_the_fake_provider_without_touching_its_manifest() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let run = state.sync_in_background(&root);
+
+        let refusal = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
+        assert_eq!(run.exit.code(), 1);
+        assert_eq!(run.report, refusal);
+        assert!(!data.path().join("manifests").exists());
+        let record = state
+            .last_background_sync(&root)
+            .expect("a record for the window");
+        assert_eq!(
+            serde_json::to_value(&record.outcome).unwrap(),
+            json!({ "result": "failed", "error": { "kind": "provider", "message": refusal } })
+        );
+    }
+
+    #[test]
+    fn background_sync_of_a_missing_folder_exits_1_without_a_record() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let run = state.sync_in_background(&data.path().join("nowhere"));
+
+        assert_eq!(run.exit.code(), 1);
+        assert!(
+            run.report.starts_with("Папка проекта не найдена"),
+            "{}",
+            run.report
+        );
+        assert!(!data.path().join("background").exists());
+    }
+
+    /// A fake sync of a small folder spawns a few `git` processes; well under this when unlocked.
+    const UNLOCKED_SYNC_TAKES_LESS_THAN: Duration = Duration::from_secs(2);
+
+    /// The sync lock as another process — the `Stop` hook or the window — would hold it.
+    fn hold_sync_lock(data: &Path) -> fs::File {
+        let held = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(data.join("sync.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        held
+    }
+
+    #[test]
+    fn window_sync_is_refused_at_once_while_another_process_holds_the_sync_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || finished.send(state.sync(&root).map(|_| ())).unwrap())
+        };
+
+        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        drop(held);
+        worker.join().unwrap();
+        assert_eq!(
+            outcome.expect("the window sync waited for the lock instead of refusing"),
+            Err(CommandError::busy(
+                "Синхронизация уже идёт в фоне — дождитесь её итога"
+            ))
+        );
+    }
+
+    #[test]
+    fn background_sync_waits_while_another_process_holds_the_sync_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        state.set_settings(real_provider_without_cli()).unwrap();
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || finished.send(state.sync_in_background(&root).exit).unwrap())
+        };
+
+        assert!(
+            done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN).is_err(),
+            "background sync finished while another process held the lock"
+        );
+        drop(held);
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(10)),
+            Ok(HeadlessExit::NotSynced)
+        );
+        worker.join().unwrap();
     }
 
     #[test]

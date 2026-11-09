@@ -1,13 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, Freshness, Settings, SyncSummary } from "./api";
+import type { BackgroundSync, CommandError, Freshness, Settings, SyncSummary } from "./api";
 import { SyncPanel } from "./SyncPanel";
 
 type SyncHandler = (root: string) => SyncSummary | Promise<SyncSummary>;
 type FreshnessHandler = (root: string) => Freshness;
+type BackgroundHandler = (root: string) => BackgroundSync | null;
 
 const upToDate: FreshnessHandler = () => ({ state: "up_to_date" });
 
@@ -19,6 +20,7 @@ function mockBackend(
   onFreshness: FreshnessHandler = upToDate,
   settings: Settings = fakeSettings,
   onSaveSettings: () => null = () => null,
+  onBackground: BackgroundHandler = () => null,
 ) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
@@ -28,6 +30,7 @@ function mockBackend(
     if (cmd === "save_settings") return onSaveSettings();
     if (cmd === "sync") return onSync((args as { root: string }).root);
     if (cmd === "notebook_freshness") return onFreshness((args as { root: string }).root);
+    if (cmd === "last_background_sync") return onBackground((args as { root: string }).root);
     if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
     if (cmd === "media_supported") return true;
     throw new Error(`unexpected command ${cmd}`);
@@ -214,6 +217,76 @@ describe("SyncPanel", () => {
 
     await user.type(screen.getByLabelText("Папка проекта"), "{Backspace>4/}");
     expect(report()).toBeInTheDocument();
+  });
+
+  describe("background sync", () => {
+    const BACKGROUND_POLL_MS = 5000;
+    const backgroundChecks = (calls: Array<{ cmd: string }>) =>
+      calls.filter((call) => call.cmd === "last_background_sync").length;
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const secondsFromNow = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+
+    /** Opens the window, lets `record` appear (built at that moment), then runs one more poll. */
+    async function openThenPollOnce(record: () => BackgroundSync, appearsAfterOpening = true) {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let current: BackgroundSync | null = appearsAfterOpening ? null : record();
+      const calls = mockBackend(() => summary([]), "D:\\LivingDocs", upToDate, fakeSettings, () => null, () => current);
+      await renderWithDefaultRoot();
+      await waitFor(() => expect(backgroundChecks(calls)).toBeGreaterThan(0));
+      await waitFor(() => expect(freshnessChecks(calls)).toBe(1));
+
+      if (appearsAfterOpening) current = record();
+      const checksBefore = backgroundChecks(calls);
+      await act(() => vi.advanceTimersByTimeAsync(BACKGROUND_POLL_MS));
+      vi.useRealTimers();
+      await waitFor(() => expect(backgroundChecks(calls)).toBeGreaterThan(checksBefore));
+      return calls;
+    }
+
+    it("shows a background sync that finished while the window is open and rechecks freshness", async () => {
+      const calls = await openThenPollOnce(() => ({
+        root: "D:\\LivingDocs",
+        finished_at: secondsFromNow(1),
+        result: "synced",
+        summary: summary([{ name: "Архитектурные решения", status: "replaced", source_id: "s9" }]),
+      }));
+
+      expect(await screen.findByText(/Фоновая синхронизация в \d{2}:\d{2}/)).toBeInTheDocument();
+      expect(screen.getByRole("listitem")).toHaveTextContent("Архитектурные решения — заменён");
+      await waitFor(() => expect(freshnessChecks(calls)).toBe(2));
+    });
+
+    it("shows a failed background sync as an error", async () => {
+      await openThenPollOnce(() => ({
+        root: "D:\\LivingDocs",
+        finished_at: secondsFromNow(1),
+        result: "failed",
+        error: { kind: "provider", message: "Блокнот недоступен: нужен вход" },
+      }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Фоновая синхронизация не удалась: Блокнот недоступен: нужен вход",
+      );
+    });
+
+    it("ignores a background sync that finished before the window opened", async () => {
+      await openThenPollOnce(
+        () => ({
+          root: "D:\\LivingDocs",
+          finished_at: secondsFromNow(-3600),
+          result: "failed",
+          error: { kind: "provider", message: "Блокнот недоступен: нужен вход" },
+        }),
+        false,
+      );
+
+      expect(screen.queryByText(/Фоновая синхронизация/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
   });
 
   describe("provider", () => {

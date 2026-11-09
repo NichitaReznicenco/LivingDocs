@@ -1693,6 +1693,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "dirs",
  "livingdocs-core",
  "serde",
  "serde_json",

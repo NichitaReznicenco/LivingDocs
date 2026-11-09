@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  BackgroundSync,
   PackageStatus,
   PackageSummary,
   Settings,
@@ -8,6 +9,7 @@ import {
   defaultProjectRoot,
   errorMessage,
   getSettings,
+  lastBackgroundSync,
   notebookFreshness,
   saveSettings,
   syncProject,
@@ -68,6 +70,55 @@ function useStaleNotebook() {
   }, []);
 
   return { stale, check };
+}
+
+const BACKGROUND_POLL_MS = 5000;
+
+function clockTime(isoTime: string): string {
+  return new Date(isoTime).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * Polls for syncs run without a window (the `Stop` hook): at once for each folder, then every
+ * few seconds and on focus. A record reaches `onRecord` with the folder it was polled for, and
+ * only if it finished after the window opened and after what the window last showed for that
+ * folder. `markShown` records a sync made in the window, so an older background run never covers it.
+ */
+function useBackgroundSync(root: string, onRecord: (root: string, record: BackgroundSync) => void) {
+  const onRecordRef = useRef(onRecord);
+  onRecordRef.current = onRecord;
+  const openedAt = useRef(Date.now());
+  const shownAt = useRef(new Map<string, number>());
+
+  const markShown = useCallback((shownRoot: string) => {
+    shownAt.current.set(shownRoot, Date.now());
+  }, []);
+
+  useEffect(() => {
+    if (root === "") return;
+    let cancelled = false;
+    const poll = () => {
+      lastBackgroundSync(root)
+        .then((record) => {
+          if (!record || cancelled) return;
+          const finishedAt = Date.parse(record.finished_at);
+          if (!(finishedAt > (shownAt.current.get(root) ?? openedAt.current))) return;
+          shownAt.current.set(root, finishedAt);
+          onRecordRef.current(root, record);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, BACKGROUND_POLL_MS);
+    window.addEventListener("focus", poll);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", poll);
+    };
+  }, [root]);
+
+  return markShown;
 }
 
 /**
@@ -157,12 +208,23 @@ export function SyncPanel() {
   const [root, setRoot] = useState("");
   const [busy, setBusy] = useState(false);
   /** The summary with the folder it was synced from; shown only while that folder is typed. */
-  const [synced, setSynced] = useState<{ root: string; summary: SyncSummary } | null>(null);
+  /** `background` is when the `Stop` hook finished it; absent for a sync made in the window. */
+  const [synced, setSynced] = useState<{ root: string; summary: SyncSummary; background?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [provider, setProvider] = useState<Settings["provider"] | null>(null);
   const { stale, check } = useStaleNotebook();
   const rootRef = useRef(root);
   rootRef.current = root;
+  const markShown = useBackgroundSync(root.trim(), (polledRoot, record) => {
+    if (record.result === "synced") {
+      setError(null);
+      setSynced({ root: polledRoot, summary: record.summary, background: record.finished_at });
+    } else {
+      setSynced(null);
+      setError(`Фоновая синхронизация не удалась: ${record.error.message}`);
+    }
+    check(polledRoot);
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -195,12 +257,14 @@ export function SyncPanel() {
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
+      markShown(syncedRoot);
       setBusy(false);
       check(root);
     }
   }
 
-  const summary = synced !== null && synced.root === root.trim() ? synced.summary : null;
+  const shown = synced !== null && synced.root === root.trim() ? synced : null;
+  const summary = shown?.summary ?? null;
 
   return (
     <main className="panel">
@@ -238,6 +302,7 @@ export function SyncPanel() {
       {summary && (
         <section aria-label="Итог синхронизации">
           <h2>Проект {summary.project}</h2>
+          {shown?.background && <p className="background">Фоновая синхронизация в {clockTime(shown.background)}</p>}
           {summary.packages.length > 0 && <p className="tally">{tally(summary.packages)}</p>}
           <ul className="packages">
             {summary.packages.map((report) => (

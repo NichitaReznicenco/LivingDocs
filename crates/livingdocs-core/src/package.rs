@@ -46,7 +46,7 @@ pub fn content_hash(body: &str) -> String {
     hex_sha256(body.as_bytes())
 }
 
-pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
+pub fn hex_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

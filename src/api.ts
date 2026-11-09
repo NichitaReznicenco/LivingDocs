@@ -42,6 +42,12 @@ export type InfographicImage = {
   data_url: string;
 };
 
+/** What the last sync run without a window (the Claude Code `Stop` hook) did to this project. */
+export type BackgroundSync = { root: string; finished_at: string } & (
+  | { result: "synced"; summary: SyncSummary }
+  | { result: "failed"; error: CommandError }
+);
+
 export type CommandError = {
   kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "internal";
   message: string;
@@ -53,6 +59,10 @@ export function defaultProjectRoot(): Promise<string | null> {
 
 export function syncProject(root: string): Promise<SyncSummary> {
   return invoke<SyncSummary>("sync", { root });
+}
+
+export function lastBackgroundSync(root: string): Promise<BackgroundSync | null> {
+  return invoke<BackgroundSync | null>("last_background_sync", { root });
 }
 
 export function getSettings(): Promise<Settings> {

@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 livingdocs-core.workspace = true
 base64 = "0.23"
 chrono.workspace = true
+dirs = "7"
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

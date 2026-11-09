@@ -4,3 +4,4 @@ target/
 *.local
 .vite/
 .remember/
+.claude/settings.local.json

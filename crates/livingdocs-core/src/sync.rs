@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
@@ -14,7 +14,7 @@ use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
 use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId};
 use crate::reconcile::Reconciler;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PackageStatus {
     Added { source_id: SourceId },
@@ -64,14 +64,14 @@ pub fn sync_packages(
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageSummary {
     pub name: String,
     #[serde(flatten)]
     pub status: PackageStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncSummary {
     pub project: String,
     pub packages: Vec<PackageSummary>,
@@ -161,7 +161,7 @@ pub fn notebook_freshness(root: &Path, store: &FileManifestStore) -> Result<Fres
 
 /// Canonical root: a stable manifest key and the true-case folder name.
 /// Never handed to git or the composer — on Windows it is a `\\?\` path git cannot use.
-pub(crate) fn project_key(root: &Path) -> Result<PathBuf, SyncError> {
+pub fn project_key(root: &Path) -> Result<PathBuf, SyncError> {
     fs::canonicalize(root)
         .ok()
         .filter(|path| path.is_dir())
