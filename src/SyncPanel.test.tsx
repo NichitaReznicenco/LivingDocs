@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 
-import type { CommandError, Freshness, SyncSummary } from "./api";
+import type { CommandError, Freshness, Settings, SyncSummary } from "./api";
 import { SyncPanel } from "./SyncPanel";
 
 type SyncHandler = (root: string) => SyncSummary | Promise<SyncSummary>;
@@ -11,15 +11,21 @@ type FreshnessHandler = (root: string) => Freshness;
 
 const upToDate: FreshnessHandler = () => ({ state: "up_to_date" });
 
+const fakeSettings: Settings = { provider: "fake", notebooklm_path: null };
+
 function mockBackend(
   onSync: SyncHandler,
   defaultRoot: string | null = "D:\\LivingDocs",
   onFreshness: FreshnessHandler = upToDate,
+  settings: Settings = fakeSettings,
+  onSaveSettings: () => null = () => null,
 ) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "default_project_root") return defaultRoot;
+    if (cmd === "get_settings") return settings;
+    if (cmd === "save_settings") return onSaveSettings();
     if (cmd === "sync") return onSync((args as { root: string }).root);
     if (cmd === "notebook_freshness") return onFreshness((args as { root: string }).root);
     throw new Error(`unexpected command ${cmd}`);
@@ -193,5 +199,60 @@ describe("SyncPanel", () => {
     fireEvent.focus(window);
 
     expect(await screen.findByText(staleWarning)).toBeInTheDocument();
+  });
+
+  describe("provider", () => {
+    const providerSelect = () => screen.findByRole("combobox", { name: "Провайдер" });
+    const savedSettings = (calls: Array<{ cmd: string; args: unknown }>) =>
+      calls.filter((call) => call.cmd === "save_settings").map((call) => call.args);
+
+    it("switches to the real provider and rechecks freshness", async () => {
+      const calls = mockBackend(() => summary([]));
+      const user = await renderWithDefaultRoot();
+      await waitFor(() => expect(freshnessChecks(calls)).toBe(1));
+      expect(await providerSelect()).toHaveValue("fake");
+      expect(screen.queryByLabelText("Путь к notebooklm")).not.toBeInTheDocument();
+
+      await user.selectOptions(await providerSelect(), "notebooklm");
+
+      await waitFor(() =>
+        expect(savedSettings(calls)).toEqual([{ settings: { provider: "notebooklm", notebooklm_path: null } }]),
+      );
+      await waitFor(() => expect(freshnessChecks(calls)).toBe(2));
+      expect(screen.getByLabelText("Путь к notebooklm")).toBeInTheDocument();
+    });
+
+    it("keeps showing the provider in use when saving the choice fails", async () => {
+      mockBackend(() => summary([]), "D:\\LivingDocs", upToDate, fakeSettings, () => {
+        const error: CommandError = { kind: "internal", message: "Внутренняя ошибка: настройки не сохранены" };
+        throw error;
+      });
+      const user = await renderWithDefaultRoot();
+
+      await user.selectOptions(await providerSelect(), "notebooklm");
+
+      expect(await screen.findByText("Внутренняя ошибка: настройки не сохранены")).toBeInTheDocument();
+      expect(await providerSelect()).toHaveValue("fake");
+      expect(screen.queryByLabelText("Путь к notebooklm")).not.toBeInTheDocument();
+    });
+
+    it("saves the CLI path once the field loses focus", async () => {
+      const calls = mockBackend(() => summary([]), "D:\\LivingDocs", upToDate, {
+        provider: "notebooklm",
+        notebooklm_path: null,
+      });
+      const user = await renderWithDefaultRoot();
+      const path = await screen.findByLabelText("Путь к notebooklm");
+
+      await user.type(path, "C:\\venv\\notebooklm.exe");
+      expect(savedSettings(calls)).toEqual([]);
+      await user.tab();
+
+      await waitFor(() =>
+        expect(savedSettings(calls)).toEqual([
+          { settings: { provider: "notebooklm", notebooklm_path: "C:\\venv\\notebooklm.exe" } },
+        ]),
+      );
+    });
   });
 });

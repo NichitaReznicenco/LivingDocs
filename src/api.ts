@@ -17,6 +17,11 @@ export type SyncSummary = {
   packages: PackageSummary[];
 };
 
+export type Settings = {
+  provider: "fake" | "notebooklm";
+  notebooklm_path: string | null;
+};
+
 export type CommandError = {
   kind: "root_not_found" | "provider" | "manifest" | "internal";
   message: string;
@@ -28,6 +33,14 @@ export function defaultProjectRoot(): Promise<string | null> {
 
 export function syncProject(root: string): Promise<SyncSummary> {
   return invoke<SyncSummary>("sync", { root });
+}
+
+export function getSettings(): Promise<Settings> {
+  return invoke<Settings>("get_settings");
+}
+
+export function saveSettings(settings: Settings): Promise<void> {
+  return invoke<void>("save_settings", { settings });
 }
 
 export function notebookFreshness(root: string): Promise<Freshness> {

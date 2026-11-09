@@ -1,0 +1,5 @@
+{
+  "error": true,
+  "code": "NETWORK_ERROR",
+  "message": "Network error: Connection failed: [Errno 11001] getaddrinfo failed"
+}

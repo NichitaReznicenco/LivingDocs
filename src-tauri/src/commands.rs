@@ -7,23 +7,73 @@ use livingdocs_core::artifact_store;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
+use livingdocs_core::provider::NotebookProvider;
 use livingdocs_core::sync::{self as core_sync, Freshness, SyncError, SyncSummary};
 use serde::Serialize;
 use tauri::State;
 
+use crate::settings::{ProviderChoice, Settings, SettingsStore};
+
+const MANIFEST_DIR: &str = "manifests";
+const SETTINGS_FILE: &str = "settings.json";
+
 pub struct AppState {
-    provider: FakeProvider,
-    manifests: FileManifestStore,
+    /// Lives as long as the app, so switching away and back keeps the fake notebook.
+    fake: FakeProvider,
+    /// One manifest folder per provider: a fake notebook id must never reset the real manifest.
+    manifest_root: PathBuf,
+    settings_store: SettingsStore,
+    settings: Mutex<Settings>,
     /// One sync at a time: two overlapping syncs of a project would race on its manifest.
     sync_lock: Mutex<()>,
 }
 
 impl AppState {
-    pub fn new(manifest_dir: PathBuf) -> Self {
+    pub fn new(data_dir: &Path) -> Self {
+        let settings_store = SettingsStore::new(data_dir.join(SETTINGS_FILE));
+        let settings = settings_store.load();
         Self {
-            provider: FakeProvider::new(),
-            manifests: FileManifestStore::new(manifest_dir),
+            fake: FakeProvider::new(),
+            manifest_root: data_dir.join(MANIFEST_DIR),
+            settings_store,
+            settings: Mutex::new(settings),
             sync_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.lock_settings().clone()
+    }
+
+    /// Saved first, applied second: the app never runs on settings it could not keep.
+    pub fn set_settings(&self, settings: Settings) -> Result<(), CommandError> {
+        self.settings_store
+            .save(&settings)
+            .map_err(|error| CommandError::internal(format!("настройки не сохранены: {error}")))?;
+        *self.lock_settings() = settings;
+        Ok(())
+    }
+
+    fn lock_settings(&self) -> std::sync::MutexGuard<'_, Settings> {
+        self.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Reads the settings afresh on every call, so a switch applies to the next sync.
+    fn with_provider<T>(
+        &self,
+        run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore) -> T,
+    ) -> T {
+        let settings = self.settings();
+        let manifests = FileManifestStore::new(self.manifest_root.join(settings.provider.key()));
+        match settings.provider {
+            ProviderChoice::Fake => run(&self.fake, &manifests),
+            ProviderChoice::Notebooklm => {
+                let runner = ProcessRunner::new(settings.notebooklm_program());
+                run(&NotebookLmProvider::new(runner), &manifests)
+            }
         }
     }
 
@@ -34,17 +84,13 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let built_at = chrono::Local::now().fixed_offset();
         let artifacts = project_artifacts(root);
-        core_sync::sync_project(
-            root,
-            artifacts.as_deref(),
-            &self.provider,
-            &self.manifests,
-            built_at,
-        )
+        self.with_provider(|provider, manifests| {
+            core_sync::sync_project(root, artifacts.as_deref(), provider, manifests, built_at)
+        })
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
-        core_sync::notebook_freshness(root, &self.manifests)
+        self.with_provider(|_, manifests| core_sync::notebook_freshness(root, manifests))
     }
 }
 
@@ -115,6 +161,19 @@ pub async fn sync(
 }
 
 #[tauri::command]
+pub fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
+    state.settings()
+}
+
+#[tauri::command]
+pub fn save_settings(
+    settings: Settings,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    state.set_settings(settings)
+}
+
+#[tauri::command]
 pub async fn notebook_freshness(
     root: String,
     state: State<'_, Arc<AppState>>,
@@ -128,10 +187,59 @@ pub async fn notebook_freshness(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use livingdocs_core::manifest::ManifestError;
+    use livingdocs_core::sync::PackageStatus;
     use serde_json::json;
 
     use super::*;
+    use crate::settings::ProviderChoice;
+
+    fn project_with_glossary() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("LivingDocs");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("CONTEXT.md"),
+            "# LivingDocs\n\nПакет — единица компоновки.\n",
+        )
+        .unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn switching_providers_takes_effect_without_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        state
+            .set_settings(Settings {
+                provider: ProviderChoice::Notebooklm,
+                notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
+            })
+            .unwrap();
+        let error = CommandError::from(state.sync(&root).unwrap_err());
+        assert_eq!(error.kind, ErrorKind::Provider);
+        assert!(
+            error.message.contains("notebooklm-py[browser]==0.8.6"),
+            "{}",
+            error.message
+        );
+
+        state.set_settings(Settings::default()).unwrap();
+        let summary = state.sync(&root).unwrap();
+        assert!(
+            summary
+                .packages
+                .iter()
+                .all(|p| !matches!(p.status, PackageStatus::Added { .. })),
+            "the fake notebook and its manifest must survive the round trip: {summary:?}"
+        );
+        assert!(data.path().join("manifests").join("fake").is_dir());
+    }
 
     #[test]
     fn manifest_errors_reach_the_ui_labelled_manifest() {

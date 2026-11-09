@@ -1,0 +1,7 @@
+{
+  "source_id": "761defb2-c025-4eab-bae7-92cde6d7ec42",
+  "status": "timeout",
+  "last_status_code": 1,
+  "timeout_seconds": 300,
+  "error": "Source 761defb2-c025-4eab-bae7-92cde6d7ec42 not ready after 300.0s"
+}

@@ -1,0 +1,5 @@
+{
+  "error": true,
+  "code": "NOTEBOOKLM_ERROR",
+  "message": "Error: The server rejected this request (not found). If you have multiple Google accounts signed in, this is commonly an account-routing mismatch — the request defaults to account index 0 when no authuser is set. See issues #114 and #294 for context."
+}

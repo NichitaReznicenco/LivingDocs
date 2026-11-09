@@ -41,6 +41,18 @@ pub enum ProviderError {
         notebook: NotebookId,
         source_id: SourceId,
     },
+    #[error(
+        "вход в Gemini Notebook истёк или не выполнен. Выполните `notebooklm login --browser chrome` \
+         и в открывшемся окне дойдите до notebooklm.google.com"
+    )]
+    AuthRequired,
+    #[error("нет связи с Gemini Notebook ({0}). Проверьте подключение к интернету и повторите")]
+    Network(String),
+    #[error(
+        "программа notebooklm не найдена ({program}). Установите её командой \
+         `pip install \"notebooklm-py[browser]==0.8.6\"` или укажите путь к notebooklm.exe в настройках"
+    )]
+    NotInstalled { program: String },
     #[error("{0}")]
     Failed(String),
 }

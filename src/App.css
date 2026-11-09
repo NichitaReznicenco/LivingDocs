@@ -81,6 +81,34 @@ body {
   cursor: default;
 }
 
+.provider-settings {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 16px;
+}
+
+.provider-settings label {
+  color: var(--muted);
+}
+
+.provider-settings select,
+.provider-settings input {
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+}
+
+.provider-settings .error {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
 .error {
   margin-top: 16px;
   padding: 10px 12px;

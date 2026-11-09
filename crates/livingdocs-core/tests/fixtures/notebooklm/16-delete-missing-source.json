@@ -1,0 +1,5 @@
+{
+  "error": true,
+  "code": "NOT_FOUND",
+  "message": "No source found starting with '00000000'. Run 'notebooklm source list' to see available sources."
+}

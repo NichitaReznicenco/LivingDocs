@@ -1,0 +1,11 @@
+{
+  "error": true,
+  "code": "AUTH_REQUIRED",
+  "message": "Auth not found. Run 'notebooklm login' first.",
+  "checked_paths": {
+    "storage_file": "C:\\Users\\rezni\\.notebooklm\\profiles\\default\\storage_state.json",
+    "storage_source": "default (~/.notebooklm)",
+    "env_var": null
+  },
+  "help": "Run 'notebooklm login' or set NOTEBOOKLM_AUTH_JSON"
+}

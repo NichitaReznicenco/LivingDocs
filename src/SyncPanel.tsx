@@ -3,10 +3,13 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   PackageStatus,
   PackageSummary,
+  Settings,
   SyncSummary,
   defaultProjectRoot,
   errorMessage,
+  getSettings,
   notebookFreshness,
+  saveSettings,
   syncProject,
 } from "./api";
 
@@ -63,6 +66,78 @@ function useStaleNotebook() {
   }, []);
 
   return { stale, check };
+}
+
+/** Provider choice; the path is saved on blur so typing does not write settings per keystroke. */
+function ProviderSettings({ onSaved }: { onSaved: () => void }) {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [path, setPath] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSettings()
+      .then((loaded) => {
+        if (cancelled) return;
+        setSettings(loaded);
+        setPath(loaded.notebooklm_path ?? "");
+      })
+      .catch((failure) => {
+        if (!cancelled) setError(errorMessage(failure));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!settings) {
+    return error ? <p className="error">{error}</p> : null;
+  }
+
+  /** Applied only once the backend has kept it, so the form never shows a provider not in use. */
+  async function save(next: Settings) {
+    setError(null);
+    try {
+      await saveSettings(next);
+      setSettings(next);
+      onSaved();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
+  function savePath() {
+    const trimmed = path.trim() || null;
+    if (settings && trimmed !== settings.notebooklm_path) void save({ ...settings, notebooklm_path: trimmed });
+  }
+
+  return (
+    <div className="provider-settings">
+      <label htmlFor="provider">Провайдер</label>
+      <select
+        id="provider"
+        value={settings.provider}
+        onChange={(event) => void save({ ...settings, provider: event.currentTarget.value as Settings["provider"] })}
+      >
+        <option value="fake">Фейковый (без сети)</option>
+        <option value="notebooklm">Gemini Notebook (notebooklm-py)</option>
+      </select>
+      {settings.provider === "notebooklm" && (
+        <>
+          <label htmlFor="notebooklm-path">Путь к notebooklm</label>
+          <input
+            id="notebooklm-path"
+            value={path}
+            onChange={(event) => setPath(event.currentTarget.value)}
+            onBlur={savePath}
+            placeholder="пусто — искать notebooklm в PATH"
+            spellCheck={false}
+          />
+        </>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
 }
 
 export function SyncPanel() {
@@ -127,6 +202,8 @@ export function SyncPanel() {
           </button>
         </div>
       </form>
+
+      <ProviderSettings onSaved={() => check(rootRef.current)} />
 
       {stale && (
         <p role="status" className="stale">
