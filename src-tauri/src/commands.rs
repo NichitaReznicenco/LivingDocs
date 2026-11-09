@@ -14,7 +14,9 @@ use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::provider::{MediaKind, NotebookProvider};
-use livingdocs_core::sync::{self as core_sync, Freshness, PackageStatus, SyncError, SyncSummary};
+use livingdocs_core::sync::{
+    self as core_sync, Freshness, PackageFiles, PackageStatus, SyncError, SyncSummary,
+};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -328,6 +330,12 @@ impl AppState {
         MediaStore::new(self.media_root.join(provider.key()))
     }
 
+    /// Marked against the current provider's manifest, like the freshness check.
+    fn project_files(&self, root: &Path) -> Result<Vec<PackageFiles>, SyncError> {
+        let manifests = self.manifests_for(self.settings().provider);
+        core_sync::project_files(root, project_artifacts(root).as_deref(), &manifests)
+    }
+
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
         let manifests = self.manifests_for(self.settings().provider);
         core_sync::notebook_freshness(root, &manifests)
@@ -537,6 +545,18 @@ pub fn save_settings(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), CommandError> {
     state.set_settings(settings)
+}
+
+#[tauri::command]
+pub async fn project_files(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PackageFiles>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.project_files(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -891,6 +911,40 @@ mod tests {
         let podcast = answer.podcast.expect("the generated podcast is kept");
         assert_eq!(podcast.path, generated.path);
         assert!(answer.infographic.is_none(), "no infographic was made");
+    }
+
+    #[test]
+    fn project_files_reach_the_window_marked_by_the_current_providers_notebook() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let listed = serde_json::to_value(state.project_files(&root).unwrap()).unwrap();
+
+        let glossary = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"] == "Глоссарий домена")
+            .cloned();
+        assert_eq!(
+            glossary,
+            Some(
+                json!({ "name": "Глоссарий домена", "files": ["CONTEXT.md"], "state": "in_notebook" })
+            )
+        );
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+        let elsewhere = serde_json::to_value(state.project_files(&root).unwrap()).unwrap();
+        assert!(
+            elsewhere
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|package| package["state"] != "in_notebook"),
+            "another provider's notebook has nothing yet: {elsewhere}"
+        );
     }
 
     fn real_provider_without_cli() -> Settings {

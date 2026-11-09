@@ -33,15 +33,81 @@ body {
   background: var(--bg);
 }
 
-.panel {
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 32px 16px;
+.app {
+  display: grid;
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr) minmax(280px, 340px);
+  height: 100vh;
 }
 
-.panel h1 {
-  margin: 0 0 24px;
-  font-size: 22px;
+.sidebar,
+.studio {
+  overflow-y: auto;
+  padding: 20px 16px;
+  background: var(--card);
+}
+
+.sidebar {
+  border-right: 1px solid var(--border);
+}
+
+.studio {
+  border-left: 1px solid var(--border);
+}
+
+.sidebar h1 {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+
+.app h2 {
+  margin: 22px 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sync-form .row {
+  flex-direction: column;
+}
+
+.sidebar .provider-settings {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.conversation {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+
+  .sidebar,
+  .studio {
+    overflow: visible;
+    border: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .chat-scroll {
+    max-height: 60vh;
+  }
 }
 
 .sync-form label {
@@ -116,12 +182,6 @@ body {
   background: var(--card);
 }
 
-.panel h2 {
-  margin: 28px 0 10px;
-  font-size: 16px;
-  color: var(--muted);
-}
-
 .packages {
   margin: 0;
   padding: 0;
@@ -167,10 +227,128 @@ body {
   border-left-color: var(--bad);
 }
 
-.chat-form label {
-  display: block;
-  margin-bottom: 6px;
+
+.files-note {
+  margin: 0;
   color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.file-packages {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-package {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.file-package--in_notebook {
+  border-left-color: var(--ok);
+}
+
+.file-package--changed,
+.file-package--skipped {
+  border-left-color: var(--warn);
+}
+
+.file-package--failed {
+  border-left-color: var(--bad);
+}
+
+.file-package-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+.file-package-name {
+  font-weight: 600;
+}
+
+.file-package-state {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.file-list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+}
+
+.file-list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 880px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 20px 24px 16px;
+}
+
+.chat h2 {
+  margin-top: 0;
+}
+
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.chat-empty {
+  max-width: 420px;
+  margin: 20vh auto 0;
+  text-align: center;
+  color: var(--muted);
+}
+
+.chat-form {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.chat-mine {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-bottom: 8px;
+}
+
+.chat-reply {
+  max-width: 92%;
+}
+
+.studio .media .row {
+  flex-direction: column;
+}
+
+.studio .media h2 {
+  margin-top: 0;
+}
+
+.sidebar .package {
+  padding: 6px 10px;
+  font-size: 13px;
 }
 
 .chat-history {
@@ -184,14 +362,19 @@ body {
 }
 
 .chat-asked-of {
-  margin: 0 0 2px;
+  margin: 0 4px 2px;
   font-size: 12px;
   color: var(--muted);
 }
 
 .chat-question {
-  margin: 0 0 8px;
-  font-weight: 600;
+  max-width: 80%;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--accent);
+  color: #fff;
+  white-space: pre-wrap;
 }
 
 .chat-answer code,
@@ -205,9 +388,9 @@ body {
 
 .chat-answer {
   margin: 0;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 16px 16px 16px 4px;
   background: var(--card);
   white-space: pre-wrap;
 }
@@ -255,7 +438,7 @@ body {
 }
 
 .media {
-  margin-top: 24px;
+  margin-top: 0;
 }
 
 .media-wait {

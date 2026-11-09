@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +34,7 @@ function mockBackend(
     if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
     if (cmd === "media_supported") return true;
     if (cmd === "media_state") return { infographic: null, podcast: null, generating: null };
+    if (cmd === "project_files") return [];
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -61,6 +62,31 @@ const freshnessChecks = (calls: Array<{ cmd: string }>) =>
   calls.filter((call) => call.cmd === "notebook_freshness").length;
 
 describe("SyncPanel", () => {
+  it("puts the project and its files on the left, the chat in the middle and the media on the right", async () => {
+    mockBackend(() => summary([]));
+    await renderWithDefaultRoot();
+
+    const [project, studio] = screen.getAllByRole("complementary");
+    expect(project).toHaveAccessibleName("Проект");
+    expect(within(project).getByRole("region", { name: "Файлы проекта" })).toBeInTheDocument();
+    expect(within(project).getByRole("button", { name: "Синхронизировать" })).toBeInTheDocument();
+    expect(within(screen.getByRole("main")).getByRole("region", { name: "Чат с блокнотом" })).toBeInTheDocument();
+    expect(studio).toHaveAccessibleName("Студия");
+    expect(await within(studio).findByRole("region", { name: "Медиа" })).toBeInTheDocument();
+  });
+
+  it("asks for the project's files again once a sync finishes", async () => {
+    const calls = mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "s2" }]));
+    await renderWithDefaultRoot();
+    await waitFor(() => expect(calls.filter((call) => call.cmd === "project_files").length).toBeGreaterThan(0));
+    const before = calls.filter((call) => call.cmd === "project_files").length;
+
+    await userEvent.setup().click(syncButton());
+
+    await screen.findByRole("region", { name: "Итог синхронизации" });
+    await waitFor(() => expect(calls.filter((call) => call.cmd === "project_files").length).toBeGreaterThan(before));
+  });
+
   it("syncs the default project root and shows the glossary as added", async () => {
     const calls = mockBackend(() =>
       summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]),

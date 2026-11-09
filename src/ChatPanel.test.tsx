@@ -174,4 +174,16 @@ describe("ChatPanel", () => {
     expect(askButton()).toBeDisabled();
     expect(calls).toEqual([]);
   });
+
+  it("invites a first question while the chat is empty, and drops the invitation once asked", async () => {
+    mockAsk(() => decision);
+    const user = renderPanel();
+
+    expect(screen.getByText(/Спросите о проекте/)).toBeInTheDocument();
+
+    await ask(user, "Почему ядро на Rust?");
+
+    expect(await screen.findByText("Почему ядро на Rust?")).toBeInTheDocument();
+    expect(screen.queryByText(/Спросите о проекте/)).not.toBeInTheDocument();
+  });
 });

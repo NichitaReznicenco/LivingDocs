@@ -174,3 +174,77 @@ fn project_name(project_key: &Path, typed_root: &Path) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| typed_root.display().to_string())
 }
+
+/// One package as the window lists it: the files it is built from, and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PackageFiles {
+    pub name: String,
+    pub files: Vec<String>,
+    #[serde(flatten)]
+    pub state: FilesState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FilesState {
+    InNotebook,
+    /// In the notebook, but its files changed since: the next sync replaces it.
+    Changed,
+    NotInNotebook,
+    Skipped {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+/// What a sync would send, read without git, provider or network: the catalog's packages with
+/// their files, each compared with the manifest by content hash.
+pub fn project_files(
+    root: &Path,
+    artifacts: Option<&Path>,
+    store: &FileManifestStore,
+) -> Result<Vec<PackageFiles>, SyncError> {
+    let key = project_key(root)?;
+    let project = project_name(&key, root);
+    let manifest = store.load(&key)?;
+    let no_commit = |_: &[String]| String::new();
+    let outcomes = compose(&BuildContext {
+        repo: root,
+        artifacts,
+        project: &project,
+        built_at: DateTime::UNIX_EPOCH.fixed_offset(),
+        max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+        commit_label: &no_commit,
+    });
+    Ok(outcomes
+        .into_iter()
+        .map(|outcome| match outcome {
+            PackageOutcome::Ready(package) => PackageFiles {
+                state: notebook_state(&manifest, &package.name, &package.content_hash),
+                name: package.name,
+                files: package.document_files,
+            },
+            PackageOutcome::Skipped { name, reason } => PackageFiles {
+                name,
+                files: Vec::new(),
+                state: FilesState::Skipped { reason },
+            },
+            PackageOutcome::Failed { name, reason } => PackageFiles {
+                name,
+                files: Vec::new(),
+                state: FilesState::Failed { reason },
+            },
+        })
+        .collect())
+}
+
+fn notebook_state(manifest: &Manifest, name: &str, content_hash: &str) -> FilesState {
+    match manifest.packages.get(name) {
+        _ if manifest.notebook.is_none() => FilesState::NotInNotebook,
+        None => FilesState::NotInNotebook,
+        Some(entry) if entry.content_hash == content_hash => FilesState::InNotebook,
+        Some(_) => FilesState::Changed,
+    }
+}

@@ -1,4 +1,4 @@
-import { FormEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 import { ChatAnswer, Citation, Settings, askNotebook, errorMessage, isCommandError } from "./api";
 
@@ -75,24 +75,28 @@ function AnswerView({ answer }: { answer: ChatAnswer }) {
 function TurnView({ turn }: { turn: Turn }) {
   return (
     <li className="chat-turn">
-      <p className="chat-asked-of">{turn.askedOf}</p>
-      <p className="chat-question">{turn.question}</p>
-      {turn.state === "pending" && (
-        <p role="status" className="chat-wait">
-          Блокнот думает…
-        </p>
-      )}
-      {turn.state === "answered" && <AnswerView answer={turn.answer} />}
-      {turn.state === "failed" &&
-        (turn.notSynced ? (
-          <p role="status" className="chat-hint">
-            {turn.message}
+      <div className="chat-mine">
+        <p className="chat-asked-of">{turn.askedOf}</p>
+        <p className="chat-question">{turn.question}</p>
+      </div>
+      <div className="chat-reply">
+        {turn.state === "pending" && (
+          <p role="status" className="chat-wait">
+            Блокнот думает…
           </p>
-        ) : (
-          <p role="alert" className="error">
-            {turn.message}
-          </p>
-        ))}
+        )}
+        {turn.state === "answered" && <AnswerView answer={turn.answer} />}
+        {turn.state === "failed" &&
+          (turn.notSynced ? (
+            <p role="status" className="chat-hint">
+              {turn.message}
+            </p>
+          ) : (
+            <p role="alert" className="error">
+              {turn.message}
+            </p>
+          ))}
+      </div>
     </li>
   );
 }
@@ -113,7 +117,13 @@ export function ChatPanel({
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const lastId = useRef(0);
+  const scroller = useRef<HTMLDivElement>(null);
   const waiting = turns.some((turn) => turn.state === "pending");
+
+  useEffect(() => {
+    const history = scroller.current;
+    if (history) history.scrollTop = history.scrollHeight;
+  }, [turns]);
 
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
@@ -136,16 +146,24 @@ export function ChatPanel({
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">
-      <h2>Вопрос блокноту</h2>
-      {turns.length > 0 && (
-        <ol className="chat-history">
-          {turns.map((turn) => (
-            <TurnView key={turn.id} turn={turn} />
-          ))}
-        </ol>
-      )}
+      <h2>Чат с блокнотом</h2>
+      <div className="chat-scroll" ref={scroller}>
+        {turns.length === 0 ? (
+          <p className="chat-empty">
+            Спросите о проекте — блокнот ответит только по его документации и покажет, откуда взят ответ.
+          </p>
+        ) : (
+          <ol className="chat-history">
+            {turns.map((turn) => (
+              <TurnView key={turn.id} turn={turn} />
+            ))}
+          </ol>
+        )}
+      </div>
       <form className="chat-form" onSubmit={handleSubmit}>
-        <label htmlFor="chat-question">Вопрос</label>
+        <label htmlFor="chat-question" className="visually-hidden">
+          Вопрос
+        </label>
         <div className="row">
           <input
             id="chat-question"

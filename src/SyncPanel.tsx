@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
 import { MediaPanel } from "./MediaPanel";
+import { ProjectFiles } from "./ProjectFiles";
 
 function statusText(report: PackageSummary): string {
   switch (report.status) {
@@ -244,6 +245,8 @@ export function SyncPanel() {
   const [error, setError] = useState<string | null>(null);
   const [provider, setProvider] = useState<Settings["provider"] | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [filesRefresh, setFilesRefresh] = useState(0);
+  const refreshFiles = () => setFilesRefresh((current) => current + 1);
   const { stale, problem: freshnessProblem, check } = useStaleNotebook();
   const rootRef = useRef(root);
   rootRef.current = root;
@@ -256,6 +259,7 @@ export function SyncPanel() {
       setError(`Фоновая синхронизация не удалась: ${record.error.message}`);
     }
     check(polledRoot);
+    refreshFiles();
   });
 
   useEffect(() => {
@@ -293,6 +297,7 @@ export function SyncPanel() {
       markShown(syncedRoot);
       setBusy(false);
       check(root);
+      refreshFiles();
     }
   }
 
@@ -304,62 +309,74 @@ export function SyncPanel() {
       : null;
 
   return (
-    <main className="panel">
-      <h1>LivingDocs</h1>
-      <form className="sync-form" onSubmit={handleSubmit}>
-        <label htmlFor="project-root">Папка проекта</label>
-        <div className="row">
-          <input
-            id="project-root"
-            value={root}
-            onChange={(event) => setRoot(event.currentTarget.value)}
-            placeholder="D:\\projects\\my-app"
-            spellCheck={false}
-          />
-          <button type="submit" disabled={busy || savingSettings || root.trim() === ""}>
-            {busy ? "Синхронизация…" : "Синхронизировать"}
-          </button>
-        </div>
-      </form>
+    <div className="app">
+      <aside className="sidebar" aria-label="Проект">
+        <h1>LivingDocs</h1>
+        <form className="sync-form" onSubmit={handleSubmit}>
+          <label htmlFor="project-root">Папка проекта</label>
+          <div className="row">
+            <input
+              id="project-root"
+              value={root}
+              onChange={(event) => setRoot(event.currentTarget.value)}
+              placeholder="D:\\projects\\my-app"
+              spellCheck={false}
+            />
+            <button type="submit" disabled={busy || savingSettings || root.trim() === ""}>
+              {busy ? "Синхронизация…" : "Синхронизировать"}
+            </button>
+          </div>
+        </form>
 
-      <ProviderSettings onSaved={() => check(rootRef.current)} onProvider={setProvider} onSaving={setSavingSettings} />
+        <ProviderSettings
+          onSaved={() => check(rootRef.current)}
+          onProvider={setProvider}
+          onSaving={setSavingSettings}
+        />
 
-      {stale && (
-        <p role="status" className="stale">
-          Блокнот устарел: в репозитории есть коммиты новее последней синхронизации.
-        </p>
-      )}
+        {stale && (
+          <p role="status" className="stale">
+            Блокнот устарел: в репозитории есть коммиты новее последней синхронизации.
+          </p>
+        )}
 
-      {manifestProblem && (
-        <p role="alert" className="error">
-          {manifestProblem}
-        </p>
-      )}
+        {manifestProblem && (
+          <p role="alert" className="error">
+            {manifestProblem}
+          </p>
+        )}
 
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
 
-      {summary && (
-        <section aria-label="Итог синхронизации">
-          <h2>Проект {summary.project}</h2>
-          {shown?.background && <p className="background">Фоновая синхронизация в {clockTime(shown.background)}</p>}
-          {summary.packages.length > 0 && <p className="tally">{tally(summary.packages)}</p>}
-          <ul className="packages">
-            {summary.packages.map((report) => (
-              <li key={report.name} className={`package package--${report.status}`}>
-                {report.name} — {statusText(report)}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+        {summary && (
+          <section aria-label="Итог синхронизации">
+            <h2>Проект {summary.project}</h2>
+            {shown?.background && <p className="background">Фоновая синхронизация в {clockTime(shown.background)}</p>}
+            {summary.packages.length > 0 && <p className="tally">{tally(summary.packages)}</p>}
+            <ul className="packages">
+              {summary.packages.map((report) => (
+                <li key={report.name} className={`package package--${report.status}`}>
+                  {report.name} — {statusText(report)}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
-      <ChatPanel root={root} provider={provider} blocked={savingSettings} />
+        <ProjectFiles root={root} provider={provider} refresh={filesRefresh} />
+      </aside>
 
-      <MediaPanel root={root} provider={provider} blocked={savingSettings} />
-    </main>
+      <main className="conversation">
+        <ChatPanel root={root} provider={provider} blocked={savingSettings} />
+      </main>
+
+      <aside className="studio" aria-label="Студия">
+        <MediaPanel root={root} provider={provider} blocked={savingSettings} />
+      </aside>
+    </div>
   );
 }

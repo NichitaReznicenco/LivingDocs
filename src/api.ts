@@ -12,6 +12,12 @@ export type Freshness = { state: "untracked" | "never_synced" | "up_to_date" | "
 
 export type PackageSummary = { name: string } & PackageStatus;
 
+/** A package as the notebook would get it: the files it is built from and how it compares with the notebook. */
+export type PackageFiles = { name: string; files: string[] } & (
+  | { state: "in_notebook" | "changed" | "not_in_notebook" }
+  | { state: "skipped" | "failed"; reason: string }
+);
+
 export type SyncSummary = {
   project: string;
   packages: PackageSummary[];
@@ -89,6 +95,10 @@ export function saveSettings(settings: Settings): Promise<void> {
   return invoke<void>("save_settings", { settings });
 }
 
+export function projectFiles(root: string): Promise<PackageFiles[]> {
+  return invoke<PackageFiles[]>("project_files", { root });
+}
+
 export function notebookFreshness(root: string): Promise<Freshness> {
   return invoke<Freshness>("notebook_freshness", { root });
 }
@@ -125,3 +135,4 @@ export function errorMessage(error: unknown): string {
 export function isCommandError(error: unknown, kind: CommandError["kind"]): boolean {
   return typeof error === "object" && error !== null && (error as CommandError).kind === kind;
 }
+
