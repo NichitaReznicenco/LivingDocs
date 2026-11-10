@@ -89,6 +89,8 @@ pub enum SyncError {
     NotSynced,
     #[error("Файл медиа не сохранён: {0}")]
     MediaStore(std::io::Error),
+    #[error("Файл не входит в блокнот: {0}")]
+    NotInNotebook(String),
 }
 
 /// The notebook a finished sync left in the manifest; without one there is nothing to work from.

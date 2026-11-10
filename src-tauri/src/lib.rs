@@ -40,6 +40,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::sync,
             commands::notebook_freshness,
             commands::project_files,
+            commands::open_file,
+            commands::open_citation,
             commands::last_background_sync,
             commands::ask,
             commands::infographic,

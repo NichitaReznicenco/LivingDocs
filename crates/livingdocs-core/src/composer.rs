@@ -1,8 +1,9 @@
-//! Composer: builds packages from project documents.
+//! Composer: builds packages from project documentation and code.
 //!
 //! Only the allowlisted catalog is read: `README.md`, `CONTEXT.md` and `docs/adr/*.md` from the
 //! repository, `journal/<YYYY-MM-DD>/*.md`, `specs/*.md` and `issues/*.md` from the artifact
-//! store. Every document passes secret redaction before it is packaged.
+//! store, and the repository's code files (see `code_files`), one code package per module.
+//! Every document passes secret redaction before it is packaged.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,8 +12,12 @@ use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
+use crate::code_files::code_modules;
 use crate::package::{Header, Package, content_hash, format_built_at, render};
 use crate::secrets::redact;
+
+/// Every code package is named `Код: <module>`.
+pub const CODE_PACKAGE_PREFIX: &str = "Код: ";
 
 /// Comfortably below the notebook's per-source limit of 500 000 words.
 pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 1_000_000;
@@ -85,7 +90,36 @@ pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
     outcomes.extend(decisions(ctx));
     outcomes.extend(history(ctx));
     outcomes.extend(specs_and_tickets(ctx));
+    outcomes.extend(code(ctx));
     outcomes
+}
+
+/// One package per code module. A project without code gets none, not a skipped one; a file
+/// that vanished, is a link, is not UTF-8 or cannot be read is left out instead of failing
+/// the whole module.
+fn code(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    code_modules(ctx.repo)
+        .into_iter()
+        .flat_map(|(module, files)| {
+            let documents: Vec<Document> = files
+                .into_iter()
+                .filter_map(|path| {
+                    let text = read_document(ctx.repo, &path).ok()?;
+                    Some(Document { path, text })
+                })
+                .collect();
+            if documents.is_empty() {
+                return Vec::new();
+            }
+            let name = format!("{CODE_PACKAGE_PREFIX}{module}");
+            let contents = format!("код модуля {module}: исходники и тесты");
+            assemble(
+                ctx,
+                &PackagePlan::marked(Origin::Repo, &name, &contents),
+                &documents,
+            )
+        })
+        .collect()
 }
 
 fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOutcome> {
@@ -189,6 +223,11 @@ fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
         "спецификации и тикеты (specs/, issues/)",
     );
     read_and_assemble(ctx, &plan, &files)
+}
+
+/// Whether a package is built from the artifact store rather than the repository.
+pub(crate) fn reads_artifacts(package_name: &str) -> bool {
+    package_name.starts_with(HISTORY_NAME) || package_name.starts_with(SPECS_NAME)
 }
 
 fn existing_artifacts<'a>(ctx: &BuildContext<'a>) -> Option<&'a Path> {
@@ -406,7 +445,7 @@ fn linked_reason(path: &str) -> String {
     format!("{path} — ссылка, не читается")
 }
 
-enum DocumentProblem {
+pub(crate) enum DocumentProblem {
     Missing,
     Linked,
     Unreadable(String),
@@ -423,7 +462,7 @@ fn stays_inside(root: &Path, relative: &str) -> bool {
 }
 
 /// Reads a UTF-8 document without its byte order mark, with secret-looking lines cut out.
-fn read_document(root: &Path, relative: &str) -> Result<String, DocumentProblem> {
+pub(crate) fn read_document(root: &Path, relative: &str) -> Result<String, DocumentProblem> {
     if !stays_inside(root, relative) {
         return Err(DocumentProblem::Linked);
     }

@@ -483,3 +483,305 @@ body {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+
+/* Documentation vs code: one colour per side, used by footnotes, badges and the tree. */
+:root {
+  --docs: #8250df;
+  --code: #0969da;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --docs: #ab7df8;
+    --code: #4493f8;
+  }
+}
+
+.kind-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  vertical-align: middle;
+}
+
+.kind-badge--docs {
+  background: var(--docs);
+}
+
+.kind-badge--code {
+  background: var(--code);
+}
+
+.footnotes {
+  white-space: nowrap;
+}
+
+.footnote {
+  margin: 0 1px;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.footnote--docs {
+  color: var(--docs);
+}
+
+.footnote--code {
+  color: var(--code);
+}
+
+.footnote--outside {
+  color: var(--muted);
+  cursor: default;
+}
+
+.footnote:hover,
+.footnote:focus-visible {
+  color: #fff;
+  background: currentColor;
+}
+
+.footnote--docs:hover,
+.footnote--docs:focus-visible {
+  background: var(--docs);
+}
+
+.footnote--code:hover,
+.footnote--code:focus-visible {
+  background: var(--code);
+}
+
+.chat-compare {
+  margin: 0 0 6px;
+  padding: 4px 8px;
+  border-left: 3px solid var(--code);
+  background: color-mix(in srgb, var(--docs) 10%, transparent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.citation .kind-badge {
+  margin-right: 6px;
+}
+
+.citation--docs {
+  border-left: 3px solid var(--docs);
+  padding-left: 6px;
+}
+
+.citation--code {
+  border-left: 3px solid var(--code);
+  padding-left: 6px;
+}
+
+.citation-open {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.citation-open:hover {
+  text-decoration: underline;
+}
+
+.chat-prepared {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0 0;
+}
+
+.chat-prepared-button {
+  padding: 4px 10px;
+  border: 1px solid var(--code);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--code);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chat-prepared-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 45%);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, 100%);
+  max-height: calc(100vh - 32px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 30%);
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-path {
+  margin: 0 0 4px;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.modal-close {
+  flex: none;
+}
+
+.modal-note,
+.modal-missed {
+  margin: 0;
+  padding: 10px 16px;
+}
+
+.modal-missed {
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  font-size: 13px;
+}
+
+.modal-missed p {
+  margin: 0 0 6px;
+}
+
+.modal-missed blockquote {
+  margin: 0;
+  color: var(--muted);
+}
+
+.modal-text {
+  flex: 1;
+  margin: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.modal-text--code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 13px;
+}
+
+.modal-text mark {
+  padding: 1px 0;
+  border-radius: 3px;
+  background: #fff1a8;
+  color: #1f2328;
+  box-shadow: 0 0 0 2px #e3b341;
+}
+
+.tree {
+  font-size: 13px;
+}
+
+.tree summary {
+  cursor: pointer;
+  padding: 1px 0;
+  font-weight: 600;
+}
+
+.tree-root > summary {
+  margin-top: 4px;
+}
+
+.tree-level {
+  margin: 0;
+  padding: 0 0 0 12px;
+  list-style: none;
+  border-left: 1px solid var(--border);
+}
+
+.tree-folder > details > summary {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.tree-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 0;
+  min-width: 0;
+}
+
+.tree-open {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-open:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.tree-state {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tree-file--changed .tree-state {
+  color: var(--warn);
+}
+
+.tree-file--not_in_notebook .tree-open {
+  color: var(--muted);
+}
+
+.files-left {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

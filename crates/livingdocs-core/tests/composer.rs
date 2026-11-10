@@ -437,7 +437,7 @@ fn nothing_outside_the_allowlist_reaches_any_package() {
         .repo_file("docs/adr/server.key", "LEAK-KEY")
         .repo_file("docs/adr/drafts/0003-draft.md", "LEAK-NESTED")
         .repo_file("docs/guide.md", "LEAK-OTHER-DOCS")
-        .repo_file("src/main.rs", "LEAK-CODE")
+        .repo_file("src/notes.txt", "LEAK-TEXT-NOT-CODE")
         .artifact_file("journal/2026-11-08/day.md", "# День\n")
         .artifact_file("journal/2026-11-08/.env", "LEAK-STORE-ENV")
         .artifact_file("issues/001-first.md", "# 001\n")

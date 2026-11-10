@@ -42,6 +42,23 @@ export type ChatAnswer = {
   citations: Citation[];
 };
 
+/** A project file as the notebook got it, split around the marked fragment; `marked` is null when nothing is marked. */
+export type DocumentView = {
+  path: string;
+  kind: "docs" | "code";
+  before: string;
+  marked: string | null;
+  after: string;
+};
+
+export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
+  return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
+}
+
+export function openFile(root: string, path: string): Promise<DocumentView> {
+  return invoke<DocumentView>("open_file", { root, path });
+}
+
 /** The kept infographic: its file on disk, the image itself as a `data:` URL, and when it was made (RFC 3339). */
 export type InfographicImage = {
   path: string;

@@ -8,6 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::artifact_store;
 use livingdocs_core::chat::{self, ChatAnswer};
+use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
@@ -342,6 +343,24 @@ impl AppState {
         MediaStore::new(self.media_root.join(provider.key()))
     }
 
+    fn open_file(&self, root: &Path, path: &str) -> Result<DocumentView, SyncError> {
+        document::open_file(root, project_artifacts(root).as_deref(), path)
+    }
+
+    fn open_citation(
+        &self,
+        root: &Path,
+        package: &str,
+        cited_text: &str,
+    ) -> Result<DocumentView, SyncError> {
+        document::open_citation(
+            root,
+            project_artifacts(root).as_deref(),
+            package,
+            cited_text,
+        )
+    }
+
     /// Marked against the current provider's manifest, like the freshness check.
     fn project_files(&self, root: &Path) -> Result<Vec<PackageFiles>, SyncError> {
         let manifests = self.manifests_for(self.settings().provider);
@@ -429,7 +448,7 @@ impl From<SyncError> for CommandError {
             SyncError::Provider(_) => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
-            SyncError::MediaStore(_) => ErrorKind::Internal,
+            SyncError::MediaStore(_) | SyncError::NotInNotebook(_) => ErrorKind::Internal,
         };
         Self {
             kind,
@@ -568,6 +587,35 @@ pub fn save_settings(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), CommandError> {
     state.set_settings(settings)
+}
+
+#[tauri::command]
+pub async fn open_file(
+    root: String,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<DocumentView, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.open_file(Path::new(&root), &path))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn open_citation(
+    root: String,
+    package: String,
+    cited_text: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<DocumentView, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.open_citation(Path::new(&root), &package, &cited_text)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]

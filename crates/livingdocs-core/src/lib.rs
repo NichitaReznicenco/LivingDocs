@@ -1,6 +1,8 @@
 pub mod artifact_store;
 pub mod chat;
+pub mod code_files;
 pub mod composer;
+pub mod document;
 pub mod fake_provider;
 pub mod git;
 pub mod manifest;

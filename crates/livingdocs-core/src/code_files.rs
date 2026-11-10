@@ -1,0 +1,98 @@
+//! Code files of a repository, grouped into modules for code packages.
+//!
+//! The walk honours `.gitignore` without running git, never follows links, and keeps only
+//! source files from an extension allowlist; lock files and test fixtures stay out.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ignore::WalkBuilder;
+
+const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "py", "cs", "java", "go", "kt", "vue", "svelte", "css", "toml",
+    "json",
+];
+
+/// Generated or vendored even when no `.gitignore` says so.
+const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", "fixtures"];
+
+/// Folders that hold several modules side by side, each one a module of its own.
+const MODULE_CONTAINERS: &[&str] = &["crates", "packages", "apps", "libs", "modules", "services"];
+
+/// Name of the module made of the files directly in the repository root.
+pub const ROOT_MODULE: &str = "корень";
+
+/// Module name → its code files relative to `repo` (with `/`), modules and files sorted.
+pub fn code_modules(repo: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for relative in code_files(repo) {
+        modules
+            .entry(module_of(&relative))
+            .or_default()
+            .push(relative);
+    }
+    for files in modules.values_mut() {
+        files.sort();
+    }
+    modules
+}
+
+/// A folder typed by mistake (a drive root, a home folder) must not stall the sync: the walk
+/// gives up on whatever lies beyond these bounds.
+const MAX_WALKED_ENTRIES: usize = 20_000;
+const MAX_DEPTH: usize = 16;
+
+fn code_files(repo: &Path) -> Vec<String> {
+    let walker = WalkBuilder::new(repo)
+        .hidden(false)
+        .parents(false)
+        .git_global(false)
+        .require_git(false)
+        .follow_links(false)
+        .max_depth(Some(MAX_DEPTH))
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_some_and(|kind| kind.is_dir())
+                || !SKIPPED_DIRS.contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .build();
+    walker
+        .take(MAX_WALKED_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let relative = entry.path().strip_prefix(repo).ok()?;
+            let relative = relative
+                .components()
+                .map(|part| part.as_os_str().to_str())
+                .collect::<Option<Vec<_>>>()?
+                .join("/");
+            is_code(&relative).then_some(relative)
+        })
+        .collect()
+}
+
+fn is_code(relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    if name.starts_with('.') || is_lock_file(name) {
+        return false;
+    }
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| CODE_EXTENSIONS.contains(&extension))
+}
+
+fn is_lock_file(name: &str) -> bool {
+    name.ends_with(".lock") || name.ends_with("-lock.json") || name.ends_with(".lock.json")
+}
+
+fn module_of(relative: &str) -> String {
+    let parts: Vec<&str> = relative.split('/').collect();
+    match parts.as_slice() {
+        [_file] => ROOT_MODULE.to_string(),
+        [container, module, _, ..] if MODULE_CONTAINERS.contains(container) => {
+            format!("{container}/{module}")
+        }
+        [top, ..] => (*top).to_string(),
+        [] => ROOT_MODULE.to_string(),
+    }
+}

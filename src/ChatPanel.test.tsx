@@ -59,7 +59,7 @@ describe("ChatPanel", () => {
 
     release(decision);
 
-    expect(await screen.findByText("Ядро на Rust по выбору автора [1].")).toBeInTheDocument();
+    expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
     expect(screen.getByText("[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00")).toBeInTheDocument();
     expect(screen.getByText("Ядро на Rust, блокнот через notebooklm-py.")).toBeInTheDocument();
     expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
@@ -185,5 +185,105 @@ describe("ChatPanel", () => {
 
     expect(await screen.findByText("Почему ядро на Rust?")).toBeInTheDocument();
     expect(screen.queryByText(/Спросите о проекте/)).not.toBeInTheDocument();
+  });
+});
+
+const comparison: ChatAnswer = {
+  answer: "В глоссарии манифест хранит хеш [1], а в коде он ещё и коммит [2].",
+  citations: [
+    {
+      number: 1,
+      package: "Глоссарий домена",
+      commit: "abc1234",
+      built_at: "2026-11-10 10:00 +02:00",
+      cited_text: "Манифест — запись о последней синхронизации.",
+    },
+    {
+      number: 2,
+      package: "Код: crates/livingdocs-core",
+      commit: "abc1234",
+      built_at: "2026-11-10 10:00 +02:00",
+      cited_text: "pub commit: Option<String>,",
+    },
+  ],
+};
+
+function mockCommands(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
+  const calls: Array<{ cmd: string; args: unknown }> = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args });
+    const handler = handlers[cmd];
+    if (!handler) throw new Error(`unexpected command ${cmd}`);
+    return handler(args as Record<string, unknown>);
+  });
+  return calls;
+}
+
+describe("ChatPanel footnotes", () => {
+  it("turns [n] into footnotes marked as documentation or code and shows what was compared", async () => {
+    mockCommands({ ask: () => comparison });
+    const user = renderPanel();
+
+    await ask(user, "Где расходится?");
+
+    expect(await screen.findAllByRole("button", { name: "Сноска 1: документация" })).not.toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: "Сноска 2: код" })).not.toHaveLength(0);
+    expect(screen.getByText("Сверка: документация [1] ↔ код [2]")).toBeInTheDocument();
+  });
+
+  it("opens the cited file in a dialog with the citation marked, and closes it", async () => {
+    const calls = mockCommands({
+      ask: () => comparison,
+      open_citation: () => ({
+        path: "crates/livingdocs-core/src/manifest.rs",
+        kind: "code",
+        before: "pub struct PackageEntry {\n    ",
+        marked: "pub commit: Option<String>",
+        after: ",\n}\n",
+      }),
+    });
+    const user = renderPanel();
+    await ask(user, "Где расходится?");
+
+    await user.click((await screen.findAllByRole("button", { name: "Сноска 2: код" }))[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: "crates/livingdocs-core/src/manifest.rs" });
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: "D:\\LivingDocs", package: "Код: crates/livingdocs-core", citedText: "pub commit: Option<String>," },
+    });
+    expect(dialog.querySelector("mark")).toHaveTextContent("pub commit: Option<String>");
+    expect(dialog).toHaveTextContent("код");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("says when the cited fragment is no longer in the file", async () => {
+    mockCommands({
+      ask: () => comparison,
+      open_citation: () => ({ path: "CONTEXT.md", kind: "docs", before: "# Новый глоссарий\n", marked: null, after: "" }),
+    });
+    const user = renderPanel();
+    await ask(user, "Где расходится?");
+
+    await user.click((await screen.findAllByRole("button", { name: "Сноска 1: документация" }))[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: "CONTEXT.md" });
+    expect(dialog).toHaveTextContent("Файл изменился после синхронизации — фрагмент не найден");
+    expect(dialog).toHaveTextContent("Манифест — запись о последней синхронизации.");
+  });
+
+  it("asks the prepared comparison question and keeps it short in the history", async () => {
+    const calls = mockCommands({ ask: () => ({ answer: "Расхождений нет.", citations: [] }) });
+    const user = renderPanel();
+
+    await user.click(screen.getByRole("button", { name: "Где документация расходится с кодом?" }));
+
+    expect(await screen.findByText("Расхождений нет.")).toBeInTheDocument();
+    const asked = calls.find((call) => call.cmd === "ask")?.args as { question: string };
+    expect(asked.question).toMatch(/^Сравни утверждения документации/);
+    expect(asked.question).toMatch(/процитируй и документ, и код/);
+    expect(screen.getByText("Где документация расходится с кодом?", { selector: ".chat-question" })).toBeInTheDocument();
   });
 });
