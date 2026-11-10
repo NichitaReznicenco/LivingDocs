@@ -15,6 +15,7 @@ fn kept_file_name(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Infographic => "infographic.png",
         MediaKind::Podcast => "podcast.m4a",
+        MediaKind::Video => "video.mp4",
     }
 }
 

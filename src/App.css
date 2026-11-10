@@ -468,6 +468,15 @@ body {
   width: 100%;
 }
 
+.media-result video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
 .media-result figcaption {
   margin-top: 6px;
   font-size: 12px;

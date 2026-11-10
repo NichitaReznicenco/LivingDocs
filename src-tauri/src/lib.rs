@@ -44,6 +44,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::ask,
             commands::infographic,
             commands::podcast,
+            commands::video,
             commands::media_state,
             commands::media_supported,
             commands::get_settings,

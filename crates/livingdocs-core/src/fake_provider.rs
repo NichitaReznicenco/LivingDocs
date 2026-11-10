@@ -20,6 +20,9 @@ const PREPARED_INFOGRAPHIC: &[u8] = include_bytes!("../assets/fake-infographic.p
 /// A three-note chime, AAC in MPEG-4 like the real audio overview.
 const PREPARED_PODCAST: &[u8] = include_bytes!("../assets/fake-podcast.m4a");
 
+/// The prepared infographic for 3 s over the chime, H.264 in MPEG-4 like the real video overview.
+const PREPARED_VIDEO: &[u8] = include_bytes!("../assets/fake-video.mp4");
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeNotebook {
     pub id: NotebookId,
@@ -238,6 +241,7 @@ impl MediaGenerator for FakeProvider {
         let (prepared, not_saved) = match kind {
             MediaKind::Infographic => (PREPARED_INFOGRAPHIC, "инфографика не сохранена"),
             MediaKind::Podcast => (PREPARED_PODCAST, "подкаст не сохранён"),
+            MediaKind::Video => (PREPARED_VIDEO, "видео не сохранено"),
         };
         std::fs::write(destination, prepared)
             .map_err(|error| ProviderError::Failed(format!("{not_saved}: {error}")))

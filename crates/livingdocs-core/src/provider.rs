@@ -91,16 +91,24 @@ pub enum MediaKind {
     Infographic,
     /// An audio overview: two hosts discussing the sources, an MPEG-4 audio file (m4a).
     Podcast,
+    /// A video overview: narrated slides, an MPEG-4 video file (H.264).
+    Video,
 }
 
+/// A new kind breaks this match, right next to `MediaKind::ALL`, until it is listed there too.
+const _: fn(MediaKind) = |kind| match kind {
+    MediaKind::Infographic | MediaKind::Podcast | MediaKind::Video => {}
+};
+
 impl MediaKind {
-    pub const ALL: [MediaKind; 2] = [MediaKind::Infographic, MediaKind::Podcast];
+    pub const ALL: [MediaKind; 3] = [MediaKind::Infographic, MediaKind::Podcast, MediaKind::Video];
 
     /// "инфографику", "подкаст": as the object of "сгенерировать".
     pub fn accusative(self) -> &'static str {
         match self {
             MediaKind::Infographic => "инфографику",
             MediaKind::Podcast => "подкаст",
+            MediaKind::Video => "видео",
         }
     }
 }

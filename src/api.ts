@@ -49,10 +49,10 @@ export type InfographicImage = {
   made_at: string;
 };
 
-export type MediaKind = "infographic" | "podcast";
+export type MediaKind = "infographic" | "podcast" | "video";
 
-/** The kept podcast: its m4a file on disk, played through the asset protocol, and when it was made (RFC 3339). */
-export type PodcastAudio = {
+/** A kept podcast or video: its file on disk, played through the asset protocol, and when it was made (RFC 3339). */
+export type MediaFile = {
   path: string;
   made_at: string;
 };
@@ -60,7 +60,8 @@ export type PodcastAudio = {
 /** The project's latest media at the current provider, and which kind is being generated for it now. */
 export type MediaState = {
   infographic: InfographicImage | null;
-  podcast: PodcastAudio | null;
+  podcast: MediaFile | null;
+  video: MediaFile | null;
   generating: MediaKind | null;
 };
 
@@ -111,8 +112,12 @@ export function generateInfographic(root: string): Promise<InfographicImage> {
   return invoke<InfographicImage>("infographic", { root });
 }
 
-export function generatePodcast(root: string): Promise<PodcastAudio> {
-  return invoke<PodcastAudio>("podcast", { root });
+export function generatePodcast(root: string): Promise<MediaFile> {
+  return invoke<MediaFile>("podcast", { root });
+}
+
+export function generateVideo(root: string): Promise<MediaFile> {
+  return invoke<MediaFile>("video", { root });
 }
 
 export function mediaState(root: string): Promise<MediaState> {

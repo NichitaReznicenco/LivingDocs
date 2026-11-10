@@ -85,10 +85,11 @@ pub struct InfographicImage {
     made_at: String,
 }
 
-/// The kept podcast: where it lies on disk, for the window to play through the asset protocol
-/// (tens of megabytes would not fit an IPC reply), and when it was made (RFC 3339, local time).
+/// A kept podcast or video: where it lies on disk, for the window to play through the asset
+/// protocol (tens of megabytes would not fit an IPC reply), and when it was made (RFC 3339, local
+/// time).
 #[derive(Debug, Serialize)]
-pub struct PodcastAudio {
+pub struct MediaFile {
     path: String,
     made_at: String,
 }
@@ -98,7 +99,8 @@ pub struct PodcastAudio {
 #[derive(Debug, Serialize)]
 pub struct MediaState {
     infographic: Option<InfographicImage>,
-    podcast: Option<PodcastAudio>,
+    podcast: Option<MediaFile>,
+    video: Option<MediaFile>,
     generating: Option<MediaKind>,
 }
 
@@ -263,9 +265,14 @@ impl AppState {
         })
     }
 
-    fn podcast(&self, root: &Path) -> Result<PodcastAudio, CommandError> {
+    fn podcast(&self, root: &Path) -> Result<MediaFile, CommandError> {
         self.generate(root, MediaKind::Podcast)
-            .map(|kept| podcast_audio(&kept))
+            .map(|kept| media_file(&kept))
+    }
+
+    fn video(&self, root: &Path) -> Result<MediaFile, CommandError> {
+        self.generate(root, MediaKind::Video)
+            .map(|kept| media_file(&kept))
     }
 
     /// Refuses at once while another generation of any kind runs, instead of queueing one more.
@@ -292,6 +299,7 @@ impl AppState {
             return MediaState {
                 infographic: None,
                 podcast: None,
+                video: None,
                 generating: None,
             };
         };
@@ -305,10 +313,14 @@ impl AppState {
             .and_then(|kept| infographic_image(&kept).ok());
         let podcast = media
             .kept(&key, MediaKind::Podcast)
-            .map(|kept| podcast_audio(&kept));
+            .map(|kept| media_file(&kept));
+        let video = media
+            .kept(&key, MediaKind::Video)
+            .map(|kept| media_file(&kept));
         MediaState {
             infographic,
             podcast,
+            video,
             generating,
         }
     }
@@ -375,8 +387,8 @@ fn infographic_image(kept: &KeptMedia) -> std::io::Result<InfographicImage> {
     })
 }
 
-fn podcast_audio(kept: &KeptMedia) -> PodcastAudio {
-    PodcastAudio {
+fn media_file(kept: &KeptMedia) -> MediaFile {
+    MediaFile {
         path: kept.path.display().to_string(),
         made_at: local_rfc3339(kept.made_at),
     }
@@ -499,9 +511,20 @@ pub async fn infographic(
 pub async fn podcast(
     root: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<PodcastAudio, CommandError> {
+) -> Result<MediaFile, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.podcast(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn video(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<MediaFile, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.video(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -742,7 +765,7 @@ mod tests {
         for answer in [before, missing] {
             assert_eq!(
                 serde_json::to_value(answer).unwrap(),
-                json!({ "infographic": null, "podcast": null, "generating": null })
+                json!({ "infographic": null, "podcast": null, "video": null, "generating": null })
             );
         }
     }
@@ -911,6 +934,76 @@ mod tests {
         let podcast = answer.podcast.expect("the generated podcast is kept");
         assert_eq!(podcast.path, generated.path);
         assert!(answer.infographic.is_none(), "no infographic was made");
+    }
+
+    #[test]
+    fn video_after_a_sync_is_kept_per_provider_as_mp4_and_sent_as_its_path() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let video = state.video(&root).unwrap();
+
+        let path = Path::new(&video.path);
+        assert!(
+            path.starts_with(data.path().join("media").join("fake")),
+            "{}",
+            video.path
+        );
+        assert_eq!(path.file_name().unwrap(), "video.mp4");
+        assert!(path.is_file(), "{}", video.path);
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&video.made_at).is_ok(),
+            "made_at: {:?}",
+            video.made_at
+        );
+    }
+
+    #[test]
+    fn video_before_any_sync_hints_to_sync_first() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state.video(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
+    }
+
+    #[test]
+    fn video_while_the_podcast_is_generating_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let podcast = state.podcast(&root).unwrap();
+        let _generating = state
+            .start_generating(PathBuf::from(&podcast.path))
+            .unwrap();
+
+        let error = state.video(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
+    }
+
+    #[test]
+    fn kept_video_and_its_running_generation_reach_the_window() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let generated = state.video(&root).unwrap();
+        let _generating = state
+            .start_generating(PathBuf::from(&generated.path))
+            .unwrap();
+
+        let answer = state.media_state(&root);
+
+        assert_eq!(answer.generating, Some(MediaKind::Video));
+        let video = answer.video.expect("the generated video is kept");
+        assert_eq!(video.path, generated.path);
+        assert!(answer.podcast.is_none(), "no podcast was made");
     }
 
     #[test]

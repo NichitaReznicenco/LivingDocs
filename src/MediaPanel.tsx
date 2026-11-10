@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   InfographicImage,
   MediaKind,
-  PodcastAudio,
+  MediaFile,
   Settings,
   errorMessage,
   generateInfographic,
   generatePodcast,
+  generateVideo,
   isCommandError,
   mediaState,
   mediaSupported,
@@ -31,6 +32,7 @@ const RFC3339_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 const KINDS: Record<MediaKind, { button: string; running: string; usually: string }> = {
   infographic: { button: "Инфографика", running: "Инфографика генерируется", usually: "обычно 2–3 минуты" },
   podcast: { button: "Подкаст", running: "Подкаст генерируется", usually: "обычно 10–30 минут" },
+  video: { button: "Видео", running: "Видео генерируется", usually: "обычно 5–15 минут" },
 };
 
 /** "09.11.2026 22:41", read off the backend's local time as written, whatever the window's time zone. */
@@ -48,8 +50,8 @@ function formatElapsed(seconds: number): string {
 }
 
 /** The kept file through the asset protocol; `made_at` keeps a regenerated file from being served from cache. */
-function podcastSource(podcast: PodcastAudio): string {
-  return `${convertFileSrc(podcast.path)}?v=${encodeURIComponent(podcast.made_at)}`;
+function mediaSource(file: MediaFile): string {
+  return `${convertFileSrc(file.path)}?v=${encodeURIComponent(file.made_at)}`;
 }
 
 /** Asked again on every provider switch; unknown counts as unsupported, so the buttons stay hidden. */
@@ -116,7 +118,8 @@ export function MediaPanel({
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
   const [image, setImage] = useState<Kept<InfographicImage> | null>(null);
-  const [podcast, setPodcast] = useState<Kept<PodcastAudio> | null>(null);
+  const [podcast, setPodcast] = useState<Kept<MediaFile> | null>(null);
+  const [video, setVideo] = useState<Kept<MediaFile> | null>(null);
   const runsStarted = useRef(0);
   const target = useRef({ root: "", provider });
   const generating = run.state === "generating";
@@ -146,6 +149,7 @@ export function MediaPanel({
           if (stale()) return;
           setImage(owned(state.infographic));
           setPodcast(owned(state.podcast));
+          setVideo(owned(state.video));
           const running = state.generating;
           resuming = running !== null;
           if (running !== null) {
@@ -181,9 +185,12 @@ export function MediaPanel({
       if (kind === "infographic") {
         const item = await generateInfographic(requested);
         if (stillShown()) setImage({ ...owner, item });
-      } else {
+      } else if (kind === "podcast") {
         const item = await generatePodcast(requested);
         if (stillShown()) setPodcast({ ...owner, item });
+      } else {
+        const item = await generateVideo(requested);
+        if (stillShown()) setVideo({ ...owner, item });
       }
       setRun({ state: "idle" });
     } catch (failure) {
@@ -195,6 +202,7 @@ export function MediaPanel({
     kept !== null && kept.root === requestedRoot && kept.provider === provider ? kept : null;
   const shownImage = belongsHere(image);
   const shownPodcast = belongsHere(podcast);
+  const shownVideo = belongsHere(video);
 
   return (
     <section aria-label="Медиа" className="media">
@@ -245,9 +253,22 @@ export function MediaPanel({
       )}
       {shownPodcast && (
         <figure className="media-result">
-          <audio controls preload="metadata" src={podcastSource(shownPodcast.item)} aria-label={`Подкаст проекта ${shownPodcast.project}`} />
+          <audio controls preload="metadata" src={mediaSource(shownPodcast.item)} aria-label={`Подкаст проекта ${shownPodcast.project}`} />
           <figcaption>
             <SavedAs path={shownPodcast.item.path} /> · <span>сделан {formatMadeAt(shownPodcast.item.made_at)}</span>
+          </figcaption>
+        </figure>
+      )}
+      {shownVideo && (
+        <figure className="media-result">
+          <video
+            controls
+            preload="metadata"
+            src={mediaSource(shownVideo.item)}
+            aria-label={`Видео проекта ${shownVideo.project}`}
+          />
+          <figcaption>
+            <SavedAs path={shownVideo.item.path} /> · <span>сделано {formatMadeAt(shownVideo.item.made_at)}</span>
           </figcaption>
         </figure>
       )}

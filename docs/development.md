@@ -31,12 +31,13 @@ CI (`.github/workflows/ci.yml`) на каждый push в `main` и каждый
 | Команды окна | `src-tauri/src/commands.rs` (`mod tests`) | `AppState` на временной папке данных |
 | Окно | `src/*.test.tsx` | `mockIPC` и `mockConvertFileSrc` из `@tauri-apps/api/mocks`, запросы по ролям и подписям |
 
-Фикстуры CLI в основном записаны с живого `notebooklm-py` 0.8.6. Исключения — `22-generate-audio-started`, `23-download-audio` и `24-artifact-wait-timeout`: они выведены из исходников библиотеки (`_run_generate`, `download_single`, `artifact wait`). При первом живом подкасте их стоит сверить.
+Фикстуры CLI в основном записаны с живого `notebooklm-py` 0.8.6. `22-generate-audio-started`, `23-download-audio` и `24-artifact-wait-timeout` выведены из исходников библиотеки (`_run_generate`, `download_single`, `artifact wait`); первые две совпали с живым подкастом 2026-11-10, ответ таймаута вживую не встречался. `25`–`27` (видео) записаны с живой пробы 2026-11-10; ссылка на видео в `26` обезличена.
 
 ### Заготовленные медиа фейкового провайдера
 
 - `crates/livingdocs-core/assets/fake-infographic.png`;
 - `crates/livingdocs-core/assets/fake-podcast.m4a` — трёхнотный звон 3 с, AAC в MPEG-4, ~33 КБ. Сделан из сгенерированного WAV через Windows Media Foundation (`MediaTranscoder`, профиль `CreateM4a`), потому что ffmpeg на машине разработки нет.
+- `crates/livingdocs-core/assets/fake-video.mp4` — `fake-infographic.png` на 3 с под звон `fake-podcast.m4a`, H.264 640×360 в MPEG-4, ~90 КБ. Собран WinRT `MediaComposition` (`MediaClip.CreateFromImageFileAsync`, `BackgroundAudioTrack`, `RenderToFileAsync` с профилем `CreateMp4`) из Windows PowerShell 5.1: в PowerShell 7 нет проекции WinRT. Коллекции `Clips` и `BackgroundAudioTracks` пополняются через `ICollection[T].Add`.
 
 ## Живая проверка окна
 
@@ -53,10 +54,10 @@ npm run tauri dev
 
 ## Как добавить вид медиа
 
-1. Вариант в `MediaKind` (ядро) **и в `MediaKind::ALL`** в `provider.rs`, имя файла в `media.rs`. Компилятор про `ALL` не напомнит, а без него `media_state` не увидит идущую генерацию нового вида после перезагрузки окна.
+1. Вариант в `MediaKind` (ядро) и в `MediaKind::ALL` в `provider.rs`, имя файла в `media.rs`. Новый вариант сначала ломает `match` рядом с `ALL`: без `ALL` `media_state` не увидит идущую генерацию нового вида после перезагрузки окна.
 2. `MediaRecipe` в `notebooklm_provider.rs`: слово CLI, бриф, опции, бюджет ожидания.
 3. Заготовка в `fake_provider.rs`.
 4. Поле в `MediaState` и команда в `commands.rs`, регистрация в `lib.rs`.
 5. Типы `MediaKind` и `MediaState` и функция команды в `src/api.ts`; кнопка в `KINDS` и показ результата в `MediaPanel.tsx`.
 
-Тесты на каждый шаг — по образцу подкаста. Следующий кандидат — видео (тикет 018).
+Тесты на каждый шаг — по образцу видео. Перед кодом стоит один раз запустить генерацию из CLI на живом блокноте: так фикстуры и бюджет ожидания берутся из живого ответа.

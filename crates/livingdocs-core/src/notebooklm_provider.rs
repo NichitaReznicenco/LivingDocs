@@ -27,6 +27,9 @@ const INFOGRAPHIC_READY_TIMEOUT_SECS: u32 = 900;
 /// `artifact wait` budget for an audio overview, which takes tens of minutes.
 const PODCAST_READY_TIMEOUT_SECS: u32 = 2700;
 
+/// `artifact wait` budget for a brief video overview; the live probe was ready in about 9 minutes.
+const VIDEO_READY_TIMEOUT_SECS: u32 = 1800;
+
 const SECS_PER_MINUTE: u32 = 60;
 
 const MEDIA_LANGUAGE: &str = "ru";
@@ -37,6 +40,11 @@ const INFOGRAPHIC_BRIEF: &str = "Ключевые понятия, архитек
 /// What the hosts should talk about; the notebook already holds only this project's sources.
 const PODCAST_BRIEF: &str = "Расскажи о проекте слушателю, который видит его впервые: какую задачу он решает, \
                              как он устроен, какие решения в нём приняты и почему";
+
+/// What the video should show; whiteboard slides suit the modules and the data path.
+const VIDEO_BRIEF: &str = "Покажи проект зрителю, который видит его впервые: какую задачу он решает, \
+                           как он устроен — модули и путь данных от документации до блокнота — \
+                           и какие решения в нём приняты и почему";
 
 /// notebooklm-py reports an `artifact wait` that ran out of budget with this status, exit code 1.
 const TIMED_OUT_STATUS: &str = "timeout";
@@ -414,6 +422,14 @@ impl MediaRecipe {
                 options: &["--format", "deep-dive", "--length", "default"],
                 ready_timeout_secs: PODCAST_READY_TIMEOUT_SECS,
                 not_generated: "подкаст не сгенерирован",
+            },
+            MediaKind::Video => Self {
+                kind,
+                command: "video",
+                brief: VIDEO_BRIEF,
+                options: &["--format", "brief", "--style", "whiteboard"],
+                ready_timeout_secs: VIDEO_READY_TIMEOUT_SECS,
+                not_generated: "видео не сгенерировано",
             },
         }
     }

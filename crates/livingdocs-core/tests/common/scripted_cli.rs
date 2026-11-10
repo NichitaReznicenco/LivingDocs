@@ -66,6 +66,14 @@ pub fn exit(code: i32, name: &str) -> CliOutput {
     }
 }
 
+/// The same reply with diagnostics on stderr, as notebooklm-py logs retried server errors there.
+pub fn with_stderr(reply: CliOutput, stderr: &str) -> CliOutput {
+    CliOutput {
+        stderr: stderr.to_string(),
+        ..reply
+    }
+}
+
 pub fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|a| a.to_string()).collect()
 }

@@ -66,7 +66,7 @@ trait MediaGenerator {
 |---|---|
 | `lib.rs` | Запуск: окно или `sync` без окна; регистрация команд |
 | `cli.rs` | Разбор аргументов: `sync <папка>`, иначе окно |
-| `commands.rs` | `AppState` и команды: `sync`, `ask`, `infographic`, `podcast`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings` |
+| `commands.rs` | `AppState` и команды: `sync`, `ask`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings` |
 | `settings.rs` | `settings.json`: провайдер и путь к `notebooklm.exe` |
 | `background.rs` | Итог фоновой синхронизации на диске, коды выхода |
 
@@ -86,7 +86,7 @@ trait MediaGenerator {
 | `SyncPanel` | раскладка и левая | Папка проекта, «Синхронизировать», настройки провайдера, предупреждения, итог синхронизации; опрос фоновой синхронизации |
 | `ProjectFiles` | левая | Пакеты и их файлы с отметкой «в блокноте / изменён / не в блокноте / пропущен» |
 | `ChatPanel` | центр | История вопросов и ответов с цитатами, поле вопроса внизу |
-| `MediaPanel` | правая | «Инфографика» и «Подкаст», прогресс, картинка и плеер |
+| `MediaPanel` | правая | «Инфографика», «Подкаст» и «Видео», прогресс, картинка и плееры |
 | `api.ts` | — | Типы и обёртки над `invoke` |
 
 Окно не хранит ничего важного: всё, что должно пережить перезапуск, лежит у бэкенда на диске.
@@ -98,7 +98,7 @@ trait MediaGenerator {
   settings.json                              провайдер, путь к CLI
   sync.lock                                  блокировка синхронизации
   manifests\<провайдер>\<sha256 пути>.json   манифесты проектов
-  media\<провайдер>\<sha256 пути>\           infographic.png, podcast.m4a
+  media\<провайдер>\<sha256 пути>\           infographic.png, podcast.m4a, video.mp4
   background\<провайдер>\<sha256 пути>.json  итог последней фоновой синхронизации
 ```
 

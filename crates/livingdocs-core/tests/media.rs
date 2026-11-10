@@ -188,6 +188,41 @@ fn podcast_of_a_synced_project_is_kept_as_m4a_beside_the_infographic() {
 }
 
 #[test]
+fn video_of_a_synced_project_is_kept_as_mp4_beside_the_podcast() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+
+    let video = project_media(
+        &root,
+        MediaKind::Video,
+        &provider,
+        &app.manifests,
+        &app.media,
+    )
+    .unwrap();
+    let podcast = project_media(
+        &root,
+        MediaKind::Podcast,
+        &provider,
+        &app.manifests,
+        &app.media,
+    )
+    .unwrap();
+
+    assert_eq!(video.file_name().unwrap(), "video.mp4");
+    assert_eq!(video.parent(), podcast.parent());
+    assert_eq!(&fs::read(&video).unwrap()[4..8], MP4_FILE_TYPE_BOX);
+    assert_ne!(fs::read(&video).unwrap(), fs::read(&podcast).unwrap());
+    let kept = app
+        .media
+        .kept(&project_key(&root).unwrap(), MediaKind::Video)
+        .expect("the generated video is kept");
+    assert_eq!(kept.path, video);
+}
+
+#[test]
 fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
     let app = app();
     let (_project, root) = project("LivingDocs");

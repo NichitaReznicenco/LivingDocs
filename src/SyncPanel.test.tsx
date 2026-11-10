@@ -33,7 +33,7 @@ function mockBackend(
     if (cmd === "last_background_sync") return onBackground((args as { root: string }).root);
     if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
     if (cmd === "media_supported") return true;
-    if (cmd === "media_state") return { infographic: null, podcast: null, generating: null };
+    if (cmd === "media_state") return { infographic: null, podcast: null, video: null, generating: null };
     if (cmd === "project_files") return [];
     throw new Error(`unexpected command ${cmd}`);
   });

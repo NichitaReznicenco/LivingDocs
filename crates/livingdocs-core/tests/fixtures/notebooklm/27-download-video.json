@@ -1,0 +1,10 @@
+{
+  "operation": "download_single",
+  "artifact": {
+    "id": "b2056150-c9e0-453d-aff4-04a073b1fd3d",
+    "title": "Архитектура LivingDocs",
+    "selection_reason": "matched by ID: b2056150-c9e0-453d-aff4-04a073b1fd3d"
+  },
+  "output_path": "C:\\media\\video.mp4.part",
+  "status": "downloaded"
+}

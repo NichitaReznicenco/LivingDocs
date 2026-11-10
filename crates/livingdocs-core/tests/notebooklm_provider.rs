@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::scripted_cli::{Call, ScriptedRunner, args, exit, ok};
+use common::scripted_cli::{Call, ScriptedRunner, args, exit, ok, with_stderr};
 use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
 };
@@ -581,6 +581,137 @@ fn podcast_not_ready_in_time_says_how_long_it_waited() {
     assert_eq!(
         error.to_string(),
         "Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже"
+    );
+    assert_eq!(calls.len(), 2, "nothing is downloaded");
+}
+
+const VIDEO_TASK: &str = "b2056150-c9e0-453d-aff4-04a073b1fd3d";
+
+/// What notebooklm-py 0.8.6 logged while `artifact wait` retried a 502 and still succeeded.
+const RETRIED_502: &str = "09:46:59 WARNING [notebooklm.middleware.tracing] [req=61260074] rpc failed: \
+                           RPC LIST_ARTIFACTS (TransportServerError)\n\
+                           09:46:59 WARNING [notebooklm._core] [req=61260074] RPC LIST_ARTIFACTS \
+                           server/network error (HTTP 502); backing off 1.1s then retrying (1/3)\n";
+
+fn video_with(
+    replies: impl IntoIterator<Item = CliOutput>,
+) -> (Result<(), ProviderError>, Vec<Call>) {
+    let runner = ScriptedRunner::replying(replies);
+    let provider = NotebookLmProvider::new(&runner);
+    let media = provider.media().expect("the real provider generates media");
+    let result = media.generate(
+        MediaKind::Video,
+        &notebook(),
+        Path::new(r"C:\media\video.mp4.part"),
+    );
+    (result, runner.calls())
+}
+
+#[test]
+fn video_is_a_russian_whiteboard_brief_awaited_up_to_30_minutes_then_downloaded() {
+    let (result, calls) = video_with([
+        ok("25-generate-video-started"),
+        ok("26-artifact-wait-video-completed"),
+        ok("27-download-video"),
+    ]);
+
+    assert_eq!(result, Ok(()));
+    let called: Vec<Vec<String>> = calls.into_iter().map(|call| call.args).collect();
+    assert_eq!(
+        called,
+        vec![
+            args(&[
+                "generate",
+                "video",
+                "Покажи проект зрителю, который видит его впервые: какую задачу он решает, \
+                 как он устроен — модули и путь данных от документации до блокнота — \
+                 и какие решения в нём приняты и почему",
+                "--format",
+                "brief",
+                "--style",
+                "whiteboard",
+                "--language",
+                "ru",
+                "-n",
+                NOTEBOOK,
+                "--json"
+            ]),
+            args(&[
+                "artifact",
+                "wait",
+                VIDEO_TASK,
+                "-n",
+                NOTEBOOK,
+                "--timeout",
+                "1800",
+                "--json"
+            ]),
+            args(&[
+                "download",
+                "video",
+                r"C:\media\video.mp4.part",
+                "-a",
+                VIDEO_TASK,
+                "--force",
+                "-n",
+                NOTEBOOK,
+                "--json"
+            ]),
+        ]
+    );
+}
+
+#[test]
+fn video_wait_that_retried_server_errors_on_stderr_still_succeeds() {
+    let (result, calls) = video_with([
+        ok("25-generate-video-started"),
+        with_stderr(ok("26-artifact-wait-video-completed"), RETRIED_502),
+        ok("27-download-video"),
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(calls.len(), 3, "the video is downloaded");
+}
+
+#[test]
+fn video_over_the_generation_limit_says_so_without_waiting() {
+    let (result, calls) = video_with([exit(1, "21-generate-rate-limited")]);
+
+    assert_eq!(result, Err(ProviderError::RateLimited));
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
+fn video_that_fails_on_the_server_is_not_downloaded() {
+    let (result, calls) = video_with([
+        ok("25-generate-video-started"),
+        exit(1, "20-artifact-wait-failed"),
+    ]);
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("видео не сгенерировано"), "{error}");
+    assert!(error.contains("Generation failed on the server"), "{error}");
+    assert_eq!(calls.len(), 2);
+}
+
+#[test]
+fn video_not_ready_in_time_says_how_long_it_waited() {
+    let (result, calls) = video_with([
+        ok("25-generate-video-started"),
+        exit(1, "24-artifact-wait-timeout"),
+    ]);
+
+    let error = result.unwrap_err();
+    assert_eq!(
+        error,
+        ProviderError::MediaTimedOut {
+            kind: MediaKind::Video,
+            minutes: 30
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "Gemini Notebook не успел сгенерировать видео за 30 минут. Попробуйте позже"
     );
     assert_eq!(calls.len(), 2, "nothing is downloaded");
 }
