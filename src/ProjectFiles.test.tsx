@@ -63,6 +63,31 @@ describe("ProjectFiles", () => {
     expect(calls).toEqual(["D:\\LivingDocs", "D:\\LivingDocs"]);
   });
 
+  it("drops the previous folder's packages as soon as another folder is typed", async () => {
+    mockFiles((root) => (root === "D:\\LivingDocs" ? listed : new Promise(() => {})));
+    const { rerender } = render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+    await packageItem("Глоссарий домена");
+
+    rerender(<ProjectFiles root={"D:\\Other"} provider="fake" refresh={0} />);
+
+    expect(screen.queryByRole("listitem", { name: "Глоссарий домена" })).not.toBeInTheDocument();
+  });
+
+  it("drops the marks of the previous provider as soon as the provider changes", async () => {
+    let answered = false;
+    mockFiles(() => {
+      if (answered) return new Promise(() => {});
+      answered = true;
+      return listed;
+    });
+    const { rerender } = render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+    await packageItem("Глоссарий домена");
+
+    rerender(<ProjectFiles root={"D:\\LivingDocs"} provider="notebooklm" refresh={0} />);
+
+    expect(screen.queryByRole("listitem", { name: "Глоссарий домена" })).not.toBeInTheDocument();
+  });
+
   it("says when the folder is not found", async () => {
     const missing: CommandError = { kind: "root_not_found", message: "Папка проекта не найдена: D:\\gone" };
     mockFiles(() => Promise.reject(missing));
