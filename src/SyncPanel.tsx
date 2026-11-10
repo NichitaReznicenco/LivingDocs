@@ -36,6 +36,9 @@ function statusText(report: PackageSummary): string {
   }
 }
 
+/** Statuses that carry a reason; the rest show up as notebook marks in the file list. */
+const NEEDS_ATTENTION: ReadonlySet<PackageStatus["status"]> = new Set(["removed", "skipped", "failed"]);
+
 const TALLY_LABELS: ReadonlyArray<[PackageStatus["status"], string]> = [
   ["added", "добавлено"],
   ["replaced", "изменено"],
@@ -303,6 +306,7 @@ export function SyncPanel() {
 
   const shown = synced !== null && synced.root === root.trim() ? synced : null;
   const summary = shown?.summary ?? null;
+  const attention = summary?.packages.filter((report) => NEEDS_ATTENTION.has(report.status)) ?? [];
   const manifestProblem =
     freshnessProblem !== null && freshnessProblem.root === root.trim() && freshnessProblem.message !== error
       ? freshnessProblem.message
@@ -357,13 +361,15 @@ export function SyncPanel() {
             <h2>Проект {summary.project}</h2>
             {shown?.background && <p className="background">Фоновая синхронизация в {clockTime(shown.background)}</p>}
             {summary.packages.length > 0 && <p className="tally">{tally(summary.packages)}</p>}
-            <ul className="packages">
-              {summary.packages.map((report) => (
-                <li key={report.name} className={`package package--${report.status}`}>
-                  {report.name} — {statusText(report)}
-                </li>
-              ))}
-            </ul>
+            {attention.length > 0 && (
+              <ul className="packages">
+                {attention.map((report) => (
+                  <li key={report.name} className={`package package--${report.status}`}>
+                    {report.name} — {statusText(report)}
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         )}
 

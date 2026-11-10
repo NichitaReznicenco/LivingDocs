@@ -87,15 +87,16 @@ describe("SyncPanel", () => {
     await waitFor(() => expect(calls.filter((call) => call.cmd === "project_files").length).toBeGreaterThan(before));
   });
 
-  it("syncs the default project root and shows the glossary as added", async () => {
+  it("syncs the default project root and counts the glossary as added", async () => {
     const calls = mockBackend(() =>
       summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]),
     );
 
     await syncWithDefaultRoot();
 
-    const item = await screen.findByRole("listitem");
-    expect(item).toHaveTextContent("Глоссарий домена — добавлен");
+    const report = await screen.findByRole("region", { name: "Итог синхронизации" });
+    expect(within(report).getByText("добавлено 1")).toBeInTheDocument();
+    expect(within(report).queryByRole("listitem")).not.toBeInTheDocument();
     expect(calls).toContainEqual({ cmd: "sync", args: { root: "D:\\LivingDocs" } });
   });
 
@@ -113,7 +114,8 @@ describe("SyncPanel", () => {
     await syncWithDefaultRoot();
 
     expect(await screen.findByText("изменено 1, без изменений 4")).toBeInTheDocument();
-    expect(screen.getByText(/Архитектурные решения/)).toHaveTextContent("Архитектурные решения — заменён");
+    const report = screen.getByRole("region", { name: "Итог синхронизации" });
+    expect(within(report).queryByRole("listitem")).not.toBeInTheDocument();
   });
 
   it("shows a removed package with its reason", async () => {
@@ -349,7 +351,7 @@ describe("SyncPanel", () => {
       }));
 
       expect(await screen.findByText(/Фоновая синхронизация в \d{2}:\d{2}/)).toBeInTheDocument();
-      expect(screen.getByRole("listitem")).toHaveTextContent("Архитектурные решения — заменён");
+      expect(screen.getByText("изменено 1")).toBeInTheDocument();
       await waitFor(() => expect(freshnessChecks(calls)).toBe(2));
     });
 

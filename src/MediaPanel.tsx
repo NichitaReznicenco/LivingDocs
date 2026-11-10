@@ -91,8 +91,13 @@ function endResumed(current: Run): Run {
   return current.state === "resumed" ? { state: "idle" } : current;
 }
 
-function folderName(root: string): string {
-  return root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+function lastSegment(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/** The file name in the caption; the whole path stays one hover away. */
+function SavedAs({ path }: { path: string }) {
+  return <span title={path}>Сохранено: {lastSegment(path)}</span>;
 }
 
 /**
@@ -132,7 +137,7 @@ export function MediaPanel({
     let poll: ReturnType<typeof setTimeout> | undefined;
     const stale = () => cancelled || runsStarted.current !== runsAtStart;
     function owned<T>(item: T | null): Kept<T> | null {
-      return item === null ? null : { root: requestedRoot, provider: lookedUpWith, project: folderName(requestedRoot), item };
+      return item === null ? null : { root: requestedRoot, provider: lookedUpWith, project: lastSegment(requestedRoot), item };
     }
 
     function look() {
@@ -168,7 +173,7 @@ export function MediaPanel({
     if (blocked || provider === null) return;
     const requested = requestedRoot;
     const madeWith = provider;
-    const owner = { root: requested, provider: madeWith, project: folderName(requested) };
+    const owner = { root: requested, provider: madeWith, project: lastSegment(requested) };
     const stillShown = () => target.current.root === requested && target.current.provider === madeWith;
     runsStarted.current += 1;
     setRun({ state: "generating", kind });
@@ -234,7 +239,7 @@ export function MediaPanel({
             onError={() => setImage((current) => (current === shownImage ? null : current))}
           />
           <figcaption>
-            <span>Сохранено: {shownImage.item.path}</span> · <span>сделана {formatMadeAt(shownImage.item.made_at)}</span>
+            <SavedAs path={shownImage.item.path} /> · <span>сделана {formatMadeAt(shownImage.item.made_at)}</span>
           </figcaption>
         </figure>
       )}
@@ -242,7 +247,7 @@ export function MediaPanel({
         <figure className="media-result">
           <audio controls preload="metadata" src={podcastSource(shownPodcast.item)} aria-label={`Подкаст проекта ${shownPodcast.project}`} />
           <figcaption>
-            <span>Сохранено: {shownPodcast.item.path}</span> · <span>сделан {formatMadeAt(shownPodcast.item.made_at)}</span>
+            <SavedAs path={shownPodcast.item.path} /> · <span>сделан {formatMadeAt(shownPodcast.item.made_at)}</span>
           </figcaption>
         </figure>
       )}

@@ -85,7 +85,7 @@ describe("MediaPanel", () => {
 
     const shown = await screen.findByRole("img", { name: "Инфографика проекта LivingDocs" });
     expect(shown).toHaveAttribute("src", image.data_url);
-    expect(screen.getByText(`Сохранено: ${image.path}`)).toBeInTheDocument();
+    expect(screen.getByText("Сохранено: infographic.png")).toHaveAttribute("title", image.path);
     expect(await generateButton()).toBeEnabled();
   });
 
@@ -190,7 +190,7 @@ describe("MediaPanel", () => {
       const shown = await screen.findByRole("img", { name: "Инфографика проекта LivingDocs" });
 
       expect(shown).toHaveAttribute("src", image.data_url);
-      expect(screen.getByText(`Сохранено: ${image.path}`)).toBeInTheDocument();
+      expect(screen.getByText("Сохранено: infographic.png")).toHaveAttribute("title", image.path);
       expect(screen.getByText("сделана 09.11.2026 22:41")).toBeInTheDocument();
       expect(stateCalls(calls)).toContainEqual({ cmd: "media_state", args: { root: "D:\\LivingDocs" } });
       expect(calls.some((call) => call.cmd === "infographic")).toBe(false);
@@ -415,7 +415,7 @@ describe("MediaPanel", () => {
       const audio = await player();
       expect(audio.tagName).toBe("AUDIO");
       expect(audio.getAttribute("src")).toMatch(/^http:\/\/asset\.localhost\/C%3A%5CUsers%5C.*podcast\.m4a\?v=/);
-      expect(screen.getByText(`Сохранено: ${podcast.path}`)).toBeInTheDocument();
+      expect(screen.getByText("Сохранено: podcast.m4a")).toHaveAttribute("title", podcast.path);
       expect(screen.getByText("сделан 10.11.2026 01:05")).toBeInTheDocument();
       expect(await podcastButton()).toBeEnabled();
       expect(await generateButton()).toBeEnabled();
