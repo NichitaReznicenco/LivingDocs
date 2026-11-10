@@ -53,10 +53,10 @@ npm run tauri dev
 
 ## Как добавить вид медиа
 
-1. Вариант в `MediaKind` (ядро) и имя файла в `media.rs`.
+1. Вариант в `MediaKind` (ядро) **и в `MediaKind::ALL`** в `provider.rs`, имя файла в `media.rs`. Компилятор про `ALL` не напомнит, а без него `media_state` не увидит идущую генерацию нового вида после перезагрузки окна.
 2. `MediaRecipe` в `notebooklm_provider.rs`: слово CLI, бриф, опции, бюджет ожидания.
 3. Заготовка в `fake_provider.rs`.
 4. Поле в `MediaState` и команда в `commands.rs`, регистрация в `lib.rs`.
-5. Кнопка в `KINDS` и показ результата в `MediaPanel.tsx`.
+5. Типы `MediaKind` и `MediaState` и функция команды в `src/api.ts`; кнопка в `KINDS` и показ результата в `MediaPanel.tsx`.
 
 Тесты на каждый шаг — по образцу подкаста. Следующий кандидат — видео (тикет 018).
