@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDE-чат с Gemini Notebook</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #f7f6f2;
+  --surface: #ffffff;
+  --surface-2: #f0eee8;
+  --ink: #1b1b1f;
+  --ink-2: #55555e;
+  --ink-3: #8a8a93;
+  --line: #d9d6cd;
+  --line-strong: #a9a59a;
+  --accent: #2f5bd3;
+  --accent-soft: rgba(47, 91, 211, .10);
+  --accent-ink: #1f46b0;
+  --good: #1f8a5b;
+  --good-soft: rgba(31, 138, 91, .12);
+  --warn: #b7791f;
+  --warn-soft: rgba(183, 121, 31, .14);
+  --bad: #c2413b;
+  --bad-soft: rgba(194, 65, 59, .12);
+  --tint: #eceae3;
+  --shadow: 0 1px 2px rgba(20, 20, 30, .04), 0 8px 24px rgba(20, 20, 30, .05);
+  --radius: 14px;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --sans: "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121316;
+    --surface: #1a1b20;
+    --surface-2: #22232a;
+    --ink: #ececf0;
+    --ink-2: #b2b2bc;
+    --ink-3: #7d7d88;
+    --line: #2f3038;
+    --line-strong: #5a5b66;
+    --accent: #7a9cff;
+    --accent-soft: rgba(122, 156, 255, .14);
+    --accent-ink: #a9bfff;
+    --good: #4cc38a;
+    --good-soft: rgba(76, 195, 138, .14);
+    --warn: #e0a84a;
+    --warn-soft: rgba(224, 168, 74, .14);
+    --bad: #ef6f68;
+    --bad-soft: rgba(239, 111, 104, .14);
+    --tint: #1f2026;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .25);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121316;
+  --surface: #1a1b20;
+  --surface-2: #22232a;
+  --ink: #ececf0;
+  --ink-2: #b2b2bc;
+  --ink-3: #7d7d88;
+  --line: #2f3038;
+  --line-strong: #5a5b66;
+  --accent: #7a9cff;
+  --accent-soft: rgba(122, 156, 255, .14);
+  --accent-ink: #a9bfff;
+  --good: #4cc38a;
+  --good-soft: rgba(76, 195, 138, .14);
+  --warn: #e0a84a;
+  --warn-soft: rgba(224, 168, 74, .14);
+  --bad: #ef6f68;
+  --bad-soft: rgba(239, 111, 104, .14);
+  --tint: #1f2026;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .25);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { color: var(--accent); }
+code {
+  font: .86em var(--mono);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: .08em .38em;
+}
+strong { font-weight: 600; }
+
+/* Layout */
+.shell {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 16px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 40px;
+}
+@media (min-width: 1024px) {
+  .shell { grid-template-columns: 220px minmax(0, 1fr); padding: 0 32px; }
+}
+.toc { display: none; }
+@media (min-width: 1024px) {
+  .toc {
+    display: block;
+    position: sticky;
+    top: 32px;
+    align-self: start;
+    padding-top: 48px;
+    font-size: 14px;
+  }
+}
+.toc-title { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin: 0 0 12px; }
+.toc ol { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line); }
+.toc li a {
+  display: block;
+  padding: 6px 0 6px 14px;
+  margin-left: -1px;
+  border-left: 2px solid transparent;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.toc li a:hover { color: var(--ink); }
+.toc li a.active { color: var(--accent-ink); border-left-color: var(--accent); font-weight: 500; }
+.theme-toggle {
+  margin-top: 20px;
+  font: 13px var(--sans);
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+main { min-width: 0; padding: 48px 0 96px; }
+
+/* Hero */
+.hero { margin-bottom: 56px; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 13px; color: var(--ink-2);
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 999px; padding: 4px 12px; margin-bottom: 20px;
+}
+.eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+h1 {
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1.08;
+  letter-spacing: -.02em;
+  font-weight: 700;
+  margin: 0 0 20px;
+}
+h1 .accent { color: var(--accent); }
+.lead { font-size: 19px; line-height: 1.55; color: var(--ink-2); max-width: 68ch; margin: 0; }
+.meta { margin-top: 20px; font-size: 14px; color: var(--ink-3); }
+
+/* Sections */
+section { margin-top: 72px; }
+section:first-of-type { margin-top: 0; }
+.sec-num { font: 500 13px var(--mono); color: var(--accent); letter-spacing: .04em; }
+h2 { font-size: 28px; line-height: 1.2; letter-spacing: -.01em; margin: 6px 0 14px; font-weight: 700; }
+h3 { font-size: 18px; margin: 0 0 6px; font-weight: 600; }
+.point { font-size: 17px; color: var(--ink-2); max-width: 72ch; margin: 0 0 24px; }
+p { max-width: 72ch; }
+.note { font-size: 14px; color: var(--ink-3); margin-top: 14px; }
+
+/* Cycle */
+.cycle {
+  list-style: none; margin: 0 0 28px; padding: 0;
+  display: grid; gap: 12px;
+  grid-template-columns: 1fr;
+  counter-reset: step;
+}
+@media (min-width: 560px) { .cycle { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 860px) { .cycle { grid-template-columns: repeat(3, 1fr); } }
+.cycle li {
+  counter-increment: step;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 16px 18px;
+  font-size: 15px;
+  line-height: 1.45;
+  position: relative;
+}
+.cycle li::before {
+  content: counter(step);
+  display: grid; place-items: center;
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent-ink);
+  font: 600 14px var(--mono);
+  margin-bottom: 10px;
+}
+.values { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.value {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+}
+.value p { margin: 0; color: var(--ink-2); font-size: 15px; }
+
+/* Tables */
+.table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 14.5px; line-height: 1.45; }
+th, td { text-align: left; vertical-align: top; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+th {
+  font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--ink-3); background: var(--surface-2); white-space: nowrap;
+}
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--surface-2); }
+td { min-width: 160px; }
+td:first-child { font-weight: 500; }
+.tag {
+  display: inline-block; font-size: 12px; font-weight: 500;
+  padding: 2px 9px; border-radius: 999px; white-space: nowrap;
+  background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line);
+}
+.lvl { display: inline-block; font-size: 12.5px; font-weight: 600; padding: 2px 10px; border-radius: 999px; white-space: nowrap; }
+.lvl.high { background: var(--bad-soft); color: var(--bad); }
+.lvl.mid { background: var(--warn-soft); color: var(--warn); }
+.lvl.dep { background: var(--surface-2); color: var(--ink-2); }
+.no { color: var(--bad); font-weight: 600; }
+.pick { color: var(--good); font-weight: 600; }
+
+/* Variant cards */
+.variants { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.variant {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 22px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.variant.rec { border: 2px solid var(--accent); box-shadow: var(--shadow); }
+.variant-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.variant .letter { font: 600 13px var(--mono); color: var(--ink-3); }
+.variant.rec .letter { color: var(--accent); }
+.badge-rec {
+  font-size: 12px; font-weight: 600; color: var(--accent-ink);
+  background: var(--accent-soft); padding: 3px 10px; border-radius: 999px; white-space: nowrap;
+}
+.variant .form { color: var(--ink-2); font-size: 15px; margin: 0; }
+.variant dl { margin: 0; display: grid; gap: 8px; font-size: 14.5px; }
+.variant dt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+.variant dd { margin: 0; }
+.effort {
+  margin-top: auto; padding-top: 12px; border-top: 1px dashed var(--line);
+  display: flex; justify-content: space-between; font-size: 14px; color: var(--ink-2);
+}
+.effort b { color: var(--ink); font-weight: 600; }
+
+/* Diagram */
+figure { margin: 0; }
+.diagram {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.diagram svg { width: 100%; height: auto; display: block; }
+figcaption { font-size: 15px; color: var(--ink-2); margin-top: 14px; max-width: 72ch; }
+.d-box { fill: none; stroke: var(--line-strong); stroke-width: 1.25; }
+.d-main { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+.d-later { stroke-dasharray: 4 4; }
+.d-cont { fill: var(--tint); stroke: var(--line-strong); stroke-width: 1.25; }
+.d-edge { fill: none; stroke: var(--line-strong); stroke-width: 1.25; }
+.d-arrow { fill: var(--line-strong); }
+.d-title { font: 600 15px var(--sans); fill: var(--ink); }
+.d-name { font: 600 13px var(--sans); fill: var(--ink); }
+.d-sub { font: 400 11.5px var(--sans); fill: var(--ink-2); }
+.d-sub.on-main { fill: var(--ink); }
+.d-label { font: 400 11.5px var(--sans); fill: var(--ink-3); }
+
+/* Plan timeline */
+.plan { list-style: none; margin: 0; padding: 0; position: relative; }
+.plan::before { content: ""; position: absolute; left: 15px; top: 8px; bottom: 8px; width: 2px; background: var(--line); }
+.plan li { position: relative; padding: 0 0 28px 52px; }
+.plan li:last-child { padding-bottom: 0; }
+.plan .marker {
+  position: absolute; left: 0; top: 0;
+  width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--surface); border: 2px solid var(--accent); color: var(--accent-ink);
+  font: 600 14px var(--mono);
+}
+.plan li.future .marker { border-style: dashed; border-color: var(--line-strong); color: var(--ink-3); }
+.plan .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.plan .dur { font-size: 13px; color: var(--ink-3); }
+.plan p { margin: 4px 0 0; color: var(--ink-2); font-size: 15px; }
+.gate {
+  display: inline-flex; gap: 8px; align-items: flex-start;
+  margin-top: 10px; padding: 8px 12px;
+  background: var(--good-soft); color: var(--ink);
+  border-radius: 10px; font-size: 14px;
+}
+.gate b { color: var(--good); font-weight: 600; white-space: nowrap; }
+
+/* Questions */
+.questions { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.questions label {
+  display: flex; gap: 12px; align-items: flex-start;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; cursor: pointer; font-size: 15.5px;
+  transition: border-color .15s, background .15s;
+}
+.questions label:hover { border-color: var(--line-strong); }
+.questions input { margin-top: 4px; width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.questions input:checked + span { color: var(--ink-3); text-decoration: line-through; }
+
+/* Sources */
+.sources { columns: 2 280px; column-gap: 32px; padding: 0; list-style: none; margin: 0; font-size: 14.5px; }
+.sources li { break-inside: avoid; padding: 6px 0; border-bottom: 1px solid var(--line); }
+
+footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
+
+@media (max-width: 640px) {
+  body { font-size: 15.5px; }
+  h2 { font-size: 24px; }
+  .lead { font-size: 17px; }
+  th, td { padding: 10px 12px; }
+  .diagram { padding: 8px; }
+}
+@media print {
+  .toc, .theme-toggle { display: none; }
+  .shell { display: block; }
+  section { break-inside: avoid-page; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+
+<nav class="toc" aria-label="Содержание">
+  <p class="toc-title">Содержание</p>
+  <ol>
+    <li><a href="#idea">Идея</a></li>
+    <li><a href="#analogs">Аналоги</a></li>
+    <li><a href="#limits">Ограничения платформы</a></li>
+    <li><a href="#variants">Варианты реализации</a></li>
+    <li><a href="#architecture">Архитектура</a></li>
+    <li><a href="#rag">RAG-альтернативы</a></li>
+    <li><a href="#packing">Компоновка в источники</a></li>
+    <li><a href="#plan">Поэтапный план</a></li>
+    <li><a href="#risks">Риски</a></li>
+    <li><a href="#questions">Открытые вопросы</a></li>
+    <li><a href="#sources">Источники</a></li>
+  </ol>
+  <button class="theme-toggle" type="button" id="themeToggle">Сменить тему</button>
+</nav>
+
+<main>
+  <header class="hero">
+    <span class="eyebrow"><span class="dot"></span>Идея к рассмотрению</span>
+    <h1>IDE-чат с <span class="accent">Gemini Notebook</span></h1>
+    <p class="lead">Инструмент, в котором Claude реализует проект, а Gemini Notebook (бывший NotebookLM) хранит знания о нём — документацию, решения, историю — и отвечает на вопросы, делает подкасты, слайды и инфографику по проекту.</p>
+    <p class="meta">1 октября 2026</p>
+  </header>
+
+  <section id="idea">
+    <div class="sec-num">01</div>
+    <h2>Идея</h2>
+    <p class="point">Суть — замкнуть цикл между кодом и знаниями о нём: то, что Claude сделал за сессию, через минуту доступно в блокноте для вопросов и медиа.</p>
+    <ol class="cycle">
+      <li>Разработчик ведёт проект с Claude: код, ADR, <code>CONTEXT.md</code>, журналы сессий.</li>
+      <li>Инструмент собирает изменения и раскладывает проект по логическим пакетам-источникам.</li>
+      <li>Пакеты синхронизируются в блокнот Gemini Notebook, один блокнот на проект.</li>
+      <li>В том же окне IDE-чата идут вопросы к блокноту с цитатами из источников.</li>
+      <li>Из блокнота генерируются подкаст, видео, слайды, инфографика, mind map.</li>
+      <li>Ответы блокнота при необходимости возвращаются Claude как сжатый контекст.</li>
+    </ol>
+    <div class="values">
+      <div class="value"><h3>Дешёвый слой знаний</h3><p>Вопросы по документации тратят квоту Gemini, а не токены Claude.</p></div>
+      <div class="value"><h3>Ответы с цитатами</h3><p>Только из источников проекта, меньше выдумок.</p></div>
+      <div class="value"><h3>Медиа без отдельной работы</h3><p>Подкаст или слайды по проекту появляются из тех же источников.</p></div>
+      <div class="value"><h3>Живая документация</h3><p>Её пишет Claude в ходе работы, а не генератор по коду постфактум.</p></div>
+    </div>
+  </section>
+
+  <section id="analogs">
+    <div class="sec-num">02</div>
+    <h2>Аналоги</h2>
+    <p class="point">По отдельности все части уже существуют; готового продукта, который замыкает цикл «Claude → блокнот → чат и медиа» в одном окне, не нашлось.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Инструмент</th><th>Категория</th><th>Что делает</th><th>Чего не хватает для идеи</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://infoq.com/news/2025/11/google-code-wiki/">Google Code Wiki</a></td><td><span class="tag">Wiki по коду</span></td><td>Сама строит и обновляет wiki после коммитов, чат на Gemini</td><td>Только публичные репозитории, нет медиа</td></tr>
+          <tr><td><a href="https://cognition.com/blog/deepwiki">DeepWiki</a></td><td><span class="tag">Wiki по коду</span></td><td>Wiki, схемы архитектуры, чат, публичный MCP</td><td>Публичные репозитории, нет медиа</td></tr>
+          <tr><td><a href="https://github.com/AIDotNet/OpenDeepWiki">OpenDeepWiki</a></td><td><span class="tag">Self-hosted wiki</span></td><td>Открытая версия DeepWiki на C# и TypeScript, есть MCP</td><td>Не связана с NotebookLM, нет медиа</td></tr>
+          <tr><td><a href="https://github.com/he-yufeng/RepoWiki">RepoWiki</a></td><td><span class="tag">Self-hosted wiki</span></td><td>Wiki из терминала или браузера, чат в терминале</td><td>То же</td></tr>
+          <tr><td><a href="https://www.repowise.dev/blog/comparisons/repowise-vs-deepwiki">repowise</a></td><td><span class="tag">Self-hosted wiki</span></td><td>Индекс кода для агентов через MCP, AGPL-3.0</td><td>То же</td></tr>
+          <tr><td><a href="https://github.com/teng-lin/notebooklm-py">notebooklm-py</a></td><td><span class="tag">Мост к NotebookLM</span></td><td>Неофициальный Python API и CLI: блокноты, источники, чат, все виды медиа; 19.6k звёзд, MIT</td><td>Нет компоновки проекта и UI</td></tr>
+          <tr><td><a href="https://github.com/PleasePrompto/notebooklm-mcp">notebooklm-mcp</a></td><td><span class="tag">Мост к NotebookLM</span></td><td>MCP-сервер для Claude Code через автоматизацию Chrome</td><td>В архиве с сентября 2026</td></tr>
+          <tr><td><a href="https://github.com/PleasePrompto/notebooklm-skill">notebooklm-skill</a></td><td><span class="tag">Мост к NotebookLM</span></td><td>Skill для Claude Code: вопросы к блокноту</td><td>Нет синхронизации проекта</td></tr>
+          <tr><td><a href="https://skills.rest/skill/gitingest-enduser123">gitingest → NotebookLM</a></td><td><span class="tag">Упаковка</span></td><td>Клонирует репозиторий, режет на части, загружает в блокнот</td><td>Только код, без смыслового слоя</td></tr>
+          <tr><td><a href="https://repomix.com/">repomix</a>, <a href="https://github.com/ThomasBury/pyragify">pyragify</a></td><td><span class="tag">Упаковка</span></td><td>Репозиторий → один или несколько текстовых файлов для LLM</td><td>Ручная загрузка</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Отличие идеи: источник знаний — не сам код, а документация, которую Claude пишет в ходе работы (ADR, глоссарий, журналы), плюс медиа NotebookLM поверх неё.</p>
+  </section>
+
+  <section id="limits">
+    <div class="sec-num">03</div>
+    <h2>Ограничения платформы</h2>
+    <p class="point">Главное ограничение — у Gemini Notebook нет публичного API для обычных аккаунтов, поэтому интеграцию нужно строить с расчётом на замену провайдера.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Факт</th><th>Значение</th><th>Что значит для проекта</th></tr></thead>
+        <tbody>
+          <tr><td>Название</td><td>NotebookLM переименован в Gemini Notebook 16.07.2026; добавился облачный компьютер для запуска кода</td><td>Продукт тот же, старые ссылки работают</td></tr>
+          <tr><td>Официальный API</td><td>Только Enterprise: проект Google Cloud + лицензия Gemini Enterprise; блокноты, источники, аудио, запросы</td><td>Для личного использования недоступен</td></tr>
+          <tr><td>Неофициальный доступ</td><td>notebooklm-py: недокументированные внутренние API, вход через cookies браузера или master-token</td><td>Может сломаться без предупреждения</td></tr>
+          <tr><td>Источников в блокноте</td><td>50 на бесплатном тарифе, до 600 на премиуме</td><td>Проект нужно упаковывать в пакеты, а не грузить пофайлово</td></tr>
+          <tr><td>Размер источника</td><td>До 500 тыс. слов или 200 МБ на любом тарифе</td><td>Крупный модуль придётся делить</td></tr>
+          <tr><td>Медиа</td><td>Подкаст, видео, слайды, инфографика, mind map, квизы; в Enterprise слайды и инфографика — по 15 в день на пользователя</td><td>Генерацию нужно запускать по запросу, а не на каждый коммит</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="variants">
+    <div class="sec-num">04</div>
+    <h2>Варианты реализации</h2>
+    <p class="point">Рекомендация — начать с варианта A: он за 1–2 недели покажет, нужен ли цикл, а сервис синхронизации из него переедет в B или C без изменений.</p>
+    <div class="variants">
+      <article class="variant rec">
+        <div class="variant-head"><span class="letter">ВАРИАНТ A</span><span class="badge-rec">Рекомендуется</span></div>
+        <h3>Плагин Claude Code</h3>
+        <p class="form">Хуки + skill + MCP-сервер + локальный сервис синхронизации</p>
+        <dl>
+          <div><dt>Стек</dt><dd>Python (notebooklm-py) или .NET-обёртка над REST</dd></div>
+          <div><dt>Плюсы</dt><dd>Минимум кода, работает в привычном терминале, быстрая проверка ценности</dd></div>
+          <div><dt>Минусы</dt><dd>Нет своего UI, медиа смотрятся в браузере</dd></div>
+        </dl>
+        <div class="effort"><span>Объём</span><b>1–2 недели</b></div>
+      </article>
+      <article class="variant">
+        <div class="variant-head"><span class="letter">ВАРИАНТ B</span></div>
+        <h3>Расширение VS Code</h3>
+        <p class="form">Панель чата и медиа рядом с редактором</p>
+        <dl>
+          <div><dt>Стек</dt><dd>TypeScript + Webview + сервис из A</dd></div>
+          <div><dt>Плюсы</dt><dd>Редактор уже есть, есть официальное расширение Claude Code</dd></div>
+          <div><dt>Минусы</dt><dd>Ограничения Webview, привязка к VS Code</dd></div>
+        </dl>
+        <div class="effort"><span>Объём</span><b>3–5 недель</b></div>
+      </article>
+      <article class="variant">
+        <div class="variant-head"><span class="letter">ВАРИАНТ C</span></div>
+        <h3>Своё десктоп-приложение</h3>
+        <p class="form">Полноценный IDE-чат: файлы, чат с Claude, чат с блокнотом, галерея медиа</p>
+        <dl>
+          <div><dt>Стек</dt><dd>Tauri + React + Claude Agent SDK + сервис из A</dd></div>
+          <div><dt>Плюсы</dt><dd>Полный контроль UX, можно отдать не-разработчику</dd></div>
+          <div><dt>Минусы</dt><dd>Долго, придётся повторить часть IDE</dd></div>
+        </dl>
+        <div class="effort"><span>Объём</span><b>2–3 месяца</b></div>
+      </article>
+    </div>
+    <p class="note">Оценки объёма — грубые, для одного разработчика с Claude; уточняются после выбора варианта.</p>
+  </section>
+
+  <section id="architecture">
+    <div class="sec-num">05</div>
+    <h2>Архитектура</h2>
+    <figure>
+      <div class="diagram">
+        <svg viewBox="0 0 760 564" role="img" aria-label="Все обращения к блокноту идут через один шов — NotebookProvider">
+          <defs>
+            <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0 0L10 5L0 10z" class="d-arrow"/>
+            </marker>
+          </defs>
+          <text class="d-title" x="24" y="34">Все обращения к блокноту идут через один шов — NotebookProvider</text>
+
+          <rect class="d-cont" x="24" y="184" width="712" height="120" rx="8"/>
+          <text class="d-name" x="264" y="206" text-anchor="middle">Сервис синхронизации</text>
+
+          <g class="d-edge">
+            <path d="M240 100H272" marker-end="url(#arch-arrow)"/>
+            <path d="M488 100H520" marker-end="url(#arch-arrow)"/>
+            <path d="M148 136V216" marker-end="url(#arch-arrow)"/>
+            <path d="M380 136V216" marker-end="url(#arch-arrow)"/>
+            <path d="M612 136V216" marker-end="url(#arch-arrow)"/>
+            <path d="M504 252H488" marker-end="url(#arch-arrow)"/>
+            <path d="M272 252H256" marker-end="url(#arch-arrow)"/>
+            <path d="M148 288V352" marker-end="url(#arch-arrow)"/>
+            <path d="M148 328H628"/>
+            <path d="M380 328V352" marker-end="url(#arch-arrow)"/>
+            <path d="M628 328V352" marker-end="url(#arch-arrow)"/>
+            <path d="M148 408V456" marker-end="url(#arch-arrow)"/>
+            <path d="M380 408V456" marker-end="url(#arch-arrow)"/>
+            <path d="M628 408V456" marker-end="url(#arch-arrow)"/>
+          </g>
+
+          <rect class="d-box" x="24" y="64" width="216" height="72" rx="8"/>
+          <text class="d-name" x="132" y="88" text-anchor="middle">IDE-чат</text>
+          <text class="d-sub" x="132" y="104" text-anchor="middle">чат с Claude и с блокнотом</text>
+          <text class="d-sub" x="132" y="120" text-anchor="middle">медиа и статус синхронизации</text>
+
+          <rect class="d-box" x="272" y="64" width="216" height="72" rx="8"/>
+          <text class="d-name" x="380" y="88" text-anchor="middle">Claude Code / Agent SDK</text>
+          <text class="d-sub" x="380" y="104" text-anchor="middle">пишет код, ADR, журналы</text>
+          <text class="d-sub" x="380" y="120" text-anchor="middle">по задачам из IDE-чата</text>
+
+          <rect class="d-box" x="520" y="64" width="216" height="72" rx="8"/>
+          <text class="d-name" x="628" y="88" text-anchor="middle">Репозиторий проекта</text>
+          <text class="d-sub" x="628" y="104" text-anchor="middle">код, CONTEXT.md, ADR</text>
+          <text class="d-sub" x="628" y="120" text-anchor="middle">журналы сессий, спеки</text>
+
+          <text class="d-label" x="156" y="168">вопросы, медиа</text>
+          <text class="d-label" x="388" y="168">хук Stop</text>
+          <text class="d-label" x="620" y="168">изменения</text>
+
+          <rect class="d-main" x="40" y="216" width="216" height="72" rx="8"/>
+          <text class="d-name" x="148" y="240" text-anchor="middle">NotebookProvider</text>
+          <text class="d-sub on-main" x="148" y="256" text-anchor="middle">единый интерфейс к блокноту</text>
+          <text class="d-sub on-main" x="148" y="272" text-anchor="middle">MCP: ask_notebook, media</text>
+
+          <rect class="d-box" x="272" y="216" width="216" height="72" rx="8"/>
+          <text class="d-name" x="380" y="240" text-anchor="middle">Манифест хешей</text>
+          <text class="d-sub" x="380" y="256" text-anchor="middle">что изменилось с прошлой</text>
+          <text class="d-sub" x="380" y="272" text-anchor="middle">синхронизации</text>
+
+          <rect class="d-box" x="504" y="216" width="216" height="72" rx="8"/>
+          <text class="d-name" x="612" y="240" text-anchor="middle">Компоновщик пакетов</text>
+          <text class="d-sub" x="612" y="256" text-anchor="middle">repomix, шапка с коммитом</text>
+          <text class="d-sub" x="612" y="272" text-anchor="middle">и датой, скан секретов</text>
+
+          <rect class="d-box" x="24" y="352" width="216" height="56" rx="8"/>
+          <text class="d-name" x="132" y="376" text-anchor="middle">notebooklm-py</text>
+          <text class="d-sub" x="132" y="392" text-anchor="middle">неофициальный, для MVP</text>
+
+          <rect class="d-box d-later" x="272" y="352" width="216" height="56" rx="8"/>
+          <text class="d-name" x="380" y="376" text-anchor="middle">Enterprise API</text>
+          <text class="d-sub" x="380" y="392" text-anchor="middle">лицензия Gemini Enterprise</text>
+
+          <rect class="d-box d-later" x="520" y="352" width="216" height="56" rx="8"/>
+          <text class="d-name" x="628" y="376" text-anchor="middle">Свой RAG</text>
+          <text class="d-sub" x="628" y="392" text-anchor="middle">Open Notebook / File Search</text>
+
+          <rect class="d-box" x="24" y="456" width="464" height="56" rx="8"/>
+          <text class="d-name" x="256" y="480" text-anchor="middle">Gemini Notebook</text>
+          <text class="d-sub" x="256" y="496" text-anchor="middle">источники, чат с цитатами, подкаст, слайды, инфографика</text>
+
+          <rect class="d-box d-later" x="520" y="456" width="216" height="56" rx="8"/>
+          <text class="d-name" x="628" y="480" text-anchor="middle">Gemini API</text>
+          <text class="d-sub" x="628" y="496" text-anchor="middle">ответы и картинки через API</text>
+
+          <text class="d-label" x="24" y="540">Пунктир — следующие этапы. Выделен шов, который меняется при смене провайдера.</text>
+        </svg>
+      </div>
+      <figcaption>Claude пишет в репозиторий, хук запускает сервис синхронизации. IDE-чат и Claude обращаются к блокноту только через <code>NotebookProvider</code>, поэтому замена notebooklm-py на Enterprise API или свой RAG не затрагивает остальные части.</figcaption>
+    </figure>
+  </section>
+
+  <section id="rag">
+    <div class="sec-num">06</div>
+    <h2>RAG-альтернативы для проекта</h2>
+    <p class="point">Лучший кандидат на запасной провайдер — Open Notebook: открытая альтернатива NotebookLM с REST API, подкастами и поддержкой Claude и Gemini. Она закрывает сразу два риска: поломку неофициального API и код заказчика в чужом облаке.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Система</th><th>Тип</th><th>Что даёт проекту</th><th>Роль в архитектуре</th><th>Лицензия и цена</th></tr></thead>
+        <tbody>
+          <tr><td><a href="https://github.com/lfnovo/open-notebook">Open Notebook</a></td><td><span class="tag">Замена NotebookLM</span></td><td>Блокноты, векторный и полнотекстовый поиск, подкасты на 1–4 голоса, REST API, MCP, 18+ провайдеров моделей, русский UI; 39.7k звёзд</td><td><span class="pick">Запасной или основной провайдер</span> за <code>NotebookProvider</code></td><td>MIT, бесплатно; платишь только за модели</td></tr>
+          <tr><td><a href="https://www.surfsense.com/">SurfSense</a></td><td><span class="tag">Замена NotebookLM</span></td><td>Источники из GitHub, Slack, Linear, Notion, быстрые подкасты, любые модели включая Anthropic</td><td>Альтернатива Open Notebook, если нужны коннекторы к трекерам</td><td>Открытый код, есть офлайн-режим</td></tr>
+          <tr><td><a href="https://blog.google/innovation-and-ai/technology/developers-tools/file-search-gemini-api/">Gemini API File Search</a></td><td><span class="tag">Управляемый RAG</span></td><td>Чанкинг, эмбеддинги, цитаты — одним вызовом официального API</td><td>Провайдер «Свой RAG» с минимумом инфраструктуры; медиа придётся делать отдельно</td><td>$0.15 за 1 млн токенов индексации, хранение и поиск бесплатно, 1 ГБ на бесплатном тарифе</td></tr>
+          <tr><td><a href="https://www.firecrawl.dev/blog/best-open-source-rag-frameworks">LightRAG</a></td><td><span class="tag">RAG + граф знаний</span></td><td>Связи между сущностями (модуль → ADR → термин), инкрементальное обновление без перестройки индекса</td><td>Свой RAG, если важны вопросы «как связано X и Y»</td><td>Открытый код</td></tr>
+          <tr><td><a href="https://www.aitoolnet.com/compare/lightrag-vs-ragflow">RAGFlow</a></td><td><span class="tag">Платформа RAG</span></td><td>Разбор сложных документов, готовый UI и API</td><td>Свой RAG, если в проектах много PDF и таблиц</td><td>Открытый код</td></tr>
+          <tr><td><a href="https://github.com/zilliztech/claude-context">claude-context</a></td><td><span class="tag">Поиск по коду, MCP</span></td><td>Гибридный поиск BM25 + векторы, чанкинг по AST, инкрементальная синхронизация по Merkle-дереву</td><td>Не замена блокнота, а дополнение: Claude ищет по коду, блокнот отвечает по документации</td><td>Открытый код; нужен Milvus или Zilliz Cloud</td></tr>
+          <tr><td><a href="https://github.com/microsoft/kernel-memory">Kernel Memory</a></td><td><span class="tag">RAG для .NET</span></td><td>Индексация документов и ответы с цитатами</td><td><span class="no">Не брать</span>: архивный исследовательский код, Microsoft не рекомендует для продакшена; для .NET смотреть Microsoft Agent Framework 1.0</td><td>MIT</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Схема подключения: компоновщик пакетов не меняется, меняется только реализация <code>NotebookProvider</code> (создать блокнот, заменить источник, спросить, сгенерировать медиа). Провайдер без медиа честно отвечает «не поддерживается», а UI скрывает кнопки.</p>
+  </section>
+
+  <section id="packing">
+    <div class="sec-num">07</div>
+    <h2>Компоновка проекта в источники</h2>
+    <p class="point">Предложение — держать блокнот в пределах 20–30 источников из 50 и перезаливать только те пакеты, чей хеш содержимого изменился (удалить старый → добавить новый).</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Пакет</th><th>Из чего собирается</th><th>Источников</th><th>Когда обновлять</th></tr></thead>
+        <tbody>
+          <tr><td>Обзор проекта</td><td>README, стек, структура папок, как запустить</td><td>1</td><td>При изменении README или структуры</td></tr>
+          <tr><td>Глоссарий домена</td><td><code>CONTEXT.md</code></td><td>1</td><td>При изменении</td></tr>
+          <tr><td>Архитектурные решения</td><td>Все ADR одним файлом, новые сверху</td><td>1</td><td>Новый или изменённый ADR</td></tr>
+          <tr><td>Модули кода</td><td>Один пакет на модуль или слой: сигнатуры + ключевые файлы через repomix с сжатием</td><td>5–15</td><td>Коммит, затронувший модуль</td></tr>
+          <tr><td>API и контракты</td><td>OpenAPI, схема БД, события</td><td>1–3</td><td>Изменение контракта или миграция</td></tr>
+          <tr><td>История разработки</td><td>Журналы сессий и changelog, по файлу на месяц</td><td>1 в месяц</td><td>Конец сессии Claude Code</td></tr>
+          <tr><td>Спеки и тикеты</td><td>Открытые spec и issues</td><td>1–2</td><td>При изменении</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Каждый пакет начинается с шапки: проект, что внутри, коммит и дата сборки — так цитаты в ответах сразу показывают, насколько свежий источник. Секреты и <code>.env*</code> вырезаются до упаковки (в repomix есть встроенная проверка).</p>
+  </section>
+
+  <section id="plan">
+    <div class="sec-num">08</div>
+    <h2>Поэтапный план</h2>
+    <p class="point">Идти от проверки риска к UI: сначала убедиться, что синхронизация с блокнотом стабильна, и только потом строить интерфейс.</p>
+    <ol class="plan">
+      <li>
+        <span class="marker">1</span>
+        <div class="head"><h3>Прототип связи</h3><span class="dur">2–3 дня</span></div>
+        <p>Скрипт на notebooklm-py: создать блокнот, залить 5 пакетов одного реального проекта, задать 10 вопросов, сгенерировать подкаст.</p>
+        <div class="gate"><b>Гейт</b><span>ответы полезны, вход не слетает неделю</span></div>
+      </li>
+      <li>
+        <span class="marker">2</span>
+        <div class="head"><h3>Сервис синхронизации</h3><span class="dur">1 неделя</span></div>
+        <p>Компоновщик пакетов, манифест с хешами, адаптер <code>NotebookProvider</code>, очередь задач с повторами.</p>
+        <div class="gate"><b>Гейт</b><span>повторная синхронизация без изменений ничего не трогает</span></div>
+      </li>
+      <li>
+        <span class="marker">3</span>
+        <div class="head"><h3>Плагин Claude Code</h3><span class="dur">1 неделя</span></div>
+        <p>Хук <code>Stop</code> или post-commit запускает синхронизацию; MCP-инструменты <code>ask_notebook</code>, <code>generate_media</code>; skill с правилами для Claude.</p>
+        <div class="gate"><b>Гейт</b><span>неделя реальной работы, вопросы к блокноту экономят время или токены</span></div>
+      </li>
+      <li class="future">
+        <span class="marker">4</span>
+        <div class="head"><h3>UI — вариант B или C</h3></div>
+        <p>Панель чата с блокнотом, галерея медиа, статус синхронизации, чат с Claude через Claude Agent SDK.</p>
+      </li>
+      <li class="future">
+        <span class="marker">5</span>
+        <div class="head"><h3>Запасной провайдер</h3></div>
+        <p>Свой RAG на Gemini API, Open Notebook или Enterprise API за тем же <code>NotebookProvider</code> — на случай поломки неофициального API.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section id="risks">
+    <div class="sec-num">09</div>
+    <h2>Риски</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Риск</th><th>Вероятность</th><th>Как закрыть</th></tr></thead>
+        <tbody>
+          <tr><td>Google меняет внутренний API — notebooklm-py ломается</td><td><span class="lvl high">Высокая</span></td><td>Адаптер <code>NotebookProvider</code>, запасной провайдер, фиксация версии библиотеки</td></tr>
+          <tr><td>Автоматизация нарушает условия Google — ограничение аккаунта</td><td><span class="lvl mid">Средняя</span></td><td>Отдельный Google-аккаунт, умеренная частота запросов; условия нужно прочитать отдельно</td></tr>
+          <tr><td>Код заказчика уходит в потребительский сервис Google</td><td><span class="lvl dep">Зависит от проекта</span></td><td>В блокнот — документация и сигнатуры, без полного кода; флаг «не синхронизировать» на проект; либо Open Notebook на своей машине</td></tr>
+          <tr><td>Секреты попадают в источники</td><td><span class="lvl mid">Средняя</span></td><td>Сканер секретов до упаковки, allowlist папок вместо blocklist</td></tr>
+          <tr><td>Источники устаревают — ответы про старую версию</td><td><span class="lvl mid">Средняя</span></td><td>Шапка с коммитом и датой в каждом пакете, статус синхронизации в UI</td></tr>
+          <tr><td>Нишу закроет сам Google (Code Wiki + Gemini Notebook)</td><td><span class="lvl mid">Средняя</span></td><td>Делать ставку на связку с Claude и приватные проекты, не вкладываться в UI до гейта этапа 3</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="questions">
+    <div class="sec-num">10</div>
+    <h2>Открытые вопросы</h2>
+    <p class="point">Отмеченные пункты запоминаются в этом браузере.</p>
+    <ul class="questions">
+      <li><label><input type="checkbox" data-q="1"><span>Для кого инструмент: только для себя, для команды или для заказчика-неразработчика?</span></label></li>
+      <li><label><input type="checkbox" data-q="2"><span>Принимаем ли неофициальный API как основу или сразу закладываем Enterprise / свой RAG?</span></label></li>
+      <li><label><input type="checkbox" data-q="3"><span>Какая форма финального UI: расширение VS Code или своё десктоп-приложение?</span></label></li>
+      <li><label><input type="checkbox" data-q="4"><span>Когда синхронизировать: на коммит, в конце сессии Claude Code или вручную?</span></label></li>
+      <li><label><input type="checkbox" data-q="5"><span>Полный код в блокнот или только документация и сигнатуры?</span></label></li>
+      <li><label><input type="checkbox" data-q="6"><span>Какие медиа нужны в первую очередь: подкаст, слайды, инфографика, схемы?</span></label></li>
+      <li><label><input type="checkbox" data-q="7"><span>На каком реальном проекте делаем прототип связи?</span></label></li>
+    </ul>
+  </section>
+
+  <section id="sources">
+    <div class="sec-num">11</div>
+    <h2>Источники</h2>
+    <ul class="sources">
+      <li><a href="https://blog.google/innovation-and-ai/products/gemini-notebook/notebooklm-gemini-notebook/">NotebookLM is now Gemini Notebook — блог Google</a></li>
+      <li><a href="https://notebookclipper.com/blog/notebooklm-api">Gemini Notebook API: что доступно сегодня</a></li>
+      <li><a href="https://elephas.app/blog/notebooklm-source-limits">Лимиты NotebookLM / Gemini Notebook по тарифам</a></li>
+      <li><a href="https://github.com/teng-lin/notebooklm-py">notebooklm-py</a></li>
+      <li><a href="https://github.com/PleasePrompto/notebooklm-mcp">notebooklm-mcp</a></li>
+      <li><a href="https://github.com/PleasePrompto/notebooklm-skill">notebooklm-skill</a></li>
+      <li><a href="https://infoq.com/news/2025/11/google-code-wiki/">Google Code Wiki — InfoQ</a></li>
+      <li><a href="https://cognition.com/blog/deepwiki">DeepWiki — Cognition</a></li>
+      <li><a href="https://backthread.dev/compare/deepwiki-alternatives">Альтернативы DeepWiki</a></li>
+      <li><a href="https://pasqualepillitteri.it/en/news/2003/notebooklm-claude-permanent-skill-knowledge-distillation-workflow-2026">Перегонка знаний NotebookLM → skill Claude</a></li>
+      <li><a href="https://github.com/lfnovo/open-notebook">Open Notebook</a></li>
+      <li><a href="https://www.surfsense.com/">SurfSense</a></li>
+      <li><a href="https://blog.google/innovation-and-ai/technology/developers-tools/file-search-gemini-api/">File Search в Gemini API — блог Google</a></li>
+      <li><a href="https://www.firecrawl.dev/blog/best-open-source-rag-frameworks">15 открытых RAG-фреймворков 2026</a></li>
+      <li><a href="https://www.aitoolnet.com/compare/lightrag-vs-ragflow">LightRAG против RAGFlow</a></li>
+      <li><a href="https://github.com/zilliztech/claude-context">claude-context</a></li>
+      <li><a href="https://github.com/microsoft/kernel-memory">Kernel Memory</a></li>
+    </ul>
+  </section>
+
+  <footer>IDE-чат с Gemini Notebook · набросок идеи · 1 октября 2026</footer>
+</main>
+</div>
+
+<script>
+(function () {
+  const storage = {
+    get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+  };
+
+  // Theme toggle
+  const root = document.documentElement;
+  const savedTheme = storage.get('ide-chat-theme');
+  if (savedTheme) root.setAttribute('data-theme', savedTheme);
+  document.getElementById('themeToggle').addEventListener('click', function () {
+    const current = root.getAttribute('data-theme') ||
+      (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const next = current === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    storage.set('ide-chat-theme', next);
+  });
+
+  // Open questions checklist
+  document.querySelectorAll('.questions input').forEach(function (box) {
+    const key = 'ide-chat-q-' + box.dataset.q;
+    box.checked = storage.get(key) === '1';
+    box.addEventListener('change', function () { storage.set(key, box.checked ? '1' : '0'); });
+  });
+
+  // TOC active section
+  const links = Array.from(document.querySelectorAll('.toc a'));
+  const byId = new Map(links.map(function (a) { return [a.getAttribute('href').slice(1), a]; }));
+  const observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (!entry.isIntersecting) return;
+      links.forEach(function (a) { a.classList.remove('active'); });
+      const link = byId.get(entry.target.id);
+      if (link) link.classList.add('active');
+    });
+  }, { rootMargin: '-20% 0px -70% 0px' });
+  document.querySelectorAll('main section[id]').forEach(function (s) { observer.observe(s); });
+})();
+</script>
+</body>
+</html>
