@@ -21,6 +21,15 @@ const SECRET_PATTERNS: &[&str] = &[
     r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}",
     r"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s/@]+@",
     r#"(?i)[a-z0-9_.-]*(?:key|secret|token|passw(?:or)?d|pwd)[a-z0-9_.-]*["']?\s*[:=]\s*["']?[A-Za-z0-9_\-/+=.]{16,}"#,
+    // A password or secret name carries a credential of any length; the value shape tells it
+    // apart from code and prose: a quoted ASCII literal, an unspaced `=` value that ends the
+    // line or a connection-string / query segment, or a YAML scalar holding a non-letter.
+    concat!(
+        r#"(?i)\b[a-z0-9_.-]*(?:passw(?:or)?d|pwd|secret|passphrase)[a-z0-9_.-]*["']?"#,
+        r#"(?:\s*[:=]\s*(?:"[ !#-~]+"|'[ -&(-~]+')"#,
+        r#"|=[^\s,;&"']+(?:[;&"']|\s*$)"#,
+        r#"|:[ \t]+[^\s,;"'#]*[^A-Za-z\s,;"'#][^\s,;"'#]*\s*(?:#.*)?$)"#,
+    ),
 ];
 
 static SECRET: LazyLock<Regex> =
