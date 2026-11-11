@@ -5,3 +5,5 @@ target/
 .vite/
 .remember/
 .claude/settings.local.json
+docs/journal/index.md
+docs/journal/index.html
