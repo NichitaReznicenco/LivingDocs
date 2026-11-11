@@ -1,0 +1,28 @@
+# Ticket and ADR numbering: no duplicates, and no NNN placeholders once a PR is ready for review.
+# A workflow of its own so that marking a draft ready re-runs only this cheap Linux job.
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  numbering:
+    name: Docs (numbering)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test "scripts/*.test.mjs"
+      - run: node scripts/renumber.mjs --check ${{ github.event.pull_request.draft && '--allow-placeholders' || '' }}

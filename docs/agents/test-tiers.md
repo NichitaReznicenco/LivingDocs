@@ -11,6 +11,7 @@
 - **inner:** `cargo test -p livingdocs-core --test <file> <test>`; `cargo check --workspace --tests`; `npx vitest run src/<Component>.test.tsx`
 - **ticket:** `cargo test -p livingdocs-core --test <file>` для каждого модуля из Touches; `cargo test -p livingdocs --lib`, если Touches задевает `src-tauri`; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `npx vitest related <files> --run`; `npx tsc --noEmit`
 - **integration:** `cargo test --workspace` (≈5 минут; `sync::drive_root_is_named_as_typed` один идёт ≈85 с); `npm test`
+- **scripts:** изменения в `scripts/` — `npm run test:scripts` (встроенный раннер Node, без `npm install`) на любом уровне; `node scripts/renumber.mjs --check` — перед PR
 - **ticket → integration:** изменились команды Tauri (`src-tauri/src/commands.rs`) или типы IPC (`src/api.ts`) — полный `cargo test --workspace` и `npm test` уже на тикете
 
-Те же проверки гоняет CI (`.github/workflows/ci.yml`): fmt, clippy `-D warnings`, `cargo test --workspace`, `tsc --noEmit`, `npm test`. End-to-end тестов пока нет: приёмку в живом окне доказывает агент сам (Playwright или CDP).
+Те же проверки гоняет CI (`.github/workflows/ci.yml`): fmt, clippy `-D warnings`, `cargo test --workspace`, `tsc --noEmit`, `npm test`; нумерацию — `.github/workflows/docs.yml`. End-to-end тестов пока нет: приёмку в живом окне доказывает агент сам (Playwright или CDP).
