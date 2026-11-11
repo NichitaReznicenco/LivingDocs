@@ -2,7 +2,7 @@
 
 Читают `/implement`, `/implement-spec` и `dev-flow`. Правила уровней — в `dev-flow` (`test-tiers.md`): утверждение о зелёных тестах называет уровень («ticket-гейт зелёный»), красный integration-гейт после пачки — бисекция, флейк — перепрогон в тишине.
 
-Тяжёлые прогоны (`cargo test`, `cargo build`, `cargo clippy`, `npm run build`) — только через общую очередь машины: `bash ~/.claude/scripts/test-slot.sh -- <команда>` в фоне.
+Тяжёлые прогоны (`cargo test`, `cargo build`, `npm run build`) — только через общую очередь машины: `bash ~/.claude/scripts/test-slot.sh -- <команда>` в фоне. `cargo clippy` очередь не принимает (`refusing: only single-line heavy test/build commands`) — его запускать напрямую, в фоне.
 
 ## Команды проекта
 
