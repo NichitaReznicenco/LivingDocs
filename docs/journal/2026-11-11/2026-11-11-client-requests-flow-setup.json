@@ -1,0 +1,155 @@
+{
+  "title": "Заявки заказчика и флоу разработки в LivingDocs",
+  "date": "2026-11-11",
+  "slug": "client-requests-flow-setup",
+  "accent": { "light": "#2b59c3", "dark": "#8aa6f0" },
+  "refs": [
+    { "text": "ветка chore/flow-setup", "status": "warn", "label": "не запушена: нужен Write" }
+  ],
+  "metrics": [
+    { "label": "Заявки", "value": "3", "note": "F-001…F-003, MD + PDF" },
+    { "label": "PDF", "value": "5 документов", "note": "заявки по 1 стр., общие требования 2, бриф 1" },
+    { "label": "Варианты дизайна", "value": "16", "note": "4 макета, 3 палитры, 9 номеров" },
+    { "label": "cargo test --workspace", "value": "exit 0", "note": "baseline на 33f88df, 284 с" }
+  ],
+  "summary": {
+    "outcomes": [
+      "LivingDocs разобран: это реализация идеи из `docs/research`; найдены риски — фильтр секретов пропускает короткие пароли в `*.json` кода, нет пакета изменений из ADR-0003, нет защиты от лимита 50 источников, обход кода молча обрезается на 20 000 записей.",
+      "В `docs/client/` появился слой заказчика: заявки F-001…F-003 (Markdown + PDF), общие требования (NFR, «Вне рамок», термины), бриф, запись первой встречи и реестр заявок.",
+      "Оформление заявок выбрано прототипом в три раунда: макет «Печать» с раскадровкой шагов, палитра «Ризограф», номер `F-nnn` без цветных оттисков.",
+      "Репо настроено под скиллы: `CLAUDE.md`, `CONTRIBUTING.md`, `docs/agents/` — трекер внутри репо, метки триажа, домен с `CONTEXT.md`, уровни тестов.",
+      "Схема работы: Дима — заказчик и говорит, какую фичу хочет, Claude записывает заявку; разработчик проводит заявку по флоу.",
+      "Ветка `chore/flow-setup` (3 коммита) только локальная: у `DmitriiBartash` в репо Никиты права READ, PR ждёт доступа."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "docs/client/README.md", "note": "реестр заявок: номер, что нужно, приоритет, статус, ссылки MD / PDF" },
+      { "cmd": "docs/client/features/F-001-mismatch-analysis.pdf", "note": "образец заявки в выбранном оформлении" }
+    ],
+    "steps": [
+      "Заказчик пишет «хочу фичу: …» — Claude заводит `F-004`: Markdown, строку в реестре, PDF по шаблону и запись в `meetings/`, если фича пришла с обсуждения.",
+      "Разработчик берёт заявку: `/grill-with-docs` → ADR → `to-spec` (строка `Client: F-nnn`) → `to-tickets` → `implement` → `/journal`.",
+      "`docs/client/` правит только заказчик; расхождение кода или spec с заявкой — вопрос заказчику на допросе."
+    ],
+    "limits": [
+      "LivingDocs пока не видит ни заявки, ни spec и тикеты в `docs/`: компоновщик читает журнал, спеки и тикеты из `~/.claude-workspace/<enc>`, пакета для `docs/client/` нет.",
+      "PDF собирается вручную: HTML по шаблону `_template/feature.html` → `python -m http.server` → Playwright `page.pdf`."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Слой заказчика `docs/client/`", "before": "требований заказчика в проекте нет", "after": "заявки `F-nnn` с `REQ-nnn` и `ACC-nn`, общие `NFR-nnn` и `OUT-nn`" },
+      { "scope": "arch", "kind": "changed", "what": "Место артефактов флоу", "before": "по общему правилу — вне репо", "after": "`docs/specs`, `docs/issues`, `docs/journal` внутри репо, коммитятся" },
+      { "scope": "arch", "kind": "new", "what": "Конфиг скиллов `docs/agents/`", "after": "трекер, метки, домен, уровни тестов; блок `## Agent skills` в `CLAUDE.md`" },
+      { "scope": "arch", "kind": "new", "what": "Формат коммитов в `CONTRIBUTING.md`", "before": "английский императив без gitmoji", "after": "gitmoji + `[#tag]`, английский" },
+      { "scope": "code", "kind": "new", "what": "Шаблон печати `docs/client/_template/`", "after": "`client.css` (палитра «Ризограф», раскадровка) и `feature.html` со словарём из 7 иконок" },
+      { "scope": "code", "kind": "moved", "what": "Исследование", "before": "`5. Nikita/docs/research/`", "after": "`LivingDocs/docs/research/`" }
+    ],
+    "overview": [
+      "Заявка живёт в двух видах: Markdown — источник для разработчика и будущего анализатора (у текста есть точные строки), PDF — для чтения заказчиком. PDF собирается из HTML по `_template/feature.html`: страница отдаётся `python -m http.server`, Playwright ждёт `document.fonts.ready` и печатает A4 с колонтитулом.",
+      "Оформление подчинено текстовому слою PDF: его будет читать сам LivingDocs. `text-shadow`, `letter-spacing`, `position`, `transform` и `opacity` на тексте запрещены — Chrome пишет из-за них дубли глифов или меняет порядок чтения. Номера и ID набраны Golos Text: у Unbounded ноль неотличим от O.",
+      "Связь слоёв держится на номерах: spec получает строку `Client: F-nnn`, требования и критерии упоминаются по `REQ-nnn` и `ACC-nn`, тесты приёмки — по `acc_nn_…` в имени. Так цепочка «заявка → spec → тикет → коммит» собирается поиском по номерам, без модели."
+    ],
+    "internals": [
+      {
+        "kind": "config", "name": ":root", "where": "docs/client/_template/client.css",
+        "signature": ":root { --ink; --client; --tech; --code; … }",
+        "text": ["Палитра «Ризограф»: по краске на слой проекта. Жёлтый `--code` — только заливка (кнопка в кадре, плашка, маркер): как текст на белом он не проходит контраст."],
+        "code": ":root {\n  --ink: #1c2b5a;\n  --ink-soft: #56618a;\n  --ink-faint: #a7aec6;\n  --rule: #dfe4f1;\n  --client: #2b59c3;\n  --tech: #c42a6b;\n  --code: #f5c400;\n  --client-wash: #edf1fb;\n  --frame: #f3f5fc;\n  --mark: #ffe766;",
+        "lang": "css"
+      },
+      {
+        "kind": "component", "name": "symbol#i-click", "where": "docs/client/_template/feature.html",
+        "signature": "<symbol id=\"i-click\" viewBox=\"0 0 120 70\">",
+        "text": ["Иконки кадров — один спрайт `<symbol>`, кадр ссылается через `<use>`. Селекторы документа в теневое дерево `<use>` не проходят, поэтому заливки заданы `style=\"fill:var(--…)\"`: CSS-переменные наследуются, классы — нет."],
+        "code": "<symbol id=\"i-click\" viewBox=\"0 0 120 70\"><rect style=\"fill:var(--code)\" x=\"20\" y=\"18\" width=\"80\" height=\"24\" rx=\"12\"/><path d=\"M42 30h36\"/><path style=\"fill:#fff\" d=\"M76 36l10 24 4-10 10-1z\"/></symbol>\n…\n<div class=\"frame\"><span class=\"step\">Шаг 1</span><svg class=\"ico\"><use href=\"#i-docs\"/></svg><p>Я кладу в проект свои документы.</p></div>",
+        "lang": "html"
+      },
+      {
+        "kind": "config", "name": "Spec header", "where": "docs/agents/issue-tracker.md",
+        "signature": "Client: F-nnn, …",
+        "text": ["Новый ключ шапки spec поверх шаблона Покока: какие заявки заказчика spec закрывает. Шов трассировки для F-001."],
+        "code": "- `Status: draft | sliced | done | superseded by <feature>.md`; после нарезки — перечислить её тикеты в пояснении\n- `Triage: <label>`\n- `Client: F-nnn, …` — заявки заказчика, которые закрывает spec",
+        "lang": "md"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Кто что пишет",
+        "mermaid": "flowchart LR\n  client[Заказчик]:::touched --> req[docs/client<br/>F-nnn, REQ, ACC]:::touched\n  req --> grill[grill-with-docs]\n  grill --> adr[docs/adr]\n  grill --> spec[docs/specs<br/>Client: F-nnn]:::touched\n  spec --> issues[docs/issues]:::touched\n  issues --> code[код]\n  code --> journal[docs/journal]:::touched\n  ld[LivingDocs] -. сверяет .-> req\n  ld -. сверяет .-> spec\n  ld -. сверяет .-> code\n  classDef touched stroke-width:2px",
+        "note": "Пунктир — то, что LivingDocs должен научиться делать по F-001."
+      },
+      {
+        "title": "Ветки",
+        "mermaid": "gitGraph\n  commit id: \"33f88df\"\n  branch chore/flow-setup\n  commit id: \"143aac9 research\"\n  commit id: \"fc259e9 client\"\n  commit id: \"f76d32f agents\""
+      }
+    ],
+    "files": [
+      { "path": "CLAUDE.md", "change": "как заявки заказчика и флоу разработки связаны; блок `## Agent skills`" },
+      { "path": "CONTRIBUTING.md", "change": "формат коммитов gitmoji + `[#tag]`, проверки CI перед PR" },
+      { "path": "docs/agents/domain.md", "change": "`CONTEXT.md` как глоссарий, `docs/adr`, правила для `docs/client/`" },
+      { "path": "docs/agents/issue-tracker.md", "change": "локальный трекер внутри репо, ключ `Client:` у spec" },
+      { "path": "docs/agents/test-tiers.md", "change": "inner / ticket / integration с командами cargo и vitest" },
+      { "path": "docs/agents/triage-labels.md", "change": "пять стандартных меток" },
+      { "path": "docs/client/README.md", "change": "реестр заявок, номера, статусы, слои" },
+      { "path": "docs/client/_template/client.css", "change": "оформление печати: палитра, раскадровка, талон приёмки" },
+      { "path": "docs/client/_template/feature.html", "change": "образец заявки и словарь иконок" },
+      { "path": "docs/client/features/F-001-mismatch-analysis.md", "change": "заявка «Анализ несоответствий»" },
+      { "path": "docs/client/features/F-001-mismatch-analysis.pdf", "change": "PDF заявки F-001" },
+      { "path": "docs/client/features/F-002-summary-and-discussion.md", "change": "заявка «Сводка и новая документация через обсуждение»" },
+      { "path": "docs/client/features/F-002-summary-and-discussion.pdf", "change": "PDF заявки F-002" },
+      { "path": "docs/client/features/F-003-edit-model.md", "change": "заявка «Модель для правок»" },
+      { "path": "docs/client/features/F-003-edit-model.pdf", "change": "PDF заявки F-003" },
+      { "path": "docs/client/meetings/2026-11-11-first-requirements.md", "change": "итоги первого обсуждения" },
+      { "path": "docs/client/originals/2026-11-11-brief.pdf", "change": "бриф заказчика" },
+      { "path": "docs/client/project.md", "change": "общие требования: NFR-001…007, OUT-01…05, термины" },
+      { "path": "docs/client/project.pdf", "change": "PDF общих требований" },
+      { "path": "docs/research/ide-chat-gemini-notebook.html", "change": "исследование, перенесено в репо" }
+    ],
+    "decisions": [
+      { "title": "Артефакты флоу внутри репо", "why": "LivingDocs кладёт спеки, тикеты и журнал в блокнот и сверяет с кодом — продукт работает на самом себе.", "rejected": "`5. Nikita/docs/` по общему правилу «вне репо».", "risk": "компоновщик ищет их в `~/.claude-workspace` и пока не видит.", "riskClosed": false },
+      { "title": "Глоссарий остаётся `CONTEXT.md`", "why": "компоновщик читает файл по этому имени как пакет «Глоссарий домена».", "rejected": "переименовать в `GLOSSARY.md` по общему правилу — правка `composer.rs`, тестов и README." },
+      { "title": "Заявка: Markdown — источник, PDF — для чтения", "why": "у Markdown есть точные строки для анализатора, PDF удобен заказчику.", "rejected": "только PDF или только Markdown.", "risk": "MD и PDF могут разойтись — PDF пересобирается из того же текста.", "riskClosed": false },
+      { "title": "Номер заявки без цветных оттисков", "why": "сдвиг оттисков Дима счёл рябью, а копии текста портят текстовый слой PDF.", "rejected": "оттиски через `text-shadow`, затем через canvas; оверпринт, плашка, номерной знак и ещё 5 вариантов." },
+      { "title": "Трекер — локальные файлы", "why": "LivingDocs читает файлы проекта; к GitHub Issues чужого репо нет прав на запись.", "rejected": "GitHub Issues в `NichitaReznicenco/LivingDocs`." },
+      { "title": "Запросить доступ Write, а не форкать", "why": "решение Димы.", "rejected": "публичный форк `DmitriiBartash/LivingDocs` и PR из него.", "risk": "PR откладывается до ответа Никиты.", "riskClosed": false }
+    ],
+    "misses": [
+      { "title": "Предложения исполнителя в документах заказчика", "symptom": "«Нет ты не понял, я хочу выступить как клиент и записывать требования и что нужно от проекта, а флоу остаётся как и был»", "cause": "в `requirements.md` смешаны слова заказчика и идеи исполнителя (П-1…П-7, статусы, «кто правит: исполнитель»).", "fix": "`docs/client/` — только слова заказчика; идеи исполнителя идут на допрос.", "lesson": "Требования заказчика — вход флоу: в его документы не вписывать свои предложения и процессную разметку." },
+      { "title": "Текстовый слой PDF испорчен оформлением", "symptom": "`LivingDocs` извлекался как `LLiivviinnggDoDoccss`, «БРИФ» — как «Б Р И Ф», шапка — в конце текста", "cause": "`text-shadow` пишет копии глифов, `letter-spacing` разбивает слово, `position`/`transform`/`opacity` меняют порядок отрисовки.", "fix": "убраны эффекты с текста; цветные копии — на canvas, потом от них отказались совсем.", "lesson": "PDF проверять чтением текстового слоя, а не только картинкой." },
+      { "title": "Ноль читается как O", "symptom": "`F-001` и `REQ-001` выглядели как `F-OO1`", "cause": "у Unbounded круглый ноль без черты, `slashed-zero` шрифт не поддерживает.", "fix": "номера и ID набраны Golos Text." },
+      { "title": "Пустые страницы в общих требованиях", "symptom": "4 страницы, первая почти пустая", "cause": "`break-inside: avoid` на целых разделах переносил их на новую страницу.", "fix": "запрет разрыва только на строках, `h2 { break-after: avoid }`; «Термины» на всю ширину — 2 страницы." }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace", "result": "exit 0, 284 с", "status": "ok", "scope": "baseline 33f88df" },
+      { "name": "PDF: страницы и текстовый слой", "result": "5 / 5", "status": "ok", "scope": "docs/client" },
+      { "name": "npm test", "result": "не запускался", "status": "info", "scope": "нет node_modules" }
+    ],
+    "gatesNote": "Код не менялся: в ветке 0 файлов в `crates/`, `src/`, `src-tauri/`.",
+    "log": [
+      { "phase": "Анализ", "text": "Разобран LivingDocs: слои, шов `NotebookProvider`, Reconciler, компоновщик; baseline `cargo test --workspace` зелёный." },
+      { "phase": "Роли", "text": "Решено: Дима — заказчик, `docs/client/` — только его слова, разработчик идёт по флоу." },
+      { "phase": "Заявки", "text": "Бриф разложен на F-001…F-003, общие требования — NFR, OUT, термины; запись встречи." },
+      { "phase": "Дизайн", "text": "`/prototype` в три раунда: макет, палитра, номер; прототип удалён по просьбе Димы." },
+      { "phase": "PDF", "text": "Пересборка всех PDF по шаблону с проверкой страниц и текстового слоя." },
+      { "phase": "Флоу", "text": "`/setup-matt-pocock-skills`: `CLAUDE.md`, `CONTRIBUTING.md`, `docs/agents/`." },
+      { "phase": "Публикация", "text": "Push невозможен — права READ; подготовлены описание PR и сообщение Никите с просьбой о доступе." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Доступ Write и PR", "text": "Когда Никита выдаст доступ: `git push -u origin chore/flow-setup` и `gh pr create` с телом из `5. Nikita/docs/drafts/pr-flow-setup.md`." },
+      { "title": "Компоновщик и `docs/`", "text": "Научить компоновщик читать `docs/client/`, `docs/specs/`, `docs/issues/`, `docs/journal/` из репо — первый вопрос допроса по F-001." },
+      { "title": "Фильтр секретов", "text": "Шаблон в `secrets.rs:23` пропускает пароли короче 16 символов или со спецсимволами, а `*.json` кода уходит в блокнот целиком — отдельная задача тира S." },
+      { "title": "Долги по ADR-0003", "text": "Нет снимка синхронизации и пакета изменений; нет защиты от лимита 50 источников; обход кода молча обрезается на 20 000 записей." },
+      { "title": "Уточнить у заказчика", "text": "Цифры NFR-005 предварительные; кто, кроме заказчика, читает отчёт о несоответствиях." }
+    ],
+    "links": [
+      { "label": "Реестр заявок", "text": "docs/client/README.md" },
+      { "label": "Конфиг скиллов", "text": "docs/agents/" },
+      { "label": "ADR", "text": "docs/adr/0003-code-and-sync-snapshot-in-notebook.md" },
+      { "label": "Описание PR", "text": "5. Nikita/docs/drafts/pr-flow-setup.md" }
+    ]
+  }
+}
