@@ -207,7 +207,7 @@ fn synced_project_with_decision(
     commit_all(&root, "ADR-0001");
     let commit = git(&root, &["rev-parse", "--short", "HEAD"]);
     let (app, store) = app_store();
-    sync_project(&root, None, provider, &store, built_at()).unwrap();
+    sync_project(&root, provider, &store, built_at()).unwrap();
     (project, root, app, store, commit)
 }
 

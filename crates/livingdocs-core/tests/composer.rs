@@ -17,36 +17,24 @@ const OVERVIEW_BODY_SHA256: &str =
 const DECISIONS_BODY_SHA256: &str =
     "5b3762d6401c1c66de7471e0b063ee72d7923f0faa15dcc7b463b1938aa4d87f";
 const HISTORY_BODY_SHA256: &str =
-    "ba9a55ea325f99efec1cb50003f40ce8aa9e37200638760beeee07f2c7a50eae";
-const SPECS_BODY_SHA256: &str = "955dff0400467d827af2129f328cfe882e16cf3014a45af35993826d22e7fd8c";
+    "33542cfc1e921e42aba6f54556b4a18d50dfaade509a89f8762d0a0fc713a8b7";
+const SPECS_BODY_SHA256: &str = "c0870c281398082c998cf888bd057d26d9b253cca741e31fbecaab09f3932f17";
 
 struct Project {
     _tmp: tempfile::TempDir,
     repo: PathBuf,
-    artifacts: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
-        let artifacts = tmp.path().join("artifacts");
         fs::create_dir(&repo).unwrap();
-        fs::create_dir(&artifacts).unwrap();
-        Self {
-            _tmp: tmp,
-            repo,
-            artifacts,
-        }
+        Self { _tmp: tmp, repo }
     }
 
     fn repo_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
         write_file(&self.repo, relative, contents);
-        self
-    }
-
-    fn artifact_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
-        write_file(&self.artifacts, relative, contents);
         self
     }
 
@@ -61,7 +49,6 @@ impl Project {
     ) -> Vec<PackageOutcome> {
         compose(&BuildContext {
             repo: &self.repo,
-            artifacts: Some(&self.artifacts),
             project: "LivingDocs",
             built_at: built_at(),
             max_package_bytes,
@@ -117,26 +104,9 @@ fn empty_project_skips_every_catalog_package_with_reason_in_catalog_order() {
             skipped("Обзор проекта", "нет README.md"),
             skipped("Глоссарий домена", "нет CONTEXT.md"),
             skipped("Архитектурные решения", "нет ADR в docs/adr"),
-            skipped("История разработки", "нет журналов в journal/"),
-            skipped("Спеки и тикеты", "нет specs/ и issues/"),
+            skipped("История разработки", "нет журналов в docs/journal"),
+            skipped("Спеки и тикеты", "нет docs/specs и docs/issues"),
         ]
-    );
-}
-
-#[test]
-fn missing_artifact_store_skips_store_packages() {
-    let project = Project::new();
-    fs::remove_dir(&project.artifacts).unwrap();
-
-    let outcomes = project.compose();
-
-    assert_eq!(
-        outcome(&outcomes, "История разработки"),
-        &skipped("История разработки", "нет хранилища артефактов")
-    );
-    assert_eq!(
-        outcome(&outcomes, "Спеки и тикеты"),
-        &skipped("Спеки и тикеты", "нет хранилища артефактов")
     );
 }
 
@@ -295,17 +265,20 @@ fn label_marking_files(files: &[String]) -> String {
 fn journals_become_one_history_package_per_month_in_date_order() {
     let project = Project::new();
     project
-        .artifact_file(
-            "journal/2026-11-08/first-sync.md",
+        .repo_file(
+            "docs/journal/2026-11-08/first-sync.md",
             "# Первая синхронизация\n",
         )
-        .artifact_file("journal/2026-11-08/first-sync.html", "<html>")
-        .artifact_file("journal/2026-11-08/first-sync.json", "{}")
-        .artifact_file("journal/2026-11-08/raw/notes.md", "вложенная папка")
-        .artifact_file("journal/2026-11-07/001-rust-toolchain.md", "# Тулчейн\n")
-        .artifact_file("journal/2026-10-30/kickoff.md", "# Старт\n")
-        .artifact_file("journal/index.md", "# Оглавление\n")
-        .artifact_file("journal/drafts/idea.md", "не дата");
+        .repo_file("docs/journal/2026-11-08/first-sync.html", "<html>")
+        .repo_file("docs/journal/2026-11-08/first-sync.json", "{}")
+        .repo_file("docs/journal/2026-11-08/raw/notes.md", "вложенная папка")
+        .repo_file(
+            "docs/journal/2026-11-07/001-rust-toolchain.md",
+            "# Тулчейн\n",
+        )
+        .repo_file("docs/journal/2026-10-30/kickoff.md", "# Старт\n")
+        .repo_file("docs/journal/index.md", "# Оглавление\n")
+        .repo_file("docs/journal/drafts/idea.md", "не дата");
 
     let outcomes = project.compose_with(&label_marking_files, DEFAULT_MAX_PACKAGE_BYTES);
 
@@ -322,33 +295,33 @@ fn journals_become_one_history_package_per_month_in_date_order() {
     );
     assert_eq!(
         ready(&outcomes, "История разработки 2026-10").document_files,
-        vec!["journal/2026-10-30/kickoff.md".to_string()]
+        vec!["docs/journal/2026-10-30/kickoff.md".to_string()]
     );
     assert_eq!(
         ready(&outcomes, "История разработки 2026-11"),
         &Package {
             name: "История разработки 2026-11".into(),
             document_files: vec![
-                "journal/2026-11-07/001-rust-toolchain.md".into(),
-                "journal/2026-11-08/first-sync.md".into(),
+                "docs/journal/2026-11-07/001-rust-toolchain.md".into(),
+                "docs/journal/2026-11-08/first-sync.md".into(),
             ],
             text: "---\n\
                    проект: LivingDocs\n\
-                   содержимое: журнал разработки за 2026-11 (journal/)\n\
-                   коммит: abc1234\n\
+                   содержимое: журнал разработки за 2026-11 (docs/journal)\n\
+                   коммит: abc1234 + незакоммиченные правки\n\
                    дата сборки: 2026-11-08 03:46 +02:00\n\
                    ---\n\
                    \n\
-                   === файл: journal/2026-11-07/001-rust-toolchain.md ===\n\
+                   === файл: docs/journal/2026-11-07/001-rust-toolchain.md ===\n\
                    \n\
                    # Тулчейн\n\
                    \n\
-                   === файл: journal/2026-11-08/first-sync.md ===\n\
+                   === файл: docs/journal/2026-11-08/first-sync.md ===\n\
                    \n\
                    # Первая синхронизация\n"
                 .into(),
             content_hash: HISTORY_BODY_SHA256.into(),
-            commit: "abc1234".into(),
+            commit: "abc1234 + незакоммиченные правки".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
@@ -358,9 +331,9 @@ fn journals_become_one_history_package_per_month_in_date_order() {
 fn specs_then_tickets_form_one_package() {
     let project = Project::new();
     project
-        .artifact_file("specs/sync.md", "# Spec синхронизации\n")
-        .artifact_file("issues/002-second.md", "# 002\n")
-        .artifact_file("issues/001-first.md", "# 001\n");
+        .repo_file("docs/specs/sync.md", "# Spec синхронизации\n")
+        .repo_file("docs/issues/002-second.md", "# 002\n")
+        .repo_file("docs/issues/001-first.md", "# 001\n");
 
     let outcomes = project.compose_with(&label_marking_files, DEFAULT_MAX_PACKAGE_BYTES);
 
@@ -369,31 +342,31 @@ fn specs_then_tickets_form_one_package() {
         &Package {
             name: "Спеки и тикеты".into(),
             document_files: vec![
-                "specs/sync.md".into(),
-                "issues/001-first.md".into(),
-                "issues/002-second.md".into(),
+                "docs/specs/sync.md".into(),
+                "docs/issues/001-first.md".into(),
+                "docs/issues/002-second.md".into(),
             ],
             text: "---\n\
                    проект: LivingDocs\n\
-                   содержимое: спецификации и тикеты (specs/, issues/)\n\
-                   коммит: abc1234\n\
+                   содержимое: спецификации и тикеты (docs/specs, docs/issues)\n\
+                   коммит: abc1234 + незакоммиченные правки\n\
                    дата сборки: 2026-11-08 03:46 +02:00\n\
                    ---\n\
                    \n\
-                   === файл: specs/sync.md ===\n\
+                   === файл: docs/specs/sync.md ===\n\
                    \n\
                    # Spec синхронизации\n\
                    \n\
-                   === файл: issues/001-first.md ===\n\
+                   === файл: docs/issues/001-first.md ===\n\
                    \n\
                    # 001\n\
                    \n\
-                   === файл: issues/002-second.md ===\n\
+                   === файл: docs/issues/002-second.md ===\n\
                    \n\
                    # 002\n"
                 .into(),
             content_hash: SPECS_BODY_SHA256.into(),
-            commit: "abc1234".into(),
+            commit: "abc1234 + незакоммиченные правки".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
         }
     );
@@ -402,13 +375,56 @@ fn specs_then_tickets_form_one_package() {
 #[test]
 fn tickets_alone_still_form_the_specs_package() {
     let project = Project::new();
-    project.artifact_file("issues/001-first.md", "# 001\n");
+    project.repo_file("docs/issues/001-first.md", "# 001\n");
 
     let outcomes = project.compose();
 
     assert_eq!(
         ready(&outcomes, "Спеки и тикеты").document_files,
-        vec!["issues/001-first.md".to_string()]
+        vec!["docs/issues/001-first.md".to_string()]
+    );
+}
+
+#[test]
+fn journals_are_read_from_docs_in_the_repository() {
+    let project = Project::new();
+    project
+        .repo_file("docs/journal/2026-11-08/day.md", "# День\n")
+        .repo_file("docs/journal/index.md", "LEAK-INDEX\n");
+
+    let outcomes = project.compose();
+
+    let history = ready(&outcomes, "История разработки 2026-11");
+    assert_eq!(
+        history.document_files,
+        vec!["docs/journal/2026-11-08/day.md".to_string()]
+    );
+    assert!(
+        history
+            .text
+            .contains("=== файл: docs/journal/2026-11-08/day.md ===\n\n# День\n"),
+        "{}",
+        history.text
+    );
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+}
+
+#[test]
+fn specs_and_tickets_are_read_from_docs_in_the_repository() {
+    let project = Project::new();
+    project
+        .repo_file("docs/issues/001-first.md", "# 001\n")
+        .repo_file("docs/specs/sync.md", "# Spec синхронизации\n");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        ready(&outcomes, "Спеки и тикеты").document_files,
+        vec![
+            "docs/specs/sync.md".to_string(),
+            "docs/issues/001-first.md".to_string(),
+        ]
     );
 }
 
@@ -438,12 +454,12 @@ fn nothing_outside_the_allowlist_reaches_any_package() {
         .repo_file("docs/adr/drafts/0003-draft.md", "LEAK-NESTED")
         .repo_file("docs/guide.md", "LEAK-OTHER-DOCS")
         .repo_file("src/notes.txt", "LEAK-TEXT-NOT-CODE")
-        .artifact_file("journal/2026-11-08/day.md", "# День\n")
-        .artifact_file("journal/2026-11-08/.env", "LEAK-STORE-ENV")
-        .artifact_file("issues/001-first.md", "# 001\n")
-        .artifact_file("agents/domain.md", "LEAK-AGENTS")
-        .artifact_file("research/note.md", "LEAK-RESEARCH")
-        .artifact_file("research/.venv/lib/site.py", "LEAK-VENV");
+        .repo_file("docs/journal/2026-11-08/day.md", "# День\n")
+        .repo_file("docs/journal/2026-11-08/.env", "LEAK-STORE-ENV")
+        .repo_file("docs/issues/001-first.md", "# 001\n")
+        .repo_file("docs/agents/domain.md", "LEAK-AGENTS")
+        .repo_file("docs/research/note.md", "LEAK-RESEARCH")
+        .repo_file("docs/research/.venv/lib/site.py", "LEAK-VENV");
 
     let outcomes = project.compose();
 
@@ -488,8 +504,8 @@ fn token_lines_are_cut_from_documents_before_packaging() {
     let project = Project::new();
     let token = format!("github_pat_{}_{}", "1A".repeat(11), "z".repeat(59));
     project
-        .artifact_file(
-            "journal/2026-11-08/day.md",
+        .repo_file(
+            "docs/journal/2026-11-08/day.md",
             format!("# День\nPAT: {token}\nДальше по плану.\n"),
         )
         .repo_file(
@@ -570,11 +586,11 @@ fn document_larger_than_the_limit_splits_by_lines_under_repeated_marker() {
     let lines: Vec<String> = (10..20)
         .map(|n| format!("строка {n}: {}", "x".repeat(30)))
         .collect();
-    project.artifact_file("journal/2026-11-08/long.md", lines.join("\n") + "\n");
+    project.repo_file("docs/journal/2026-11-08/long.md", lines.join("\n") + "\n");
 
     let outcomes = project.compose_with(&|_| "abc1234".into(), 300);
 
-    let marker = "=== файл: journal/2026-11-08/long.md ===\n\n";
+    let marker = "=== файл: docs/journal/2026-11-08/long.md ===\n\n";
     let parts: Vec<&Package> = (1..=2)
         .map(|i| {
             ready(
@@ -587,7 +603,7 @@ fn document_larger_than_the_limit_splits_by_lines_under_repeated_marker() {
     for part in &parts {
         assert_eq!(
             part.document_files,
-            vec!["journal/2026-11-08/long.md".to_string()]
+            vec!["docs/journal/2026-11-08/long.md".to_string()]
         );
         let rest = body(part)
             .strip_prefix(marker)
@@ -609,7 +625,6 @@ fn content_hash_ignores_build_date_and_commit() {
     let first = project.compose();
     let later = compose(&BuildContext {
         repo: &project.repo,
-        artifacts: Some(&project.artifacts),
         project: "LivingDocs",
         built_at: DateTime::parse_from_rfc3339("2026-12-01T10:00:00+02:00").unwrap(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
@@ -666,7 +681,7 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
     let links = [
         (outside.join("notes.md"), project.repo.join("README.md")),
         (outside.join("adr"), project.repo.join("docs/adr")),
-        (outside.join("journal"), project.artifacts.join("journal")),
+        (outside.join("journal"), project.repo.join("docs/journal")),
     ];
     for (target, path) in &links {
         if let Err(error) = link(target, path) {
@@ -689,7 +704,7 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
     );
     assert_eq!(
         outcome(&outcomes, "История разработки"),
-        &skipped("История разработки", "нет журналов в journal/")
+        &skipped("История разработки", "нет журналов в docs/journal")
     );
 }
 
@@ -697,10 +712,10 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
 fn only_zero_padded_real_dates_name_journal_folders() {
     let project = Project::new();
     project
-        .artifact_file("journal/2026-1-5/unpadded.md", "LEAK-UNPADDED")
-        .artifact_file("journal/1-1-1/short.md", "LEAK-SHORT")
-        .artifact_file("journal/2026-02-30/impossible.md", "LEAK-IMPOSSIBLE")
-        .artifact_file("journal/2026-11-08/day.md", "# День\n");
+        .repo_file("docs/journal/2026-1-5/unpadded.md", "LEAK-UNPADDED")
+        .repo_file("docs/journal/1-1-1/short.md", "LEAK-SHORT")
+        .repo_file("docs/journal/2026-02-30/impossible.md", "LEAK-IMPOSSIBLE")
+        .repo_file("docs/journal/2026-11-08/day.md", "# День\n");
 
     let outcomes = project.compose();
 

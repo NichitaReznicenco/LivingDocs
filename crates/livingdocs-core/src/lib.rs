@@ -1,4 +1,3 @@
-pub mod artifact_store;
 pub mod chat;
 pub mod code_files;
 pub mod composer;

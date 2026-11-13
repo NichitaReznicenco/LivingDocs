@@ -6,10 +6,7 @@ import { DocumentModal, Opened } from "./DocumentModal";
 /** Typing a path fires a change per keystroke; each lookup reads every document of the project. */
 const TYPING_PAUSE_MS = 250;
 
-/** Packages read from the artifact store outside the repository, not from the project folder. */
-const ARTIFACT_PACKAGES = ["История разработки", "Спеки и тикеты"];
 const CODE_PACKAGE_PREFIX = "Код: ";
-const ARTIFACTS_ROOT = "Артефакты (вне репо)";
 
 type Listed = Extract<PackageFiles, { state: "in_notebook" | "changed" | "not_in_notebook" }>;
 
@@ -29,17 +26,15 @@ type Folder = { name: string; folders: Map<string, Folder>; files: FileLeaf[] };
 
 const newFolder = (name: string): Folder => ({ name, folders: new Map(), files: [] });
 
-/** Folder trees of the repository and of the artifact store, built from the files each package is made of. */
-function buildTrees(packages: PackageFiles[]): { repo: Folder; artifacts: Folder } {
-  const repo = newFolder("");
-  const artifacts = newFolder("");
+/** The repository's folder tree, built from the files each package is made of. */
+function buildTree(packages: PackageFiles[]): Folder {
+  const root = newFolder("");
   for (const item of packages) {
     if (item.state === "skipped" || item.state === "failed") continue;
-    const inStore = ARTIFACT_PACKAGES.some((prefix) => item.name.startsWith(prefix));
     const kind = item.name.startsWith(CODE_PACKAGE_PREFIX) ? "code" : "docs";
     for (const path of item.files) {
       const parts = path.split("/");
-      let folder = inStore ? artifacts : repo;
+      let folder = root;
       for (const part of parts.slice(0, -1)) {
         let next = folder.folders.get(part);
         if (!next) {
@@ -53,7 +48,7 @@ function buildTrees(packages: PackageFiles[]): { repo: Folder; artifacts: Folder
       }
     }
   }
-  return { repo, artifacts };
+  return root;
 }
 
 function FolderView({ folder, onOpen }: { folder: Folder; onOpen: (path: string) => void }) {
@@ -88,9 +83,9 @@ type Answer = { state: "listed"; packages: PackageFiles[] } | { state: "failed";
 type Listing = { root: string; provider: Settings["provider"] | null; answer: Answer };
 
 /**
- * The project's files as the notebook gets them, laid out as folders: documentation and code of the
- * repository, and the artifact store apart. Asked again whenever the folder, the provider or `refresh`
- * (bumped after every sync) changes. A click opens the file in the document dialog.
+ * The project's files as the notebook gets them, laid out as the repository's folders: documentation
+ * and code together. Asked again whenever the folder, the provider or `refresh` (bumped after every
+ * sync) changes. A click opens the file in the document dialog.
  */
 export function ProjectFiles({
   root,
@@ -141,7 +136,7 @@ export function ProjectFiles({
 
   const answer =
     listing !== null && listing.root === requestedRoot && listing.provider === provider ? listing.answer : null;
-  const trees = answer?.state === "listed" ? buildTrees(answer.packages) : null;
+  const tree = answer?.state === "listed" ? buildTree(answer.packages) : null;
   const left =
     answer?.state === "listed"
       ? answer.packages.flatMap((item) =>
@@ -155,20 +150,12 @@ export function ProjectFiles({
       <h2>Файлы проекта</h2>
       {requestedRoot === "" && <p className="files-note">Укажите папку проекта</p>}
       {answer?.state === "failed" && <p className="files-note">{answer.message}</p>}
-      {trees && (
+      {tree && (
         <div role="tree" aria-label="Дерево файлов" className="tree">
           <details open className="tree-root">
             <summary>{folderName}</summary>
-            <FolderView folder={trees.repo} onOpen={open} />
+            <FolderView folder={tree} onOpen={open} />
           </details>
-          {(trees.artifacts.files.length > 0 || trees.artifacts.folders.size > 0) && (
-            <details className="tree-root" open>
-              <summary>{ARTIFACTS_ROOT}</summary>
-              <div role="group" aria-label={ARTIFACTS_ROOT}>
-                <FolderView folder={trees.artifacts} onOpen={open} />
-              </div>
-            </details>
-          )}
         </div>
       )}
       {left.length > 0 && (

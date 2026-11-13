@@ -1,8 +1,8 @@
 //! Composer: builds packages from project documentation and code.
 //!
-//! Only the allowlisted catalog is read: `README.md`, `CONTEXT.md` and `docs/adr/*.md` from the
-//! repository, `journal/<YYYY-MM-DD>/*.md`, `specs/*.md` and `issues/*.md` from the artifact
-//! store, and the repository's code files (see `code_files`), one code package per module.
+//! Only the allowlisted catalog is read, all of it from the repository: `README.md`,
+//! `CONTEXT.md`, `docs/adr/*.md`, `docs/journal/<YYYY-MM-DD>/*.md`, `docs/specs/*.md`,
+//! `docs/issues/*.md` and the code files (see `code_files`), one code package per module.
 //! Every document passes secret redaction before it is packaged.
 
 use std::collections::BTreeMap;
@@ -22,11 +22,9 @@ pub const CODE_PACKAGE_PREFIX: &str = "Код: ";
 /// Comfortably below the notebook's per-source limit of 500 000 words.
 pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 1_000_000;
 const BYTE_ORDER_MARK: char = '\u{feff}';
-const NO_ARTIFACTS: &str = "нет хранилища артефактов";
 
 pub struct BuildContext<'a> {
     pub repo: &'a Path,
-    pub artifacts: Option<&'a Path>,
     pub project: &'a str,
     pub built_at: DateTime<FixedOffset>,
     /// Upper bound for a package body; larger packages are split into parts.
@@ -73,13 +71,13 @@ const GLOSSARY: SingleFilePackage = SingleFilePackage {
 const MARKDOWN_EXTENSION: &str = ".md";
 const DECISIONS_NAME: &str = "Архитектурные решения";
 const DECISIONS_DIR: &str = "docs/adr";
-const HISTORY_DIR: &str = "journal";
+const HISTORY_DIR: &str = "docs/journal";
 const JOURNAL_DAY_FORMAT: &str = "%Y-%m-%d";
 const JOURNAL_MONTH_FORMAT: &str = "%Y-%m";
 const HISTORY_NAME: &str = "История разработки";
 const SPECS_NAME: &str = "Спеки и тикеты";
-const SPECS_DIR: &str = "specs";
-const TICKETS_DIR: &str = "issues";
+const SPECS_DIR: &str = "docs/specs";
+const TICKETS_DIR: &str = "docs/issues";
 const SECTION_SEPARATOR: &str = "\n";
 
 /// Every package of the catalog, in catalog order.
@@ -113,11 +111,7 @@ fn code(ctx: &BuildContext) -> Vec<PackageOutcome> {
             }
             let name = format!("{CODE_PACKAGE_PREFIX}{module}");
             let contents = format!("код модуля {module}: исходники и тесты");
-            assemble(
-                ctx,
-                &PackagePlan::marked(Origin::Repo, &name, &contents),
-                &documents,
-            )
+            assemble(ctx, &PackagePlan::marked(&name, &contents), &documents)
         })
         .collect()
 }
@@ -134,7 +128,6 @@ fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOu
         Err(DocumentProblem::Unreadable(reason)) => return vec![failed(package.name, reason)],
     };
     let plan = PackagePlan {
-        origin: Origin::Repo,
         layout: Layout::Verbatim,
         name: package.name,
         contents: package.contents,
@@ -154,48 +147,41 @@ fn decisions(ctx: &BuildContext) -> Vec<PackageOutcome> {
     }
     files.reverse();
     let plan = PackagePlan::marked(
-        Origin::Repo,
         DECISIONS_NAME,
         "архитектурные решения (docs/adr), новые сверху",
     );
     read_and_assemble(ctx, &plan, &files)
 }
 
-/// One package per month from `journal/<YYYY-MM-DD>/*.md`, months and days in date order.
+/// One package per month from `docs/journal/<YYYY-MM-DD>/*.md`, months and days in date
+/// order. Files directly in the journal folder, such as a generated index, are not read.
 fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    let Some(artifacts) = existing_artifacts(ctx) else {
-        return vec![skipped(HISTORY_NAME, NO_ARTIFACTS)];
-    };
     let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for day in journal_days(artifacts) {
+    for day in journal_days(ctx.repo) {
         let folder = day.format(JOURNAL_DAY_FORMAT);
-        let files = markdown_files(artifacts, &format!("{HISTORY_DIR}/{folder}"));
+        let files = markdown_files(ctx.repo, &format!("{HISTORY_DIR}/{folder}"));
         if !files.is_empty() {
             let month = day.format(JOURNAL_MONTH_FORMAT).to_string();
             months.entry(month).or_default().extend(files);
         }
     }
     if months.is_empty() {
-        return vec![skipped(HISTORY_NAME, "нет журналов в journal/")];
+        return vec![skipped(HISTORY_NAME, "нет журналов в docs/journal")];
     }
     months
         .iter()
         .flat_map(|(month, files)| {
             let name = format!("{HISTORY_NAME} {month}");
-            let contents = format!("журнал разработки за {month} (journal/)");
-            read_and_assemble(
-                ctx,
-                &PackagePlan::marked(Origin::Artifacts(artifacts), &name, &contents),
-                files,
-            )
+            let contents = format!("журнал разработки за {month} (docs/journal)");
+            read_and_assemble(ctx, &PackagePlan::marked(&name, &contents), files)
         })
         .collect()
 }
 
 /// Day folders of the journal named exactly `YYYY-MM-DD` with a real date, oldest first;
 /// links are not followed.
-fn journal_days(artifacts: &Path) -> Vec<NaiveDate> {
-    entry_names(artifacts, HISTORY_DIR, fs::FileType::is_dir)
+fn journal_days(repo: &Path) -> Vec<NaiveDate> {
+    entry_names(repo, HISTORY_DIR, fs::FileType::is_dir)
         .iter()
         .filter_map(|name| journal_day(name))
         .collect()
@@ -209,29 +195,16 @@ fn journal_day(name: &str) -> Option<NaiveDate> {
 }
 
 fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    let Some(artifacts) = existing_artifacts(ctx) else {
-        return vec![skipped(SPECS_NAME, NO_ARTIFACTS)];
-    };
-    let mut files = markdown_files(artifacts, SPECS_DIR);
-    files.extend(markdown_files(artifacts, TICKETS_DIR));
+    let mut files = markdown_files(ctx.repo, SPECS_DIR);
+    files.extend(markdown_files(ctx.repo, TICKETS_DIR));
     if files.is_empty() {
-        return vec![skipped(SPECS_NAME, "нет specs/ и issues/")];
+        return vec![skipped(SPECS_NAME, "нет docs/specs и docs/issues")];
     }
     let plan = PackagePlan::marked(
-        Origin::Artifacts(artifacts),
         SPECS_NAME,
-        "спецификации и тикеты (specs/, issues/)",
+        "спецификации и тикеты (docs/specs, docs/issues)",
     );
     read_and_assemble(ctx, &plan, &files)
-}
-
-/// Whether a package is built from the artifact store rather than the repository.
-pub(crate) fn reads_artifacts(package_name: &str) -> bool {
-    package_name.starts_with(HISTORY_NAME) || package_name.starts_with(SPECS_NAME)
-}
-
-fn existing_artifacts<'a>(ctx: &BuildContext<'a>) -> Option<&'a Path> {
-    ctx.artifacts.filter(|path| path.is_dir())
 }
 
 /// Regular, visible `*.md` files directly inside `dir`, as `dir/<name>`, sorted by name.
@@ -261,14 +234,6 @@ fn entry_names(root: &Path, dir: &str, keep: fn(&fs::FileType) -> bool) -> Vec<S
     names
 }
 
-/// Which root a package reads from. Artifact files are outside git, so they never mark the
-/// commit as edited: the header carries the repository HEAD as a point in time.
-#[derive(Clone, Copy)]
-enum Origin<'a> {
-    Repo,
-    Artifacts(&'a Path),
-}
-
 /// Verbatim: the single document is the body as is. Marked: each document under a
 /// `=== файл: <path> ===` line, documents separated by a blank line.
 #[derive(Clone, Copy)]
@@ -279,16 +244,14 @@ enum Layout {
 
 /// What a package is made of, before it is rendered and possibly split into parts.
 struct PackagePlan<'a> {
-    origin: Origin<'a>,
     layout: Layout,
     name: &'a str,
     contents: &'a str,
 }
 
 impl<'a> PackagePlan<'a> {
-    fn marked(origin: Origin<'a>, name: &'a str, contents: &'a str) -> Self {
+    fn marked(name: &'a str, contents: &'a str) -> Self {
         Self {
-            origin,
             layout: Layout::Marked,
             name,
             contents,
@@ -312,13 +275,9 @@ fn read_and_assemble(
     plan: &PackagePlan,
     files: &[String],
 ) -> Vec<PackageOutcome> {
-    let root = match plan.origin {
-        Origin::Repo => ctx.repo,
-        Origin::Artifacts(artifacts) => artifacts,
-    };
     let mut documents = Vec::with_capacity(files.len());
     for path in files {
-        match read_document(root, path) {
+        match read_document(ctx.repo, path) {
             Ok(text) => documents.push(Document {
                 path: path.clone(),
                 text,
@@ -350,10 +309,7 @@ fn assemble(ctx: &BuildContext, plan: &PackagePlan, documents: &[Document]) -> V
                     format!("{}, часть {number} из {total}", plan.contents),
                 )
             };
-            let commit = match plan.origin {
-                Origin::Repo => (ctx.commit_label)(&part.files),
-                Origin::Artifacts(_) => (ctx.commit_label)(&[]),
-            };
+            let commit = (ctx.commit_label)(&part.files);
             let header = Header {
                 project: ctx.project,
                 contents: &contents,

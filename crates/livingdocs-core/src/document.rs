@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::composer::{
     BuildContext, CODE_PACKAGE_PREFIX, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose,
-    read_document, reads_artifacts,
+    read_document,
 };
 use crate::sync::{SyncError, project_key};
 
@@ -43,16 +43,12 @@ struct CatalogFile {
     path: String,
 }
 
-pub fn open_file(
-    root: &Path,
-    artifacts: Option<&Path>,
-    path: &str,
-) -> Result<DocumentView, SyncError> {
-    let file = catalog(root, artifacts)?
+pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
+    let file = catalog(root)?
         .into_iter()
         .find(|file| file.path == path)
         .ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
-    let text = read(root, artifacts, &file)?;
+    let text = read(root, &file)?;
     Ok(unmarked(file, text))
 }
 
@@ -60,17 +56,16 @@ pub fn open_file(
 /// package's first file unmarked.
 pub fn open_citation(
     root: &Path,
-    artifacts: Option<&Path>,
     package: &str,
     cited_text: &str,
 ) -> Result<DocumentView, SyncError> {
-    let files: Vec<CatalogFile> = catalog(root, artifacts)?
+    let files: Vec<CatalogFile> = catalog(root)?
         .into_iter()
         .filter(|file| file.package == package)
         .collect();
     let mut first = None;
     for file in files {
-        let text = read(root, artifacts, &file)?;
+        let text = read(root, &file)?;
         if let Some((start, end)) = locate(&text, cited_text) {
             return Ok(DocumentView {
                 path: file.path,
@@ -105,12 +100,11 @@ fn unmarked(file: CatalogFile, text: String) -> DocumentView {
 }
 
 /// Every file of every ready package, the way a sync would compose them now.
-fn catalog(root: &Path, artifacts: Option<&Path>) -> Result<Vec<CatalogFile>, SyncError> {
+fn catalog(root: &Path) -> Result<Vec<CatalogFile>, SyncError> {
     project_key(root)?;
     let no_commit = |_: &[String]| String::new();
     let outcomes = compose(&BuildContext {
         repo: root,
-        artifacts,
         project: "",
         built_at: DateTime::UNIX_EPOCH.fixed_offset(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
@@ -135,13 +129,8 @@ fn catalog(root: &Path, artifacts: Option<&Path>) -> Result<Vec<CatalogFile>, Sy
         .collect())
 }
 
-fn read(root: &Path, artifacts: Option<&Path>, file: &CatalogFile) -> Result<String, SyncError> {
-    let base = if reads_artifacts(&file.package) {
-        artifacts.ok_or_else(|| SyncError::NotInNotebook(file.path.clone()))?
-    } else {
-        root
-    };
-    read_document(base, &file.path).map_err(|_| SyncError::NotInNotebook(file.path.clone()))
+fn read(root: &Path, file: &CatalogFile) -> Result<String, SyncError> {
+    read_document(root, &file.path).map_err(|_| SyncError::NotInNotebook(file.path.clone()))
 }
 
 /// Byte range in `text` of the fragment whose letters and digits are those of `cited`.
