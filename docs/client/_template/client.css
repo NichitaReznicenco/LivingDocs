@@ -1,0 +1,113 @@
+/* Client documents: print identity in risograph inks. Registration marks frame the masthead,
+   one ink per project layer: client docs (blue), technical docs (pink), code (yellow, fill only). */
+
+:root {
+  --ink: #1c2b5a;
+  --ink-soft: #56618a;
+  --ink-faint: #a7aec6;
+  --rule: #dfe4f1;
+  --client: #2b59c3;
+  --tech: #c42a6b;
+  --code: #f5c400;
+  --client-wash: #edf1fb;
+  --frame: #f3f5fc;
+  --mark: #ffe766;
+  --reg-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%231c2b5a' stroke-width='.7'%3E%3Ccircle cx='12' cy='12' r='5.5'/%3E%3Cpath d='M12 0v24M0 12h24'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+/* Keep the PDF text layer clean: no text-shadow, letter-spacing, transform, opacity or
+   positioning on text — each makes Chrome write duplicate glyphs or reorder the text. */
+
+@page { size: A4; margin: 12mm 0 16mm; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; }
+body {
+  font-family: "Golos Text", "Segoe UI", sans-serif;
+  font-size: 10.25pt;
+  line-height: 1.55;
+  color: var(--ink);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.doc { padding: 0 18mm; }
+p { margin: 0 0 2.5mm; }
+b { font-weight: 600; }
+mark { background: linear-gradient(transparent 50%, var(--mark) 50%, var(--mark) 92%, transparent 92%); color: var(--ink); padding: 0 .4mm; }
+
+.masthead { padding-top: 8mm; background: var(--reg-mark) 0 0 / 6.5mm no-repeat, var(--reg-mark) 100% 0 / 6.5mm no-repeat; }
+.masthead-top { display: flex; justify-content: space-between; align-items: center; font-size: 9.5pt; color: var(--ink-soft); }
+.status { font-weight: 600; color: var(--ink); background: var(--client-wash); border: 1px solid var(--client); border-radius: 999px; padding: .5mm 3.2mm; }
+/* Numbers and IDs are set in Golos: Unbounded's round zero reads as the letter O. */
+.number { font-family: "Golos Text", "Segoe UI", sans-serif; font-weight: 800; font-size: 56pt; line-height: 1.05; margin: 3mm 0 0; color: var(--ink); }
+.number.word { font-size: 44pt; }
+h1 { font-family: "Unbounded", "Segoe UI", sans-serif; font-weight: 500; font-size: 18pt; line-height: 1.25; margin: 3mm 0 0; max-width: 150mm; }
+.why { font-size: 11.5pt; color: var(--ink-soft); margin: 3mm 0 0; max-width: 150mm; }
+.why b { color: var(--ink); }
+
+/* Three-plate rule: a plate is inked only when the document touches that layer. */
+.plates { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.2mm; height: 1.6mm; margin: 6mm 0 5mm; }
+.plates i { background: var(--rule); }
+.plates i.client { background: var(--client); }
+.plates i.tech { background: var(--tech); }
+.plates i.code { background: var(--code); }
+
+/* Storyboard: one frame per step of the scenario, the steps are a real sequence. */
+.board { display: flex; margin: 0 0 7mm; }
+.frame { flex: 1 1 0; background: var(--frame); border: .45mm solid var(--ink); border-radius: 2.5mm; padding: 3.5mm 3.5mm 4mm; display: flex; flex-direction: column; gap: 2mm; break-inside: avoid; }
+.frame .step { font-weight: 800; font-size: 9pt; color: var(--client); }
+.frame svg { width: 100%; height: 20mm; }
+.frame p { margin: 0; font-weight: 500; font-size: 9.5pt; line-height: 1.45; }
+.arrow { flex: 0 0 6mm; display: flex; align-items: center; justify-content: center; color: var(--ink-soft); font-size: 12pt; }
+.ico { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+
+.body { display: grid; grid-template-columns: 44mm 1fr; gap: 0 10mm; align-items: start; }
+.body.single { display: block; }
+
+.facts { margin: 0; font-size: 9.25pt; }
+.facts dt { color: var(--ink-soft); }
+.facts dd { margin: .3mm 0 4mm; font-weight: 500; }
+.facts .ref { white-space: nowrap; }
+.facts .history { display: block; font-weight: 400; margin-bottom: 1.5mm; }
+.facts .history b { display: block; font-weight: 500; }
+.facts.inline { display: flex; gap: 12mm; margin: -1mm 0 6mm; }
+.facts.inline dd { margin-bottom: 0; }
+.layer { display: flex; align-items: flex-start; gap: 2mm; }
+.layer::before { content: ""; flex: none; width: 2.6mm; height: 2.6mm; margin-top: 1.05mm; background: var(--ink-faint); }
+.layer.client::before { background: var(--client); }
+.layer.tech::before { background: var(--tech); }
+.layer.code::before { background: var(--code); }
+.layer.off { color: var(--ink-faint); font-weight: 400; }
+.layer.off::before { background: var(--rule); }
+
+section { margin: 0 0 6mm; }
+h2 { break-after: avoid; font-size: 12.5pt; font-weight: 600; margin: 0 0 2.5mm; padding-bottom: 1.5mm; border-bottom: 1px solid var(--ink); }
+
+ol.steps { list-style: none; counter-reset: step; margin: 0; padding: 0; }
+ol.steps li { counter-increment: step; display: grid; grid-template-columns: 9mm 1fr; align-items: baseline; padding: 1.3mm 0; break-inside: avoid; }
+ol.steps li::before { content: counter(step); font-weight: 800; font-size: 14pt; color: var(--client); }
+
+ul.rows { list-style: none; margin: 0; padding: 0; }
+ul.rows li { display: grid; grid-template-columns: 20mm 1fr; align-items: baseline; gap: 3mm; padding: 1.8mm 0; border-bottom: 1px solid var(--rule); break-inside: avoid; }
+ul.rows li:last-child { border-bottom: 0; }
+.id { white-space: nowrap; font-weight: 600; font-size: 9.25pt; color: var(--tech); }
+.why-note { display: block; color: var(--ink-soft); font-size: 9.25pt; margin-top: .3mm; line-height: 1.4; }
+
+/* Acceptance: a dashed coupon with empty boxes, ticked at acceptance, not before. */
+ul.acc { list-style: none; margin: 0; padding: 2mm 4mm; border: .45mm dashed var(--ink); border-radius: 2.5mm; }
+ul.acc li { display: grid; grid-template-columns: 7mm 1fr; padding: 1.5mm 0; break-inside: avoid; }
+ul.acc li::before { content: ""; width: 4.6mm; height: 4.6mm; margin-top: .5mm; border: .45mm solid var(--ink); border-radius: 1mm; background: #fff; }
+ul.acc .id { color: var(--ink); margin-right: 1.5mm; }
+
+.layers-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4mm; }
+.layers-grid div { border-top: 1.6mm solid var(--rule); padding-top: 2.5mm; }
+.layers-grid .client { border-top-color: var(--client); }
+.layers-grid .tech { border-top-color: var(--tech); }
+.layers-grid .code { border-top-color: var(--code); }
+.layers-grid b { display: block; font-size: 10.5pt; }
+.layers-grid span { display: block; color: var(--ink-soft); font-size: 9.25pt; }
+
+dl.terms { margin: 0; display: grid; grid-template-columns: 54mm 1fr; }
+dl.terms dt, dl.terms dd { margin: 0; padding: 1.7mm 0; border-bottom: 1px solid var(--rule); break-inside: avoid; }
+dl.terms dt { font-weight: 600; padding-right: 3mm; }
+
+.sign { display: flex; justify-content: space-between; margin-top: 2mm; padding-top: 2.5mm; break-before: avoid; border-top: 1px solid var(--rule); color: var(--ink-soft); font-size: 9pt; }

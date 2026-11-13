@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>F-001. Анализ несоответствий</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;800&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="client.css">
+</head>
+<body>
+<!-- Template for a client feature request: copy, fill from features/F-nnn-<slug>.md, print to PDF next to the .md.
+     Plates and layer chips: give "off" / drop the class for layers the request does not touch.
+     Storyboard: one .frame per step, an .arrow between frames; pick an icon from the sprite below. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-docs" viewBox="0 0 120 70"><path style="fill:var(--client-wash)" d="M14 24h30l6 7h56v31H14z"/><path style="fill:#fff" d="M40 8h26v24H40z"/><path d="M46 15h14M46 21h10"/><path d="M62 22 76 42" stroke-dasharray="3 3"/><path d="M72 40l4 2 1-5"/></symbol>
+  <symbol id="i-click" viewBox="0 0 120 70"><rect style="fill:var(--code)" x="20" y="18" width="80" height="24" rx="12"/><path d="M42 30h36"/><path style="fill:#fff" d="M76 36l10 24 4-10 10-1z"/></symbol>
+  <symbol id="i-result" viewBox="0 0 120 70"><rect style="fill:#fff" x="14" y="6" width="92" height="58" rx="4"/><path d="M24 20h40M24 35h52M24 50h34"/><path style="stroke:var(--tech)" d="M80 20h16M84 35h12M76 50h18"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 120 70"><path style="fill:#fff" d="M14 8h48a6 6 0 0 1 6 6v18a6 6 0 0 1-6 6H32l-10 9v-9h-8a6 6 0 0 1-6-6V14a6 6 0 0 1 6-6z"/><path d="M20 19h34M20 27h22"/><path style="fill:var(--client-wash)" d="M60 30h42a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6h-6v8l-9-8H60a6 6 0 0 1-6-6V36a6 6 0 0 1 6-6z"/><path d="M64 43h30"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 120 70"><path style="fill:#fff" d="M30 4h40l14 14v48H30z"/><path d="M70 4v14h14"/><path d="M38 28h30M38 38h22"/><path style="stroke:var(--tech)" d="M38 48h18"/><path style="fill:var(--code)" d="M64 60l28-28 7 7-28 28-9 2z"/></symbol>
+  <symbol id="i-accept" viewBox="0 0 120 70"><path style="fill:#fff" d="M24 4h40l14 14v48H24z"/><path d="M64 4v14h14"/><path d="M32 28h30M32 38h30M32 48h18"/><circle style="fill:var(--client)" cx="84" cy="48" r="14"/><path style="stroke:#fff" d="M77 48l5 5 9-10"/></symbol>
+  <symbol id="i-document" viewBox="0 0 120 70"><path style="fill:#fff" d="M38 4h36l14 14v48H38z"/><path d="M74 4v14h14"/><rect style="fill:var(--mark);stroke:none" x="44" y="45" width="30" height="8"/><path d="M46 28h32M46 38h32M46 49h22"/></symbol>
+</svg>
+
+<div class="doc">
+  <header class="masthead">
+    <div class="masthead-top"><span>Заявка заказчика на LivingDocs</span><span class="status">новая</span></div>
+    <div class="number">F-001</div>
+    <h1>Анализ несоответствий</h1>
+    <p class="why"><b>Зачем мне это:</b> узнавать о <mark>расхождениях</mark> между моей документацией, технической документацией и кодом <mark>сразу</mark>, а не на приёмке или от пользователей.</p>
+  </header>
+
+  <div class="plates"><i class="client"></i><i class="tech"></i><i class="code"></i></div>
+
+  <div class="board">
+    <div class="frame"><span class="step">Шаг 1</span><svg class="ico"><use href="#i-docs"/></svg><p>Я кладу в проект свои документы.</p></div>
+    <div class="arrow">→</div>
+    <div class="frame"><span class="step">Шаг 2</span><svg class="ico"><use href="#i-click"/></svg><p>Нажимаю кнопку.</p></div>
+    <div class="arrow">→</div>
+    <div class="frame"><span class="step">Шаг 3</span><svg class="ico"><use href="#i-result"/></svg><p>Получаю список несоответствий, где по каждому видно, в каком файле и в каких строках проблема.</p></div>
+  </div>
+
+  <div class="body">
+    <dl class="facts">
+      <dt>Приоритет</dt><dd>обязательно</dd>
+      <dt>Заявлена</dt><dd>11.11.2026</dd>
+      <dt>Источник</dt><dd>бриф, п. 2.1</dd>
+      <dt>Затрагивает</dt>
+      <dd>
+        <span class="layer client">моя документация</span>
+        <span class="layer tech">техническая документация</span>
+        <span class="layer code">код</span>
+      </dd>
+      <dt>Связано</dt><dd><span class="ref">NFR-003</span>, <span class="ref">NFR-004</span>, <span class="ref">NFR-005</span>, <span class="ref">NFR-007</span>, <span class="ref">OUT-01</span>, <span class="ref">OUT-04</span></dd>
+      <dt>История</dt>
+      <dd><span class="history"><b>11.11.2026</b>Заявка записана по брифу</span></dd>
+    </dl>
+
+    <main>
+      <section>
+        <h2>Требования</h2>
+        <ul class="rows">
+          <li><span class="id">REQ-001</span><span>Приложение анализирует мою документацию, техническую документацию проекта (спеки и так далее) и код</span></li>
+          <li><span class="id">REQ-002</span><span>Приложение находит несоответствия между ними и возвращает результат текстом и файлами</span></li>
+          <li><span class="id">REQ-003</span><span>У каждого несоответствия указаны <mark>точные строки</mark>, где именно расходится</span></li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Как я пойму, что готово</h2>
+        <ul class="acc">
+          <li><span><span class="id">ACC-01</span>Я кладу в проект свои документы, нажимаю кнопку и получаю список несоответствий, где по каждому видно, в каком файле и в каких строках проблема.</span></li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</div>
+</body>
+</html>
