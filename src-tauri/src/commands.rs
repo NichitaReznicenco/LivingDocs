@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use livingdocs_core::artifact_store;
 use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
@@ -164,9 +163,8 @@ impl AppState {
 
     fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         let built_at = chrono::Local::now().fixed_offset();
-        let artifacts = project_artifacts(root);
         self.with_provider(|provider, manifests, _| {
-            core_sync::sync_project(root, artifacts.as_deref(), provider, manifests, built_at)
+            core_sync::sync_project(root, provider, manifests, built_at)
         })
         .map_err(CommandError::from)
     }
@@ -344,7 +342,7 @@ impl AppState {
     }
 
     fn open_file(&self, root: &Path, path: &str) -> Result<DocumentView, SyncError> {
-        document::open_file(root, project_artifacts(root).as_deref(), path)
+        document::open_file(root, path)
     }
 
     fn open_citation(
@@ -353,18 +351,13 @@ impl AppState {
         package: &str,
         cited_text: &str,
     ) -> Result<DocumentView, SyncError> {
-        document::open_citation(
-            root,
-            project_artifacts(root).as_deref(),
-            package,
-            cited_text,
-        )
+        document::open_citation(root, package, cited_text)
     }
 
     /// Marked against the current provider's manifest, like the freshness check.
     fn project_files(&self, root: &Path) -> Result<Vec<PackageFiles>, SyncError> {
         let manifests = self.manifests_for(self.settings().provider);
-        core_sync::project_files(root, project_artifacts(root).as_deref(), &manifests)
+        core_sync::project_files(root, &manifests)
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
@@ -417,11 +410,6 @@ fn local_rfc3339(time: std::time::SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(time)
         .fixed_offset()
         .to_rfc3339()
-}
-
-/// Without a home folder there is no artifact store; the composer then skips its packages.
-fn project_artifacts(root: &Path) -> Option<PathBuf> {
-    std::env::home_dir().map(|home| artifact_store::locate(&home, root))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

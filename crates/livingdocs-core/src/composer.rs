@@ -25,7 +25,6 @@ const BYTE_ORDER_MARK: char = '\u{feff}';
 
 pub struct BuildContext<'a> {
     pub repo: &'a Path,
-    pub artifacts: Option<&'a Path>,
     pub project: &'a str,
     pub built_at: DateTime<FixedOffset>,
     /// Upper bound for a package body; larger packages are split into parts.

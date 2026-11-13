@@ -111,7 +111,6 @@ pub(crate) fn lost_notebook_is_not_synced(error: ProviderError) -> SyncError {
 
 pub fn sync_project(
     root: &Path,
-    artifacts: Option<&Path>,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     built_at: DateTime<FixedOffset>,
@@ -122,7 +121,6 @@ pub fn sync_project(
     let commit_label = |files: &[String]| git::commit_label(root, files);
     let outcomes = compose(&BuildContext {
         repo: root,
-        artifacts,
         project: &project,
         built_at,
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
@@ -205,7 +203,6 @@ pub enum FilesState {
 /// their files, each compared with the manifest by content hash.
 pub fn project_files(
     root: &Path,
-    artifacts: Option<&Path>,
     store: &FileManifestStore,
 ) -> Result<Vec<PackageFiles>, SyncError> {
     let key = project_key(root)?;
@@ -214,7 +211,6 @@ pub fn project_files(
     let no_commit = |_: &[String]| String::new();
     let outcomes = compose(&BuildContext {
         repo: root,
-        artifacts,
         project: &project,
         built_at: DateTime::UNIX_EPOCH.fixed_offset(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,

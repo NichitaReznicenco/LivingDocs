@@ -23,30 +23,18 @@ const SPECS_BODY_SHA256: &str = "c0870c281398082c998cf888bd057d26d9b253cca741e31
 struct Project {
     _tmp: tempfile::TempDir,
     repo: PathBuf,
-    artifacts: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
-        let artifacts = tmp.path().join("artifacts");
         fs::create_dir(&repo).unwrap();
-        fs::create_dir(&artifacts).unwrap();
-        Self {
-            _tmp: tmp,
-            repo,
-            artifacts,
-        }
+        Self { _tmp: tmp, repo }
     }
 
     fn repo_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
         write_file(&self.repo, relative, contents);
-        self
-    }
-
-    fn artifact_file(&self, relative: &str, contents: impl AsRef<[u8]>) -> &Self {
-        write_file(&self.artifacts, relative, contents);
         self
     }
 
@@ -61,7 +49,6 @@ impl Project {
     ) -> Vec<PackageOutcome> {
         compose(&BuildContext {
             repo: &self.repo,
-            artifacts: Some(&self.artifacts),
             project: "LivingDocs",
             built_at: built_at(),
             max_package_bytes,
@@ -285,7 +272,10 @@ fn journals_become_one_history_package_per_month_in_date_order() {
         .repo_file("docs/journal/2026-11-08/first-sync.html", "<html>")
         .repo_file("docs/journal/2026-11-08/first-sync.json", "{}")
         .repo_file("docs/journal/2026-11-08/raw/notes.md", "вложенная папка")
-        .repo_file("docs/journal/2026-11-07/001-rust-toolchain.md", "# Тулчейн\n")
+        .repo_file(
+            "docs/journal/2026-11-07/001-rust-toolchain.md",
+            "# Тулчейн\n",
+        )
         .repo_file("docs/journal/2026-10-30/kickoff.md", "# Старт\n")
         .repo_file("docs/journal/index.md", "# Оглавление\n")
         .repo_file("docs/journal/drafts/idea.md", "не дата");
@@ -435,26 +425,6 @@ fn specs_and_tickets_are_read_from_docs_in_the_repository() {
             "docs/specs/sync.md".to_string(),
             "docs/issues/001-first.md".to_string(),
         ]
-    );
-}
-
-#[test]
-fn journal_specs_and_tickets_outside_the_repository_are_not_read() {
-    let project = Project::new();
-    project
-        .artifact_file("journal/2026-11-08/day.md", "# День\n")
-        .artifact_file("specs/sync.md", "# Spec\n")
-        .artifact_file("issues/001-first.md", "# 001\n");
-
-    let outcomes = project.compose();
-
-    assert_eq!(
-        outcome(&outcomes, "История разработки"),
-        &skipped("История разработки", "нет журналов в docs/journal")
-    );
-    assert_eq!(
-        outcome(&outcomes, "Спеки и тикеты"),
-        &skipped("Спеки и тикеты", "нет docs/specs и docs/issues")
     );
 }
 
@@ -655,7 +625,6 @@ fn content_hash_ignores_build_date_and_commit() {
     let first = project.compose();
     let later = compose(&BuildContext {
         repo: &project.repo,
-        artifacts: Some(&project.artifacts),
         project: "LivingDocs",
         built_at: DateTime::parse_from_rfc3339("2026-12-01T10:00:00+02:00").unwrap(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,

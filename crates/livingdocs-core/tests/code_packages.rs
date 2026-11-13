@@ -86,7 +86,7 @@ fn sync(root: &Path) -> Vec<(String, String)> {
     let store_dir = tempfile::tempdir().unwrap();
     let store = FileManifestStore::new(store_dir.path().join("manifests"));
     let provider = FakeProvider::new();
-    sync_project(root, None, &provider, &store, built_at()).unwrap();
+    sync_project(root, &provider, &store, built_at()).unwrap();
     sources(&provider)
 }
 

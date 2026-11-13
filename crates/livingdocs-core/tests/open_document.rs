@@ -10,10 +10,9 @@ fn write(root: &Path, relative: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
+fn project() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("LivingDocs");
-    let artifacts = dir.path().join("store");
     write(
         &root,
         "CONTEXT.md",
@@ -26,16 +25,15 @@ fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
     );
     write(&root, ".env", "TOKEN=1\n");
     write(&root, "docs/issues/020-tree.md", "# 020\n\nДерево слева.\n");
-    (dir, root, artifacts)
+    (dir, root)
 }
 
 #[test]
 fn citation_is_found_despite_stripped_markdown_and_joined_lines() {
-    let (_dir, root, artifacts) = project();
+    let (_dir, root) = project();
 
     let view = open_citation(
         &root,
-        Some(&artifacts),
         "Глоссарий домена",
         "Манифест — Запись о последней синхронизации проекта.",
     )
@@ -53,9 +51,9 @@ fn citation_is_found_despite_stripped_markdown_and_joined_lines() {
 
 #[test]
 fn citation_of_code_opens_the_code_file() {
-    let (_dir, root, artifacts) = project();
+    let (_dir, root) = project();
 
-    let view = open_citation(&root, Some(&artifacts), "Код: src", "return 1;").unwrap();
+    let view = open_citation(&root, "Код: src", "return 1;").unwrap();
 
     assert_eq!(view.path, "src/app.ts");
     assert_eq!(view.kind, DocumentKind::Code);
@@ -64,20 +62,14 @@ fn citation_of_code_opens_the_code_file() {
 
 #[test]
 fn citation_of_a_ticket_opens_it_from_the_repository() {
-    let (_dir, root, artifacts) = project();
+    let (_dir, root) = project();
     write(
         &root,
         "docs/issues/021-flow.md",
         "# 021\n\nЖурнал лежит в репозитории.\n",
     );
 
-    let view = open_citation(
-        &root,
-        Some(&artifacts),
-        "Спеки и тикеты",
-        "Журнал лежит в репозитории",
-    )
-    .unwrap();
+    let view = open_citation(&root, "Спеки и тикеты", "Журнал лежит в репозитории").unwrap();
 
     assert_eq!(view.path, "docs/issues/021-flow.md");
     assert_eq!(view.kind, DocumentKind::Docs);
@@ -86,15 +78,9 @@ fn citation_of_a_ticket_opens_it_from_the_repository() {
 
 #[test]
 fn citation_no_longer_in_the_file_opens_it_unmarked() {
-    let (_dir, root, artifacts) = project();
+    let (_dir, root) = project();
 
-    let view = open_citation(
-        &root,
-        Some(&artifacts),
-        "Глоссарий домена",
-        "Этого текста в файле больше нет",
-    )
-    .unwrap();
+    let view = open_citation(&root, "Глоссарий домена", "Этого текста в файле больше нет").unwrap();
 
     assert_eq!(view.path, "CONTEXT.md");
     assert_eq!(view.marked, None);
@@ -103,9 +89,9 @@ fn citation_no_longer_in_the_file_opens_it_unmarked() {
 
 #[test]
 fn file_opens_with_secrets_cut_out() {
-    let (_dir, root, artifacts) = project();
+    let (_dir, root) = project();
 
-    let view = open_file(&root, Some(&artifacts), "src/app.ts").unwrap();
+    let view = open_file(&root, "src/app.ts").unwrap();
 
     assert_eq!(view.kind, DocumentKind::Code);
     assert_eq!(view.marked, None);
@@ -119,10 +105,10 @@ fn file_opens_with_secrets_cut_out() {
 
 #[test]
 fn file_outside_the_notebook_is_refused() {
-    let (_dir, root, artifacts) = project();
+    let (_dir, root) = project();
 
     for path in [".env", "../secret.md", "src/missing.ts"] {
-        let result = open_file(&root, Some(&artifacts), path);
+        let result = open_file(&root, path);
         assert!(
             matches!(result, Err(SyncError::NotInNotebook(_))),
             "{path}: {result:?}"

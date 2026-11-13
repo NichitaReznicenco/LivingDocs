@@ -50,7 +50,7 @@ fn project(name: &str) -> (tempfile::TempDir, PathBuf) {
 }
 
 fn synced(root: &Path, provider: &dyn NotebookProvider, app: &App) {
-    sync_project(root, None, provider, &app.manifests, built_at()).unwrap();
+    sync_project(root, provider, &app.manifests, built_at()).unwrap();
 }
 
 /// The fake notebook with its media swapped for `media` (or none at all).

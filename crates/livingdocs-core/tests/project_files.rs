@@ -42,7 +42,7 @@ fn before_any_sync_every_package_is_listed_with_its_files_and_not_in_the_noteboo
     let (_project, root) = project();
     let (_store, store) = store();
 
-    let listed = project_files(&root, None, &store).unwrap();
+    let listed = project_files(&root, &store).unwrap();
 
     let names: Vec<&str> = listed.iter().map(|package| package.name.as_str()).collect();
     assert_eq!(
@@ -74,14 +74,14 @@ fn before_any_sync_every_package_is_listed_with_its_files_and_not_in_the_noteboo
 fn synced_packages_are_in_the_notebook_and_an_edited_one_is_changed() {
     let (_project, root) = project();
     let (_store, store) = store();
-    sync_project(&root, None, &FakeProvider::new(), &store, built_at()).unwrap();
+    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
 
     fs::write(
         root.join("CONTEXT.md"),
         format!("{GLOSSARY}\nМанифест — память.\n"),
     )
     .unwrap();
-    let listed = project_files(&root, None, &store).unwrap();
+    let listed = project_files(&root, &store).unwrap();
 
     assert_eq!(
         package(&listed, "Архитектурные решения").state,
@@ -98,7 +98,7 @@ fn missing_folder_is_not_found() {
     let (project, _root) = project();
     let (_store, store) = store();
 
-    let result = project_files(&project.path().join("gone"), None, &store);
+    let result = project_files(&project.path().join("gone"), &store);
 
     assert!(
         matches!(result, Err(SyncError::RootNotFound(_))),

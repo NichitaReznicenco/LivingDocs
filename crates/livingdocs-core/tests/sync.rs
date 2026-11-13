@@ -60,7 +60,7 @@ fn glossary_reaches_the_provider_and_is_reported_added() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
 
     let notebooks = provider.notebooks();
     assert_eq!(notebook_titles(&provider), vec!["LivingDocs"]);
@@ -97,10 +97,10 @@ fn repeated_sync_keeps_one_source_and_reports_it_unchanged() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
     let later = chrono::DateTime::parse_from_rfc3339("2026-11-09T10:00:00+02:00").unwrap();
 
-    let summary = sync_project(&root, None, &provider, &store, later).unwrap();
+    let summary = sync_project(&root, &provider, &store, later).unwrap();
 
     let notebook = &provider.notebooks()[0];
     let sources = provider.list_sources(&notebook.id).unwrap();
@@ -118,10 +118,10 @@ fn edited_glossary_is_replaced() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
     fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nНовый термин.\n").unwrap();
 
-    let summary = sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
 
     let notebook = &provider.notebooks()[0];
     let sources = provider.list_sources(&notebook.id).unwrap();
@@ -146,7 +146,7 @@ fn missing_context_is_reported_skipped_and_creates_no_notebook() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
 
     assert_eq!(
         glossary_summary(&summary),
@@ -174,7 +174,7 @@ fn missing_root_is_an_error_with_readable_message() {
     let typo = tmp.path().join("LivingDox");
     let provider = FakeProvider::new();
 
-    let error = sync_project(&typo, None, &provider, &store, built_at()).unwrap_err();
+    let error = sync_project(&typo, &provider, &store, built_at()).unwrap_err();
 
     assert!(matches!(error, SyncError::RootNotFound(_)), "{error:?}");
     assert_eq!(
@@ -190,9 +190,9 @@ fn one_notebook_per_project_across_syncs() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    sync_project(&root_a, None, &provider, &store, built_at()).unwrap();
-    sync_project(&root_a, None, &provider, &store, built_at()).unwrap();
-    sync_project(&root_b, None, &provider, &store, built_at()).unwrap();
+    sync_project(&root_a, &provider, &store, built_at()).unwrap();
+    sync_project(&root_a, &provider, &store, built_at()).unwrap();
+    sync_project(&root_b, &provider, &store, built_at()).unwrap();
 
     assert_eq!(notebook_titles(&provider), vec!["LivingDocs", "LivingDocs"]);
 }
@@ -205,7 +205,7 @@ fn drive_root_is_named_as_typed() {
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&drive, None, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&drive, &provider, &store, built_at()).unwrap();
 
     assert_eq!(summary.project, drive.display().to_string());
 }
@@ -241,7 +241,7 @@ fn provider_failure_fails_the_whole_sync() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
 
-    let error = sync_project(&root, None, &UnreachableProvider, &store, built_at()).unwrap_err();
+    let error = sync_project(&root, &UnreachableProvider, &store, built_at()).unwrap_err();
 
     assert!(matches!(error, SyncError::Provider(_)), "{error:?}");
     assert_eq!(
@@ -254,7 +254,7 @@ fn provider_failure_fails_the_whole_sync() {
 fn project_outside_git_has_no_freshness_to_report() {
     let (_tmp, root) = project(true);
     let (_app, store) = app_store();
-    sync_project(&root, None, &FakeProvider::new(), &store, built_at()).unwrap();
+    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
 
     assert_eq!(
         notebook_freshness(&root, &store).unwrap(),
@@ -277,7 +277,7 @@ fn committed_project_never_synced() {
 fn notebook_is_up_to_date_right_after_sync() {
     let (_tmp, root) = committed_project();
     let (_app, store) = app_store();
-    sync_project(&root, None, &FakeProvider::new(), &store, built_at()).unwrap();
+    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
 
     assert_eq!(
         notebook_freshness(&root, &store).unwrap(),
@@ -290,13 +290,13 @@ fn new_commit_makes_the_notebook_stale_until_the_next_sync() {
     let (_tmp, root) = committed_project();
     let (_app, store) = app_store();
     let provider = FakeProvider::new();
-    sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
     fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
     commit_all(&root, "code only");
 
     assert_eq!(notebook_freshness(&root, &store).unwrap(), Freshness::Stale);
 
-    sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
     assert_eq!(
         notebook_freshness(&root, &store).unwrap(),
         Freshness::UpToDate
@@ -323,7 +323,7 @@ fn every_ready_package_reaches_the_notebook_in_catalog_order() {
     fs::write(root.join("docs/issues/001-first.md"), "# 001\n").unwrap();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&root, None, &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
 
     let notebook = &provider.notebooks()[0];
     let titles: Vec<String> = provider

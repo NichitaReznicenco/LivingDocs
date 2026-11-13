@@ -43,12 +43,8 @@ struct CatalogFile {
     path: String,
 }
 
-pub fn open_file(
-    root: &Path,
-    artifacts: Option<&Path>,
-    path: &str,
-) -> Result<DocumentView, SyncError> {
-    let file = catalog(root, artifacts)?
+pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
+    let file = catalog(root)?
         .into_iter()
         .find(|file| file.path == path)
         .ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
@@ -60,11 +56,10 @@ pub fn open_file(
 /// package's first file unmarked.
 pub fn open_citation(
     root: &Path,
-    artifacts: Option<&Path>,
     package: &str,
     cited_text: &str,
 ) -> Result<DocumentView, SyncError> {
-    let files: Vec<CatalogFile> = catalog(root, artifacts)?
+    let files: Vec<CatalogFile> = catalog(root)?
         .into_iter()
         .filter(|file| file.package == package)
         .collect();
@@ -105,12 +100,11 @@ fn unmarked(file: CatalogFile, text: String) -> DocumentView {
 }
 
 /// Every file of every ready package, the way a sync would compose them now.
-fn catalog(root: &Path, artifacts: Option<&Path>) -> Result<Vec<CatalogFile>, SyncError> {
+fn catalog(root: &Path) -> Result<Vec<CatalogFile>, SyncError> {
     project_key(root)?;
     let no_commit = |_: &[String]| String::new();
     let outcomes = compose(&BuildContext {
         repo: root,
-        artifacts,
         project: "",
         built_at: DateTime::UNIX_EPOCH.fixed_offset(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
