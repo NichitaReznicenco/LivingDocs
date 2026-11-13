@@ -25,7 +25,7 @@ fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
         "export function sync() {\n  return 1;\n}\nconst API_KEY = \"abcd1234abcd1234abcd1234\";\n",
     );
     write(&root, ".env", "TOKEN=1\n");
-    write(&artifacts, "issues/020-tree.md", "# 020\n\nДерево слева.\n");
+    write(&root, "docs/issues/020-tree.md", "# 020\n\nДерево слева.\n");
     (dir, root, artifacts)
 }
 
@@ -63,13 +63,25 @@ fn citation_of_code_opens_the_code_file() {
 }
 
 #[test]
-fn citation_of_an_artifact_reads_the_artifact_store() {
+fn citation_of_a_ticket_opens_it_from_the_repository() {
     let (_dir, root, artifacts) = project();
+    write(
+        &root,
+        "docs/issues/021-flow.md",
+        "# 021\n\nЖурнал лежит в репозитории.\n",
+    );
 
-    let view = open_citation(&root, Some(&artifacts), "Спеки и тикеты", "Дерево слева").unwrap();
+    let view = open_citation(
+        &root,
+        Some(&artifacts),
+        "Спеки и тикеты",
+        "Журнал лежит в репозитории",
+    )
+    .unwrap();
 
-    assert_eq!(view.path, "issues/020-tree.md");
-    assert_eq!(view.marked.as_deref(), Some("Дерево слева"));
+    assert_eq!(view.path, "docs/issues/021-flow.md");
+    assert_eq!(view.kind, DocumentKind::Docs);
+    assert_eq!(view.marked.as_deref(), Some("Журнал лежит в репозитории"));
 }
 
 #[test]

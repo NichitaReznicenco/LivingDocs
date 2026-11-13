@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::composer::{
     BuildContext, CODE_PACKAGE_PREFIX, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose,
-    read_document, reads_artifacts,
+    read_document,
 };
 use crate::sync::{SyncError, project_key};
 
@@ -52,7 +52,7 @@ pub fn open_file(
         .into_iter()
         .find(|file| file.path == path)
         .ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
-    let text = read(root, artifacts, &file)?;
+    let text = read(root, &file)?;
     Ok(unmarked(file, text))
 }
 
@@ -70,7 +70,7 @@ pub fn open_citation(
         .collect();
     let mut first = None;
     for file in files {
-        let text = read(root, artifacts, &file)?;
+        let text = read(root, &file)?;
         if let Some((start, end)) = locate(&text, cited_text) {
             return Ok(DocumentView {
                 path: file.path,
@@ -135,13 +135,8 @@ fn catalog(root: &Path, artifacts: Option<&Path>) -> Result<Vec<CatalogFile>, Sy
         .collect())
 }
 
-fn read(root: &Path, artifacts: Option<&Path>, file: &CatalogFile) -> Result<String, SyncError> {
-    let base = if reads_artifacts(&file.package) {
-        artifacts.ok_or_else(|| SyncError::NotInNotebook(file.path.clone()))?
-    } else {
-        root
-    };
-    read_document(base, &file.path).map_err(|_| SyncError::NotInNotebook(file.path.clone()))
+fn read(root: &Path, file: &CatalogFile) -> Result<String, SyncError> {
+    read_document(root, &file.path).map_err(|_| SyncError::NotInNotebook(file.path.clone()))
 }
 
 /// Byte range in `text` of the fragment whose letters and digits are those of `cited`.

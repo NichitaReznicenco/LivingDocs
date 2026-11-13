@@ -1,7 +1,8 @@
 //! Code files of a repository, grouped into modules for code packages.
 //!
 //! The walk honours `.gitignore` without running git, never follows links, and keeps only
-//! source files from an extension allowlist; lock files and test fixtures stay out.
+//! source files from an extension allowlist; lock files, test fixtures and the top-level
+//! `docs` folder stay out.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,6 +16,10 @@ const CODE_EXTENSIONS: &[&str] = &[
 
 /// Generated or vendored even when no `.gitignore` says so.
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", "fixtures"];
+
+/// The repository's documentation folder: its files go to documentation packages, never to code.
+const DOCS_DIR: &str = "docs";
+const TOP_LEVEL: usize = 1;
 
 /// Folders that hold several modules side by side, each one a module of its own.
 const MODULE_CONTAINERS: &[&str] = &["crates", "packages", "apps", "libs", "modules", "services"];
@@ -51,9 +56,12 @@ fn code_files(repo: &Path) -> Vec<String> {
         .follow_links(false)
         .max_depth(Some(MAX_DEPTH))
         .filter_entry(|entry| {
-            entry.depth() == 0
-                || !entry.file_type().is_some_and(|kind| kind.is_dir())
-                || !SKIPPED_DIRS.contains(&entry.file_name().to_string_lossy().as_ref())
+            if entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy();
+            let documentation = entry.depth() == TOP_LEVEL && name == DOCS_DIR;
+            !documentation && !SKIPPED_DIRS.contains(&name.as_ref())
         })
         .build();
     walker

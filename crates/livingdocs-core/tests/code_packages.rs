@@ -144,6 +144,31 @@ fn ignored_generated_locked_fixture_and_binary_files_stay_out() {
 }
 
 #[test]
+fn the_documentation_folder_is_not_code() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        "docs/journal/2026-11-08/day.json",
+        "{\"session\": \"day\"}\n",
+    );
+    write(
+        &root,
+        "docs/client/_template/client.css",
+        ".page { margin: 0; }\n",
+    );
+
+    let sources = sync(&root);
+
+    let mut code: Vec<&str> = sources
+        .iter()
+        .map(|(title, _)| title.as_str())
+        .filter(|title| title.starts_with("Код: "))
+        .collect();
+    code.sort_unstable();
+    assert_eq!(code, vec!["Код: crates/foo", "Код: src", "Код: корень"]);
+}
+
+#[test]
 fn secrets_are_cut_out_of_code() {
     let (_dir, root) = project();
 

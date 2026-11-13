@@ -33,7 +33,7 @@ const listed: PackageFiles[] = [
     files: ["docs/adr/0002-app-side-manifest.md", "docs/adr/0001-rust-core.md"],
     state: "changed",
   },
-  { name: "Спеки и тикеты", files: ["issues/015-podcast-button.md"], state: "not_in_notebook" },
+  { name: "Спеки и тикеты", files: ["docs/issues/015-podcast-button.md"], state: "not_in_notebook" },
   { name: "Код: src", files: ["src/App.tsx", "src/api.ts"], state: "in_notebook" },
 ];
 
@@ -55,8 +55,9 @@ describe("ProjectFiles", () => {
 
     expect(within(await fileItem("src/api.ts")).getByText("код")).toBeInTheDocument();
 
-    const store = screen.getByRole("group", { name: "Артефакты (вне репо)" });
-    expect(within(store).getByRole("treeitem", { name: "issues/015-podcast-button.md" })).toHaveTextContent("не в блокноте");
+    expect(await fileItem("docs/issues/015-podcast-button.md")).toHaveTextContent("не в блокноте");
+    expect(screen.getByText("issues")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Артефакты (вне репо)" })).not.toBeInTheDocument();
 
     expect(screen.getByText("Обзор проекта — пропущен: нет README.md")).toBeInTheDocument();
   });

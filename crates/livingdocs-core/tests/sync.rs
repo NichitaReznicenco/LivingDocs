@@ -314,17 +314,16 @@ fn freshness_of_missing_root_is_an_error() {
 }
 
 #[test]
-fn every_ready_package_from_both_roots_reaches_the_notebook_in_catalog_order() {
-    let (tmp, root) = project(true);
+fn every_ready_package_reaches_the_notebook_in_catalog_order() {
+    let (_tmp, root) = project(true);
     let (_app, store) = app_store();
-    let artifacts = tmp.path().join("artifacts");
-    fs::create_dir_all(artifacts.join("journal/2026-11-08")).unwrap();
-    fs::write(artifacts.join("journal/2026-11-08/day.md"), "# День\n").unwrap();
-    fs::create_dir_all(artifacts.join("issues")).unwrap();
-    fs::write(artifacts.join("issues/001-first.md"), "# 001\n").unwrap();
+    fs::create_dir_all(root.join("docs/journal/2026-11-08")).unwrap();
+    fs::write(root.join("docs/journal/2026-11-08/day.md"), "# День\n").unwrap();
+    fs::create_dir_all(root.join("docs/issues")).unwrap();
+    fs::write(root.join("docs/issues/001-first.md"), "# 001\n").unwrap();
     let provider = FakeProvider::new();
 
-    let summary = sync_project(&root, Some(&artifacts), &provider, &store, built_at()).unwrap();
+    let summary = sync_project(&root, None, &provider, &store, built_at()).unwrap();
 
     let notebook = &provider.notebooks()[0];
     let titles: Vec<String> = provider
