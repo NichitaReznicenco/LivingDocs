@@ -43,6 +43,50 @@ fn each_token_shaped_line_is_replaced_by_the_marker_and_neighbours_stay() {
 }
 
 #[test]
+fn short_credentials_after_a_password_or_secret_name_are_redacted() {
+    let lines = [
+        "Password=Secr3t!",
+        r#"  "password": "hunter2","#,
+        "Server=db;User Id=sa;Password=yourStrong(!)Pass;",
+        r#"  "Default": "Server=db;User Id=sa;Password=yourStrong(!)Pass""#,
+        "Data Source=srv;Uid=app;Pwd=abc123;",
+        "DB_PASSWORD=qwerty",
+        "  password: hunter2",
+        "client_secret = 'tiny'",
+        r#"let password = "hunter2";"#,
+        "https://example.com/login?user=bob&password=hunter2&next=/",
+    ];
+
+    for line in lines {
+        let text = format!("до\n{line}\nпосле\n");
+
+        assert_eq!(
+            redact(&text),
+            format!("до\n{MARKER}\nпосле\n"),
+            "line: {line}"
+        );
+    }
+}
+
+#[test]
+fn code_and_prose_that_only_mention_passwords_are_left_alone() {
+    let text = "Пароль от базы в чат не пишем: password хранится в vault.\n\
+                Set the password: use the system keychain.\n\
+                ## Password reset\n\
+                pub password: String,\n\
+                \x20   password: string;\n\
+                fn connect(password: &str) -> Result<()> {\n\
+                \x20   password=password,\n\
+                \x20   password: SecretStr\n\
+                \x20 \"passwordMinLength\": 8,\n\
+                \x20 \"hasSecret\": true,\n\
+                \x20 \"password\": \"\",\n\
+                \x20 \"password\": \"Введите пароль\",\n";
+
+    assert_eq!(redact(text), text);
+}
+
+#[test]
 fn private_key_block_becomes_a_single_marker() {
     let text = "до\n\
                 -----BEGIN OPENSSH PRIVATE KEY-----\n\
