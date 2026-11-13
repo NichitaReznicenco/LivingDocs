@@ -1,0 +1,212 @@
+{
+  "title": "Манифест хешей и свежесть блокнота (тикет 005)",
+  "date": "2026-11-08",
+  "slug": "hash-manifest-freshness",
+  "accent": { "light": "#2f6a5a", "dark": "#5fbfa4" },
+  "refs": [
+    { "text": "issues/005-hash-manifest.md", "status": "ok", "label": "done" },
+    { "text": "main @ 7baf4f5", "status": "ok", "label": "слит fast-forward и запушен" },
+    { "text": "feat/005-hash-manifest", "status": "info", "label": "ветка оставлена, worktree удалён" }
+  ],
+  "metrics": [
+    { "label": "Rust-тесты", "value": "28 → 61", "note": "cargo test --workspace" },
+    { "label": "UI-тесты", "value": "6 → 12", "note": "vitest" },
+    { "label": "Ручные сценарии", "value": "4 / 4", "note": "tauri dev, DemoProject" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Синхронизация инкрементальная: повтор без изменений не делает у провайдера ни одной записи.",
+      "Изменённый пакет заменяется ровно один раз (добавить → удалить старый), исчезнувший или пропущенный удаляется из блокнота и манифеста.",
+      "Прерванная на любой записи синхронизация доводится следующим проходом до согласованного блокнота.",
+      "Манифест хранится у приложения по файлу на проект и переживает перезапуск.",
+      "Окно показывает строку-счётчик итога и плашку «Блокнот устарел», если в репозитории есть коммиты новее последней синхронизации."
+    ],
+    "mockTheme": { "bg": "#0d1117", "ink": "#e6edf3", "line": "#30363d", "on": "#0d1117" },
+    "mockups": [
+      {
+        "label": "После коммита",
+        "caption": "Плашка появляется при фокусе окна; после синхронизации исчезает.",
+        "html": "<div class=\"mock-card raised stripe\" style=\"--c:#d29922\"><span class=\"mock-text\">Блокнот устарел: в репозитории есть коммиты новее последней синхронизации.</span></div>"
+      },
+      {
+        "label": "Итог синхронизации",
+        "caption": "Счётчик — только ненулевые статусы, в фиксированном порядке.",
+        "html": "<div class=\"mock-card\"><b class=\"mock-title\">Проект LivingDocs</b><span class=\"mock-text\">изменено 1, без изменений 4</span><span class=\"mock-row start\"><span class=\"mock-pill\" style=\"--c:#3fb950\">Архитектурные решения — заменён</span></span><span class=\"mock-row start\"><span class=\"mock-pill\" style=\"--c:#8d96a0\">Глоссарий домена — без изменений</span></span></div>"
+      }
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "npm run tauri dev", "note": "окно LivingDocs; провайдер пока фейковый" },
+      { "cmd": "bash ~/.claude/scripts/test-slot.sh -- cargo test --workspace", "note": "через очередь машины" },
+      { "cmd": "npx vitest run", "note": "тесты окна" }
+    ],
+    "steps": [
+      "Указать папку проекта и нажать «Синхронизировать» — первый раз пакеты «добавлены».",
+      "Повторить без правок — «без изменений N», блокнот не трогается.",
+      "Поправить документ и синхронизировать — «изменено 1».",
+      "Сделать коммит и вернуться в окно — плашка «Блокнот устарел»; синхронизация её снимает."
+    ],
+    "behavior": [
+      { "where": "Повторная синхронизация", "before": "каждый раз добавляла дубль источника", "after": "без изменений — ноль записей" },
+      { "where": "Статусы итога", "before": "синхронизирован / пропущен / ошибка", "after": "добавлен / заменён / без изменений / удалён / пропущен / ошибка" },
+      { "where": "Пакет с ошибкой", "before": "—", "after": "прежний источник остаётся, коммит последней синхронизации не сдвигается" },
+      { "where": "Перезапуск приложения", "before": "связь проекта с блокнотом терялась", "after": "манифест в %APPDATA%\\dev.livingdocs.desktop\\manifests" }
+    ],
+    "limits": [
+      "Фейковый провайдер забывает блокнот при перезапуске: первая синхронизация после старта снова «добавляет» всё.",
+      "Сбой между созданием блокнота и записью манифеста оставляет пустой блокнот-сироту.",
+      "При неизменном теле в источнике остаётся шапка со старым коммитом.",
+      "Ошибка проверки свежести (например, повреждённый манифест) в окне не показывается — видна при синхронизации."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Модуль `manifest`: `Manifest`, `FileManifestStore`", "before": "in-memory `NotebookRegistry`", "after": "JSON на проект, имя файла — SHA-256 канонического пути, запись tmp + rename" },
+      { "scope": "arch", "kind": "new", "what": "Модуль `reconcile` (приватный): `Reconciler`", "before": "сверки не было, только `add_source`", "after": "сверка манифеста с `list_sources`, порядок add → save → delete" },
+      { "scope": "arch", "kind": "changed", "what": "Шов `NotebookProvider`", "before": "create / add / list", "after": "+ `delete_source`, `ProviderError::SourceNotFound` и `Failed`" },
+      { "scope": "arch", "kind": "changed", "what": "API `sync`", "before": "`sync_project(root, provider, &mut registry, built_at)`", "after": "`sync_project(root, provider, store, built_at)`, `sync_packages`, `notebook_freshness`, `Freshness`" },
+      { "scope": "code", "kind": "new", "what": "`Package.content_hash`", "after": "SHA-256 тела без шапки" },
+      { "scope": "code", "kind": "new", "what": "`FakeProvider::writes()`", "after": "журнал операций записи для тестов «ноль записей»" },
+      { "scope": "code", "kind": "new", "what": "Tauri-команда `notebook_freshness`, `ErrorKind::Manifest`, `sync_lock`" },
+      { "scope": "code", "kind": "changed", "what": "`SyncPanel`: счётчик и плашка", "after": "проверка свежести при загрузке, после синхронизации и на `focus`" },
+      { "scope": "code", "kind": "refactor", "what": "Сверка вынесена из `sync.rs` в `reconcile.rs`", "after": "один вызов `delete_orphans` на пакет, `open` → `open_or_reset`" },
+      { "scope": "arch", "kind": "changed", "what": "`CONTEXT.md`", "after": "Манифест, Итог синхронизации — новые статусы, термин «Устаревший блокнот»" }
+    ],
+    "overview": [
+      "`sync_project` канонизирует корень (ключ манифеста), берёт HEAD до компоновки, собирает пакеты и передаёт их в `sync_packages`. Тот открывает `Reconciler`: читает манифест и список живых источников блокнота. Если блокнот из манифеста не найден, манифест сбрасывается целиком и синхронизация идёт в новый блокнот.",
+      "Каждый пакет сравнивается с записью манифеста, но запись считается действительной, только пока её источник есть в `list_sources`. Поэтому источник, удалённый вручную, потерянный блокнот и прерванное удаление сводятся к одной ветке «предыдущего нет».",
+      "Согласованность держится на порядке записей, а не на транзакциях: новый источник добавляется и фиксируется в манифесте до удаления старого; удаление идёт до забывания записи. Обрыв оставляет только сироту (источник с именем нашего пакета, но не из манифеста), которую следующий проход удаляет. Источники с чужими названиями не трогаются.",
+      "Свежесть сравнивает HEAD с коммитом, записанным в `last_sync`. При хотя бы одном пакете с ошибкой коммит не сдвигается, и блокнот остаётся «устаревшим»."
+    ],
+    "internals": [
+      {
+        "kind": "function", "name": "sync_packages", "where": "crates/livingdocs-core/src/sync.rs",
+        "signature": "pub fn sync_packages(target: &SyncTarget, outcomes: Vec<PackageOutcome>, provider: &dyn NotebookProvider, store: &FileManifestStore) -> Result<SyncSummary, SyncError>",
+        "text": ["Публичный шов сверки на произвольном наборе пакетов — на нём тестируется «изменён 1 из N», пока компоновщик собирает только глоссарий. Итог: сначала пакеты по порядку, затем исчезнувшие из манифеста."],
+        "code": "let mut reconciler = Reconciler::open_or_reset(target, provider, store)?;\nlet current: BTreeSet<String> = outcomes.iter().map(|o| o.name().to_string()).collect();\n\nlet mut packages = Vec::with_capacity(outcomes.len());\nfor outcome in outcomes {\n    packages.push(reconciler.apply(outcome)?);\n}\npackages.extend(reconciler.remove_vanished(&current)?);\n\nlet notebook_matches_head = !packages\n    .iter()\n    .any(|p| matches!(p.status, PackageStatus::Failed { .. }));\nreconciler.finish(notebook_matches_head.then(|| LastSync {\n    commit: target.head_commit.clone(),\n}))?;",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "Reconciler::upload", "where": "crates/livingdocs-core/src/reconcile.rs",
+        "signature": "fn upload(&mut self, package: &Package) -> Result<PackageStatus, SyncError>",
+        "text": ["Тот же хеш и живой источник — `unchanged` без записей. Иначе `add` (провайдер → `live` → манифест → save) и только потом удаление старого. Блокнот ни на миг не остаётся без пакета."],
+        "code": "let previous = self.live_entry(&package.name);\nif let Some(entry) = &previous\n    && entry.content_hash == package.content_hash\n{\n    return Ok(PackageStatus::Unchanged {\n        source_id: entry.source_id.clone(),\n    });\n}\nlet source_id = self.add(package)?;\nOk(match previous {\n    Some(old) => {\n        self.delete(&old.source_id)?;\n        PackageStatus::Replaced { source_id }\n    }\n    None => PackageStatus::Added { source_id },\n})",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "Reconciler::delete_orphans", "where": "crates/livingdocs-core/src/reconcile.rs",
+        "signature": "fn delete_orphans(&mut self, name: &str) -> Result<(), SyncError>",
+        "text": ["Удаляет источники с названием пакета, на которые манифест не указывает. Вызывается один раз на пакет после того, как определён статус. Без этого шага тест прерывания падает при сбое на второй записи: в блокноте остаётся дубль B."],
+        "code": "let kept = self.manifest.packages.get(name).map(|e| e.source_id.clone());\nlet orphans: Vec<SourceId> = self\n    .live\n    .iter()\n    .filter(|s| s.title == name && Some(&s.id) != kept.as_ref())\n    .map(|s| s.id.clone())\n    .collect();\nfor orphan in orphans {\n    self.delete(&orphan)?;\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "class", "name": "FileManifestStore", "where": "crates/livingdocs-core/src/manifest.rs",
+        "signature": "pub fn save(&self, project_key: &Path, manifest: &Manifest) -> Result<(), ManifestError>",
+        "text": ["Файл на проект, имя — SHA-256 ключа. Отсутствующий файл — пустой манифест; повреждённый — ошибка `Corrupt`, а не сброс, чтобы битый файл не вызвал повторную заливку всех пакетов."],
+        "code": "let temp = path.with_extension(\"json.tmp\");\nfs::create_dir_all(&self.dir)\n    .and_then(|()| fs::write(&temp, json))\n    .and_then(|()| fs::rename(&temp, &path))\n    .map_err(|error| io_error(path, &error))",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "notebook_freshness", "where": "crates/livingdocs-core/src/sync.rs",
+        "signature": "pub fn notebook_freshness(root: &Path, store: &FileManifestStore) -> Result<Freshness, SyncError>",
+        "text": ["Вне git или без коммитов — `Untracked` (плашки нет). Учитываются любые коммиты, не только по документам."],
+        "code": "Ok(match store.load(&key)?.last_sync {\n    None => Freshness::NeverSynced,\n    Some(LastSync { commit }) if commit.as_deref() == Some(head.as_str()) => {\n        Freshness::UpToDate\n    }\n    Some(_) => Freshness::Stale,\n})",
+        "lang": "rust"
+      },
+      {
+        "kind": "hook", "name": "useStaleNotebook", "where": "src/SyncPanel.tsx",
+        "signature": "function useStaleNotebook()",
+        "text": ["Флаг обновляет только последняя проверка: счётчик `latestCheck` отбрасывает ответы, пришедшие не по порядку, чтобы медленная проверка до синхронизации не вернула плашку после неё."],
+        "code": "const id = ++latestCheck.current;\nnotebookFreshness(trimmed)\n  .then((freshness) => {\n    if (id === latestCheck.current) setStale(freshness.state === \"stale\");\n  })\n  .catch(() => {\n    if (id === latestCheck.current) setStale(false);\n  });",
+        "lang": "ts"
+      },
+      {
+        "kind": "test", "name": "interrupted_sync_is_completed_by_the_next_one", "where": "crates/livingdocs-core/tests/reconcile.rs",
+        "signature": "fn interrupted_sync_is_completed_by_the_next_one()",
+        "text": ["`FlakyProvider` роняет k-ю запись для каждого k из 4 записей сценария «заменить B, добавить D, убрать C». После здорового прохода каждое название встречается ровно раз, id в манифесте совпадают с блокнотом, следующий проход — ноль записей."]
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  UI[SyncPanel]:::touched --> CMD[commands.rs]:::touched\n  CMD --> SYNC[sync]:::touched\n  SYNC --> COMP[composer]:::touched\n  SYNC --> GIT[git]:::touched\n  SYNC --> REC[reconcile]:::touched\n  REC --> MAN[manifest]:::touched\n  REC --> PROV[NotebookProvider]:::touched\n  PROV --> FAKE[FakeProvider]:::touched\n  classDef touched stroke-width:2px"
+      },
+      {
+        "title": "Замена пакета и точки обрыва",
+        "mermaid": "sequenceDiagram\n  participant R as Reconciler\n  participant P as Provider\n  participant M as Manifest\n  R->>P: list_sources\n  R->>P: add_source(B new)\n  Note over R,P: обрыв: сирота B new, чистится по названию\n  R->>M: save(B → new)\n  R->>P: delete_source(B old)\n  Note over R,P: обрыв: сирота B old, чистится по названию\n  R->>M: save(last_sync = HEAD)"
+      }
+    ],
+    "files": [
+      { "path": "CONTEXT.md", "change": "термины Манифест, Итог синхронизации, Устаревший блокнот" },
+      { "path": "Cargo.toml", "change": "workspace-зависимости `sha2`, `serde_json`" },
+      { "path": "Cargo.lock", "change": "зависимости ядра" },
+      { "path": "crates/livingdocs-core/Cargo.toml", "change": "`sha2`, `serde_json` в ядре" },
+      { "path": "crates/livingdocs-core/src/composer.rs", "change": "`content_hash` в пакете, `PackageOutcome::name()`" },
+      { "path": "crates/livingdocs-core/src/fake_provider.rs", "change": "`delete_source`, журнал `writes()` и `WriteOp`" },
+      { "path": "crates/livingdocs-core/src/git.rs", "change": "`head_sha` через `rev-parse --verify`" },
+      { "path": "crates/livingdocs-core/src/lib.rs", "change": "модули `manifest` и приватный `reconcile`" },
+      { "path": "crates/livingdocs-core/src/manifest.rs", "change": "`Manifest`, `FileManifestStore`, атомарная запись" },
+      { "path": "crates/livingdocs-core/src/package.rs", "change": "`content_hash`, `hex_sha256`" },
+      { "path": "crates/livingdocs-core/src/provider.rs", "change": "`delete_source`, `SourceNotFound`, `Failed`, `Deserialize` для id" },
+      { "path": "crates/livingdocs-core/src/reconcile.rs", "change": "алгоритм сверки" },
+      { "path": "crates/livingdocs-core/src/sync.rs", "change": "статусы итога, `sync_packages`, `notebook_freshness`; без `NotebookRegistry`" },
+      { "path": "crates/livingdocs-core/tests/common/mod.rs", "change": "git-хелперы перенесены сюда" },
+      { "path": "crates/livingdocs-core/tests/composer.rs", "change": "хеш не зависит от даты и коммита" },
+      { "path": "crates/livingdocs-core/tests/fake_provider.rs", "change": "удаление и журнал записей" },
+      { "path": "crates/livingdocs-core/tests/git.rs", "change": "`head_sha`, общие хелперы" },
+      { "path": "crates/livingdocs-core/tests/manifest.rs", "change": "пустой, перезапуск, раздельность проектов, битый JSON" },
+      { "path": "crates/livingdocs-core/tests/reconcile.rs", "change": "14 тестов сверки, включая прерывание и два регрессионных из ревью" },
+      { "path": "crates/livingdocs-core/tests/sync.rs", "change": "на манифесте; свежесть в 4 состояниях" },
+      { "path": "src-tauri/src/commands.rs", "change": "store в `AppState`, `sync_lock`, команда `notebook_freshness`, `ErrorKind::Manifest`" },
+      { "path": "src-tauri/src/lib.rs", "change": "манифесты в `app_data_dir()/manifests` через `setup`" },
+      { "path": "src/App.css", "change": "плашка, счётчик, цвета новых статусов" },
+      { "path": "src/SyncPanel.test.tsx", "change": "счётчик, удалённый пакет, плашка, перепроверка после синхронизации и на фокус" },
+      { "path": "src/SyncPanel.tsx", "change": "`tally`, `useStaleNotebook`, новые статусы" },
+      { "path": "src/api.ts", "change": "типы статусов, `Freshness`, `notebookFreshness`" }
+    ],
+    "decisions": [
+      { "title": "Хеш — тело пакета без шапки", "why": "шапка с датой сборки и коммитом меняется каждый раз — иначе «без изменений» невозможно", "rejected": "коммит последней правки файлов (`git log -1 -- files`)", "risk": "в источнике остаётся шапка со старым коммитом", "riskClosed": false },
+      { "title": "Сверка с `list_sources` вместо журнала намерений", "why": "один механизм чинит обрыв, ручное удаление и потерю блокнота", "rejected": "write-ahead запись pending-операций в манифест", "risk": "лишний вызов `list_sources` на каждую синхронизацию", "riskClosed": false },
+      { "title": "Сироты — по названию пакета", "why": "после обрыва между add и save id нового источника нигде не записан", "rejected": "удалять все источники не из манифеста", "risk": "источник пользователя с названием нашего пакета будет удалён", "riskClosed": false },
+      { "title": "Манифест у приложения, а не в проекте", "why": "не засоряет репозиторий и не зависит от прав на папку проекта", "rejected": "файл в хранилище артефактов проекта", "risk": "при переносе папки проекта манифест не найдётся (новый ключ)", "riskClosed": false },
+      { "title": "Пакет с ошибкой не сдвигает коммит синхронизации", "tag": "ревью", "why": "блокнот не соответствует HEAD — плашка должна оставаться", "rejected": "записывать HEAD после любой завершённой синхронизации", "riskClosed": true },
+      { "title": "Повреждённый манифест — ошибка, а не сброс", "why": "тихий сброс заново залил бы все пакеты и оставил дубли", "rejected": "считать битый файл пустым манифестом", "riskClosed": true }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace", "result": "61 passed, exit 0", "status": "ok", "scope": "main @ 7baf4f5" },
+      { "name": "vitest", "result": "12 / 12", "status": "ok", "scope": "main @ 7baf4f5" },
+      { "name": "cargo clippy -D warnings", "result": "exit 0", "status": "ok", "scope": "workspace" },
+      { "name": "tsc --noEmit", "result": "exit 0", "status": "ok" },
+      { "name": "Ручная проверка tauri dev", "result": "4 / 4 сценария", "status": "ok", "scope": "DemoProject" },
+      { "name": "/review (Standards + Spec, sonnet)", "result": "0 жёстких; 2 пробела spec исправлены", "status": "ok" }
+    ],
+    "gatesNote": "Первый прогон vitest на main упал на старте worker под нагрузкой cargo; повтор в тишине — 12 / 12.",
+    "log": [
+      { "phase": "Выбор", "text": "Взят 005 вместо 004: убирает дубли источников и разблокирует 006 и 009." },
+      { "phase": "Дизайн", "text": "Раунд из 10 решений; «План» из 16 шагов записан в тикет." },
+      { "phase": "Инцидент", "text": "Параллельная сессия 004 переключила ветку в том же checkout; работа перенесена в worktree `D:\\LivingDocs-005` через stash по путям." },
+      { "phase": "TDD", "text": "RED через `todo!()`-скелеты, затем GREEN по шагам: провайдер, хеш, манифест, сверка, свежесть, Tauri, UI." },
+      { "phase": "Доказательство теста", "text": "Тест прерывания прошёл сразу; без удаления сирот упал на `fail_at=2` — тест признан рабочим." },
+      { "phase": "Ручная проверка", "text": "Четыре сценария в запущенном окне на одноразовом git-проекте." },
+      { "phase": "Ревью", "text": "Standards — 11 оценочных; Spec — 3 пробела, два исправлены с регрессионными тестами." },
+      { "phase": "Завершение", "text": "Коммит фичи и отдельный коммит рефакторинга; fast-forward в main, push, worktree удалён." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Rebase ветки 004", "text": "`feat/004-doc-packages` отстаёт от main: `Package` требует `content_hash`, в ядре `sha2` и `serde_json`." },
+      { "title": "Следующий тикет", "text": "006 (реальный провайдер) и 009 (автосинхронизация по хуку Stop) разблокированы." },
+      { "title": "Doc-комментарий `BuildContext.commit_label`", "text": "по-прежнему говорит «package source files» вместо «document files»." },
+      { "title": "Путь по умолчанию в сборке", "text": "git toplevel от cwd пуст при запуске из проводника; кандидат — запоминать последний путь." },
+      { "title": "Проверка боевого CSP", "text": "нужен прогон `tauri build` через очередь и осмотр окна." },
+      { "title": "Ошибка свежести в окне", "text": "повреждённый манифест при проверке свежести молча гасит плашку." }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "issues/005-hash-manifest.md" },
+      { "label": "ADR", "text": "docs/adr/0001-rust-core-notebooklm-cli.md" },
+      { "label": "Глоссарий", "text": "CONTEXT.md" }
+    ]
+  }
+}

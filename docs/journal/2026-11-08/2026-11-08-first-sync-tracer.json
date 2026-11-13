@@ -1,0 +1,590 @@
+{
+  "title": "Первая синхронизация сквозь все слои (тикет 003)",
+  "date": "2026-11-08",
+  "slug": "first-sync-tracer",
+  "accent": {
+    "light": "#2f6feb",
+    "dark": "#4493f8"
+  },
+  "refs": [
+    {
+      "text": "issues/003-first-sync-tracer.md",
+      "status": "ok",
+      "label": "done"
+    },
+    {
+      "text": "2660a50 docs-коммит в main",
+      "status": "info",
+      "label": "base"
+    },
+    {
+      "text": "feat/003-first-sync-tracer",
+      "status": "warn",
+      "label": "не слита"
+    }
+  ],
+  "metrics": [
+    {
+      "label": "Тесты Rust",
+      "value": "0 → 28",
+      "note": "cargo test --workspace"
+    },
+    {
+      "label": "Тесты UI",
+      "value": "0 → 6",
+      "note": "vitest + mockIPC"
+    },
+    {
+      "label": "Уязвимости git",
+      "value": "2 найдено, 2 закрыто",
+      "note": "fsmonitor, clean-фильтр"
+    }
+  ],
+  "summary": {
+    "outcomes": [
+      "Есть десктоп-окно LivingDocs на Tauri 2 + React: поле «Папка проекта», кнопка «Синхронизировать», список пакетов со статусами.",
+      "Компоновщик собирает пакет «Глоссарий домена» из `CONTEXT.md` с шапкой: проект, содержимое, коммит, дата сборки.",
+      "Появился шов `NotebookProvider` и фейковый провайдер в памяти; блокнот создаётся лениво, один на проект.",
+      "Итог синхронизации по пакету: синхронизирован, пропущен (нет `CONTEXT.md`) или ошибка (не UTF-8); опечатка в пути — понятная ошибка, а не падение.",
+      "Коммит в шапке честен для грязного дерева: `<sha> + незакоммиченные правки`, `нет коммитов`, `вне git`.",
+      "Чтение git в папке пользователя не исполняет код из её `.git/config`."
+    ],
+    "mockTheme": {
+      "bg": "#0d1117",
+      "ink": "#e6edf3",
+      "line": "#30363d",
+      "on": "#0d1117"
+    },
+    "mockups": [
+      {
+        "label": "Синхронизирован",
+        "caption": "Путь подставлен из git toplevel, пакет дошёл до фейкового провайдера.",
+        "html": "<div class=\"mock-card raised\"><b class=\"mock-title\">LivingDocs</b><span class=\"mock-text\">Папка проекта: D:\\LivingDocs</span><span class=\"mock-row\"><span class=\"mock-pill fill\" style=\"--c:#4493f8\">Синхронизировать</span></span></div><div class=\"mock-card stripe\" style=\"--c:#3fb950\"><span class=\"mock-text\">Глоссарий домена — синхронизирован</span></div>"
+      },
+      {
+        "label": "Пропущен",
+        "caption": "В папке нет CONTEXT.md: статус пакета с причиной, без падения.",
+        "html": "<div class=\"mock-card stripe\" style=\"--c:#d29922\"><span class=\"mock-text\">Глоссарий домена — пропущен: нет CONTEXT.md</span></div>"
+      }
+    ]
+  },
+  "guide": {
+    "run": [
+      {
+        "cmd": "npm run tauri dev",
+        "note": "окно приложения; первая сборка Tauri ~5 минут"
+      },
+      {
+        "cmd": "bash ~/.claude/scripts/test-slot.sh -- cargo test --workspace",
+        "note": "тесты Rust через очередь"
+      },
+      {
+        "cmd": "npx vitest run",
+        "note": "тесты UI"
+      }
+    ],
+    "steps": [
+      "Открыть окно: поле «Папка проекта» уже содержит корень git-репозитория, из которого запущено приложение.",
+      "Нажать «Синхронизировать»: пока идёт синхронизация, кнопка неактивна и подписана «Синхронизация…».",
+      "Под формой появляется «Проект <имя>» и строка «Глоссарий домена — синхронизирован».",
+      "Указать папку без `CONTEXT.md`: строка «пропущен: нет CONTEXT.md».",
+      "Указать несуществующую папку: красное сообщение «Папка проекта не найдена: …»."
+    ],
+    "limits": [
+      "Провайдер фейковый: источники живут в памяти до перезапуска.",
+      "Повторная синхронизация добавляет второй источник — дубли закрывает тикет 005 (манифест).",
+      "В собранном приложении путь по умолчанию чаще всего пуст: подстановка берёт git toplevel от cwd."
+    ]
+  },
+  "tech": {
+    "changes": [
+      {
+        "scope": "arch",
+        "kind": "new",
+        "what": "Cargo workspace: `crates/livingdocs-core` без Tauri и тонкий `src-tauri`",
+        "after": "ядро тестируется обычным `cargo test` и пригодно для запуска без окна (009)"
+      },
+      {
+        "scope": "arch",
+        "kind": "new",
+        "what": "Шов `NotebookProvider` (синхронный, `Send + Sync`) и `FakeProvider`",
+        "after": "`create_notebook`, `add_source`, `list_sources` с явным `NotebookId`"
+      },
+      {
+        "scope": "arch",
+        "kind": "new",
+        "what": "Компоновщик `compose(&BuildContext) -> Vec<PackageOutcome>`",
+        "after": "коммит внедряется замыканием `commit_label`; шапка проверяется литералом без git"
+      },
+      {
+        "scope": "arch",
+        "kind": "new",
+        "what": "Синхронизация `sync_project` и `SyncSummary` с `PackageStatus` (serde tag `status`)",
+        "after": "ошибка провайдера останавливает всё, сбой пакета — только его строку"
+      },
+      {
+        "scope": "arch",
+        "kind": "changed",
+        "what": "Глоссарий `CONTEXT.md`",
+        "before": "без «Проекта»",
+        "after": "добавлены «Проект» и «Итог синхронизации»"
+      },
+      {
+        "scope": "code",
+        "kind": "new",
+        "what": "`git.rs`: `commit_label`, `toplevel` через `rev-parse` и `cat-file`",
+        "after": "индекс не обновляется, хуки и фильтры репозитория не запускаются"
+      },
+      {
+        "scope": "code",
+        "kind": "new",
+        "what": "Tauri-команды `default_project_root`, `sync` через `spawn_blocking`",
+        "after": "`CommandError { kind, message }`, текст ошибки формирует Rust"
+      },
+      {
+        "scope": "code",
+        "kind": "new",
+        "what": "`SyncPanel` + `api.ts`",
+        "after": "6 тестов через `mockIPC` на границе IPC"
+      },
+      {
+        "scope": "code",
+        "kind": "changed",
+        "what": "Конфиг Tauri",
+        "before": "`csp: null`, плагин opener",
+        "after": "строгий `csp`, послабления Vite в `devCsp`, только `core:default`"
+      }
+    ],
+    "overview": [
+      "Поток: `SyncPanel` вызывает `invoke(\"sync\", { root })` → команда `sync` в `src-tauri` переносит работу в `spawn_blocking` → `AppState::sync` берёт реестр «корень → блокнот» под мьютексом и вызывает `sync_project` из ядра → компоновщик читает `CONTEXT.md` и рендерит пакет → для готового пакета реестр лениво создаёт блокнот, провайдер получает источник → `SyncSummary` сериализуется обратно в UI.",
+      "Канонический путь (`\\\\?\\C:\\…` на Windows) используется только как ключ реестра и источник имени папки с правильным регистром; компоновщику и git уходит путь в том виде, как его ввёл пользователь, потому что Git for Windows с `\\\\?\\` работает ненадёжно.",
+      "Коммит в шапке зависит от файлов конкретного пакета, поэтому компоновщик получает функцию `commit_label(&[файлы])`, а не готовую строку: в тестах это литерал, в бою — `git::commit_label`."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "sync_project",
+        "where": "crates/livingdocs-core/src/sync.rs",
+        "signature": "pub fn sync_project(root: &Path, provider: &dyn NotebookProvider, registry: &mut NotebookRegistry, built_at: DateTime<FixedOffset>) -> Result<SyncSummary, SyncError>",
+        "text": [
+          "Проверяет корень (`RootNotFound`, если папки нет), собирает пакеты и превращает каждый `PackageOutcome` в строку итога. Блокнот создаётся только для первого готового пакета: если `CONTEXT.md` нет, провайдер не трогается вовсе.",
+          "Дата сборки приходит аргументом — тесты не зависят от часов; в приложении это `chrono::Local::now().fixed_offset()`."
+        ],
+        "code": "let registry_key = project_registry_key(root)?;\nlet project = project_name(&registry_key, root);\nlet commit_label = |files: &[String]| git::commit_label(root, files);\nlet outcomes = compose(&BuildContext {\n    root,\n    project: &project,\n    built_at,\n    commit_label: &commit_label,\n});",
+        "lang": "rust"
+      },
+      {
+        "kind": "type",
+        "name": "NotebookProvider",
+        "where": "crates/livingdocs-core/src/provider.rs",
+        "signature": "pub trait NotebookProvider: Send + Sync",
+        "text": [
+          "Синхронный намеренно: реальный провайдер (006) вызывает CLI `notebooklm` как процесс и ждёт его 7–23 с, асинхронность внутри ничего не даёт, а трейт остаётся `dyn`-совместимым без `async-trait`.",
+          "Id блокнота передаётся явно с первого дня, чтобы в 006 не менять сигнатуры всех вызовов."
+        ],
+        "code": "fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError>;\n\nfn add_source(\n    &self,\n    notebook: &NotebookId,\n    title: &str,\n    content: &str,\n) -> Result<SourceId, ProviderError>;\n\nfn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError>;",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "matches_head",
+        "where": "crates/livingdocs-core/src/git.rs",
+        "signature": "fn matches_head(root: &Path, file: &str) -> bool",
+        "text": [
+          "Заменяет `git status`: читает объект из HEAD через `cat-file blob` и сравнивает с рабочим файлом в Rust. `git status` обновляет индекс и при этом исполняет `core.fsmonitor` и clean-фильтры из `.git/config` выбранной папки — оба вектора подтверждены падающими тестами.",
+          "CRLF перед LF выбрасывается с обеих сторон, иначе checkout с `core.autocrlf=true` на Windows считался бы правкой. Любая невозможность подтвердить совпадение (файла нет в HEAD, не читается) даёт пометку «незакоммиченные правки»."
+        ],
+        "code": "let head_object = format!(\"HEAD:./{file}\");\nlet Some(committed) = git_output(root, &[\"cat-file\", \"blob\", &head_object]) else {\n    return false;\n};\nlet Ok(working) = fs::read(root.join(file)) else {\n    return false;\n};\nwithout_carriage_returns(&committed) == without_carriage_returns(&working)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "render",
+        "where": "crates/livingdocs-core/src/package.rs",
+        "signature": "pub fn render(header: &Header, body: &str) -> String",
+        "text": [
+          "Front matter с русскими ключами — тот же формат, который NotebookLM принял и цитировал в прототипе 002. Тело `CONTEXT.md` идёт как есть, только без BOM: преобразование могло бы исказить формулировки, которые потом цитируются."
+        ],
+        "code": "format!(\n    \"---\\nпроект: {}\\nсодержимое: {}\\nкоммит: {}\\nдата сборки: {}\\n---\\n\\n{}\",\n    header.project,\n    header.contents,\n    header.commit,\n    header.built_at.format(BUILT_AT_FORMAT),\n    body\n)",
+        "lang": "rust"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Модули и поток синхронизации",
+        "mermaid": "flowchart LR\n  UI[SyncPanel]:::touched -->|invoke sync| CMD[src-tauri commands]:::touched\n  CMD -->|spawn_blocking| SYNC[sync_project]:::touched\n  SYNC --> COMP[compose]:::touched\n  COMP --> PKG[package::render]:::touched\n  SYNC --> GIT[git::commit_label]:::touched\n  GIT -->|rev-parse, cat-file| GITCLI[(git CLI)]\n  SYNC --> PROV{{NotebookProvider}}:::touched\n  PROV --> FAKE[FakeProvider]:::touched\n  classDef touched stroke-width:2px"
+      },
+      {
+        "title": "Ветки",
+        "mermaid": "gitGraph\n  commit id: \"2660a50 docs\"\n  branch feat/003-first-sync-tracer\n  commit id: \"f27ae44 feature\""
+      }
+    ],
+    "files": [
+      {
+        "path": "Cargo.toml",
+        "change": "workspace: core + src-tauri, общие зависимости, release-профиль из шаблона"
+      },
+      {
+        "path": "crates/livingdocs-core/Cargo.toml",
+        "change": "крейт ядра: chrono, serde, thiserror; tempfile для тестов"
+      },
+      {
+        "path": "crates/livingdocs-core/src/lib.rs",
+        "change": "модули ядра"
+      },
+      {
+        "path": "crates/livingdocs-core/src/package.rs",
+        "change": "`Package`, `Header`, рендер шапки"
+      },
+      {
+        "path": "crates/livingdocs-core/src/composer.rs",
+        "change": "компоновщик: пакет «Глоссарий домена», пропуск и ошибка документа"
+      },
+      {
+        "path": "crates/livingdocs-core/src/provider.rs",
+        "change": "шов `NotebookProvider`, id и ошибка провайдера"
+      },
+      {
+        "path": "crates/livingdocs-core/src/fake_provider.rs",
+        "change": "провайдер в памяти, `notebooks()` и `source_content()` для проверок"
+      },
+      {
+        "path": "crates/livingdocs-core/src/git.rs",
+        "change": "метка коммита и toplevel через безопасный plumbing"
+      },
+      {
+        "path": "crates/livingdocs-core/src/sync.rs",
+        "change": "синхронизация, реестр блокнотов, итог и ошибки"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/common/mod.rs",
+        "change": "общая фиксированная дата сборки"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/composer.rs",
+        "change": "шапка литералом, BOM, пропуск, не UTF-8"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/fake_provider.rs",
+        "change": "память источников, уникальные id, неизвестный блокнот"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/git.rs",
+        "change": "12 случаев: чистый, грязный, CRLF, вне HEAD, вложенный корень, fsmonitor, clean-фильтр"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/sync.rs",
+        "change": "синхронизирован, пропущен, нет корня, блокнот на проект, дубли, корень диска, сбой провайдера"
+      },
+      {
+        "path": "src-tauri/Cargo.toml",
+        "change": "приложение поверх ядра, без плагина opener"
+      },
+      {
+        "path": "src-tauri/src/commands.rs",
+        "change": "команды `sync`, `default_project_root`, `CommandError` с тестами сериализации"
+      },
+      {
+        "path": "src-tauri/src/lib.rs",
+        "change": "регистрация состояния и команд"
+      },
+      {
+        "path": "src-tauri/src/main.rs",
+        "change": "точка входа из шаблона"
+      },
+      {
+        "path": "src-tauri/build.rs",
+        "change": "tauri-build из шаблона"
+      },
+      {
+        "path": "src-tauri/tauri.conf.json",
+        "change": "имя LivingDocs, строгий `csp` и `devCsp`"
+      },
+      {
+        "path": "src-tauri/capabilities/default.json",
+        "change": "только `core:default`"
+      },
+      {
+        "path": "src-tauri/.gitignore",
+        "change": "из шаблона"
+      },
+      {
+        "path": "src/api.ts",
+        "change": "типы итога и обёртки `invoke`"
+      },
+      {
+        "path": "src/SyncPanel.tsx",
+        "change": "форма, статусы пакетов, ошибка, блокировка кнопки"
+      },
+      {
+        "path": "src/SyncPanel.test.tsx",
+        "change": "6 сценариев UI через `mockIPC`"
+      },
+      {
+        "path": "src/App.tsx",
+        "change": "корень приложения"
+      },
+      {
+        "path": "src/App.css",
+        "change": "стили панели, светлая и тёмная тема"
+      },
+      {
+        "path": "src/test-setup.ts",
+        "change": "jest-dom, cleanup, clearMocks"
+      },
+      {
+        "path": "src/main.tsx",
+        "change": "из шаблона"
+      },
+      {
+        "path": "src/vite-env.d.ts",
+        "change": "из шаблона"
+      },
+      {
+        "path": "vitest.config.ts",
+        "change": "jsdom и setup-файл"
+      },
+      {
+        "path": "vite.config.ts",
+        "change": "из шаблона"
+      },
+      {
+        "path": "tsconfig.json",
+        "change": "из шаблона"
+      },
+      {
+        "path": "tsconfig.node.json",
+        "change": "добавлен `vitest.config.ts`"
+      },
+      {
+        "path": "index.html",
+        "change": "заголовок LivingDocs, `lang=ru`"
+      },
+      {
+        "path": "package.json",
+        "change": "без plugin-opener; vitest, jsdom, Testing Library с точными версиями старше двух недель"
+      },
+      {
+        "path": "package-lock.json",
+        "change": "lockfile npm"
+      },
+      {
+        "path": "Cargo.lock",
+        "change": "lockfile Cargo"
+      },
+      {
+        "path": ".vscode/extensions.json",
+        "change": "из шаблона"
+      },
+      {
+        "path": "src-tauri/icons/128x128.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/128x128@2x.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/32x32.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square107x107Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square142x142Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square150x150Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square284x284Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square30x30Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square310x310Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square44x44Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square71x71Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/Square89x89Logo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/StoreLogo.png",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/icon.icns",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/icon.ico",
+        "change": "иконка из шаблона create-tauri-app"
+      },
+      {
+        "path": "src-tauri/icons/icon.png",
+        "change": "иконка из шаблона create-tauri-app"
+      }
+    ],
+    "decisions": [
+      {
+        "title": "Ядро отдельным крейтом",
+        "why": "тесты не компилируют WebView, цикл TDD — секунды; 009 переиспользует ядро без окна",
+        "rejected": "всё в `src-tauri` по шаблону"
+      },
+      {
+        "title": "Синхронный `NotebookProvider` с `NotebookId` в методах",
+        "why": "внутри блокирующий процесс CLI; id блокнота понадобится в 006",
+        "rejected": "`#[async_trait]` и провайдер, «знающий» свой блокнот"
+      },
+      {
+        "title": "Отсутствующий `CONTEXT.md` — пропуск пакета, а не ошибка",
+        "why": "сразу поведение тикета 004, где часть из 5–7 пакетов может отсутствовать",
+        "rejected": "ошибка всей синхронизации `ContextMissing`"
+      },
+      {
+        "title": "Текст ошибки формирует Rust",
+        "why": "одна формулировка для окна и будущего CLI (009)",
+        "rejected": "только `kind` в IPC и тексты в UI"
+      },
+      {
+        "title": "Грязность через `cat-file` и сравнение в Rust",
+        "why": "`git status` исполняет fsmonitor и clean-фильтры из конфига чужого репозитория",
+        "rejected": "`git status` с `-c core.fsmonitor=false` — фильтры всё равно запускаются",
+        "risk": "partial clone без объекта — подкачка запрещена, файл помечается как изменённый",
+        "riskClosed": true
+      },
+      {
+        "title": "`PackageOutcome` и `PackageStatus` не объединены",
+        "why": "разные слои: в 005 у статуса появятся «без изменений», «заменён», «удалён»",
+        "rejected": "общий enum по совету ревью Standards"
+      }
+    ],
+    "gates": [
+      {
+        "name": "cargo test --workspace",
+        "result": "28 / 28",
+        "status": "ok",
+        "scope": "f27ae44"
+      },
+      {
+        "name": "npx vitest run",
+        "result": "6 / 6",
+        "status": "ok",
+        "scope": "f27ae44"
+      },
+      {
+        "name": "cargo clippy --workspace --all-targets -D warnings",
+        "result": "0 предупреждений",
+        "status": "ok",
+        "scope": "f27ae44"
+      },
+      {
+        "name": "tsc --noEmit",
+        "result": "exit 0",
+        "status": "ok",
+        "scope": "f27ae44"
+      },
+      {
+        "name": "/review Standards + Spec (opus)",
+        "result": "исправлено или обосновано",
+        "status": "ok",
+        "scope": "до коммита"
+      },
+      {
+        "name": "ручная проверка окна",
+        "result": "подтверждено пользователем",
+        "status": "ok",
+        "scope": "tauri dev"
+      }
+    ],
+    "gatesNote": "Боевой `csp` проверен только конфигурацией: `tauri build` не запускался.",
+    "log": [
+      {
+        "phase": "Подготовка",
+        "text": "Прочитаны тикет 003, ADR-0001, выводы прототипа 002; согласованы поле пути, workspace, docs-коммит и UI-тесты."
+      },
+      {
+        "phase": "Допрос",
+        "text": "`/grill-with-docs`: 3 раунда, 16 решений; черновик из другой сессии сверен — расходился по 5 пунктам."
+      },
+      {
+        "phase": "Каркас",
+        "text": "`create-tauri-app@4.7.5` в scratchpad, перенос в workspace, без плагина opener."
+      },
+      {
+        "phase": "TDD ядра",
+        "text": "Компоновщик, фейковый провайдер, git, синхронизация: каждый шаг — RED на утверждении, затем GREEN."
+      },
+      {
+        "phase": "TDD UI и Tauri",
+        "text": "`SyncPanel` через `mockIPC`, тонкие команды поверх ядра, clippy чистый."
+      },
+      {
+        "phase": "Ревью",
+        "text": "`/review` нашёл нарушение глоссария (`PackageReport`) и fsmonitor; исправлено с регрессионными тестами."
+      },
+      {
+        "phase": "Безопасность",
+        "text": "Автоматическое ревью указало на clean-фильтры; `git status` заменён на `cat-file` и сравнение в Rust."
+      },
+      {
+        "phase": "Завершение",
+        "text": "Docs-коммит `2660a50` в main, фича `f27ae44` на ветке, тикет закрыт."
+      }
+    ]
+  },
+  "next": {
+    "open": [
+      {
+        "title": "Слить ветку",
+        "text": "`feat/003-first-sync-tracer` не слита в main; remote не настроен."
+      },
+      {
+        "title": "Doc-комментарий `BuildContext.commit_label`",
+        "text": "упоминает «package source files» — после переименования должно быть «document files»."
+      },
+      {
+        "title": "Путь по умолчанию в сборке",
+        "text": "git toplevel от cwd пуст при запуске из проводника; кандидат — запоминать последний путь."
+      },
+      {
+        "title": "Проверка боевого CSP",
+        "text": "нужен прогон `tauri build` через очередь и осмотр окна."
+      },
+      {
+        "title": "Следующий тикет",
+        "text": "005 (манифест хешей) — закрывает дубли и разблокирует 006 и 009; 004 расширяет компоновщик."
+      }
+    ],
+    "links": [
+      {
+        "label": "Тикет",
+        "text": "~/.claude-workspace/D--LivingDocs/issues/003-first-sync-tracer.md"
+      },
+      {
+        "label": "ADR",
+        "text": "docs/adr/0001-rust-core-notebooklm-cli.md"
+      },
+      {
+        "label": "Выводы прототипа",
+        "text": "~/.claude-workspace/D--LivingDocs/research/002-notebook-link.md"
+      }
+    ]
+  }
+}

@@ -1,0 +1,245 @@
+{
+  "project": "LivingDocs",
+  "since": "562b3ba",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "d3c9b93",
+      "emoji": "",
+      "message": "Add notebook chat with citations tied to package builds",
+      "files": [
+        "crates/livingdocs-core/src/chat.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/manifest.rs",
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/package.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/src/reconcile.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/chat.rs",
+        "crates/livingdocs-core/tests/common/mod.rs",
+        "crates/livingdocs-core/tests/common/scripted_cli.rs",
+        "crates/livingdocs-core/tests/composer.rs",
+        "crates/livingdocs-core/tests/fake_provider.rs",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/10-ask-citations.json",
+        "crates/livingdocs-core/tests/manifest.rs",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "crates/livingdocs-core/tests/reconcile.rs",
+        "crates/livingdocs-core/tests/sync.rs",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "a1484cf",
+      "emoji": "",
+      "message": "Tidy notebook chat after review",
+      "files": [
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "src/ChatPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "70af34d",
+      "emoji": "",
+      "message": "Label chat turns, render notebook Markdown, hide stale sync summary",
+      "files": [
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/chat.rs",
+      "change": "",
+      "additions": 68,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_provider.rs",
+      "change": "",
+      "additions": 76,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/manifest.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/notebooklm_provider.rs",
+      "change": "",
+      "additions": 39,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/package.rs",
+      "change": "",
+      "additions": 9,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/provider.rs",
+      "change": "",
+      "additions": 18,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/reconcile.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/chat.rs",
+      "change": "",
+      "additions": 268,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/mod.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/scripted_cli.rs",
+      "change": "",
+      "additions": 71,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/composer.rs",
+      "change": "",
+      "additions": 10,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fake_provider.rs",
+      "change": "",
+      "additions": 120,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/10-ask-citations.json",
+      "change": "",
+      "additions": 75,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/manifest.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+      "change": "",
+      "additions": 59,
+      "deletions": 68
+    },
+    {
+      "path": "crates/livingdocs-core/tests/reconcile.rs",
+      "change": "",
+      "additions": 114,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/sync.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 64,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 87,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 177,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 152,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 30,
+      "deletions": 0
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 25,
+      "deletions": 6
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 24,
+      "deletions": 1
+    }
+  ]
+}

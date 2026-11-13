@@ -1,0 +1,359 @@
+{
+  "project": "LivingDocs",
+  "since": "ed556a0",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "99d398b",
+      "emoji": "",
+      "message": "Generalize media generation over a media kind",
+      "files": [
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "crates/livingdocs-core/src/media.rs",
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/tests/fake_provider.rs",
+        "crates/livingdocs-core/tests/media.rs",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/InfographicPanel.test.tsx",
+        "src/InfographicPanel.tsx",
+        "src/MediaPanel.test.tsx",
+        "src/MediaPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "65143cb",
+      "emoji": "",
+      "message": "Generate a podcast of the project's notebook on request",
+      "files": [
+        "Cargo.lock",
+        "crates/livingdocs-core/assets/fake-podcast.m4a",
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "crates/livingdocs-core/src/media.rs",
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/tests/fake_provider.rs",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/22-generate-audio-started.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/23-download-audio.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/24-artifact-wait-timeout.json",
+        "crates/livingdocs-core/tests/media.rs",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "src-tauri/Cargo.toml",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/tauri.conf.json",
+        "src/App.css",
+        "src/MediaPanel.test.tsx",
+        "src/MediaPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "caeadbe",
+      "emoji": "",
+      "message": "Lay the window out as a chat: files, conversation, media",
+      "files": [
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/project_files.rs",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/tauri.conf.json",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/ProjectFiles.test.tsx",
+        "src/ProjectFiles.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "72baae3",
+      "emoji": "",
+      "message": "Explain how the project works in docs/",
+      "files": [
+        "README.md",
+        "docs/README.md",
+        "docs/architecture.md",
+        "docs/development.md",
+        "docs/how-it-works.md",
+        "docs/user-guide.md"
+      ]
+    },
+    {
+      "hash": "2003540",
+      "emoji": "",
+      "message": "Stop repeating packages in the sidebar and shorten media captions",
+      "files": [
+        "docs/user-guide.md",
+        "src/MediaPanel.test.tsx",
+        "src/MediaPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx"
+      ]
+    },
+    {
+      "hash": "e441b95",
+      "emoji": "",
+      "message": "Show project files only for the folder and provider they were listed for",
+      "files": [
+        "src/ProjectFiles.test.tsx",
+        "src/ProjectFiles.tsx"
+      ]
+    },
+    {
+      "hash": "5aebe99",
+      "emoji": "",
+      "message": "Correct what survives a running generation and the media recipe",
+      "files": [
+        "docs/development.md",
+        "docs/user-guide.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "change": "",
+      "additions": 7,
+      "deletions": 0
+    },
+    {
+      "path": "README.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/assets/fake-podcast.m4a",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_provider.rs",
+      "change": "",
+      "additions": 17,
+      "deletions": 5
+    },
+    {
+      "path": "crates/livingdocs-core/src/media.rs",
+      "change": "",
+      "additions": 24,
+      "deletions": 17
+    },
+    {
+      "path": "crates/livingdocs-core/src/notebooklm_provider.rs",
+      "change": "",
+      "additions": 142,
+      "deletions": 54
+    },
+    {
+      "path": "crates/livingdocs-core/src/provider.rs",
+      "change": "",
+      "additions": 46,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 74,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fake_provider.rs",
+      "change": "",
+      "additions": 21,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/22-generate-audio-started.json",
+      "change": "",
+      "additions": 4,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/23-download-audio.json",
+      "change": "",
+      "additions": 10,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/24-artifact-wait-timeout.json",
+      "change": "",
+      "additions": 5,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/media.rs",
+      "change": "",
+      "additions": 179,
+      "deletions": 22
+    },
+    {
+      "path": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+      "change": "",
+      "additions": 140,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/tests/project_files.rs",
+      "change": "",
+      "additions": 107,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/README.md",
+      "change": "",
+      "additions": 14,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 111,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/development.md",
+      "change": "",
+      "additions": 62,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 88,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 90,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/Cargo.toml",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 231,
+      "deletions": 52
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/tauri.conf.json",
+      "change": "",
+      "additions": 10,
+      "deletions": 4
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 217,
+      "deletions": 29
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 12,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 45,
+      "deletions": 27
+    },
+    {
+      "path": "src/InfographicPanel.test.tsx",
+      "change": "",
+      "additions": 0,
+      "deletions": 373
+    },
+    {
+      "path": "src/InfographicPanel.tsx",
+      "change": "",
+      "additions": 0,
+      "deletions": 211
+    },
+    {
+      "path": "src/MediaPanel.test.tsx",
+      "change": "",
+      "additions": 492,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/MediaPanel.tsx",
+      "change": "",
+      "additions": 256,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/ProjectFiles.test.tsx",
+      "change": "",
+      "additions": 107,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/ProjectFiles.tsx",
+      "change": "",
+      "additions": 92,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 35,
+      "deletions": 7
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 81,
+      "deletions": 58
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 30,
+      "deletions": 6
+    }
+  ]
+}

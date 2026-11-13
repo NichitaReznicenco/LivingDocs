@@ -1,0 +1,215 @@
+{
+  "project": "LivingDocs",
+  "since": "5a8ef53",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "e98877c",
+      "emoji": "",
+      "message": "Add real notebooklm-py provider with switchable settings",
+      "files": [
+        "Cargo.lock",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/00-auth-required.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/02-create.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/03-add-text-03-tickets.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/04-wait-01-glossary.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/04-wait-timeout.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/05-list-before-delete.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/07-delete-source.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/14-auth-expired.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/15-list-missing-notebook.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/16-delete-missing-source.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/17-network-error.json",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "src-tauri/Cargo.toml",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/settings.rs",
+        "src/App.css",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "562b3ba",
+      "emoji": "",
+      "message": "Tidy notebooklm provider after review",
+      "files": [
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/settings.rs"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/notebooklm_provider.rs",
+      "change": "",
+      "additions": 284,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/provider.rs",
+      "change": "",
+      "additions": 12,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/00-auth-required.json",
+      "change": "",
+      "additions": 11,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/02-create.json",
+      "change": "",
+      "additions": 10,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/03-add-text-03-tickets.json",
+      "change": "",
+      "additions": 8,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/04-wait-01-glossary.json",
+      "change": "",
+      "additions": 6,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/04-wait-timeout.json",
+      "change": "",
+      "additions": 7,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/05-list-before-delete.json",
+      "change": "",
+      "additions": 46,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/07-delete-source.json",
+      "change": "",
+      "additions": 7,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/14-auth-expired.json",
+      "change": "",
+      "additions": 5,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/15-list-missing-notebook.json",
+      "change": "",
+      "additions": 5,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/16-delete-missing-source.json",
+      "change": "",
+      "additions": 5,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/17-network-error.json",
+      "change": "",
+      "additions": 5,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+      "change": "",
+      "additions": 358,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/Cargo.toml",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 126,
+      "deletions": 13
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 6,
+      "deletions": 5
+    },
+    {
+      "path": "src-tauri/src/settings.rs",
+      "change": "",
+      "additions": 140,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 28,
+      "deletions": 0
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 62,
+      "deletions": 1
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 77,
+      "deletions": 0
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 13,
+      "deletions": 0
+    }
+  ]
+}

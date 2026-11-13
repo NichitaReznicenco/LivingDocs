@@ -1,0 +1,87 @@
+{
+  "project": "LivingDocs",
+  "since": "21c4628",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "a216a86",
+      "emoji": "",
+      "message": "Format ticket 005 files with rustfmt",
+      "files": [
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "crates/livingdocs-core/src/reconcile.rs",
+        "crates/livingdocs-core/tests/fake_provider.rs",
+        "crates/livingdocs-core/tests/manifest.rs",
+        "crates/livingdocs-core/tests/reconcile.rs"
+      ]
+    },
+    {
+      "hash": "2e8d451",
+      "emoji": "",
+      "message": "Add README with setup, Stop hook and limits",
+      "files": [
+        "README.md"
+      ]
+    },
+    {
+      "hash": "0e427b8",
+      "emoji": "",
+      "message": "Record ADR-0002 on the app-side manifest",
+      "files": [
+        "docs/adr/0002-app-side-manifest-reconciled-with-notebook.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "README.md",
+      "change": "",
+      "additions": 81,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_provider.rs",
+      "change": "",
+      "additions": 11,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/src/reconcile.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fake_provider.rs",
+      "change": "",
+      "additions": 10,
+      "deletions": 7
+    },
+    {
+      "path": "crates/livingdocs-core/tests/manifest.rs",
+      "change": "",
+      "additions": 10,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/tests/reconcile.rs",
+      "change": "",
+      "additions": 6,
+      "deletions": 10
+    },
+    {
+      "path": "docs/adr/0002-app-side-manifest-reconciled-with-notebook.md",
+      "change": "",
+      "additions": 18,
+      "deletions": 0,
+      "added": true
+    }
+  ]
+}

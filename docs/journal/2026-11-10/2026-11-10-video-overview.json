@@ -1,0 +1,424 @@
+{
+  "title": "Видеообзор по кнопке: тикет 018",
+  "date": "2026-11-10",
+  "slug": "video-overview",
+  "accent": {
+    "light": "#7a3fa6",
+    "dark": "#c39be6"
+  },
+  "refs": [
+    {
+      "text": "018 Видеообзор",
+      "status": "ok",
+      "label": "done"
+    },
+    {
+      "text": "Видео в окне (фейк)",
+      "status": "ok",
+      "label": "проверено"
+    },
+    {
+      "text": "main @ 985a858",
+      "status": "ok",
+      "label": "запушено"
+    }
+  ],
+  "metrics": [
+    {
+      "label": "Rust-тесты",
+      "value": "179 → 189",
+      "note": "core 141 → 147, src-tauri 38 → 42"
+    },
+    {
+      "label": "UI-тесты",
+      "value": "68 → 73",
+      "note": "vitest"
+    },
+    {
+      "label": "Живая проба CLI",
+      "value": "≈9 мин",
+      "note": "brief, 2:22, 13,1 МБ"
+    },
+    {
+      "label": "Заготовка фейка",
+      "value": "90 КБ",
+      "note": "H.264 640×360, 3 с"
+    }
+  ],
+  "summary": {
+    "outcomes": [
+      "Кнопка «Видео» генерирует короткий видеообзор блокнота на русском в стиле рисунков на доске, сохраняет `video.mp4` и играет его в окне.",
+      "Пока идёт генерация любого медиа, все три кнопки неактивны; видео видно после перезагрузки окна.",
+      "Тестовые ответы CLI для видео записаны с живой пробы до кода; бюджет ожидания 30 минут взят из замера.",
+      "Фейковый провайдер отдаёт 3-секундный ролик из готовой инфографики со звоном.",
+      "Новый вид медиа не компилируется, пока его не внесли в `MediaKind::ALL`."
+    ]
+  },
+  "guide": {
+    "run": [
+      {
+        "cmd": "npm run tauri dev",
+        "note": "провайдер «Фейковый», «Синхронизировать», затем «Видео»"
+      }
+    ],
+    "steps": [
+      "Справа «Видео» — «Видео генерируется — обычно 5–15 минут · 0:00», все кнопки медиа неактивны.",
+      "Готово — плеер 16:9 под подкастом, «Сохранено: video.mp4 · сделано …».",
+      "F5 — плеер на месте; во весь экран — кнопкой плеера."
+    ],
+    "behavior": [
+      {
+        "where": "Медиа",
+        "before": "инфографика и подкаст",
+        "after": "инфографика, подкаст и видео"
+      },
+      {
+        "where": "Таймаут видео",
+        "before": "—",
+        "after": "«Gemini Notebook не успел сгенерировать видео за 30 минут. Попробуйте позже»"
+      }
+    ],
+    "limits": [
+      "Видео из окна на Gemini Notebook не проверено: лимит генерации видео на аккаунте исчерпан. Генерация на Gemini проверена пробой из CLI.",
+      "Префикс «Блокнот недоступен» у таймаута и лимита остаётся (тикет 019)."
+    ]
+  },
+  "tech": {
+    "changes": [
+      {
+        "scope": "arch",
+        "kind": "new",
+        "what": "`MediaKind::Video`",
+        "before": "два вида медиа",
+        "after": "три; файл `video.mp4`, «видео» в текстах ошибок"
+      },
+      {
+        "scope": "arch",
+        "kind": "changed",
+        "what": "Проверка `MediaKind::ALL`",
+        "before": "список вручную, компилятор молчит",
+        "after": "исчерпывающий `match` рядом с `ALL`"
+      },
+      {
+        "scope": "arch",
+        "kind": "refactor",
+        "what": "`PodcastAudio` → `MediaFile`",
+        "before": "тип только для подкаста",
+        "after": "общий для подкаста и видео в Rust и TS"
+      },
+      {
+        "scope": "arch",
+        "kind": "new",
+        "what": "Команда `video`, поле `MediaState.video`",
+        "before": "—",
+        "after": "по образцу подкаста"
+      },
+      {
+        "scope": "code",
+        "kind": "new",
+        "what": "Рецепт видео в `MediaRecipe`",
+        "before": "—",
+        "after": "`--format brief --style whiteboard`, ожидание 1800 с"
+      },
+      {
+        "scope": "code",
+        "kind": "new",
+        "what": "Фикстуры 25–27 и `with_stderr`",
+        "before": "—",
+        "after": "ответы живого CLI; ожидание с 502 в stderr и кодом 0 — успех"
+      },
+      {
+        "scope": "code",
+        "kind": "new",
+        "what": "`fake-video.mp4`",
+        "before": "—",
+        "after": "WinRT `MediaComposition`: картинка + звон"
+      },
+      {
+        "scope": "code",
+        "kind": "changed",
+        "what": "`MediaPanel`",
+        "before": "кнопки и показ для двух видов",
+        "after": "`KINDS.video`, `<video controls>` 16:9"
+      }
+    ],
+    "overview": [
+      "Видео прошло по рецепту из `docs/development.md` без правок вне его пяти шагов: вариант `MediaKind`, рецепт CLI, заготовка фейка, команда Tauri, кнопка и показ в `MediaPanel`. Это проверка префакторинга «медиа по виду» из тикета 015.",
+      "До кода прошла живая проба из CLI: старт генерации запустил пользователь (квота), ожидание и скачивание — фоновыми командами сессии. Из неё взяты фикстуры, бюджет ожидания и текст подсказки; по пути CLI сам повторил HTTP 502 и вышел с кодом 0, это закреплено тестом.",
+      "Видео идёт в окно тем же путём, что подкаст: путь файла и `made_at` через IPC, файл — через asset protocol, `?v=made_at` против кэша. Scope и CSP из 015 уже покрывали `video.mp4`."
+    ],
+    "internals": [
+      {
+        "kind": "config",
+        "name": "проверка MediaKind::ALL",
+        "where": "crates/livingdocs-core/src/provider.rs",
+        "signature": "const _: fn(MediaKind) = |kind| match kind { … };",
+        "text": [
+          "Безымянная константа-замыкание с исчерпывающим `match` стоит рядом с `ALL`. Новый вариант сначала ломает компиляцию именно здесь — так и вышло при добавлении `Video`: первая ошибка `provider.rs:99`. Неиспользуемой функции нет, поэтому clippy не ругается на мёртвый код."
+        ],
+        "code": "const _: fn(MediaKind) = |kind| match kind {\n    MediaKind::Infographic | MediaKind::Podcast | MediaKind::Video => {}\n};\n\nimpl MediaKind {\n    pub const ALL: [MediaKind; 3] = [MediaKind::Infographic, MediaKind::Podcast, MediaKind::Video];",
+        "lang": "rust"
+      },
+      {
+        "kind": "type",
+        "name": "MediaRecipe (видео)",
+        "where": "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "signature": "MediaKind::Video => Self { … }",
+        "text": [
+          "Вся специфика видео для CLI — одна ветка рецепта: слово `video` для `generate` и `download`, формат и стиль, бюджет 1800 с. Общие шаги генерации не менялись."
+        ],
+        "code": "MediaKind::Video => Self {\n    kind,\n    command: \"video\",\n    brief: VIDEO_BRIEF,\n    options: &[\"--format\", \"brief\", \"--style\", \"whiteboard\"],\n    ready_timeout_secs: VIDEO_READY_TIMEOUT_SECS,\n    not_generated: \"видео не сгенерировано\",\n},",
+        "lang": "rust"
+      },
+      {
+        "kind": "test",
+        "name": "video_wait_that_retried_server_errors_on_stderr_still_succeeds",
+        "where": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "signature": "fn video_wait_that_retried_server_errors_on_stderr_still_succeeds()",
+        "text": [
+          "Фиксирующий тест: провайдер судит по коду выхода и JSON в stdout, а не по наличию stderr. Текст предупреждений — дословно из живой пробы. До реализации он падал только из-за заглушки `MediaUnsupported`, поведение разбора stderr уже было верным."
+        ]
+      },
+      {
+        "kind": "config",
+        "name": "make-fake-video.ps1",
+        "where": "scratchpad (описан в docs/development.md)",
+        "signature": "powershell.exe -File make-fake-video.ps1 -Image … -Audio … -Out …",
+        "text": [
+          "WinRT `MediaComposition` доступен только из Windows PowerShell 5.1. Коллекции `Clips` и `BackgroundAudioTracks` приходят как `__ComObject` без `Add`, поэтому метод вызывается через `ICollection[T]`. Рендер — `RenderToFileAsync` с профилем `CreateMp4`, 640×360, 150 кбит/с."
+        ],
+        "code": "[System.Collections.Generic.ICollection[Windows.Media.Editing.MediaClip]].GetMethod('Add').Invoke($composition.Clips, @($clip))",
+        "lang": "powershell"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Проба до кода",
+        "mermaid": "sequenceDiagram\n  participant U as Пользователь\n  participant S as Сессия\n  participant C as notebooklm CLI\n  U->>C: generate video … --format brief --style whiteboard\n  C-->>U: task_id, pending\n  S->>C: artifact wait --timeout 3600 (фон)\n  C-->>S: completed за 447 с, 502 повторён в stderr\n  S->>C: download video --force\n  C-->>S: video.mp4 13,1 МБ\n  S->>S: фикстуры 25–27, бюджет 1800 с"
+      }
+    ],
+    "files": [
+      {
+        "path": "crates/livingdocs-core/assets/fake-video.mp4",
+        "change": "заготовка фейка: картинка 3 с под звон, H.264"
+      },
+      {
+        "path": "crates/livingdocs-core/src/fake_provider.rs",
+        "change": "видео из заготовки"
+      },
+      {
+        "path": "crates/livingdocs-core/src/media.rs",
+        "change": "имя файла video.mp4"
+      },
+      {
+        "path": "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "change": "рецепт видео, бриф, бюджет 1800 с"
+      },
+      {
+        "path": "crates/livingdocs-core/src/provider.rs",
+        "change": "MediaKind::Video, проверка ALL, «видео»"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/common/scripted_cli.rs",
+        "change": "with_stderr для ответов с диагностикой"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/fixtures/notebooklm/25-generate-video-started.json",
+        "change": "живой ответ старта видео"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/fixtures/notebooklm/26-artifact-wait-video-completed.json",
+        "change": "живой ответ ожидания, ссылка обезличена"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/fixtures/notebooklm/27-download-video.json",
+        "change": "живой ответ скачивания"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/media.rs",
+        "change": "видео рядом с подкастом, ftyp, kept"
+      },
+      {
+        "path": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "change": "аргументы, 502 в stderr, лимит, сбой, таймаут видео"
+      },
+      {
+        "path": "docs/architecture.md",
+        "change": "команда video, файл video.mp4"
+      },
+      {
+        "path": "docs/development.md",
+        "change": "заготовка видео, фикстуры, рецепт вида с пробой до кода"
+      },
+      {
+        "path": "docs/how-it-works.md",
+        "change": "видео в таблице медиа"
+      },
+      {
+        "path": "docs/user-guide.md",
+        "change": "кнопка «Видео», сообщения"
+      },
+      {
+        "path": "src-tauri/src/commands.rs",
+        "change": "MediaFile, video, MediaState.video"
+      },
+      {
+        "path": "src-tauri/src/lib.rs",
+        "change": "регистрация video"
+      },
+      {
+        "path": "src/App.css",
+        "change": "плеер видео 16:9"
+      },
+      {
+        "path": "src/MediaPanel.test.tsx",
+        "change": "сценарии видео, мок video"
+      },
+      {
+        "path": "src/MediaPanel.tsx",
+        "change": "KINDS.video, generateVideo, <video>"
+      },
+      {
+        "path": "src/SyncPanel.test.tsx",
+        "change": "мок media_state с video: null"
+      },
+      {
+        "path": "src/api.ts",
+        "change": "MediaKind video, MediaFile, generateVideo"
+      }
+    ],
+    "decisions": [
+      {
+        "title": "Формат brief, стиль whiteboard",
+        "why": "короткий ролик по проекту; доска подходит под модули и путь данных",
+        "rejected": "explainer (длиннее), cinematic (нужна AI Ultra, 30–40 мин), short (вертикальный)"
+      },
+      {
+        "title": "Проба из CLI до кода",
+        "why": "фикстуры и бюджет из живого ответа; тариф проверен до работы",
+        "rejected": "фикстуры по исходникам, как у подкаста"
+      },
+      {
+        "title": "Бюджет ожидания 1800 с",
+        "why": "≈3× от замера в 9 минут, совпадает с умолчанием CLI",
+        "rejected": "2700 с как у подкаста; 1200 с",
+        "risk": "замер один",
+        "riskClosed": false
+      },
+      {
+        "title": "Заготовка через MediaComposition",
+        "why": "из готовых картинки и звона, без генерации кадров",
+        "rejected": "кадры скриптом + MediaTranscoder; без заготовки"
+      },
+      {
+        "title": "Проверка ALL рядом с ним",
+        "why": "забытый вид не компилируется",
+        "rejected": "только строка в рецепте документации"
+      },
+      {
+        "title": "♻️ и ✨ одним коммитом",
+        "why": "решение пользователя",
+        "rejected": "отдельный ♻️-коммит"
+      }
+    ],
+    "gates": [
+      {
+        "name": "cargo test --workspace -j 2",
+        "result": "exit 0 · core 147, src-tauri 42",
+        "status": "ok"
+      },
+      {
+        "name": "vitest",
+        "result": "73 / 73",
+        "status": "ok"
+      },
+      {
+        "name": "tsc --noEmit",
+        "result": "0",
+        "status": "ok"
+      },
+      {
+        "name": "cargo clippy -D warnings",
+        "result": "exit 0",
+        "status": "ok"
+      },
+      {
+        "name": "cargo fmt --check",
+        "result": "exit 0",
+        "status": "ok"
+      },
+      {
+        "name": "Живое видео в окне, фейк",
+        "result": "заготовка 3 с играет",
+        "status": "ok"
+      },
+      {
+        "name": "Видео из окна на Gemini",
+        "result": "не проверено",
+        "status": "warn",
+        "scope": "лимит аккаунта; генерация проверена пробой CLI"
+      }
+    ],
+    "gatesNote": "Ревью не проводилось: видео добавлено по рецепту поверх каркаса, прошедшего /review утром. Статус CI на push не проверен.",
+    "log": [
+      {
+        "phase": "Допрос",
+        "text": "`/grill-me` в два раунда: формат, бриф, префакторинг, проба, стиль, заготовка, показ, бюджет."
+      },
+      {
+        "phase": "Проба",
+        "text": "Старт генерации из CLI запустил пользователь; ожидание 447 с и скачивание — фоновыми командами. Видео 2:22, 13,1 МБ."
+      },
+      {
+        "phase": "Префакторинг",
+        "text": "Проверка `ALL` и `MediaFile`; core 141, Tauri 38, UI 68 — зелёные. Прогон в новом worktree шёл 28 минут: сборка с нуля."
+      },
+      {
+        "phase": "Заготовка",
+        "text": "`MediaComposition` из PowerShell 5.1; первый запуск упал на `Clips.Add`, обход через `ICollection[T]`."
+      },
+      {
+        "phase": "TDD",
+        "text": "RED → GREEN по слоям: core `MediaUnsupported`, CLI 5 тестов, Tauri заглушка `Internal`, UI «нет кнопки Видео»."
+      },
+      {
+        "phase": "Контракт IPC",
+        "text": "22 теста `SyncPanel` упали: мок `media_state` без `video` ронял панель. Мок обновлён."
+      },
+      {
+        "phase": "Выпуск",
+        "text": "Коммит `985a858`, fast-forward в `main`, push, пересборка exe, worktree удалён. Видео на фейке в живом окне играет; на Gemini из окна — после восстановления лимита."
+      }
+    ]
+  },
+  "next": {
+    "open": [
+      {
+        "title": "Видео из окна на Gemini",
+        "text": "После восстановления лимита: провайдер «Gemini Notebook» → «Видео» → плеер."
+      },
+      {
+        "title": "019 Хвосты ревью",
+        "text": "Префикс «Блокнот недоступен» у таймаута и лимита, `overflow-wrap` на 480 px, файлы у пропущенного пакета, scope asset protocol, запахи."
+      },
+      {
+        "title": "Статус CI",
+        "text": "Прогон GitHub Actions на `985a858` не проверен."
+      }
+    ],
+    "links": [
+      {
+        "label": "Тикет 018",
+        "text": "issues/018-video-media.md"
+      },
+      {
+        "label": "Тикет 019",
+        "text": "issues/019-review-followups-015-017.md"
+      },
+      {
+        "label": "Рецепт вида медиа",
+        "text": "docs/development.md"
+      }
+    ]
+  }
+}

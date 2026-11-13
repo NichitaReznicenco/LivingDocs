@@ -1,0 +1,50 @@
+{
+  "project": "LivingDocs",
+  "since": "da40edb",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "a656ddd",
+      "emoji": "",
+      "message": "Hold notebook actions while settings save and surface a damaged manifest",
+      "files": [
+        "src/ChatPanel.tsx",
+        "src/InfographicPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 15,
+      "deletions": 4
+    },
+    {
+      "path": "src/InfographicPanel.tsx",
+      "change": "",
+      "additions": 15,
+      "deletions": 3
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 121,
+      "deletions": 2
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 54,
+      "deletions": 11
+    }
+  ]
+}
