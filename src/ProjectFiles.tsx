@@ -28,13 +28,13 @@ const newFolder = (name: string): Folder => ({ name, folders: new Map(), files: 
 
 /** The repository's folder tree, built from the files each package is made of. */
 function buildTree(packages: PackageFiles[]): Folder {
-  const repo = newFolder("");
+  const root = newFolder("");
   for (const item of packages) {
     if (item.state === "skipped" || item.state === "failed") continue;
     const kind = item.name.startsWith(CODE_PACKAGE_PREFIX) ? "code" : "docs";
     for (const path of item.files) {
       const parts = path.split("/");
-      let folder = repo;
+      let folder = root;
       for (const part of parts.slice(0, -1)) {
         let next = folder.folders.get(part);
         if (!next) {
@@ -48,7 +48,7 @@ function buildTree(packages: PackageFiles[]): Folder {
       }
     }
   }
-  return repo;
+  return root;
 }
 
 function FolderView({ folder, onOpen }: { folder: Folder; onOpen: (path: string) => void }) {
