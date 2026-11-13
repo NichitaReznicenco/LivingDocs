@@ -10,7 +10,7 @@ use livingdocs_core::sync::{FilesState, PackageFiles, SyncError, project_files, 
 
 const GLOSSARY: &str = "# LivingDocs\n\nПакет — единица компоновки.\n";
 
-/// A project with a glossary and one ADR, outside git and without an artifact store.
+/// A project with a glossary and one ADR, outside git.
 fn project() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("LivingDocs");

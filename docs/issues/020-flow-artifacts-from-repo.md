@@ -1,7 +1,6 @@
 # 020: Журнал, спеки и тикеты читаются из репозитория
 
-Status: in progress
-Claimed by: feat/flow-artifacts-from-repo
+Status: done — `de428aa`, `111a60c`, `54c7518`, закрывается слиянием PR ветки `feat/flow-artifacts-from-repo`
 Spec: —
 Blocked by: —
 Touches: core/composer, core/code_files, core/document, core/artifact_store, core/sync, tauri/commands, ui/ProjectFiles
@@ -20,15 +19,15 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] Пакеты журнала собираются из `docs/journal/<ГГГГ-ММ-ДД>/*.md`, по одному на месяц, в порядке дат.
-- [ ] Пакет «спецификации и тикеты» собирается из `docs/specs/*.md` и `docs/issues/*.md`.
-- [ ] Файлы в хранилище артефактов вне репозитория на результат синхронизации не влияют.
-- [ ] Нет `docs/journal/`, `docs/specs/` и `docs/issues/` — пакеты пропущены с причиной, синхронизация успешна.
-- [ ] Сгенерированные индексы журнала (`docs/journal/index.md`) в пакеты не попадают.
-- [ ] «Файлы проекта» показывают одно дерево; документ из `docs/issues/` открывается, сноска на него ведёт к процитированному месту.
-- [ ] Файлы из корневой папки `docs/` не попадают в пакеты кода; пакета «Код: docs» нет.
-- [ ] Секреты в журнале, спеках и тикетах вырезаются, как раньше.
-- [ ] ADR о чтении знаний проекта только из репозитория записан; `CONTEXT.md`, `README.md`, `docs/how-it-works.md`, `docs/architecture.md` не упоминают хранилище вне репозитория как источник.
+- [x] Пакеты журнала собираются из `docs/journal/<ГГГГ-ММ-ДД>/*.md`, по одному на месяц, в порядке дат.
+- [x] Пакет «спецификации и тикеты» собирается из `docs/specs/*.md` и `docs/issues/*.md`.
+- [x] Файлы в хранилище артефактов вне репозитория на результат синхронизации не влияют.
+- [x] Нет `docs/journal/`, `docs/specs/` и `docs/issues/` — пакеты пропущены с причиной, синхронизация успешна.
+- [x] Сгенерированные индексы журнала (`docs/journal/index.md`) в пакеты не попадают.
+- [x] «Файлы проекта» показывают одно дерево; документ из `docs/issues/` открывается, сноска на него ведёт к процитированному месту.
+- [x] Файлы из корневой папки `docs/` не попадают в пакеты кода; пакета «Код: docs» нет.
+- [x] Секреты в журнале, спеках и тикетах вырезаются, как раньше.
+- [x] ADR о чтении знаний проекта только из репозитория записан; `CONTEXT.md`, `README.md`, `docs/how-it-works.md`, `docs/architecture.md` не упоминают хранилище вне репозитория как источник.
 
 ## План
 
@@ -49,3 +48,23 @@ Triage: ready-for-agent
 | 10 | ADR, глоссарий и документация | `docs/adr/`, `CONTEXT.md`, `README.md`, `docs/how-it-works.md`, `docs/architecture.md` | `node scripts/renumber.mjs --check` → OK |
 
 **Итоговая проверка:** `cargo test --workspace -j 2` → 0 failures; `npm test` → 0 failures; `npx tsc --noEmit`; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; синхронизация с фейковым провайдером на самом репозитории → есть «История разработки 2026-11» и «Спеки и тикеты», нет «Код: docs».
+
+## Comments
+
+**2026-11-13, приёмка.** Каждый критерий закрыт тестом или проверкой:
+
+| Критерий | Доказательство |
+|---|---|
+| Журнал по месяцам | `composer::journals_become_one_history_package_per_month_in_date_order`, `journals_are_read_from_docs_in_the_repository` |
+| Спеки и тикеты | `composer::specs_then_tickets_form_one_package`, `specs_and_tickets_are_read_from_docs_in_the_repository` |
+| Хранилище вне репозитория не влияет | параметр `artifacts` удалён из `compose` и всех вызовов: второй корень передать нечем |
+| Пропуск с причиной | `composer::empty_project_skips_every_catalog_package_with_reason_in_catalog_order` |
+| Индекс журнала не читается | `composer::journals_are_read_from_docs_in_the_repository` (`docs/journal/index.md`) |
+| Одно дерево, открытие, сноска | `ProjectFiles.test.tsx`, `open_document::citation_of_a_ticket_opens_it_from_the_repository` |
+| Нет «Код: docs» | `code_packages::the_documentation_folder_is_not_code` |
+| Секреты | `composer::token_lines_are_cut_from_documents_before_packaging` (`docs/journal`) |
+| ADR и документация | ADR-0004; поиск `claude-workspace` по документации — только в ADR как история |
+
+Прогоны: `cargo test --workspace` — 42 + 157, 0 падений; `npm test` — 78/78; `tsc`, `cargo clippy -D warnings`, `cargo fmt --check` — чисто; `renumber --check` — OK.
+
+Живая синхронизация самого репозитория в фейковый блокнот: 10 источников, «История разработки 2026-11» (17 файлов из `docs/journal`), «Спеки и тикеты» (21 файл из `docs/specs` и `docs/issues`), пакета «Код: docs» нет. Живое окно через CDP не проверялось: дерево и открытие файла закрыты UI-тестами.
