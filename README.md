@@ -17,16 +17,16 @@
 
 ```
 документы проекта ──► компоновщик ──► пакеты ──► синхронизация ──► NotebookProvider ──► блокнот
- (репозиторий +        (allowlist,               (манифест хешей,   ├─ notebooklm-py (CLI)
-  хранилище             вырезание                 по одному на      └─ фейковый (без сети)
-  артефактов)           секретов)                 провайдер)
+ (репозиторий:         (allowlist,               (манифест хешей,   ├─ notebooklm-py (CLI)
+  документация          вырезание                 по одному на      └─ фейковый (без сети)
+  и код)                секретов)                 провайдер)
 ```
 
 - `crates/livingdocs-core` — ядро на Rust: компоновщик, манифест, синхронизация, чат, медиа и шов `NotebookProvider`.
 - `src-tauri` — приложение Tauri 2: команды окна, настройки, режим `livingdocs sync <папка>` без окна.
 - `src` — интерфейс на React.
 
-**Проект** — это репозиторий плюс его **хранилище артефактов** вне репозитория: `~/.claude-workspace/<путь проекта, где каждый символ вне [A-Za-z0-9-] заменён на ->` (для `D:\LivingDocs` — `D--LivingDocs`). Журналы, спеки и тикеты берутся оттуда. Термины — в [`CONTEXT.md`](CONTEXT.md), решения — в [`docs/adr`](docs/adr). Подробно: [как это работает](docs/how-it-works.md), [руководство пользователя](docs/user-guide.md), [архитектура](docs/architecture.md), [разработка](docs/development.md).
+**Проект** — это репозиторий. Журналы, спеки и тикеты берутся из его `docs/journal/`, `docs/specs/` и `docs/issues/` ([ADR-0004](docs/adr/0004-project-knowledge-only-from-repo.md)). Термины — в [`CONTEXT.md`](CONTEXT.md), решения — в [`docs/adr`](docs/adr). Подробно: [как это работает](docs/how-it-works.md), [руководство пользователя](docs/user-guide.md), [архитектура](docs/architecture.md), [разработка](docs/development.md).
 
 У Gemini Notebook нет публичного API для личных аккаунтов, поэтому реальный провайдер вызывает неофициальный `notebooklm-py` как внешний процесс ([ADR-0001](docs/adr/0001-rust-core-notebooklm-cli.md)).
 
