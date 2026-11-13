@@ -1,0 +1,1196 @@
+{
+  "project": "LivingDocs",
+  "since": "33f88df",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "143aac9",
+      "emoji": "📝",
+      "message": "[#flow-setup] Add the research behind the project",
+      "files": [
+        "docs/research/ide-chat-gemini-notebook.html"
+      ]
+    },
+    {
+      "hash": "fc259e9",
+      "emoji": "📝",
+      "message": "[#client-requests] Add client requests: brief, F-001..F-003, general requirements",
+      "files": [
+        "docs/client/README.md",
+        "docs/client/_template/client.css",
+        "docs/client/_template/feature.html",
+        "docs/client/features/F-001-mismatch-analysis.md",
+        "docs/client/features/F-001-mismatch-analysis.pdf",
+        "docs/client/features/F-002-summary-and-discussion.md",
+        "docs/client/features/F-002-summary-and-discussion.pdf",
+        "docs/client/features/F-003-edit-model.md",
+        "docs/client/features/F-003-edit-model.pdf",
+        "docs/client/meetings/2026-11-11-first-requirements.md",
+        "docs/client/originals/2026-11-11-brief.pdf",
+        "docs/client/project.md",
+        "docs/client/project.pdf"
+      ]
+    },
+    {
+      "hash": "f76d32f",
+      "emoji": "🔧",
+      "message": "[#flow-setup] Configure the engineering skills for this repo",
+      "files": [
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "docs/agents/domain.md",
+        "docs/agents/issue-tracker.md",
+        "docs/agents/test-tiers.md",
+        "docs/agents/triage-labels.md"
+      ]
+    },
+    {
+      "hash": "09b7663",
+      "emoji": "📝",
+      "message": "[#flow-setup] Document how two people share numbering and work",
+      "files": [
+        ".gitignore",
+        "CONTRIBUTING.md",
+        "docs/agents/issue-tracker.md"
+      ]
+    },
+    {
+      "hash": "d9fdbd1",
+      "emoji": "📝",
+      "message": "[#flow-setup] Add the journal of the setup session",
+      "files": [
+        "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.facts.json",
+        "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.html",
+        "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.json",
+        "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.md"
+      ]
+    },
+    {
+      "hash": "9124ac7",
+      "emoji": "✨",
+      "message": "[#flow-setup] Number tickets and ADRs right before a PR",
+      "files": [
+        ".github/workflows/docs.yml",
+        "CONTRIBUTING.md",
+        "docs/agents/issue-tracker.md",
+        "docs/agents/test-tiers.md",
+        "package.json",
+        "scripts/renumber.mjs",
+        "scripts/renumber.test.mjs"
+      ]
+    },
+    {
+      "hash": "9621a92",
+      "emoji": "🐛",
+      "message": "[#secret-redaction] Redact short passwords and secrets in assignments",
+      "files": [
+        "crates/livingdocs-core/src/secrets.rs",
+        "crates/livingdocs-core/tests/secrets.rs"
+      ]
+    },
+    {
+      "hash": "9567cd0",
+      "emoji": "📝",
+      "message": "[#flow-setup] Run clippy directly, the test queue refuses it",
+      "files": [
+        "docs/agents/test-tiers.md"
+      ]
+    },
+    {
+      "hash": "f76382a",
+      "emoji": "📝",
+      "message": "[#secret-redaction] Add the session journal for short password redaction",
+      "files": [
+        "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.facts.json",
+        "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.html",
+        "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.json",
+        "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.md"
+      ]
+    },
+    {
+      "hash": "1daa9ce",
+      "emoji": "🔀",
+      "message": "Merge pull request #5 from NichitaReznicenco/chore/flow-setup",
+      "files": []
+    },
+    {
+      "hash": "175da15",
+      "emoji": "🔀",
+      "message": "Merge pull request #6 from NichitaReznicenco/fix/secret-redaction",
+      "files": []
+    },
+    {
+      "hash": "3a72227",
+      "emoji": "📝",
+      "message": "[#migrate-flow-artifacts] Move tickets, spec and journal into docs/",
+      "files": [
+        "docs/issues/001-rust-toolchain.md",
+        "docs/issues/002-notebook-link-prototype.md",
+        "docs/issues/003-first-sync-tracer.md",
+        "docs/issues/004-doc-packages.md",
+        "docs/issues/005-hash-manifest.md",
+        "docs/issues/006-notebooklm-provider.md",
+        "docs/issues/007-notebook-chat.md",
+        "docs/issues/008-infographic.md",
+        "docs/issues/009-stop-hook-sync.md",
+        "docs/issues/010-demo-script.md",
+        "docs/issues/011-ci.md",
+        "docs/issues/012-notebook-account.md",
+        "docs/issues/013-infographic-survives-restart.md",
+        "docs/issues/014-window-without-silent-failures.md",
+        "docs/issues/015-podcast-button.md",
+        "docs/issues/016-release-sync-console.md",
+        "docs/issues/017-chat-layout.md",
+        "docs/issues/018-video-media.md",
+        "docs/issues/019-review-followups-015-017.md",
+        "docs/journal/2026-11-07/001-rust-toolchain.md",
+        "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.facts.json",
+        "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.html",
+        "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.json",
+        "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.md",
+        "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.facts.json",
+        "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.html",
+        "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.json",
+        "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.md",
+        "docs/journal/2026-11-09/2026-11-09-ci-github-actions.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-ci-github-actions.html",
+        "docs/journal/2026-11-09/2026-11-09-ci-github-actions.json",
+        "docs/journal/2026-11-09/2026-11-09-ci-github-actions.md",
+        "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.html",
+        "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.json",
+        "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.md",
+        "docs/journal/2026-11-09/2026-11-09-doc-packages.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-doc-packages.html",
+        "docs/journal/2026-11-09/2026-11-09-doc-packages.json",
+        "docs/journal/2026-11-09/2026-11-09-doc-packages.md",
+        "docs/journal/2026-11-09/2026-11-09-infographic-button.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-infographic-button.html",
+        "docs/journal/2026-11-09/2026-11-09-infographic-button.json",
+        "docs/journal/2026-11-09/2026-11-09-infographic-button.md",
+        "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.html",
+        "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.json",
+        "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.md",
+        "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.html",
+        "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.json",
+        "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.md",
+        "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.html",
+        "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.json",
+        "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.md",
+        "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.html",
+        "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.json",
+        "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.md",
+        "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.facts.json",
+        "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.html",
+        "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.json",
+        "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.md",
+        "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.facts.json",
+        "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.html",
+        "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.json",
+        "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.md",
+        "docs/journal/2026-11-10/2026-11-10-video-overview.facts.json",
+        "docs/journal/2026-11-10/2026-11-10-video-overview.html",
+        "docs/journal/2026-11-10/2026-11-10-video-overview.json",
+        "docs/journal/2026-11-10/2026-11-10-video-overview.md",
+        "docs/specs/doc-code-reconciliation.md"
+      ]
+    },
+    {
+      "hash": "760be44",
+      "emoji": "📝",
+      "message": "[#migrate-flow-artifacts] Align open tickets with the tracker and add the composer ticket",
+      "files": [
+        "docs/issues/012-notebook-account.md",
+        "docs/issues/016-release-sync-console.md",
+        "docs/issues/019-review-followups-015-017.md",
+        "docs/issues/020-flow-artifacts-from-repo.md",
+        "docs/specs/doc-code-reconciliation.md"
+      ]
+    },
+    {
+      "hash": "82789e4",
+      "emoji": "🔀",
+      "message": "Merge pull request #7 from NichitaReznicenco/chore/migrate-flow-artifacts",
+      "files": []
+    },
+    {
+      "hash": "de428aa",
+      "emoji": "✨",
+      "message": "[#flow-artifacts-from-repo] Read journal, specs and tickets from docs/",
+      "files": [
+        "crates/livingdocs-core/src/code_files.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/document.rs",
+        "crates/livingdocs-core/tests/code_packages.rs",
+        "crates/livingdocs-core/tests/composer.rs",
+        "crates/livingdocs-core/tests/open_document.rs",
+        "crates/livingdocs-core/tests/sync.rs",
+        "docs/issues/020-flow-artifacts-from-repo.md",
+        "src/ProjectFiles.test.tsx",
+        "src/ProjectFiles.tsx"
+      ]
+    },
+    {
+      "hash": "111a60c",
+      "emoji": "♻️",
+      "message": "[#flow-artifacts-from-repo] Drop the artifact store",
+      "files": [
+        "crates/livingdocs-core/src/artifact_store.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/document.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/artifact_store.rs",
+        "crates/livingdocs-core/tests/chat.rs",
+        "crates/livingdocs-core/tests/code_packages.rs",
+        "crates/livingdocs-core/tests/composer.rs",
+        "crates/livingdocs-core/tests/media.rs",
+        "crates/livingdocs-core/tests/open_document.rs",
+        "crates/livingdocs-core/tests/project_files.rs",
+        "crates/livingdocs-core/tests/sync.rs",
+        "src-tauri/src/commands.rs"
+      ]
+    },
+    {
+      "hash": "54c7518",
+      "emoji": "📝",
+      "message": "[#flow-artifacts-from-repo] Record why the artifact store is gone",
+      "files": [
+        "CONTEXT.md",
+        "README.md",
+        "docs/adr/0004-project-knowledge-only-from-repo.md",
+        "docs/architecture.md",
+        "docs/how-it-works.md"
+      ]
+    },
+    {
+      "hash": "3574328",
+      "emoji": "📝",
+      "message": "[#flow-artifacts-from-repo] Close the ticket with its acceptance evidence",
+      "files": [
+        "crates/livingdocs-core/tests/project_files.rs",
+        "docs/issues/020-flow-artifacts-from-repo.md"
+      ]
+    },
+    {
+      "hash": "f796878",
+      "emoji": "♻️",
+      "message": "[#flow-artifacts-from-repo] Apply review notes on naming and references",
+      "files": [
+        "CONTEXT.md",
+        "docs/adr/0004-project-knowledge-only-from-repo.md",
+        "src/ProjectFiles.tsx"
+      ]
+    },
+    {
+      "hash": "dfa66ae",
+      "emoji": "🔀",
+      "message": "Merge pull request #8 from NichitaReznicenco/feat/flow-artifacts-from-repo",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": ".github/workflows/docs.yml",
+      "change": "",
+      "additions": 28,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": ".gitignore",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "CLAUDE.md",
+      "change": "",
+      "additions": 27,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 5,
+      "deletions": 5
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "change": "",
+      "additions": 39,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "README.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/src/artifact_store.rs",
+      "change": "",
+      "additions": 0,
+      "deletions": 51
+    },
+    {
+      "path": "crates/livingdocs-core/src/code_files.rs",
+      "change": "",
+      "additions": 12,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 23,
+      "deletions": 67
+    },
+    {
+      "path": "crates/livingdocs-core/src/document.rs",
+      "change": "",
+      "additions": 9,
+      "deletions": 20
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 0,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/secrets.rs",
+      "change": "",
+      "additions": 9,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 0,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/tests/artifact_store.rs",
+      "change": "",
+      "additions": 0,
+      "deletions": 46
+    },
+    {
+      "path": "crates/livingdocs-core/tests/chat.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/code_packages.rs",
+      "change": "",
+      "additions": 26,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/composer.rs",
+      "change": "",
+      "additions": 99,
+      "deletions": 84
+    },
+    {
+      "path": "crates/livingdocs-core/tests/media.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/open_document.rs",
+      "change": "",
+      "additions": 23,
+      "deletions": 25
+    },
+    {
+      "path": "crates/livingdocs-core/tests/project_files.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 5
+    },
+    {
+      "path": "crates/livingdocs-core/tests/secrets.rs",
+      "change": "",
+      "additions": 44,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/sync.rs",
+      "change": "",
+      "additions": 23,
+      "deletions": 24
+    },
+    {
+      "path": "docs/adr/0004-project-knowledge-only-from-repo.md",
+      "change": "",
+      "additions": 21,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/agents/domain.md",
+      "change": "",
+      "additions": 50,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/agents/issue-tracker.md",
+      "change": "",
+      "additions": 75,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/agents/test-tiers.md",
+      "change": "",
+      "additions": 17,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/agents/triage-labels.md",
+      "change": "",
+      "additions": 13,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 2
+    },
+    {
+      "path": "docs/client/README.md",
+      "change": "",
+      "additions": 49,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/_template/client.css",
+      "change": "",
+      "additions": 113,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/_template/feature.html",
+      "change": "",
+      "additions": 79,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/features/F-001-mismatch-analysis.md",
+      "change": "",
+      "additions": 36,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/features/F-001-mismatch-analysis.pdf",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/features/F-002-summary-and-discussion.md",
+      "change": "",
+      "additions": 37,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/features/F-002-summary-and-discussion.pdf",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/features/F-003-edit-model.md",
+      "change": "",
+      "additions": 35,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/features/F-003-edit-model.pdf",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/meetings/2026-11-11-first-requirements.md",
+      "change": "",
+      "additions": 18,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/originals/2026-11-11-brief.pdf",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/project.md",
+      "change": "",
+      "additions": 56,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/project.pdf",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 5,
+      "deletions": 5
+    },
+    {
+      "path": "docs/issues/001-rust-toolchain.md",
+      "change": "",
+      "additions": 23,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/002-notebook-link-prototype.md",
+      "change": "",
+      "additions": 30,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/003-first-sync-tracer.md",
+      "change": "",
+      "additions": 78,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/004-doc-packages.md",
+      "change": "",
+      "additions": 102,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/005-hash-manifest.md",
+      "change": "",
+      "additions": 69,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/006-notebooklm-provider.md",
+      "change": "",
+      "additions": 82,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/007-notebook-chat.md",
+      "change": "",
+      "additions": 74,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/008-infographic.md",
+      "change": "",
+      "additions": 56,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/009-stop-hook-sync.md",
+      "change": "",
+      "additions": 45,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/010-demo-script.md",
+      "change": "",
+      "additions": 25,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/011-ci.md",
+      "change": "",
+      "additions": 36,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/012-notebook-account.md",
+      "change": "",
+      "additions": 23,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/013-infographic-survives-restart.md",
+      "change": "",
+      "additions": 49,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/014-window-without-silent-failures.md",
+      "change": "",
+      "additions": 38,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/015-podcast-button.md",
+      "change": "",
+      "additions": 72,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/016-release-sync-console.md",
+      "change": "",
+      "additions": 19,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/017-chat-layout.md",
+      "change": "",
+      "additions": 53,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/018-video-media.md",
+      "change": "",
+      "additions": 73,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/019-review-followups-015-017.md",
+      "change": "",
+      "additions": 30,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/020-flow-artifacts-from-repo.md",
+      "change": "",
+      "additions": 70,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-07/001-rust-toolchain.md",
+      "change": "",
+      "additions": 39,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.facts.json",
+      "change": "",
+      "additions": 462,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.html",
+      "change": "",
+      "additions": 740,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.json",
+      "change": "",
+      "additions": 590,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.md",
+      "change": "",
+      "additions": 317,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.facts.json",
+      "change": "",
+      "additions": 217,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.html",
+      "change": "",
+      "additions": 753,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.json",
+      "change": "",
+      "additions": 212,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.md",
+      "change": "",
+      "additions": 358,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-ci-github-actions.facts.json",
+      "change": "",
+      "additions": 37,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-ci-github-actions.html",
+      "change": "",
+      "additions": 533,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-ci-github-actions.json",
+      "change": "",
+      "additions": 84,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-ci-github-actions.md",
+      "change": "",
+      "additions": 118,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.facts.json",
+      "change": "",
+      "additions": 87,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.html",
+      "change": "",
+      "additions": 549,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.json",
+      "change": "",
+      "additions": 107,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.md",
+      "change": "",
+      "additions": 149,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-doc-packages.facts.json",
+      "change": "",
+      "additions": 284,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-doc-packages.html",
+      "change": "",
+      "additions": 692,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-doc-packages.json",
+      "change": "",
+      "additions": 440,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-doc-packages.md",
+      "change": "",
+      "additions": 283,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-button.facts.json",
+      "change": "",
+      "additions": 223,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-button.html",
+      "change": "",
+      "additions": 722,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-button.json",
+      "change": "",
+      "additions": 221,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-button.md",
+      "change": "",
+      "additions": 313,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.facts.json",
+      "change": "",
+      "additions": 86,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.html",
+      "change": "",
+      "additions": 685,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.json",
+      "change": "",
+      "additions": 192,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.md",
+      "change": "",
+      "additions": 250,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.facts.json",
+      "change": "",
+      "additions": 245,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.html",
+      "change": "",
+      "additions": 727,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.json",
+      "change": "",
+      "additions": 523,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.md",
+      "change": "",
+      "additions": 318,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.facts.json",
+      "change": "",
+      "additions": 215,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.html",
+      "change": "",
+      "additions": 743,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.json",
+      "change": "",
+      "additions": 232,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.md",
+      "change": "",
+      "additions": 329,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.facts.json",
+      "change": "",
+      "additions": 147,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.html",
+      "change": "",
+      "additions": 745,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.json",
+      "change": "",
+      "additions": 217,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.md",
+      "change": "",
+      "additions": 345,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.facts.json",
+      "change": "",
+      "additions": 50,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.html",
+      "change": "",
+      "additions": 590,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.json",
+      "change": "",
+      "additions": 89,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.md",
+      "change": "",
+      "additions": 144,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.facts.json",
+      "change": "",
+      "additions": 359,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.html",
+      "change": "",
+      "additions": 758,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.json",
+      "change": "",
+      "additions": 214,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.md",
+      "change": "",
+      "additions": 363,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-video-overview.facts.json",
+      "change": "",
+      "additions": 187,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-video-overview.html",
+      "change": "",
+      "additions": 691,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-video-overview.json",
+      "change": "",
+      "additions": 424,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-video-overview.md",
+      "change": "",
+      "additions": 243,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.facts.json",
+      "change": "",
+      "additions": 196,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.html",
+      "change": "",
+      "additions": 719,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.json",
+      "change": "",
+      "additions": 155,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.md",
+      "change": "",
+      "additions": 265,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.facts.json",
+      "change": "",
+      "additions": 47,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.html",
+      "change": "",
+      "additions": 612,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.json",
+      "change": "",
+      "additions": 153,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.md",
+      "change": "",
+      "additions": 173,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/research/ide-chat-gemini-notebook.html",
+      "change": "",
+      "additions": 757,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/specs/doc-code-reconciliation.md",
+      "change": "",
+      "additions": 156,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "package.json",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "scripts/renumber.mjs",
+      "change": "",
+      "additions": 158,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "scripts/renumber.test.mjs",
+      "change": "",
+      "additions": 87,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 16
+    },
+    {
+      "path": "src/ProjectFiles.test.tsx",
+      "change": "",
+      "additions": 4,
+      "deletions": 3
+    },
+    {
+      "path": "src/ProjectFiles.tsx",
+      "change": "",
+      "additions": 11,
+      "deletions": 24
+    }
+  ]
+}
