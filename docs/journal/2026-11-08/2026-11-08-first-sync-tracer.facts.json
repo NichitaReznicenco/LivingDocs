@@ -1,0 +1,462 @@
+{
+  "project": "LivingDocs",
+  "since": "2660a50",
+  "refs": [
+    {
+      "text": "feat/003-first-sync-tracer",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "f27ae44",
+      "emoji": "✨",
+      "message": "[#first-sync-tracer] Add first sync through all layers",
+      "files": [
+        ".vscode/extensions.json",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/livingdocs-core/Cargo.toml",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "crates/livingdocs-core/src/git.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/package.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/common/mod.rs",
+        "crates/livingdocs-core/tests/composer.rs",
+        "crates/livingdocs-core/tests/fake_provider.rs",
+        "crates/livingdocs-core/tests/git.rs",
+        "crates/livingdocs-core/tests/sync.rs",
+        "index.html",
+        "package-lock.json",
+        "package.json",
+        "src-tauri/.gitignore",
+        "src-tauri/Cargo.toml",
+        "src-tauri/build.rs",
+        "src-tauri/capabilities/default.json",
+        "src-tauri/icons/128x128.png",
+        "src-tauri/icons/128x128@2x.png",
+        "src-tauri/icons/32x32.png",
+        "src-tauri/icons/Square107x107Logo.png",
+        "src-tauri/icons/Square142x142Logo.png",
+        "src-tauri/icons/Square150x150Logo.png",
+        "src-tauri/icons/Square284x284Logo.png",
+        "src-tauri/icons/Square30x30Logo.png",
+        "src-tauri/icons/Square310x310Logo.png",
+        "src-tauri/icons/Square44x44Logo.png",
+        "src-tauri/icons/Square71x71Logo.png",
+        "src-tauri/icons/Square89x89Logo.png",
+        "src-tauri/icons/StoreLogo.png",
+        "src-tauri/icons/icon.icns",
+        "src-tauri/icons/icon.ico",
+        "src-tauri/icons/icon.png",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/main.rs",
+        "src-tauri/tauri.conf.json",
+        "src/App.css",
+        "src/App.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts",
+        "src/main.tsx",
+        "src/test-setup.ts",
+        "src/vite-env.d.ts",
+        "tsconfig.json",
+        "tsconfig.node.json",
+        "vite.config.ts",
+        "vitest.config.ts"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": ".vscode/extensions.json",
+      "change": "",
+      "additions": 3,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "Cargo.lock",
+      "change": "",
+      "additions": 4324,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "Cargo.toml",
+      "change": "",
+      "additions": 21,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/Cargo.toml",
+      "change": "",
+      "additions": 13,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 82,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_provider.rs",
+      "change": "",
+      "additions": 118,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/git.rs",
+      "change": "",
+      "additions": 86,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 6,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/package.rs",
+      "change": "",
+      "additions": 32,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/provider.rs",
+      "change": "",
+      "additions": 47,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 121,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/mod.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/composer.rs",
+      "change": "",
+      "additions": 105,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fake_provider.rs",
+      "change": "",
+      "additions": 66,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/git.rs",
+      "change": "",
+      "additions": 184,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/sync.rs",
+      "change": "",
+      "additions": 180,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "index.html",
+      "change": "",
+      "additions": 13,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "package-lock.json",
+      "change": "",
+      "additions": 2337,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "package.json",
+      "change": "",
+      "additions": 31,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/.gitignore",
+      "change": "",
+      "additions": 7,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/Cargo.toml",
+      "change": "",
+      "additions": 22,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/build.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/capabilities/default.json",
+      "change": "",
+      "additions": 7,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/128x128.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/128x128@2x.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/32x32.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square107x107Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square142x142Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square150x150Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square284x284Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square30x30Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square310x310Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square44x44Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square71x71Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/Square89x89Logo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/StoreLogo.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/icon.icns",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/icon.ico",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/icons/icon.png",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 113,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 17,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/src/main.rs",
+      "change": "",
+      "additions": 6,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/tauri.conf.json",
+      "change": "",
+      "additions": 36,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 122,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/App.tsx",
+      "change": "",
+      "additions": 6,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 102,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 87,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 34,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/main.tsx",
+      "change": "",
+      "additions": 9,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/test-setup.ts",
+      "change": "",
+      "additions": 9,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/vite-env.d.ts",
+      "change": "",
+      "additions": 1,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "tsconfig.json",
+      "change": "",
+      "additions": 25,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "tsconfig.node.json",
+      "change": "",
+      "additions": 10,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "vite.config.ts",
+      "change": "",
+      "additions": 32,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "vitest.config.ts",
+      "change": "",
+      "additions": 11,
+      "deletions": 0,
+      "added": true
+    }
+  ]
+}

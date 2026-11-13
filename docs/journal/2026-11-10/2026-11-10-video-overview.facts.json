@@ -1,0 +1,187 @@
+{
+  "project": "LivingDocs",
+  "since": "5aebe99",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "985a858",
+      "emoji": "",
+      "message": "Generate a video overview of the project's notebook on request",
+      "files": [
+        "crates/livingdocs-core/assets/fake-video.mp4",
+        "crates/livingdocs-core/src/fake_provider.rs",
+        "crates/livingdocs-core/src/media.rs",
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/tests/common/scripted_cli.rs",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/25-generate-video-started.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/26-artifact-wait-video-completed.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/27-download-video.json",
+        "crates/livingdocs-core/tests/media.rs",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "docs/architecture.md",
+        "docs/development.md",
+        "docs/how-it-works.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/App.css",
+        "src/MediaPanel.test.tsx",
+        "src/MediaPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/api.ts"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/assets/fake-video.mp4",
+      "change": "",
+      "additions": 0,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_provider.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/media.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/notebooklm_provider.rs",
+      "change": "",
+      "additions": 16,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/provider.rs",
+      "change": "",
+      "additions": 9,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/scripted_cli.rs",
+      "change": "",
+      "additions": 8,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/25-generate-video-started.json",
+      "change": "",
+      "additions": 4,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/26-artifact-wait-video-completed.json",
+      "change": "",
+      "additions": 6,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/27-download-video.json",
+      "change": "",
+      "additions": 10,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/media.rs",
+      "change": "",
+      "additions": 35,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+      "change": "",
+      "additions": 132,
+      "deletions": 1
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 3,
+      "deletions": 3
+    },
+    {
+      "path": "docs/development.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 3
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 3
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 3
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 104,
+      "deletions": 11
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 9,
+      "deletions": 0
+    },
+    {
+      "path": "src/MediaPanel.test.tsx",
+      "change": "",
+      "additions": 112,
+      "deletions": 9
+    },
+    {
+      "path": "src/MediaPanel.tsx",
+      "change": "",
+      "additions": 27,
+      "deletions": 6
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 11,
+      "deletions": 6
+    },
+    {
+      "path": "bash.exe.stackdump",
+      "change": "",
+      "added": true,
+      "additions": 29,
+      "deletions": 0
+    }
+  ]
+}

@@ -1,0 +1,221 @@
+{
+  "title": "Инфографика по кнопке (тикет 008)",
+  "date": "2026-11-09",
+  "slug": "infographic-button",
+  "accent": { "light": "#1f6f6a", "dark": "#5cc2b8" },
+  "refs": [
+    { "text": "issues/008-infographic.md", "status": "ok", "label": "done" },
+    { "text": "main @ 6b8333f", "status": "ok", "label": "запушен в origin" },
+    { "text": "feat/008-infographic", "status": "info", "label": "ветка оставлена, worktree удалён" }
+  ],
+  "metrics": [
+    { "label": "Rust-тесты", "value": "124 → 142", "note": "cargo test --workspace" },
+    { "label": "UI-тесты", "value": "25 → 33", "note": "vitest" },
+    { "label": "Живая генерация", "value": "2 / 2", "note": "фейк и Gemini Notebook" }
+  ],
+  "summary": {
+    "outcomes": [
+      "В окне появился блок «Медиа» с кнопкой **«Инфографика»**: генерация по источникам блокнота проекта, только по нажатию.",
+      "Пока идёт генерация, кнопка неактивна, а статус показывает прошедшее время; второй запуск отклоняется и на стороне приложения (`kind: busy`).",
+      "Готовая картинка сохраняется в `%APPDATA%\\dev.livingdocs.desktop\\media\\<провайдер>\\<проект>\\infographic.png` и показывается в окне с путём.",
+      "Ошибка лимита и прочие сбои показываются текстом; несинхронизированный проект получает подсказку «Синхронизировать».",
+      "Провайдер без медиа скрывает кнопку; фейковый отдаёт заготовленную картинку без сети.",
+      "Реальная инфографика по LivingDocs сгенерирована через `notebooklm-py` и показана в окне."
+    ],
+    "mockTheme": { "bg": "#f6f4ef", "ink": "#1d2a2a", "line": "#d6d2c8", "on": "#ffffff" },
+    "mockups": [
+      {
+        "label": "Идёт генерация",
+        "caption": "Кнопка заблокирована, статус со счётчиком времени.",
+        "html": "<div class=\"mock-card\"><b class=\"mock-title\">Медиа</b><span class=\"mock-row start\"><span class=\"mock-pill\" style=\"--c:#2f6feb\">Инфографика</span></span><span class=\"mock-text\">Инфографика генерируется — обычно 2–3 минуты · 1:05</span></div>"
+      },
+      {
+        "label": "Готово",
+        "caption": "Картинка в окне и путь к сохранённому файлу.",
+        "html": "<div class=\"mock-card raised\"><b class=\"mock-title\">Медиа</b><span class=\"mock-row start\"><span class=\"mock-pill fill\" style=\"--c:#2f6feb\">Инфографика</span></span><div class=\"mock-card stripe\" style=\"--c:#1f6f6a\"><span class=\"mock-text\">[инфографика проекта LivingDocs]</span></div><span class=\"mock-text\">Сохранено: …\\media\\notebooklm\\5c4c…\\infographic.png</span></div>"
+      }
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "npm run tauri dev", "note": "окно приложения" },
+      { "cmd": "notebooklm login --browser chrome", "note": "если вход в Gemini Notebook истёк (CLI из .venv прототипа)" }
+    ],
+    "steps": [
+      "Выбрать провайдер, указать папку проекта и нажать «Синхронизировать».",
+      "В блоке «Медиа» нажать «Инфографика»: на реальном провайдере генерация идёт 2–3 минуты и стоит около 9% пятичасового окна квоты.",
+      "Картинка появляется в окне; под ней — путь к файлу. Смена папки прячет картинку чужого проекта, возврат показывает её снова.",
+      "Неудачный повтор показывает ошибку, прежняя картинка остаётся."
+    ],
+    "behavior": [
+      { "where": "Окно", "before": "синхронизация и чат", "after": "плюс блок «Медиа» с кнопкой «Инфографика»" },
+      { "where": "Ошибка `RATE_LIMITED` от CLI", "before": "общий текст CLI на английском", "after": "«Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов» — и для медиа, и для чата" }
+    ],
+    "limits": [
+      "После перезапуска приложения прежняя картинка не показывается, хотя файл лежит на диске.",
+      "Квота до генерации не проверяется (`usage` не вызывается).",
+      "Перезагрузка окна посреди генерации забывает статус; повторное нажатие получит «Инфографика уже генерируется»."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Способность шва `NotebookProvider::media() -> Option<&dyn MediaGenerator>`", "before": "провайдер умел только источники и вопросы", "after": "медиа — необязательная способность, по умолчанию `None`" },
+      { "scope": "arch", "kind": "new", "what": "Модуль `media.rs`: `MediaStore`, `project_infographic`", "after": "последняя картинка на провайдер и проект, запись через `.part` + rename" },
+      { "scope": "arch", "kind": "moved", "what": "`synced_notebook`, `lost_notebook_is_not_synced` в `sync.rs`", "before": "логика внутри `chat.rs`", "after": "общая для чата и медиа" },
+      { "scope": "code", "kind": "new", "what": "`NotebookLmProvider` как `MediaGenerator`", "after": "`generate infographic` → `artifact wait` → `download infographic`" },
+      { "scope": "code", "kind": "changed", "what": "`classify`: `RATE_LIMITED` → `ProviderError::RateLimited`" },
+      { "scope": "code", "kind": "new", "what": "Команды `infographic`, `media_supported`; `ErrorKind::Busy`; `media_lock`" },
+      { "scope": "code", "kind": "changed", "what": "`with_provider` передаёт замыканию `ProviderChoice`", "after": "папка медиа выбирается по тому же провайдеру, что и манифест" },
+      { "scope": "code", "kind": "new", "what": "`InfographicPanel` в `SyncPanel`, стили блока" },
+      { "scope": "code", "kind": "new", "what": "Фикстуры 13, 18–21 и PNG-заготовка фейка" },
+      { "scope": "code", "kind": "refactor", "what": "`infographic` разбит на шаги, `clock` → `formatElapsed`" }
+    ],
+    "overview": [
+      "Кнопка вызывает команду `infographic`. `AppState` берёт `media_lock` через `try_lock`, выбирает провайдера по настройкам и зовёт `media::project_infographic` с манифестами и `MediaStore` того же провайдера. Готовый PNG читается с диска и уходит в окно как `data:image/png;base64,…` — CSP уже разрешает `img-src data:`.",
+      "Ядро находит блокнот в манифесте (`synced_notebook`), спрашивает у провайдера `media()` и пишет картинку в `infographic.png.part`. Только при успехе файл переименовывается поверх прежнего; при любой ошибке `.part` удаляется. Пропавший блокнот (фейк после перезапуска) превращается в `NotSynced`, как в чате.",
+      "Реальный провайдер не держит один процесс минутами: `generate` без `--wait` сразу отдаёт `task_id`, `artifact wait` ждёт с собственным бюджетом 900 с, `download` пишет PNG. `task_id` служит и id артефакта. Отказ по лимиту приходит кодом `RATE_LIMITED`, неуспешное ожидание — строкой в `error` и exit 1.",
+      "Окно хранит последнюю картинку вместе с папкой, для которой она сделана (`Kept`), отдельно от состояния запуска. Поэтому смена папки прячет чужую картинку, а неудачный повтор её не стирает — тот же приём, что у итога синхронизации в `SyncPanel`."
+    ],
+    "internals": [
+      {
+        "kind": "type",
+        "name": "MediaGenerator",
+        "where": "crates/livingdocs-core/src/provider.rs",
+        "signature": "pub trait MediaGenerator { fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError>; }",
+        "text": [
+          "Медиа — отдельный трейт, а `NotebookProvider` получил метод `media()` с реализацией по умолчанию `None`. Провайдер с медиа возвращает `Some(self)`; провайдер без медиа ничего не переопределяет, и команда `media_supported` отдаёт `false`, а UI прячет кнопку.",
+          "Так нельзя объявить поддержку медиа и забыть реализацию: флаг и метод не живут порознь."
+        ],
+        "code": "fn media(&self) -> Option<&dyn MediaGenerator> {\n    None\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "project_infographic",
+        "where": "crates/livingdocs-core/src/media.rs",
+        "signature": "pub fn project_infographic(root: &Path, provider: &dyn NotebookProvider, manifests: &FileManifestStore, media: &MediaStore) -> Result<PathBuf, SyncError>",
+        "text": [
+          "Генерация идёт в `.part`, rename поверх прежней картинки — только при успехе. Ошибка и генерации, и rename удаляет `.part`: второе добавлено после ревью, тест ставит на место `infographic.png` непустую папку.",
+          "Файловые ошибки оборачиваются явно в `SyncError::MediaStore`; общий `#[from] io::Error` убран, чтобы будущие `?` в `sync.rs` не становились «Файл медиа не сохранён»."
+        ],
+        "code": "let partial = path.with_extension(PARTIAL_EXTENSION);\nlet kept = generator\n    .infographic(notebook, &partial)\n    .map_err(lost_notebook_is_not_synced)\n    .and_then(|()| fs::rename(&partial, &path).map_err(SyncError::MediaStore));\nif kept.is_err() {\n    let _ = fs::remove_file(&partial);\n}\nkept.map(|()| path)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "NotebookLmProvider::infographic",
+        "where": "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "signature": "fn infographic(&self, notebook: &NotebookId, destination: &Path) -> Result<(), ProviderError>",
+        "text": [
+          "Три шага в отдельном `impl`-блоке; `media_step` — общий вызов, который игнорирует ответ и подписывает сбой «инфографика не сгенерирована». «Блокнот не найден» распознаётся только на первом шаге.",
+          "Живьём подтверждено, что `artifact wait` находит только что запущенный артефакт по `task_id`."
+        ],
+        "code": "let artifact = self.start_infographic(notebook)?;\nself.wait_for_artifact(&notebook.0, &artifact)?;\nself.download_infographic(&notebook.0, &artifact, destination)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "AppState::infographic",
+        "where": "src-tauri/src/commands.rs",
+        "signature": "fn infographic(&self, root: &Path) -> Result<InfographicImage, CommandError>",
+        "text": [
+          "`try_lock` вместо `lock`: вторая генерация не встаёт в очередь, а сразу получает `kind: busy` — каждая стоит квоты. Отравленный мьютекс снимается `into_inner`, иначе одна паника навсегда выключила бы кнопку."
+        ],
+        "code": "let _generating = match self.media_lock.try_lock() {\n    Ok(guard) => guard,\n    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),\n    Err(TryLockError::WouldBlock) => {\n        return Err(CommandError::busy(\n            \"Инфографика уже генерируется — дождитесь результата\",\n        ));\n    }\n};",
+        "lang": "rust"
+      },
+      {
+        "kind": "component",
+        "name": "InfographicPanel",
+        "where": "src/InfographicPanel.tsx",
+        "signature": "export function InfographicPanel({ root, provider }: { root: string; provider: Settings[\"provider\"] | null })",
+        "text": [
+          "Состояние запуска (`Run`) и последняя картинка (`Kept`) хранятся раздельно. Картинка показывается, только пока в поле стоит её папка. `useMediaSupported` спрашивает бэкенд при каждой смене провайдера; пока ответа нет, кнопка скрыта."
+        ],
+        "code": "type Kept = { root: string; project: string; image: InfographicImage };\n\nconst shown = kept !== null && kept.root === root.trim() ? kept : null;",
+        "lang": "ts"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Путь нажатия «Инфографика»",
+        "mermaid": "sequenceDiagram\n  participant UI as InfographicPanel\n  participant App as AppState\n  participant Core as media::project_infographic\n  participant CLI as notebooklm CLI\n  UI->>App: infographic(root)\n  App->>App: media_lock.try_lock()\n  App->>Core: provider, manifests, MediaStore\n  Core->>Core: synced_notebook(manifest)\n  Core->>CLI: generate infographic (без --wait)\n  CLI-->>Core: task_id\n  Core->>CLI: artifact wait task_id --timeout 900\n  Core->>CLI: download infographic .part\n  Core->>Core: rename .part → infographic.png\n  Core-->>App: путь\n  App-->>UI: path + data:image/png;base64"
+      },
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  UI[InfographicPanel]:::touched --> API[api.ts]:::touched --> CMD[commands.rs]:::touched\n  CMD --> MEDIA[media.rs]:::touched\n  MEDIA --> SYNC[sync.rs]:::touched\n  CHAT[chat.rs]:::touched --> SYNC\n  MEDIA --> PROV[provider.rs]:::touched\n  PROV --> FAKE[fake_provider.rs]:::touched\n  PROV --> REAL[notebooklm_provider.rs]:::touched\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "Cargo.lock", "change": "зависимость `base64` у приложения" },
+      { "path": "crates/livingdocs-core/assets/fake-infographic.png", "change": "заготовка фейкового провайдера, 640×360" },
+      { "path": "crates/livingdocs-core/src/chat.rs", "change": "переход на общие `synced_notebook` и `lost_notebook_is_not_synced`" },
+      { "path": "crates/livingdocs-core/src/fake_provider.rs", "change": "`media()` → `Some(self)`, `infographic` пишет заготовку, чужой блокнот → `NotebookNotFound`" },
+      { "path": "crates/livingdocs-core/src/lib.rs", "change": "модуль `media`" },
+      { "path": "crates/livingdocs-core/src/media.rs", "change": "`MediaStore`, `project_infographic`" },
+      { "path": "crates/livingdocs-core/src/notebooklm_provider.rs", "change": "`MediaGenerator` через три вызова CLI, `RATE_LIMITED` в `classify`, константы бюджета и описания" },
+      { "path": "crates/livingdocs-core/src/provider.rs", "change": "трейт `MediaGenerator`, `media()`, ошибки `RateLimited` и `MediaUnsupported`" },
+      { "path": "crates/livingdocs-core/src/sync.rs", "change": "`SyncError::MediaStore`, общие хелперы блокнота" },
+      { "path": "crates/livingdocs-core/tests/fake_provider.rs", "change": "тесты заготовки и чужого блокнота" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/13-download-infographic.json", "change": "ответ `download` из живого образца 13" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/18-generate-infographic-started.json", "change": "ответ `generate` без `--wait`, по исходнику" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/19-artifact-wait-completed.json", "change": "успешный `artifact wait`, по исходнику" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/20-artifact-wait-failed.json", "change": "неуспешный `artifact wait`, по исходнику" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/21-generate-rate-limited.json", "change": "отказ `RATE_LIMITED`, по исходнику" },
+      { "path": "crates/livingdocs-core/tests/media.rs", "change": "7 тестов: хранение, проекты, несинхронизирован, сбой генерации и rename, без медиа, пропавший блокнот" },
+      { "path": "crates/livingdocs-core/tests/notebooklm_provider.rs", "change": "5 тестов: argv трёх вызовов, лимит, сбой ожидания, вход, пропавший блокнот" },
+      { "path": "src-tauri/Cargo.toml", "change": "`base64 = \"0.23\"`" },
+      { "path": "src-tauri/src/commands.rs", "change": "`AppState::infographic`, `media_supported`, `media_lock`, `ErrorKind::Busy`, `with_provider` с `ProviderChoice`, 4 теста" },
+      { "path": "src-tauri/src/lib.rs", "change": "регистрация команд" },
+      { "path": "src/App.css", "change": "стили блока «Медиа»" },
+      { "path": "src/InfographicPanel.test.tsx", "change": "8 тестов панели" },
+      { "path": "src/InfographicPanel.tsx", "change": "панель: скрытие без медиа, статус со временем, картинка своей папки" },
+      { "path": "src/SyncPanel.test.tsx", "change": "мок `media_supported`" },
+      { "path": "src/SyncPanel.tsx", "change": "встраивание `InfographicPanel`" },
+      { "path": "src/api.ts", "change": "`InfographicImage`, `generateInfographic`, `mediaSupported`, `kind: busy`" }
+    ],
+    "decisions": [
+      { "title": "Медиа — способность через `Option<&dyn MediaGenerator>`", "why": "поддержка и реализация связаны типом; провайдер без медиа ничего не пишет", "rejected": "пара `supports_media()` + метод, падающий у неподдерживающих" },
+      { "title": "Генерация без `--wait`, затем `artifact wait`", "why": "у ожидания свой бюджет 900 с; вывод прототипа 002", "rejected": "`generate --wait` одним процессом на минуты", "risk": "`artifact wait` ищет артефакт по префиксу в списке", "riskClosed": true },
+      { "title": "Картинка в окно как `data:` URL", "why": "CSP уже разрешает `img-src data:`, конфиг не трогается", "rejected": "asset-протокол (scope и CSP) и сырые байты с `blob:`", "risk": "4,2 МБ PNG через IPC", "riskClosed": true },
+      { "title": "Второй запуск — сразу `busy`", "why": "каждая генерация стоит ~9% окна квоты; перезагрузка окна не должна запускать вторую", "rejected": "очередь через `lock`, как у синхронизации" },
+      { "title": "Запись через `.part` и rename", "why": "сбой на скачивании не портит прежнюю картинку", "rejected": "прямая запись в `infographic.png`" },
+      { "title": "`RATE_LIMITED` в общем `classify`, нейтральный текст", "why": "код может прийти и на вопрос чата", "rejected": "распознавание только в шаге генерации с текстом про медиа" }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace", "result": "142 / 142", "status": "ok", "scope": "main @ 6b8333f" },
+      { "name": "cargo clippy -D warnings", "result": "чисто", "status": "ok", "scope": "worktree 008" },
+      { "name": "rustfmt --check (свои файлы)", "result": "чисто", "status": "ok", "scope": "4 старых расхождения `fake_provider.rs` на main не тронуты" },
+      { "name": "vitest", "result": "33 / 33", "status": "ok", "scope": "main @ 6b8333f" },
+      { "name": "tsc --noEmit", "result": "0", "status": "ok", "scope": "main @ 6b8333f" },
+      { "name": "/review 70af34d (Standards + Spec, sonnet)", "result": "4 правки приняты, 3 отклонены", "status": "ok" },
+      { "name": "Окно, фейк (WebView2 CDP)", "result": "картинка 640×360, путь, блокировка кнопки", "status": "ok" },
+      { "name": "Окно, Gemini Notebook (пользователь)", "result": "инфографика сгенерирована и показана", "status": "ok" }
+    ],
+    "gatesNote": "Ответы `RATE_LIMITED` и неуспешного `artifact wait` живьём не снимались — фикстуры 20 и 21 построены по исходнику `notebooklm-py 0.8.6`.",
+    "log": [
+      { "phase": "Выбор", "text": "Из 008 и 009 взят 008; изучены шов провайдера, CLI-раннер, команды, UI и исходник `notebooklm-py` (`generate`, `artifact wait`, `RATE_LIMITED`)." },
+      { "phase": "План", "text": "«План» на 12 шагов дописан в тикет; согласованы `data:` URL и `media_lock`; worktree `D:\\LivingDocs-008`, baseline зелёный." },
+      { "phase": "Ядро", "text": "TDD по швам: фейк (2 теста), реальный провайдер (5), `media.rs` (6); хелперы блокнота вынесены из чата." },
+      { "phase": "Приложение и UI", "text": "Команды и `media_lock` (4 теста), `InfographicPanel` (6 тестов), встраивание в `SyncPanel`." },
+      { "phase": "Ревью", "text": "`/review` на sonnet: исправлены картинка чужой папки, пропадание картинки после сбоя, `.part` при сбое rename, общий `From<io::Error>`." },
+      { "phase": "Проверка окна", "text": "Фейк через WebView2 CDP, кнопка переведена на общий стиль `.row`; реальную генерацию запустил пользователь." },
+      { "phase": "Завершение", "text": "Коммиты `59ce5ef` и ♻️ `6b8333f`, fast-forward `main`, тесты на результате, push, worktree удалён." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Живые образцы отказов", "text": "Снять `RATE_LIMITED` и неуспешный `artifact wait` и сверить с фикстурами 20 и 21." },
+      { "title": "Прежняя картинка после перезапуска", "text": "Файл лежит в `media\\<провайдер>\\<проект>`, но окно его не показывает; кандидат — команда чтения последней инфографики." },
+      { "title": "Квота до генерации", "text": "`usage --json` даёт `estimated_cost_percent` по видам медиа; не показывается." },
+      { "title": "Перезагрузка окна посреди генерации", "text": "UI забывает статус, повтор получает `busy`; кандидат — команда «идёт ли генерация»." },
+      { "title": "Ветка 008", "text": "`feat/008-infographic` слита fast-forward и оставлена; удалить — по решению пользователя." },
+      { "title": "Следующий тикет", "text": "009 — автосинхронизация по хуку `Stop`." }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "issues/008-infographic.md" },
+      { "label": "Выводы прототипа", "text": "research/002-notebook-link.md" },
+      { "label": "ADR", "text": "docs/adr/0001-rust-core-notebooklm-cli.md" }
+    ]
+  }
+}
