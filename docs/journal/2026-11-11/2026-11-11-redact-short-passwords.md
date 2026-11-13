@@ -113,25 +113,6 @@ fn code_and_prose_that_only_mention_passwords_are_left_alone()
 - **Отвергли:** ставить зависимости ради проверки, на которую правка не влияет
 - **Риск (закрыт):** закрыт: CI `UI (tsc, vitest)` — pass
 
-### Ошибки и разборы
-
-#### clippy не идёт через очередь
-- **Симптом:** [test-slot] refusing: only single-line heavy test/build commands go through the slot
-- **Причина:** `valid_command` в `test-slot.sh` пропускает только команды из списка `tq_is_queueable`, `cargo clippy` в нём нет; первая гипотеза про цепочку `&&` опровергнута `--check` одиночной командой
-- **Исправление:** clippy напрямую в фоне, `cargo test --workspace` через очередь; строка в `docs/agents/test-tiers.md` исправлена
-- **Урок:** Команду для очереди сначала проверять `test-slot.sh --check -- <команда>`; список тяжёлых команд — у скрипта, а не в документации.
-
-#### npx подменил tsc заглушкой
-- **Симптом:** This is not the tsc command you are looking for
-- **Причина:** в checkout не установлены `node_modules`, `npx` скачал пакет-заглушку `tsc@2.0.4`
-- **Исправление:** фронтовые проверки подтверждены CI на PR #6
-
-#### Журнал со slug secret-redaction не записать
-- **Симптом:** File is covered by a Read deny rule in your permission settings and cannot be written.
-- **Причина:** правило `Read(**/*secret*.json)` в `~/.claude/settings.json` закрывает любой `.json` с `secret` в имени, включая смысловой файл журнала
-- **Исправление:** slug `redact-short-passwords`; лишний `.facts.json` перенесён в `~/.claude/backups/journal-2026-11-11/`
-- **Урок:** Slug журнала и имена `.json`-артефактов не должны содержать `secret`: их закрывает deny-правило.
-
 ### Проверка
 
 - secrets (RED) (#6): 6 / 7, падает `Password=Secr3t!`
@@ -161,10 +142,6 @@ fn code_and_prose_that_only_mention_passwords_are_left_alone()
 ### Открытые вопросы
 
 - **Остатки фильтра секретов.** Не ловятся `password: qwerty` (YAML из одних букв) и `password = qwerty` (INI без кавычек); имена `pass`, `auth` не входят в сильные.
-
-### Закрыто
-
-- **Фильтр секретов** (2026-11-11)
 
 ### Ссылки
 
