@@ -1,6 +1,7 @@
 # Сверка документации с кодом: дерево проекта, сноски и пакет изменений
 
-Status: ready-for-agent
+Status: draft — на тикеты не нарезан; пакеты кода, сноски и модалка слиты в `33f88df`, отложенное перечислено в разделе «Итог 2026-11-10»
+Triage: ready-for-agent
 ADR: docs/adr/0003-code-and-sync-snapshot-in-notebook.md
 
 ## Проблема

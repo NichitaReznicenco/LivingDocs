@@ -1,7 +1,11 @@
 # 019: Хвосты ревью веток 015 и 017
 
-Status: needs-triage
-Blocked by: issues/017-chat-layout.md
+Status: todo
+Spec: —
+Blocked by: 017-chat-layout.md
+Touches: tauri/commands, tauri/capabilities, core/sync, core/provider, ui/MediaPanel, ui/ProjectFiles
+Type: HITL — часть пунктов требует решения человека («вопрос суждения»)
+Triage: needs-triage
 
 **Откуда:** `/review ed556a0` (оси Standards и Spec, 2026-11-10). До слияния исправлены: чужой список файлов при смене папки или провайдера, строка про перезагрузку окна в `user-guide.md`, `MediaKind::ALL` в рецепте `development.md`. Остальное — здесь.
 
