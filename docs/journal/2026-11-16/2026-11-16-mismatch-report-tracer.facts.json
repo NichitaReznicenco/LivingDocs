@@ -1,0 +1,192 @@
+{
+  "project": "LivingDocs",
+  "since": "7f1da4b",
+  "refs": [
+    {
+      "text": "feat/mismatch-analysis",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "73cb0f4",
+      "emoji": "✨",
+      "message": "[#mismatch-report-tracer] Find mismatches by a button and show the report in the chat",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/document.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/package.rs",
+        "crates/livingdocs-core/tests/analysis.rs",
+        "docs/architecture.md",
+        "docs/how-it-works.md",
+        "docs/issues/NNN-mismatch-report-tracer.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts",
+        "src/kinds.ts"
+      ]
+    },
+    {
+      "hash": "ee8ac88",
+      "emoji": "♻️",
+      "message": "[#mismatch-report-tracer] Let a found citation count its own lines",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/src/document.rs"
+      ]
+    },
+    {
+      "hash": "5e536a7",
+      "emoji": "🐛",
+      "message": "[#mismatch-report-tracer] Cut footnote ranges at the answer's last reference",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/tests/analysis.rs"
+      ]
+    },
+    {
+      "hash": "45ceab2",
+      "emoji": "🐛",
+      "message": "[#mismatch-report-tracer] Cut chat footnote ranges at the last citation",
+      "files": [
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx"
+      ]
+    },
+    {
+      "hash": "1a16f0b",
+      "emoji": "📝",
+      "message": "[#mismatch-report-tracer] Mark the mismatch report tracer ticket done",
+      "files": [
+        "docs/issues/NNN-mismatch-report-tracer.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/analysis.rs",
+      "change": "",
+      "additions": 418,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/src/document.rs",
+      "change": "",
+      "additions": 104,
+      "deletions": 59
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/package.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/analysis.rs",
+      "change": "",
+      "additions": 555,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 5,
+      "deletions": 3
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 9,
+      "deletions": 0
+    },
+    {
+      "path": "docs/issues/NNN-mismatch-report-tracer.md",
+      "change": "",
+      "additions": 53,
+      "deletions": 11
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 127,
+      "deletions": 4
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 111,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 142,
+      "deletions": 9
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 161,
+      "deletions": 48
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 13,
+      "deletions": 0
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 32,
+      "deletions": 0
+    },
+    {
+      "path": "src/kinds.ts",
+      "change": "",
+      "additions": 24,
+      "deletions": 1
+    }
+  ]
+}

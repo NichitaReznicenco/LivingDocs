@@ -1,0 +1,205 @@
+{
+  "title": "Анализ несоответствий по кнопке: отчёт в чате",
+  "date": "2026-11-16",
+  "slug": "mismatch-report-tracer",
+  "accent": { "light": "#9a6700", "dark": "#d29922" },
+  "refs": [
+    { "text": "PR #11", "status": "info", "label": "draft, запушено до 1a16f0b" },
+    { "text": "NNN-mismatch-report-tracer", "status": "ok", "label": "done" }
+  ],
+  "metrics": [
+    { "label": "cargo test", "value": "242 → 258", "note": "workspace" },
+    { "label": "npm test", "value": "89 → 95", "note": "vitest" },
+    { "label": "Критерии", "value": "10 / 10", "note": "тикет" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Кнопка «Найти несоответствия» с подписью «3 вопроса блокноту» заменила готовый вопрос «Где документация расходится с кодом?».",
+      "Анализ синхронизирует проект и задаёт блокноту три вопроса по парам слоёв, каждый только с источниками своей пары; журнал в анализе не участвует.",
+      "Ответ режется на пункты с видом, слоями и местами `путь:с-по`; клик по месту открывает файл с отмеченной цитатой.",
+      "Пара без одного из слоёв не спрашивается и отмечена «не проверена: нет …».",
+      "Анализ держит блокировку синхронизации всё время: окно получает «Синхронизация или анализ уже идут», хук ждёт.",
+      "Диапазон сносок из ответа блокнота ограничен последней сноской — и в ядре, и в чате окна."
+    ],
+    "mockTheme": { "bg": "#ffffff", "ink": "#1f2328", "line": "#d0d7de", "on": "#ffffff" },
+    "mockups": [
+      {
+        "label": "Карточка отчёта",
+        "caption": "Пара слоёв, пункт с видом и местами-кнопками; пустая пара — одной строкой.",
+        "html": "<div class=\"mock-card raised\"><b class=\"mock-title\">Отчёт о несоответствиях · 2026-11-16 18:55 · коммит 7f1da4b</b><span class=\"mock-text\">документация заказчика ↔ техническая документация</span><span class=\"mock-row start\"><span class=\"mock-pill fill\" style=\"--c:#9a6700\">Требование без реализации</span><span class=\"mock-text\">документация заказчика ↔ техническая документация</span></span><span class=\"mock-row start\"><span class=\"mock-pill\" style=\"--c:#bc4c00\">docs/client/F-001.md:3-4</span><span class=\"mock-pill\" style=\"--c:#8250df\">CONTEXT.md:4-4</span></span><span class=\"mock-text\">техническая документация ↔ код — не проверена: нет кода</span></div>"
+      }
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "npm run tauri dev", "note": "провайдер «Фейковый (без сети)», папка D:\\LivingDocs" },
+      { "cmd": "cargo test -p livingdocs-core --test analysis", "note": "13 тестов анализа" }
+    ],
+    "steps": [
+      "Нажать «Найти несоответствия» над полем ввода чата.",
+      "Пока идёт анализ, в чате «Идёт анализ…», кнопки неактивны.",
+      "Появляется карточка: дата, коммит и три пары слоёв с пунктами или пометкой «несоответствий нет» / «не проверена».",
+      "Клик по месту `путь:с-по` открывает файл с отмеченным фрагментом."
+    ],
+    "behavior": [
+      { "where": "Чат", "before": "готовый вопрос «Где документация расходится с кодом?» — ответ сплошным текстом", "after": "кнопка анализа и карточка отчёта по пунктам" },
+      { "where": "Синхронизация из окна во время анализа", "before": "—", "after": "отказ «Синхронизация или анализ уже идут — дождитесь итога»" },
+      { "where": "Сноска `[1-4000000000]` в ответе", "before": "окно и анализ зависают", "after": "диапазон обрезан последней сноской ответа" }
+    ],
+    "limits": [
+      "Отчёт живёт только в окне: файлы в `docs/mismatches/` — следующий тикет.",
+      "Номера строк считаются по тексту после вырезания секретов; свёрнутый блок приватного ключа сдвигает строки ниже себя.",
+      "Текст ответа до первого пункта списка и его сноски в отчёт не попадают.",
+      "После анализа окно не перечитывает файлы проекта и свежесть блокнота."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Модуль `analysis`: `analyze_project`, слои, пары, отчёт", "before": "сверка — один готовый вопрос чата", "after": "синхронизация, вопрос на пару слоёв, нарезка ответа" },
+      { "scope": "arch", "kind": "refactor", "what": "`document::Catalog` и `Found`", "before": "каталог и поиск цитаты внутри `open_citation`", "after": "каталог собирается один раз, поиск общий для модалки и анализа" },
+      { "scope": "arch", "kind": "moved", "what": "`HISTORY_NAME` в `package`", "before": "приватная константа `composer`", "after": "общая: по ней журнал исключается из слоёв" },
+      { "scope": "code", "kind": "new", "what": "Команда Tauri `analyze`", "before": "—", "after": "блокировка `sync.lock` на всё время, затем разрешение, затем ядро" },
+      { "scope": "code", "kind": "changed", "what": "Текст отказа «занято»", "before": "«Синхронизация уже идёт в фоне»", "after": "«Синхронизация или анализ уже идут»" },
+      { "scope": "code", "kind": "new", "what": "Карточка отчёта в `ChatPanel`", "before": "—", "after": "`ReportCard`, `PairView`, места-кнопки через `open_citation`" },
+      { "scope": "code", "kind": "changed", "what": "Сноски чата `footnoteNumbers`", "before": "диапазон без границы", "after": "обрезан последней цитатой ответа" }
+    ],
+    "overview": [
+      "`analyze_project` вызывает `sync_project`, читает манифест и собирает `Catalog` один раз. Для каждой из трёх пар `Pair::sources` берёт из манифеста источники пакетов обоих слоёв; слой пакета — `Layer::of` по имени: «Документация заказчика» → заказчик, «Код: …» → код, «История разработки …» → никакой, остальное → техническая документация. Пустая сторона даёт `NotChecked { missing }` без вопроса.",
+      "Ответ режется по строкам: пункт k+1 начинается с `k+1.` или `k+1)`, допускается жирный номер и номер без текста в строке. Вид — по началу пункта, сравнение только по буквам, поэтому разметка и двоеточие не мешают. Сноски пункта `[n]`, `[n, m]`, `[n-m]` ведут к `Reference`, источник — к пакету по манифесту, цитата ищется в файлах пакета тем же нечётким `locate`, что у модалки; `Found::lines` переводит байтовый диапазон в строки.",
+      "В Tauri `AppState::analyze` берёт `lock_sync(Refuse)` и держит guard до конца функции, затем проверяет разрешение тем же `require_consent`, что и синхронизация. Окно получает `busy` сразу, хук в режиме `Wait` ждёт."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "analyze_project",
+        "where": "crates/livingdocs-core/src/analysis.rs",
+        "signature": "pub fn analyze_project(root: &Path, provider: &dyn NotebookProvider, store: &FileManifestStore, started_at: DateTime<FixedOffset>) -> Result<MismatchReport, SyncError>",
+        "text": ["Синхронизация идёт первой, поэтому места указывают на файлы в их текущем виде. Ошибка провайдера на любом вопросе прерывает весь анализ: частичного отчёта нет."],
+        "code": "    sync_project(root, provider, store, started_at)?;\n    let manifest = store.load(&project_key(root)?)?;\n    let notebook = synced_notebook(&manifest)?;\n    let catalog = Catalog::load(root)?;\n    let mut pairs = Vec::with_capacity(PAIRS.len());\n    for pair in &PAIRS {\n        let state = match pair.sources(&manifest) {\n            Err(missing) => PairState::NotChecked { missing },\n            Ok(sources) => {\n                let answer = provider\n                    .ask(notebook, &pair.question(), &sources)\n                    .map_err(lost_notebook_is_not_synced)?;\n                report_on(answer, &manifest, &catalog)\n            }\n        };",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "numbered",
+        "where": "crates/livingdocs-core/src/analysis.rs",
+        "signature": "fn numbered(line: &str, number: u32) -> Option<&str>",
+        "text": ["Ищется только следующий по порядку номер, поэтому вложенный список, пронумерованный заново, остаётся внутри пункта. Жирный `**1.**` и голый `1.` добавлены после ревью: без них ответ Gemini молча превращался в один пункт."],
+        "code": "fn numbered(line: &str, number: u32) -> Option<&str> {\n    let rest = line.trim_start().trim_start_matches(EMPHASIS);\n    let rest = rest.strip_prefix(&number.to_string())?;\n    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;\n    let rest = rest.trim_start_matches(EMPHASIS);\n    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "footnote_range",
+        "where": "crates/livingdocs-core/src/analysis.rs",
+        "signature": "fn footnote_range(part: &str, last: u32) -> Option<RangeInclusive<u32>>",
+        "text": ["`last` — наибольший номер `Reference` в ответе. Диапазон из текста блокнота не может уйти дальше сносок, которые блокнот вернул."],
+        "code": "    let mut bounds = part.split(['–', '-']).map(|n| n.trim().parse::<u32>());\n    let from = bounds.next()?.ok().filter(|&from| from <= last)?;\n    let to = match bounds.next() {\n        Some(Ok(to)) if to >= from => to.min(last),\n        _ => from,\n    };\n    Some(from..=to)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "Found::lines",
+        "where": "crates/livingdocs-core/src/document.rs",
+        "signature": "pub(crate) fn lines(&self) -> (usize, usize)",
+        "text": ["Конец фрагмента — граница буквы или цифры, поэтому перевод строки на нём не стоит, и подсчёт по `[..end]` даёт последнюю строку фрагмента."],
+        "code": "        let line_at = |at: usize| self.file_text[..at].matches('\\n').count() + 1;\n        (line_at(self.start), line_at(self.end))",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "AppState::analyze",
+        "where": "src-tauri/src/commands.rs",
+        "signature": "fn analyze(&self, root: &Path) -> Result<MismatchReport, CommandError>",
+        "text": ["Блокировка берётся до разрешения и до провайдера: блокнот не меняется между вопросами. Guard `_lock` живёт до конца функции."],
+        "code": "        let _lock = self.lock_sync(LockWait::Refuse)?;\n        let started_at = chrono::Local::now().fixed_offset();\n        self.with_provider(|provider, manifests, choice| {\n            self.require_consent(root, choice)?;\n            analysis::analyze_project(root, provider, manifests, started_at)\n                .map_err(CommandError::from)\n        })",
+        "lang": "rust"
+      },
+      {
+        "kind": "test",
+        "name": "footnote_range_reaching_far_past_the_references_does_not_stall_the_analysis",
+        "where": "crates/livingdocs-core/tests/analysis.rs",
+        "signature": "fn footnote_range_reaching_far_past_the_references_does_not_stall_the_analysis()",
+        "text": ["Зависание ловится не assert'ом, а `recv_timeout`: анализ идёт в отдельном потоке. До исправления тест падал через 10 с с «the analysis stalled on a footnote range from the answer»."]
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Поток анализа",
+        "mermaid": "sequenceDiagram\n  participant W as ChatPanel\n  participant T as AppState::analyze\n  participant C as analyze_project\n  participant N as NotebookProvider\n  W->>T: analyze(root)\n  T->>T: lock_sync(Refuse), require_consent\n  T->>C: analyze_project\n  C->>N: sync_project\n  loop три пары слоёв\n    C->>N: ask(вопрос, источники пары)\n    N-->>C: Answer со сносками\n    C->>C: пункты, вид, места через Catalog\n  end\n  C-->>W: MismatchReport → карточка"
+      },
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  UI[ChatPanel]:::touched --> CMD[commands.rs]:::touched\n  SP[SyncPanel]:::touched --> UI\n  CMD --> AN[analysis]:::touched\n  AN --> SY[sync]\n  AN --> DOC[document::Catalog]:::touched\n  AN --> PKG[package]:::touched\n  DOC --> CMP[composer]:::touched\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/analysis.rs", "change": "`analyze_project`, `Layer`, `MismatchKind`, пары и тексты вопросов, нарезка ответа, места" },
+      { "path": "crates/livingdocs-core/tests/analysis.rs", "change": "13 тестов через заглушку поверх `FakeProvider`: порядок вопросов, источники пар, нарезка, места, сбой, зависание" },
+      { "path": "crates/livingdocs-core/src/document.rs", "change": "`Catalog` и `Found` с `lines()`; `open_file` и `open_citation` через них" },
+      { "path": "crates/livingdocs-core/src/package.rs", "change": "`HISTORY_NAME` стал общим" },
+      { "path": "crates/livingdocs-core/src/composer.rs", "change": "импорт `HISTORY_NAME` из `package`" },
+      { "path": "crates/livingdocs-core/src/lib.rs", "change": "модуль `analysis`" },
+      { "path": "src-tauri/src/commands.rs", "change": "`AppState::analyze`, команда `analyze`, общий текст «занято», 3 теста" },
+      { "path": "src-tauri/src/lib.rs", "change": "регистрация `analyze`" },
+      { "path": "src/ChatPanel.tsx", "change": "кнопка анализа, ход «Идёт анализ…», `ReportCard`, `openSource`, граница диапазона сносок" },
+      { "path": "src/ChatPanel.test.tsx", "change": "тесты анализа и диапазона сносок; тест готового вопроса удалён" },
+      { "path": "src/SyncPanel.tsx", "change": "передаёт в чат `syncing` и `consentMissing`" },
+      { "path": "src/SyncPanel.test.tsx", "change": "кнопка анализа неактивна без разрешения и во время синхронизации" },
+      { "path": "src/api.ts", "change": "типы отчёта и `analyzeProject`" },
+      { "path": "src/kinds.ts", "change": "названия слоёв и видов несоответствий" },
+      { "path": "src/App.css", "change": "стили карточки отчёта и подписи к кнопке" },
+      { "path": "docs/user-guide.md", "change": "кнопка анализа и карточка" },
+      { "path": "docs/how-it-works.md", "change": "раздел «Анализ несоответствий»" },
+      { "path": "docs/architecture.md", "change": "модули `analysis`, `document`; команда `analyze`; блокировка и `no_consent`" },
+      { "path": "docs/issues/NNN-mismatch-report-tracer.md", "change": "«План», критерии отмечены, `Status: done`, «Итог»" }
+    ],
+    "decisions": [
+      { "title": "Без прошлого разговора — формулировкой вопроса", "why": "`ask` CLI продолжает разговор; просьба «не опирайся на предыдущие вопросы» не трогает сервер.", "rejected": "флаг `--new`: удаляет разговор на сервере, spec запрещает без решения человека.", "risk": "блокнот может проигнорировать просьбу — проверит живой прогон.", "riskClosed": false },
+      { "title": "Метки вида — формулировки глоссария", "why": "выбор пользователя: одни слова в вопросе, в отчёте и в `CONTEXT.md`.", "rejected": "короткие метки «Говорят разное», «Нет реализации».", "risk": "«Документация и код говорят разное» звучит неточно для пары заказчик ↔ техническая документация." },
+      { "title": "Места через `open_citation`, без новой команды", "why": "у места есть пакет и цитата, модалка уже открывает их с отметкой и тем же поиском.", "rejected": "команда «открыть файл на строках с-по»." },
+      { "title": "Номер пункта ищется по порядку", "why": "вложенный список, пронумерованный заново, не рвёт пункт.", "rejected": "любая строка, начинающаяся с номера." },
+      { "title": "Граница диапазона сносок — последняя сноска ответа", "why": "номера приходят из недоверенного текста; сносок за последней всё равно нет.", "rejected": "фиксированный предел числа сносок." }
+    ],
+    "misses": [
+      { "title": "Обратные слэши через Python-heredoc", "symptom": "error: character constant must be escaped: `\\n`", "cause": "правки через `python - <<EOF` в Bash превращали `\\n` в настоящий перевод строки в Rust и TS.", "fix": "исправлено через Edit.", "lesson": "текст с обратными слэшами — только через Write и Edit." },
+      { "title": "Жирный номер пункта не резался", "symptom": "left: [Some(Unimplemented)] right: [Some(Unimplemented), Some(Unrequested), Some(Contradiction)]", "cause": "`numbered` требовал цифру в начале строки и пробел после точки.", "fix": "допуск `*` и `_` вокруг номера и пустого текста после него.", "lesson": "форма ответа LLM шире тестовых заготовок — ревью по spec это поймало." },
+      { "title": "Неограниченный диапазон сносок", "symptom": "the analysis stalled on a footnote range from the answer: Timeout", "cause": "`[1-4000000000]` из ответа перебирался целиком, в окне — массив на 4 млрд элементов.", "fix": "диапазон обрезан последней сноской ответа в ядре и в окне.", "lesson": "числа из ответа блокнота, управляющие циклом или памятью, ограничивать известным." }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace", "result": "258 / 258", "status": "ok", "scope": "5e536a7" },
+      { "name": "npm test", "result": "95 / 95", "status": "ok", "scope": "45ceab2" },
+      { "name": "cargo clippy -D warnings", "result": "чисто", "status": "ok" },
+      { "name": "cargo fmt --check, tsc --noEmit", "result": "чисто", "status": "ok" },
+      { "name": "Живое окно (CDP, фейк)", "result": "карточка, место 58-58 → mark на строке 58", "status": "ok" },
+      { "name": "/review Standards + Spec", "result": "1 баг исправлен, ♻️ отдельным коммитом", "status": "ok", "scope": "7f1da4b" },
+      { "name": "Security-ревью коммита", "result": "диапазон сносок — исправлен", "status": "ok", "scope": "73cb0f4" },
+      { "name": "CI PR #11", "result": "не проверен", "status": "warn" }
+    ],
+    "gatesNote": "Живой анализ на Gemini Notebook не запускался — тикет NNN-mismatch-analysis-live-check.",
+    "log": [
+      { "phase": "План", "text": "План и швы в тикете; метки вида — по глоссарию, текст «занято» — общий." },
+      { "phase": "Ядро", "text": "Префакторинг `Catalog`, RED→GREEN `analyze_project`: вопросы по парам, затем нарезка и места." },
+      { "phase": "Tauri", "text": "`AppState::analyze` с блокировкой и разрешением, 3 теста." },
+      { "phase": "Окно", "text": "Кнопка, ход анализа, карточка; проводка `syncing` и `consentMissing` из `SyncPanel`." },
+      { "phase": "Проверка", "text": "Полные прогоны и демо в живом окне через CDP на фейковом провайдере." },
+      { "phase": "Ревью", "text": "/review на sonnet: исправлена нарезка `**1.**`, ♻️ по Standards." },
+      { "phase": "Безопасность", "text": "Находка автоматического ревью: диапазон сносок ограничен в ядре и в окне, два 🐛 по TDD." },
+      { "phase": "Итог", "text": "Тикет done, ветка запушена в PR #11." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Пара при сбое пакета", "text": "Пакет слоя, не собравшийся при синхронизации, даёт паре «не проверена: нет …», хотя документы есть — нужен свой вид состояния." },
+      { "title": "Окно после анализа", "text": "Список файлов и свежесть блокнота не перечитываются: остаются «не в блокноте» и «Блокнот устарел»." },
+      { "title": "Преамбула ответа", "text": "Текст до первого пункта и его сноски в отчёт не попадают." },
+      { "title": "Тексты вопросов на Gemini", "text": "Формулировки, метки вида и «не опирайся на прошлый разговор» не проверены на настоящем блокноте." },
+      { "title": "Статус CI", "text": "Прогон GitHub Actions на `1a16f0b` не проверен." },
+      { "title": "Следующий тикет", "text": "`NNN-mismatch-report-files-and-progress.md` — файлы отчёта в `docs/mismatches/` и шаги анализа." }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/NNN-mismatch-report-tracer.md" },
+      { "label": "Spec", "text": "docs/specs/mismatch-analysis.md" },
+      { "label": "ADR", "text": "docs/adr/NNNN-mismatch-report-from-citations.md" }
+    ]
+  }
+}
