@@ -39,9 +39,18 @@ struct CatalogFile {
 /// A file of `package` read as the notebook got it, with the byte range of a cited fragment.
 pub(crate) struct Found {
     pub path: String,
-    pub text: String,
+    pub file_text: String,
     pub start: usize,
     pub end: usize,
+}
+
+impl Found {
+    /// First and last line of the fragment, 1-based; `end` is exclusive and never a line break,
+    /// since a fragment ends on a letter or digit.
+    pub(crate) fn lines(&self) -> (usize, usize) {
+        let line_at = |at: usize| self.file_text[..at].matches('\n').count() + 1;
+        (line_at(self.start), line_at(self.end))
+    }
 }
 
 /// Every file of every ready package, the way a sync would compose them now; composed once and
@@ -89,7 +98,7 @@ impl<'a> Catalog<'a> {
             if let Some((start, end)) = locate(&text, cited_text) {
                 return Ok(Some(Found {
                     path: file.path.clone(),
-                    text,
+                    file_text: text,
                     start,
                     end,
                 }));
@@ -132,9 +141,9 @@ pub fn open_citation(
         return Ok(DocumentView {
             path: found.path,
             kind: PackageKind::of(package),
-            before: found.text[..found.start].to_string(),
-            marked: Some(found.text[found.start..found.end].to_string()),
-            after: found.text[found.end..].to_string(),
+            before: found.file_text[..found.start].to_string(),
+            marked: Some(found.file_text[found.start..found.end].to_string()),
+            after: found.file_text[found.end..].to_string(),
         });
     }
     let file = catalog

@@ -1,6 +1,7 @@
 //! Mismatch analysis: asks the notebook about each pair of layers and cuts its answers into a
 //! report whose items point at exact lines of the project's files.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -333,23 +334,24 @@ static FOOTNOTES: LazyLock<Regex> = LazyLock::new(|| {
 fn footnotes(text: &str) -> Vec<u32> {
     let mut numbers = Vec::new();
     for group in FOOTNOTES.captures_iter(text) {
-        for part in group[1].split(',') {
-            let mut bounds = part.split(['–', '-']).map(|n| n.trim().parse::<u32>());
-            let (Some(Ok(from)), to) = (bounds.next(), bounds.next()) else {
-                continue;
-            };
-            let to = match to {
-                Some(Ok(to)) if to >= from => to,
-                _ => from,
-            };
-            numbers.extend(
-                (from..=to)
-                    .filter(|n| !numbers.contains(n))
-                    .collect::<Vec<_>>(),
-            );
+        for number in group[1].split(',').filter_map(footnote_range).flatten() {
+            if !numbers.contains(&number) {
+                numbers.push(number);
+            }
         }
     }
     numbers
+}
+
+/// "3" → 3..=3, "4-6" → 4..=6; a range running backwards counts as its start alone.
+fn footnote_range(part: &str) -> Option<RangeInclusive<u32>> {
+    let mut bounds = part.split(['–', '-']).map(|n| n.trim().parse::<u32>());
+    let from = bounds.next()?.ok()?;
+    let to = match bounds.next() {
+        Some(Ok(to)) if to >= from => to,
+        _ => from,
+    };
+    Some(from..=to)
 }
 
 /// The exact lines of every footnote of `text` that leads to a project file still holding its
@@ -385,12 +387,12 @@ fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Optio
         .find(|(_, entry)| entry.source_id == reference.source_id)?;
     let layer = Layer::of(package)?;
     let found = catalog.find(package, &reference.cited_text).ok()??;
-    let line_at = |at: usize| found.text[..at].matches('\n').count() + 1;
+    let (line_from, line_to) = found.lines();
     Some(Place {
         layer,
         package: package.clone(),
-        line_from: line_at(found.start),
-        line_to: line_at(found.end),
+        line_from,
+        line_to,
         path: found.path,
         cited_text: reference.cited_text.clone(),
     })
