@@ -330,11 +330,16 @@ static FOOTNOTES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]").expect("footnote pattern is valid")
 });
 
-/// `[1]`, `[2, 3]` and `[4-6]` in `text`, in order of appearance, each number once.
-fn footnotes(text: &str) -> Vec<u32> {
+/// `[1]`, `[2, 3]` and `[4-6]` in `text`, in order of appearance, each number once and none
+/// past `last`: the answer is the notebook's text, so a range in it is cut to the references
+/// it really has.
+fn footnotes(text: &str, last: u32) -> Vec<u32> {
     let mut numbers = Vec::new();
     for group in FOOTNOTES.captures_iter(text) {
-        for number in group[1].split(',').filter_map(footnote_range).flatten() {
+        let ranges = group[1]
+            .split(',')
+            .filter_map(|part| footnote_range(part, last));
+        for number in ranges.flatten() {
             if !numbers.contains(&number) {
                 numbers.push(number);
             }
@@ -343,12 +348,13 @@ fn footnotes(text: &str) -> Vec<u32> {
     numbers
 }
 
-/// "3" → 3..=3, "4-6" → 4..=6; a range running backwards counts as its start alone.
-fn footnote_range(part: &str) -> Option<RangeInclusive<u32>> {
+/// "3" → 3..=3, "4-6" → 4..=6, cut at `last`; a range running backwards counts as its start
+/// alone, one starting past `last` as nothing.
+fn footnote_range(part: &str, last: u32) -> Option<RangeInclusive<u32>> {
     let mut bounds = part.split(['–', '-']).map(|n| n.trim().parse::<u32>());
-    let from = bounds.next()?.ok()?;
+    let from = bounds.next()?.ok().filter(|&from| from <= last)?;
     let to = match bounds.next() {
-        Some(Ok(to)) if to >= from => to,
+        Some(Ok(to)) if to >= from => to.min(last),
         _ => from,
     };
     Some(from..=to)
@@ -363,8 +369,9 @@ fn places(
     manifest: &Manifest,
     catalog: &Catalog,
 ) -> Vec<Place> {
+    let last = references.iter().map(|r| r.number).max().unwrap_or(0);
     let mut places: Vec<Place> = Vec::new();
-    for number in footnotes(text) {
+    for number in footnotes(text, last) {
         for reference in references.iter().filter(|r| r.number == number) {
             let Some(place) = place(reference, manifest, catalog) else {
                 continue;

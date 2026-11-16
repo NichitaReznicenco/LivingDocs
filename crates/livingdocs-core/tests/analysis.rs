@@ -458,6 +458,39 @@ fn footnotes_that_cannot_be_tied_to_a_file_leave_the_item_without_exact_lines() 
     assert_eq!(items[0].places, vec![]);
 }
 
+/// Well over what a small project's analysis takes; far below walking four billion numbers.
+const ANALYSIS_TAKES_LESS_THAN: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn footnote_range_reaching_far_past_the_references_does_not_stall_the_analysis() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Требование без реализации: отчёт живёт только в окне [1-4000000000].",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW)],
+    )]);
+    let (finished, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let report = analyze(&root, &provider);
+        let _ = finished.send(report.map(|report| items(&report, 2)[0].places.clone()));
+    });
+
+    let places = done
+        .recv_timeout(ANALYSIS_TAKES_LESS_THAN)
+        .expect("the analysis stalled on a footnote range from the answer")
+        .unwrap();
+
+    assert_eq!(
+        places,
+        vec![place(
+            Layer::TechDocs,
+            GLOSSARY,
+            "CONTEXT.md",
+            (4, 4),
+            ONLY_IN_WINDOW
+        )]
+    );
+}
+
 #[test]
 fn answer_without_a_list_is_one_item_with_all_its_footnotes() {
     let (_project, root) = project();
