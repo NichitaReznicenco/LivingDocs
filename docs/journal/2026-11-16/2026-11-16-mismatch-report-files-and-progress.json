@@ -1,0 +1,248 @@
+{
+  "title": "Отчёты о несоответствиях в проекте и шаги анализа",
+  "date": "2026-11-16",
+  "slug": "mismatch-report-files-and-progress",
+  "accent": { "light": "#2f6f5e", "dark": "#6cc3a8" },
+  "refs": [
+    { "text": "PR #11", "status": "info", "label": "draft, запушен 42b18f3" },
+    { "text": "NNN-mismatch-report-files-and-progress", "status": "ok", "label": "done" }
+  ],
+  "metrics": [
+    { "label": "cargo test --workspace", "value": "258 → 273", "note": "baseline на 4c2d360 и после ♻️" },
+    { "label": "npm test", "value": "99", "note": "vitest, 4 файла" },
+    { "label": "Тесты ядра analysis", "value": "13 → 25" },
+    { "label": "Тесты Tauri", "value": "53 → 56" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Каждый анализ сохраняет отчёт в проекте: `docs/mismatches/ГГГГ-ММ-ДД-ЧЧММ.md` для людей и `.json` с тем же именем для окна; вторая и третья запись в ту же минуту получают `-2`, `-3`.",
+      "Сбой на любом шаге не оставляет нового отчёта и не трогает прежние: оба файла пишутся во временные и переименовываются, только когда записаны оба.",
+      "Пока идёт анализ, на месте кнопки виден шаг словами: синхронизация, «вопрос k из n: <слой> ↔ <слой>», точные строки, запись отчёта; шаг виден и после перезагрузки окна.",
+      "Ошибка анализа называет шаг: «Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: …».",
+      "При открытии проекта последний отчёт показывается карточкой «Последний отчёт» с путём к файлу; повреждённый `.json` даёт ошибку с именем файла."
+    ],
+    "mockTheme": { "bg": "#f5f4f1", "ink": "#1d2a26", "line": "#d8d5ce", "on": "#ffffff" },
+    "mockups": [
+      {
+        "label": "Во время анализа",
+        "caption": "Шаг словами на месте кнопки «Найти несоответствия».",
+        "html": "<div class=\"mock-card raised\"><span class=\"mock-row start\"><span class=\"mock-pill\" style=\"--c:#2f6f5e\">Анализ: вопрос 2 из 3: документация заказчика ↔ код</span></span><span class=\"mock-text\">Идёт анализ…</span></div>"
+      },
+      {
+        "label": "После открытия проекта",
+        "caption": "Последний сохранённый отчёт с путём к файлу.",
+        "html": "<div class=\"mock-card stripe\" style=\"--c:#2f6f5e\"><span class=\"mock-tag\" style=\"--c:#7a7a7a\">Последний отчёт</span><b class=\"mock-title\">Отчёт о несоответствиях · 2026-11-16 23:36 · вне git · docs/mismatches/2026-11-16-2336-3.md</b><span class=\"mock-row\"><span class=\"mock-pill\" style=\"--c:#c0622d\">docs/client/F-001.md:5-5</span><span class=\"mock-pill\" style=\"--c:#7a52c7\">CONTEXT.md:5-5</span></span></div>"
+      }
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "npm run tauri dev", "note": "окно; фейковый провайдер не требует разрешения на отправку" },
+      { "cmd": "cargo test -p livingdocs-core --test analysis", "note": "ядро анализа и файлы отчёта" },
+      { "cmd": "npx vitest run src/ChatPanel.test.tsx", "note": "шаги, последний отчёт, ошибка с шагом" }
+    ],
+    "steps": [
+      "Открыть папку проекта: в чате появляется «Последний отчёт», если в `docs/mismatches/` уже есть отчёты.",
+      "Нажать «Найти несоответствия»: на месте кнопки сменяются шаги «Анализ: …».",
+      "По окончании в ленте появляется карточка с путём к новому `.md`; файл читается без приложения.",
+      "Перезагрузить окно во время анализа: шаг по-прежнему виден, по окончании показывается новый отчёт."
+    ],
+    "behavior": [
+      { "where": "Результат анализа", "before": "отчёт живёт только в окне", "after": "`.md` и `.json` в `docs/mismatches/`, приложение их не коммитит" },
+      { "where": "Пока идёт анализ", "before": "кнопка неактивна, в ленте «Идёт анализ…»", "after": "на месте кнопки шаг словами, виден после перезагрузки окна" },
+      { "where": "Ошибка анализа", "before": "только причина", "after": "шаг и причина" },
+      { "where": "Открытие проекта", "before": "пустой чат", "after": "карточка последнего отчёта или ошибка с именем файла" }
+    ],
+    "limits": [
+      "Исход анализа, упавшего после перезагрузки окна, не хранится: окно перечитывает последний сохранённый отчёт.",
+      "Карточка «Последний отчёт» не обновляется после своего анализа: новый отчёт виден ниже в ленте."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Модуль ядра `report_files`", "before": "отчёт только в памяти", "after": "запись пары `.md`/`.json` и `latest_report`" },
+      { "scope": "arch", "kind": "changed", "what": "`analyze_project`", "before": "возвращает `MismatchReport`, ошибка `SyncError`", "after": "колбэк шага, `SavedReport { path, report }`, ошибка `AnalysisError { step, error }`" },
+      { "scope": "arch", "kind": "new", "what": "Команды Tauri `analysis_state` и `latest_report`", "after": "шаг идущего анализа и последний отчёт для окна" },
+      { "scope": "arch", "kind": "changed", "what": "IPC `analyze`", "before": "`MismatchReport`", "after": "`{ path, report }`" },
+      { "scope": "code", "kind": "changed", "what": "Порядок шагов анализа", "before": "места считаются после каждого ответа", "after": "все ответы, затем точные строки, затем запись" },
+      { "scope": "code", "kind": "new", "what": "`SyncError::ReportNotSaved` и `ReportUnreadable`", "after": "вид `internal` в окне" },
+      { "scope": "code", "kind": "changed", "what": "`ChatPanel`", "after": "шаг на месте кнопки, опрос раз в секунду, «Последний отчёт»" },
+      { "scope": "code", "kind": "refactor", "what": "По ревью", "after": "`RunningAnalysis`, `ask_pairs`, `Layer::missing`, `FIRST_SUFFIX`; слова шагов только в ядре" }
+    ],
+    "overview": [
+      "`analyze_project` ведёт шаги через `Progress`: колбэк узнаёт о шаге до того, как он начался, а любая ошибка оборачивается в `AnalysisError` с текущим шагом. Слова шагов задаёт `Display` у `AnalysisStep`, поэтому прогресс в окне, текст ошибки и `.md` не расходятся в формулировках.",
+      "Запись — последний шаг анализа: `report_files::save` выбирает свободное имя по минуте запуска, пишет `.json.tmp` и `.md.tmp` через `create_new` и переименовывает их, только когда оба записаны. Папка, ведущая по ссылке за пределы проекта, отвергается тем же `stays_inside`, что у компоновщика.",
+      "Tauri держит `RunningAnalysis { project, step }` в `AppState` под меткой `AnalysisMark`, которая снимается в `Drop`. `analysis_state` отдаёт шаг только для своего проекта. Окно опрашивает его, пока идёт свой анализ или найденный после перезагрузки; когда найденный анализ заканчивается, окно перечитывает `latest_report`.",
+      "`latest_report` выбирает новейший `.json` по разобранной паре (минута, суффикс): при сортировке имён `-2` встаёт раньше `.json`. Файлы с другими именами не считаются отчётами, повреждённый новейший — ошибка, а не откат к более старому."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "write_pair",
+        "where": "crates/livingdocs-core/src/report_files.rs",
+        "signature": "fn write_pair(root: &Path, report: &MismatchReport, started_at: DateTime<FixedOffset>) -> io::Result<String>",
+        "text": [
+          "Два `rename` вместе не атомарны, поэтому оба файла сначала пишутся во временные, а переименование `.md` идёт последним: если оно не удалось, уже переименованный `.json` удаляется.",
+          "Откат после второго `rename` тестом не покрыт: такой сбой не воспроизводится без поломки файловой системы."
+        ],
+        "code": "write_new(&json_temp, json.as_bytes())\n    .and_then(|()| write_new(&md_temp, markdown.as_bytes()))\n    .and_then(|()| fs::rename(&json_temp, &json_path))\n    .inspect_err(|_| forget_temps())?;\nfs::rename(&md_temp, &md_path).inspect_err(|_| {\n    let _ = fs::remove_file(&json_path);\n    forget_temps();\n})?;\nOk(format!(\"{REPORTS_DIR}/{name}.md\"))",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "report_order",
+        "where": "crates/livingdocs-core/src/report_files.rs",
+        "signature": "fn report_order(stem: &str) -> Option<(NaiveDateTime, u32)>",
+        "text": [
+          "Ключ новизны отчёта: имя без суффикса — первая запись минуты, `-N` — N-я. Суффикс принимается только из цифр и не меньше `FIRST_SUFFIX`, поэтому `-01` или `-+2` не считаются отчётами."
+        ],
+        "code": "let minute = stem.get(..MINUTE_NAME_LEN)?;\nlet started = NaiveDateTime::parse_from_str(minute, MINUTE_NAME).ok()?;\nlet suffix = match &stem[MINUTE_NAME_LEN..] {\n    \"\" => FIRST_SUFFIX - 1,\n    rest => {\n        let digits = rest.strip_prefix('-')?;\n        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {\n            return None;\n        }\n        digits\n            .parse()\n            .ok()\n            .filter(|&suffix| suffix >= FIRST_SUFFIX)?\n    }\n};\nSome((started, suffix))",
+        "lang": "rust"
+      },
+      {
+        "kind": "class",
+        "name": "Progress",
+        "where": "crates/livingdocs-core/src/analysis.rs",
+        "signature": "struct Progress<'a> { current: AnalysisStep, on_step: &'a mut dyn FnMut(&AnalysisStep) }",
+        "text": [
+          "Держит текущий шаг, чтобы `fail` мог назвать его в ошибке. `enter` сообщает шаг до его начала: тест сверяет, сколько вопросов было задано к моменту каждого шага."
+        ],
+        "code": "fn enter(&mut self, step: AnalysisStep) {\n    (self.on_step)(&step);\n    self.current = step;\n}\n\nfn fail(&self, error: SyncError) -> AnalysisError {\n    AnalysisError {\n        step: self.current.clone(),\n        error,\n    }\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "component",
+        "name": "ChatPanel (pollStep)",
+        "where": "src/ChatPanel.tsx",
+        "signature": "function pollStep()",
+        "text": [
+          "Опрос начинается сразу и повторяется раз в секунду. Пустой ответ для своего анализа ничего не значит (метка может ещё не стоять), а для найденного после перезагрузки означает конец: окно снимает шаг и перечитывает последний отчёт."
+        ],
+        "code": "analysisState(project)\n  .then((found) => {\n    if (cancelled) return;\n    if (found !== null) {\n      setRunning((current) => current && { ...current, step: found.step });\n    } else if (resumed) {\n      setRunning(null);\n      showLatest(project);\n      return;\n    }\n    poll = setTimeout(pollStep, ANALYSIS_POLL_MS);\n  })",
+        "lang": "ts"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Шаги анализа и где они видны",
+        "mermaid": "sequenceDiagram\n  participant W as Окно ChatPanel\n  participant T as Tauri AppState\n  participant C as analyze_project\n  participant F as report_files\n  W->>T: analyze(root)\n  T->>C: on_step → AnalysisMark\n  C-->>T: синхронизация\n  C-->>T: вопрос k из n\n  W->>T: analysis_state(root) раз в секунду\n  T-->>W: шаг словами\n  C-->>T: точные строки\n  C-->>T: запись отчёта\n  C->>F: save(root, report)\n  F-->>C: docs/mismatches/…md\n  T-->>W: { path, report }",
+        "note": "После перезагрузки окно находит идущий анализ через `analysis_state` и по его окончании читает `latest_report`."
+      },
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  ChatPanel:::touched --> api:::touched\n  api --> commands:::touched\n  commands --> analysis:::touched\n  commands --> report_files:::touched\n  analysis --> report_files\n  report_files --> composer\n  report_files --> store_file\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/report_files.rs", "change": "запись пары `.md`/`.json`, свободное имя с суффиксом, рендер `.md`, `latest_report`" },
+      { "path": "crates/livingdocs-core/src/analysis.rs", "change": "`AnalysisStep`, `AnalysisError`, `SavedReport`, `Progress`, `ask_pairs`, `Layer::name`/`missing`, `Deserialize` у типов отчёта" },
+      { "path": "crates/livingdocs-core/src/sync.rs", "change": "варианты `ReportNotSaved`, `ReportUnreadable`" },
+      { "path": "crates/livingdocs-core/src/composer.rs", "change": "`stays_inside` стал `pub(crate)`" },
+      { "path": "crates/livingdocs-core/src/store_file.rs", "change": "`write_new` стал `pub(crate)`" },
+      { "path": "crates/livingdocs-core/src/lib.rs", "change": "модуль `report_files`" },
+      { "path": "crates/livingdocs-core/tests/analysis.rs", "change": "шаги, ошибка с шагом, файлы отчёта и литерал `.md`, суффикс, сбой без файлов, отчёты не в блокноте, `latest_report`" },
+      { "path": "src-tauri/src/commands.rs", "change": "`RunningAnalysis`, `AnalysisMark`, команды `analysis_state` и `latest_report`, `From<AnalysisError>`, тесты" },
+      { "path": "src-tauri/src/lib.rs", "change": "регистрация новых команд" },
+      { "path": "src/api.ts", "change": "`SavedReport`, `AnalysisProgress`, `analysisState`, `latestReport`" },
+      { "path": "src/ChatPanel.tsx", "change": "шаг на месте кнопки, опрос, «Последний отчёт», путь в карточке" },
+      { "path": "src/ChatPanel.test.tsx", "change": "шаги на фейковых таймерах, анализ после перезагрузки, последний и повреждённый отчёт" },
+      { "path": "src/SyncPanel.test.tsx", "change": "заглушки новых команд" },
+      { "path": "src/App.css", "change": "стили шага и блока последнего отчёта" },
+      { "path": "docs/how-it-works.md", "change": "запись отчёта, шаги, последний отчёт" },
+      { "path": "docs/user-guide.md", "change": "файлы отчёта, шаги, ошибка с шагом" },
+      { "path": "docs/architecture.md", "change": "модуль `report_files`, новые команды, инвариант шага в `AppState`" },
+      { "path": "docs/issues/NNN-mismatch-report-files-and-progress.md", "change": "план, критерии отмечены, статус done" }
+    ],
+    "decisions": [
+      {
+        "title": "Слова шагов — в ядре",
+        "why": "одна формулировка для прогресса, ошибки и `.md`",
+        "rejected": "окно собирает слова из структурного шага по своим таблицам слоёв"
+      },
+      {
+        "title": "Новизна отчёта по (минута, суффикс)",
+        "why": "при сортировке имён `2026-11-08-0346-2.json` встаёт раньше `2026-11-08-0346.json`",
+        "rejected": "лексикографический максимум имени"
+      },
+      {
+        "title": "«вопрос k из n», где n — реально спрашиваемые пары",
+        "why": "без документации заказчика спрашивается одна пара, «1 из 3» вводил бы в заблуждение",
+        "rejected": "n всегда 3"
+      },
+      {
+        "title": "Ошибки отчёта — варианты `SyncError`",
+        "why": "`SyncError` в ядре уже общий (`MediaStore`, `NotInNotebook`)",
+        "rejected": "отдельный `ReportError` (предложение ревью Standards)",
+        "risk": "имя `SyncError` всё меньше отвечает содержимому"
+      },
+      {
+        "title": "Исход анализа после перезагрузки окна не хранится",
+        "why": "тот же долг, что у генерации медиа; шаг виден, отчёт перечитывается",
+        "rejected": "хранить итог в `AppState` до прочтения окном",
+        "risk": "ошибка анализа, упавшего после F5, не видна",
+        "riskClosed": false
+      }
+    ],
+    "misses": [
+      {
+        "title": "Пустые места на первом живом запуске",
+        "symptom": "во всех пунктах «Без точных строк»",
+        "cause": "фейковый блокнот цитирует строку с наибольшим числом слов вопроса; в демо-файлах их не было, и цитировалась шапка пакета, которой нет в файлах",
+        "fix": "в демо-файлы добавлены строки со словами вопроса — места `CONTEXT.md:5-5`, `src/report.rs:4-4` совпали с файлами",
+        "lesson": "живую проверку мест на фейке готовить на файлах со словами вопросов анализа"
+      },
+      {
+        "title": "Heredoc с кириллицей и экранированием",
+        "symptom": "unexpected EOF while looking for matching `''",
+        "cause": "многострочный python в heredoc внутри Bash",
+        "fix": "скрипты правок кладутся файлом в scratchpad и запускаются с аргументами"
+      },
+      {
+        "title": "Clippy на сложный тип",
+        "symptom": "very complex type used. Consider factoring parts into `type` definitions",
+        "cause": "возврат `Vec<(&'static Pair, Result<Answer, Layer>)>` из `ask_pairs`",
+        "fix": "псевдоним `PairAnswer`"
+      }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace", "result": "258 passed", "status": "ok", "scope": "baseline 4c2d360" },
+      { "name": "cargo test --workspace", "result": "273 passed", "status": "ok", "scope": "76c0bd9 и b02cd98" },
+      { "name": "npm test", "result": "99 / 99", "status": "ok" },
+      { "name": "cargo fmt --check", "result": "чисто", "status": "ok" },
+      { "name": "cargo clippy -D warnings", "result": "чисто", "status": "ok" },
+      { "name": "tsc --noEmit", "result": "чисто", "status": "ok" },
+      { "name": "/review Standards + Spec (sonnet)", "result": "0 жёстких нарушений, 0 блокеров", "status": "ok" },
+      { "name": "Живое окно (CDP, фейк)", "result": "файлы, суффиксы -2/-3, последний отчёт после F5, ошибка повреждённого файла", "status": "ok" },
+      { "name": "Настоящий блокнот", "result": "не проверялось", "status": "warn" }
+    ],
+    "gatesNote": "Каждый RED падал на assert с ожидаемым сообщением. Тест «сбой не оставляет файлов» был зелёным до появления записи — он страхует от регрессии.",
+    "log": [
+      { "phase": "План", "text": "«План» в тикете: швы ядра, Tauri и окна, 12 шагов; baseline 258 зелёный." },
+      { "phase": "Ядро: шаги", "text": "Префакторинг сигнатуры, RED на порядок шагов и ошибку с шагом, GREEN через `Progress`." },
+      { "phase": "Ядро: файлы", "text": "RED с литералом `.md`, суффиксом, сбоем записи и отчётами вне блокнота; GREEN — модуль `report_files`." },
+      { "phase": "Ядро: последний отчёт", "text": "RED на выбор по суффиксу и повреждённый файл; GREEN `latest_report`." },
+      { "phase": "Tauri и окно", "text": "Метка шага, команды `analysis_state` и `latest_report`; окно на фейковых таймерах." },
+      { "phase": "Проверка", "text": "Полный прогон 273, живое окно по CDP на демо-проекте в scratchpad, настройки приложения восстановлены." },
+      { "phase": "Ревью", "text": "/review на sonnet: багов нет; часть запахов отклонена с причинами, остальное — ♻️ b02cd98." },
+      { "phase": "Завершение", "text": "Тикет done (42b18f3), ветка запушена в PR #11." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Следующий тикет", "text": "`NNN-client-pdf.md` — PDF документации заказчика; сначала выбрать Rust-библиотеку, читающую кириллицу брифа." },
+      { "title": "Статус CI", "text": "Прогон GitHub Actions на `42b18f3` не проверен." },
+      { "title": "Пересобрать `livingdocs.exe`", "text": "Stop-хук работает старой сборкой; после слияния ветки в `main` — пересборка." },
+      { "title": "Исход анализа после F5", "text": "Ошибка анализа, упавшего после перезагрузки окна, не видна — окно перечитывает прежний отчёт." },
+      { "title": "«Блокнот устарел» вне git", "text": "На папке вне git после перезагрузки окно писало «в репозитории есть коммиты новее»; не разобрано." },
+      { "title": "Откат пары файлов", "text": "Удаление `.json`, если не удалось переименовать `.md`, тестом не покрыто." }
+    ],
+    "closes": [
+      { "title": "Следующий тикет", "date": "2026-11-16" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/NNN-mismatch-report-files-and-progress.md" },
+      { "label": "Spec", "text": "docs/specs/mismatch-analysis.md" },
+      { "label": "ADR", "text": "docs/adr/NNNN-mismatch-report-from-citations.md" }
+    ]
+  }
+}
