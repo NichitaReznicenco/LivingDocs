@@ -2,7 +2,8 @@
 //!
 //! Only the allowlisted catalog is read, all of it from the repository: `README.md`,
 //! `CONTEXT.md`, `docs/adr/*.md`, `docs/journal/<YYYY-MM-DD>/*.md`, `docs/specs/*.md`,
-//! `docs/issues/*.md` and the code files (see `code_files`), one code package per module.
+//! `docs/issues/*.md`, `docs/*.md`, `docs/client/**/*.md` and the code files (see
+//! `code_files`), one code package per module.
 //! Every document passes secret redaction before it is packaged.
 
 use std::collections::BTreeMap;
@@ -13,11 +14,11 @@ use std::path::Path;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
 use crate::code_files::code_modules;
-use crate::package::{Header, Package, content_hash, format_built_at, render};
+use crate::package::{
+    CLIENT_PACKAGE_NAME as CLIENT_NAME, CODE_PACKAGE_PREFIX, Header, PART_SUFFIX_START, Package,
+    content_hash, format_built_at, render,
+};
 use crate::secrets::redact;
-
-/// Every code package is named `Код: <module>`.
-pub const CODE_PACKAGE_PREFIX: &str = "Код: ";
 
 /// Comfortably below the notebook's per-source limit of 500 000 words.
 pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 1_000_000;
@@ -78,6 +79,9 @@ const HISTORY_NAME: &str = "История разработки";
 const SPECS_NAME: &str = "Спеки и тикеты";
 const SPECS_DIR: &str = "docs/specs";
 const TICKETS_DIR: &str = "docs/issues";
+const DOCS_DIR: &str = "docs";
+const DESCRIPTION_NAME: &str = "Описание проекта";
+const CLIENT_DIR: &str = "docs/client";
 const SECTION_SEPARATOR: &str = "\n";
 
 /// Every package of the catalog, in catalog order.
@@ -88,6 +92,8 @@ pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
     outcomes.extend(decisions(ctx));
     outcomes.extend(history(ctx));
     outcomes.extend(specs_and_tickets(ctx));
+    outcomes.extend(description(ctx));
+    outcomes.extend(client(ctx));
     outcomes.extend(code(ctx));
     outcomes
 }
@@ -207,6 +213,47 @@ fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
     read_and_assemble(ctx, &plan, &files)
 }
 
+/// The project's own description: the Markdown files directly in `docs/`. Its subfolders
+/// belong to other packages or to none.
+fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    let files = markdown_files(ctx.repo, DOCS_DIR);
+    if files.is_empty() {
+        return vec![skipped(DESCRIPTION_NAME, "нет .md в docs")];
+    }
+    let plan = PackagePlan::marked(DESCRIPTION_NAME, "описание проекта (docs/*.md)");
+    read_and_assemble(ctx, &plan, &files)
+}
+
+/// Everything the client wrote in Markdown under `docs/client`, subfolders included, in path
+/// order. Styles, templates and PDFs of the same documents are not read.
+fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    if !stays_inside(ctx.repo, CLIENT_DIR) {
+        return vec![skipped(CLIENT_NAME, &linked_reason(CLIENT_DIR))];
+    }
+    if !ctx.repo.join(CLIENT_DIR).is_dir() {
+        return vec![skipped(CLIENT_NAME, "нет docs/client")];
+    }
+    let mut files = markdown_tree(ctx.repo, CLIENT_DIR);
+    if files.is_empty() {
+        return vec![skipped(CLIENT_NAME, "нет .md в docs/client")];
+    }
+    files.sort();
+    let plan = PackagePlan::marked(CLIENT_NAME, "документация заказчика (docs/client)");
+    read_and_assemble(ctx, &plan, &files)
+}
+
+/// `markdown_files` of `dir` and of all its visible subfolders. Links are not entered, so the
+/// walk cannot loop.
+fn markdown_tree(root: &Path, dir: &str) -> Vec<String> {
+    let mut files = markdown_files(root, dir);
+    for folder in entry_names(root, dir, fs::FileType::is_dir) {
+        if !folder.starts_with('.') {
+            files.extend(markdown_tree(root, &format!("{dir}/{folder}")));
+        }
+    }
+    files
+}
+
 /// Regular, visible `*.md` files directly inside `dir`, as `dir/<name>`, sorted by name.
 fn markdown_files(root: &Path, dir: &str) -> Vec<String> {
     entry_names(root, dir, fs::FileType::is_file)
@@ -305,7 +352,7 @@ fn assemble(ctx: &BuildContext, plan: &PackagePlan, documents: &[Document]) -> V
             } else {
                 let number = index + 1;
                 (
-                    format!("{} (часть {number} из {total})", plan.name),
+                    format!("{}{PART_SUFFIX_START}{number} из {total})", plan.name),
                     format!("{}, часть {number} из {total}", plan.contents),
                 )
             };

@@ -26,15 +26,18 @@ function mockFiles(onFiles: FilesHandler, onOpen?: (path: string) => DocumentVie
 }
 
 const listed: PackageFiles[] = [
-  { name: "Обзор проекта", files: [], state: "skipped", reason: "нет README.md" },
-  { name: "Глоссарий домена", files: ["CONTEXT.md"], state: "in_notebook" },
+  { name: "Обзор проекта", kind: "docs", files: [], state: "skipped", reason: "нет README.md" },
+  { name: "Глоссарий домена", kind: "docs", files: ["CONTEXT.md"], state: "in_notebook" },
   {
     name: "Архитектурные решения",
+    kind: "docs",
     files: ["docs/adr/0002-app-side-manifest.md", "docs/adr/0001-rust-core.md"],
     state: "changed",
   },
-  { name: "Спеки и тикеты", files: ["docs/issues/015-podcast-button.md"], state: "not_in_notebook" },
-  { name: "Код: src", files: ["src/App.tsx", "src/api.ts"], state: "in_notebook" },
+  { name: "Спеки и тикеты", kind: "docs", files: ["docs/issues/015-podcast-button.md"], state: "not_in_notebook" },
+  { name: "Описание проекта", kind: "docs", files: ["docs/architecture.md"], state: "in_notebook" },
+  { name: "Документация заказчика", kind: "client", files: ["docs/client/project.md"], state: "not_in_notebook" },
+  { name: "Код: src", kind: "code", files: ["src/App.tsx", "src/api.ts"], state: "in_notebook" },
 ];
 
 const fileItem = (path: string) => screen.findByRole("treeitem", { name: path });
@@ -54,6 +57,11 @@ describe("ProjectFiles", () => {
     expect(screen.getByText("adr")).toBeInTheDocument();
 
     expect(within(await fileItem("src/api.ts")).getByText("код")).toBeInTheDocument();
+
+    const requirements = await fileItem("docs/client/project.md");
+    expect(within(requirements).getByText("заказчик")).toHaveClass("kind-badge--client");
+    expect(within(await fileItem("docs/architecture.md")).getByText("док")).toBeInTheDocument();
+    expect(screen.getByText("client")).toBeInTheDocument();
 
     expect(await fileItem("docs/issues/015-podcast-button.md")).toHaveTextContent("не в блокноте");
     expect(screen.getByText("issues")).toBeInTheDocument();

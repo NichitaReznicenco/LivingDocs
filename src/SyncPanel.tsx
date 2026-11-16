@@ -19,6 +19,7 @@ import {
   syncProject,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
+import { KIND_NAMES } from "./DocumentModal";
 import { MediaPanel } from "./MediaPanel";
 import { ProjectFiles } from "./ProjectFiles";
 
@@ -449,7 +450,8 @@ export function SyncPanel() {
               <ul className="packages">
                 {attention.map((report) => (
                   <li key={report.name} className={`package package--${report.status}`}>
-                    {report.name} — {statusText(report)}
+                    <span className={`kind-badge kind-badge--${report.kind}`}>{KIND_NAMES[report.kind]}</span> {report.name} —{" "}
+                    {statusText(report)}
                   </li>
                 ))}
               </ul>

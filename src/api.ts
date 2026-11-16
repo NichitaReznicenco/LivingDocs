@@ -10,10 +10,13 @@ export type PackageStatus =
 
 export type Freshness = { state: "untracked" | "never_synced" | "up_to_date" | "stale" };
 
-export type PackageSummary = { name: string } & PackageStatus;
+/** Whose word a package is: the project's own documentation, the client's documents, or code. */
+export type PackageKind = "docs" | "client" | "code";
+
+export type PackageSummary = { name: string; kind: PackageKind } & PackageStatus;
 
 /** A package as the notebook would get it: the files it is built from and how it compares with the notebook. */
-export type PackageFiles = { name: string; files: string[] } & (
+export type PackageFiles = { name: string; kind: PackageKind; files: string[] } & (
   | { state: "in_notebook" | "changed" | "not_in_notebook" }
   | { state: "skipped" | "failed"; reason: string }
 );
@@ -28,10 +31,11 @@ export type Settings = {
   notebooklm_path: string | null;
 };
 
-/** `package`, `commit` and `built_at` are null for a source the manifest does not know. */
+/** `package`, `kind`, `commit` and `built_at` are null for a source the manifest does not know. */
 export type Citation = {
   number: number;
   package: string | null;
+  kind: PackageKind | null;
   commit: string | null;
   built_at: string | null;
   cited_text: string;
@@ -45,7 +49,7 @@ export type ChatAnswer = {
 /** A project file as the notebook got it, split around the marked fragment; `marked` is null when nothing is marked. */
 export type DocumentView = {
   path: string;
-  kind: "docs" | "code";
+  kind: PackageKind;
   before: string;
   marked: string | null;
   after: string;

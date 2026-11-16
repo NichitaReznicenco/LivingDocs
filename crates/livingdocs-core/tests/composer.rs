@@ -19,6 +19,8 @@ const DECISIONS_BODY_SHA256: &str =
 const HISTORY_BODY_SHA256: &str =
     "33542cfc1e921e42aba6f54556b4a18d50dfaade509a89f8762d0a0fc713a8b7";
 const SPECS_BODY_SHA256: &str = "c0870c281398082c998cf888bd057d26d9b253cca741e31fbecaab09f3932f17";
+const DESCRIPTION_BODY_SHA256: &str =
+    "ed69acf144d0e7871e5d9ba2c29d66153a5c8a557cda4bc784d2d9dbd840aa94";
 
 struct Project {
     _tmp: tempfile::TempDir,
@@ -106,8 +108,190 @@ fn empty_project_skips_every_catalog_package_with_reason_in_catalog_order() {
             skipped("Архитектурные решения", "нет ADR в docs/adr"),
             skipped("История разработки", "нет журналов в docs/journal"),
             skipped("Спеки и тикеты", "нет docs/specs и docs/issues"),
+            skipped("Описание проекта", "нет .md в docs"),
+            skipped("Документация заказчика", "нет docs/client"),
         ]
     );
+}
+
+#[test]
+fn project_description_is_the_top_level_docs_without_nested_folders() {
+    let project = Project::new();
+    project
+        .repo_file("docs/user-guide.md", "# Руководство\n")
+        .repo_file("docs/architecture.md", "# Архитектура\n")
+        .repo_file("docs/notes.txt", "LEAK-NOT-MARKDOWN")
+        .repo_file("docs/.draft.md", "LEAK-HIDDEN")
+        .repo_file("docs/adr/0001-core.md", "# ADR\n")
+        .repo_file("docs/client/project.md", "# Требования заказчика\n")
+        .repo_file("docs/mismatches/2026-11-16-1200.md", "LEAK-MISMATCH-REPORT");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        ready(&outcomes, "Описание проекта"),
+        &Package {
+            name: "Описание проекта".into(),
+            document_files: vec![
+                "docs/architecture.md".to_string(),
+                "docs/user-guide.md".to_string(),
+            ],
+            text: "---\n\
+                   проект: LivingDocs\n\
+                   содержимое: описание проекта (docs/*.md)\n\
+                   коммит: abc1234\n\
+                   дата сборки: 2026-11-08 03:46 +02:00\n\
+                   ---\n\
+                   \n\
+                   === файл: docs/architecture.md ===\n\
+                   \n\
+                   # Архитектура\n\
+                   \n\
+                   === файл: docs/user-guide.md ===\n\
+                   \n\
+                   # Руководство\n"
+                .into(),
+            content_hash: DESCRIPTION_BODY_SHA256.into(),
+            commit: "abc1234".into(),
+            built_at: "2026-11-08 03:46 +02:00".into(),
+        }
+    );
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+}
+
+#[test]
+fn client_documentation_is_every_markdown_file_under_docs_client() {
+    let project = Project::new();
+    project
+        .repo_file("docs/client/project.md", "# Общие требования\n")
+        .repo_file("docs/client/README.md", "# Как читать\n")
+        .repo_file("docs/client/features/F-001-mismatch.md", "# F-001\n")
+        .repo_file("docs/client/meetings/2026-11-11-first.md", "# Итоги\n")
+        .repo_file("docs/client/project.pdf", "LEAK-PDF")
+        .repo_file("docs/client/features/F-001-mismatch.pdf", "LEAK-NESTED-PDF")
+        .repo_file("docs/client/_template/client.css", "LEAK-STYLE")
+        .repo_file("docs/client/_template/feature.html", "LEAK-TEMPLATE")
+        .repo_file("docs/client/features/.draft.md", "LEAK-HIDDEN");
+
+    let outcomes = project.compose();
+
+    let client = ready(&outcomes, "Документация заказчика");
+    assert_eq!(
+        client.document_files,
+        vec![
+            "docs/client/README.md".to_string(),
+            "docs/client/features/F-001-mismatch.md".to_string(),
+            "docs/client/meetings/2026-11-11-first.md".to_string(),
+            "docs/client/project.md".to_string(),
+        ]
+    );
+    assert_eq!(
+        client.text,
+        "---\n\
+         проект: LivingDocs\n\
+         содержимое: документация заказчика (docs/client)\n\
+         коммит: abc1234\n\
+         дата сборки: 2026-11-08 03:46 +02:00\n\
+         ---\n\
+         \n\
+         === файл: docs/client/README.md ===\n\
+         \n\
+         # Как читать\n\
+         \n\
+         === файл: docs/client/features/F-001-mismatch.md ===\n\
+         \n\
+         # F-001\n\
+         \n\
+         === файл: docs/client/meetings/2026-11-11-first.md ===\n\
+         \n\
+         # Итоги\n\
+         \n\
+         === файл: docs/client/project.md ===\n\
+         \n\
+         # Общие требования\n"
+    );
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+    assert_eq!(
+        outcome(&outcomes, "Описание проекта"),
+        &skipped("Описание проекта", "нет .md в docs")
+    );
+}
+
+#[test]
+fn client_documents_are_read_however_deep_their_folder_is() {
+    let project = Project::new();
+    let deep = "docs/client/a/b/c/d/e/f/g/h/i/j/deep.md";
+    project.repo_file(deep, "# Глубоко\n");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        ready(&outcomes, "Документация заказчика").document_files,
+        vec![deep.to_string()]
+    );
+}
+
+#[test]
+fn client_folder_without_markdown_skips_the_package_with_its_own_reason() {
+    let project = Project::new();
+    project.repo_file("docs/client/_template/client.css", "body {}\n");
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        outcome(&outcomes, "Документация заказчика"),
+        &skipped("Документация заказчика", "нет .md в docs/client")
+    );
+}
+
+#[test]
+fn token_lines_are_cut_from_client_documents() {
+    let project = Project::new();
+    let token = format!("github_pat_{}_{}", "1A".repeat(11), "z".repeat(59));
+    project.repo_file(
+        "docs/client/project.md",
+        format!("# Требования\nДоступ: {token}\nNFR-003: только с разрешения.\n"),
+    );
+
+    let outcomes = project.compose();
+
+    let client = &ready(&outcomes, "Документация заказчика").text;
+    assert!(!client.contains(&token), "{client}");
+    assert!(
+        client.ends_with(
+            "# Требования\n[строка вырезана: похожа на секрет]\nNFR-003: только с разрешения.\n"
+        ),
+        "{client}"
+    );
+}
+
+#[test]
+fn oversized_client_documentation_splits_into_named_parts() {
+    let project = Project::new();
+    // Each section is 148 bytes: a 36-byte marker block and a 112-byte document.
+    for name in ["a", "b", "c"] {
+        project.repo_file(
+            &format!("docs/client/{name}.md"),
+            format!("# Док {name}\n{}\n", "а".repeat(50)),
+        );
+    }
+
+    let outcomes = project.compose_with(&|_| "abc1234".into(), 300);
+
+    let first = ready(&outcomes, "Документация заказчика (часть 1 из 2)");
+    let second = ready(&outcomes, "Документация заказчика (часть 2 из 2)");
+    assert!(!names(&outcomes).contains(&"Документация заказчика"));
+    assert_eq!(
+        first.document_files,
+        vec![
+            "docs/client/a.md".to_string(),
+            "docs/client/b.md".to_string()
+        ]
+    );
+    assert_eq!(second.document_files, vec!["docs/client/c.md".to_string()]);
+    assert_eq!(body(first).len(), 297);
 }
 
 #[test]
@@ -291,6 +475,8 @@ fn journals_become_one_history_package_per_month_in_date_order() {
             "История разработки 2026-10",
             "История разработки 2026-11",
             "Спеки и тикеты",
+            "Описание проекта",
+            "Документация заказчика",
         ]
     );
     assert_eq!(
@@ -452,7 +638,16 @@ fn nothing_outside_the_allowlist_reaches_any_package() {
         .repo_file("docs/adr/id_rsa.pem", "LEAK-PEM")
         .repo_file("docs/adr/server.key", "LEAK-KEY")
         .repo_file("docs/adr/drafts/0003-draft.md", "LEAK-NESTED")
-        .repo_file("docs/guide.md", "LEAK-OTHER-DOCS")
+        .repo_file("docs/guide.md", "# Руководство\n")
+        .repo_file("docs/guide.html", "LEAK-OTHER-DOCS")
+        .repo_file("docs/client/project.md", "# Требования\n")
+        .repo_file("docs/client/project.pdf", "LEAK-CLIENT-PDF")
+        .repo_file("docs/client/_template/client.css", "LEAK-CLIENT-STYLE")
+        .repo_file("docs/mismatches/2026-11-16-1200.md", "LEAK-MISMATCHES")
+        .repo_file(
+            "docs/mismatches/2026-11-16-1200.json",
+            "LEAK-MISMATCHES-JSON",
+        )
         .repo_file("src/notes.txt", "LEAK-TEXT-NOT-CODE")
         .repo_file("docs/journal/2026-11-08/day.md", "# День\n")
         .repo_file("docs/journal/2026-11-08/.env", "LEAK-STORE-ENV")
@@ -677,11 +872,13 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
     write_file(&outside, "notes.md", "LEAK-LINKED-README");
     write_file(&outside, "adr/0001-x.md", "LEAK-LINKED-ADR");
     write_file(&outside, "journal/2026-11-08/day.md", "LEAK-LINKED-JOURNAL");
+    write_file(&outside, "client/project.md", "LEAK-LINKED-CLIENT");
     fs::create_dir_all(project.repo.join("docs")).unwrap();
     let links = [
         (outside.join("notes.md"), project.repo.join("README.md")),
         (outside.join("adr"), project.repo.join("docs/adr")),
         (outside.join("journal"), project.repo.join("docs/journal")),
+        (outside.join("client"), project.repo.join("docs/client")),
     ];
     for (target, path) in &links {
         if let Err(error) = link(target, path) {
@@ -706,6 +903,13 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
         outcome(&outcomes, "История разработки"),
         &skipped("История разработки", "нет журналов в docs/journal")
     );
+    assert_eq!(
+        outcome(&outcomes, "Документация заказчика"),
+        &skipped(
+            "Документация заказчика",
+            "docs/client — ссылка, не читается"
+        )
+    );
 }
 
 #[test]
@@ -727,6 +931,8 @@ fn only_zero_padded_real_dates_name_journal_folders() {
             "Архитектурные решения",
             "История разработки 2026-11",
             "Спеки и тикеты",
+            "Описание проекта",
+            "Документация заказчика",
         ]
     );
     let texts = ready_texts(&outcomes);

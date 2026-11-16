@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
-import { PackageFiles, Settings, errorMessage, openFile, projectFiles } from "./api";
+import { PackageFiles, PackageKind, Settings, errorMessage, openFile, projectFiles } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 
 /** Typing a path fires a change per keystroke; each lookup reads every document of the project. */
 const TYPING_PAUSE_MS = 250;
 
-const CODE_PACKAGE_PREFIX = "Код: ";
+/** Short enough for a row of the tree; the full names are in `KIND_NAMES`. */
+const KIND_MARKS: Record<PackageKind, string> = { client: "заказчик", docs: "док", code: "код" };
 
 type Listed = Extract<PackageFiles, { state: "in_notebook" | "changed" | "not_in_notebook" }>;
 
@@ -21,7 +22,7 @@ function stateText(state: Listed["state"]): string {
   }
 }
 
-type FileLeaf = { path: string; name: string; packageName: string; kind: "docs" | "code"; state: Listed["state"] };
+type FileLeaf = { path: string; name: string; packageName: string; kind: PackageKind; state: Listed["state"] };
 type Folder = { name: string; folders: Map<string, Folder>; files: FileLeaf[] };
 
 const newFolder = (name: string): Folder => ({ name, folders: new Map(), files: [] });
@@ -31,7 +32,6 @@ function buildTree(packages: PackageFiles[]): Folder {
   const root = newFolder("");
   for (const item of packages) {
     if (item.state === "skipped" || item.state === "failed") continue;
-    const kind = item.name.startsWith(CODE_PACKAGE_PREFIX) ? "code" : "docs";
     for (const path of item.files) {
       const parts = path.split("/");
       let folder = root;
@@ -44,7 +44,7 @@ function buildTree(packages: PackageFiles[]): Folder {
         folder = next;
       }
       if (!folder.files.some((file) => file.path === path)) {
-        folder.files.push({ path, name: parts[parts.length - 1], packageName: item.name, kind, state: item.state });
+        folder.files.push({ path, name: parts[parts.length - 1], packageName: item.name, kind: item.kind, state: item.state });
       }
     }
   }
@@ -69,7 +69,7 @@ function FolderView({ folder, onOpen }: { folder: Folder; onOpen: (path: string)
           <button type="button" className="tree-open" title={`${file.path} — пакет «${file.packageName}»`} onClick={() => onOpen(file.path)}>
             <span className="tree-name">{file.name}</span>
           </button>
-          <span className={`kind-badge kind-badge--${file.kind}`}>{file.kind === "code" ? "код" : "док"}</span>
+          <span className={`kind-badge kind-badge--${file.kind}`}>{KIND_MARKS[file.kind]}</span>
           <span className="tree-state">{stateText(file.state)}</span>
         </li>
       ))}

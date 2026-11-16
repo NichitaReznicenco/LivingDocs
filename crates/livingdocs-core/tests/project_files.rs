@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use common::built_at;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::package::PackageKind;
 use livingdocs_core::sync::{FilesState, PackageFiles, SyncError, project_files, sync_project};
 
 const GLOSSARY: &str = "# LivingDocs\n\nПакет — единица компоновки.\n";
@@ -52,7 +53,9 @@ fn before_any_sync_every_package_is_listed_with_its_files_and_not_in_the_noteboo
             "Глоссарий домена",
             "Архитектурные решения",
             "История разработки",
-            "Спеки и тикеты"
+            "Спеки и тикеты",
+            "Описание проекта",
+            "Документация заказчика",
         ]
     );
     let glossary = package(&listed, "Глоссарий домена");
@@ -90,6 +93,51 @@ fn synced_packages_are_in_the_notebook_and_an_edited_one_is_changed() {
     assert_eq!(
         package(&listed, "Глоссарий домена").state,
         FilesState::Changed
+    );
+}
+
+#[test]
+fn client_documents_and_project_description_are_listed_with_their_kind() {
+    let (_project, root) = project();
+    let (_store, store) = store();
+    fs::create_dir_all(root.join("docs/client/features")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("docs/client/project.md"), "# Требования\n").unwrap();
+    fs::write(root.join("docs/client/features/F-001.md"), "# F-001\n").unwrap();
+    fs::write(root.join("docs/client/project.pdf"), "%PDF-1.7").unwrap();
+    fs::write(root.join("docs/architecture.md"), "# Архитектура\n").unwrap();
+    fs::write(root.join("src/app.ts"), "export const one = 1;\n").unwrap();
+
+    let listed = project_files(&root, &store).unwrap();
+
+    let client = package(&listed, "Документация заказчика");
+    assert_eq!(client.kind, PackageKind::Client);
+    assert_eq!(
+        client.files,
+        vec!["docs/client/features/F-001.md", "docs/client/project.md"]
+    );
+    assert_eq!(client.state, FilesState::NotInNotebook);
+    let description = package(&listed, "Описание проекта");
+    assert_eq!(description.kind, PackageKind::Docs);
+    assert_eq!(description.files, vec!["docs/architecture.md"]);
+    assert_eq!(package(&listed, "Код: src").kind, PackageKind::Code);
+    assert_eq!(package(&listed, "Глоссарий домена").kind, PackageKind::Docs);
+}
+
+#[test]
+fn missing_client_folder_is_listed_skipped_with_the_client_kind() {
+    let (_project, root) = project();
+    let (_store, store) = store();
+
+    let listed = project_files(&root, &store).unwrap();
+
+    let client = package(&listed, "Документация заказчика");
+    assert_eq!(client.kind, PackageKind::Client);
+    assert_eq!(
+        client.state,
+        FilesState::Skipped {
+            reason: "нет docs/client".into()
+        }
     );
 }
 

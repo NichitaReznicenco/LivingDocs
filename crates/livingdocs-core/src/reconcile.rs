@@ -69,7 +69,7 @@ impl<'a> Reconciler<'a> {
             PackageOutcome::Failed { name, reason } => (name, PackageStatus::Failed { reason }),
         };
         self.delete_orphans(&name)?;
-        Ok(PackageSummary { name, status })
+        Ok(PackageSummary::new(name, status))
     }
 
     /// Removes every manifest package that is not among `current`.
@@ -88,7 +88,7 @@ impl<'a> Reconciler<'a> {
         for name in vanished {
             let status = self.remove(&name, VANISHED_REASON)?;
             self.delete_orphans(&name)?;
-            removed.push(PackageSummary { name, status });
+            removed.push(PackageSummary::new(name, status));
         }
         Ok(removed)
     }

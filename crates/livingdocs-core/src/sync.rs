@@ -11,6 +11,7 @@ use thiserror::Error;
 use crate::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
+use crate::package::PackageKind;
 use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId};
 use crate::reconcile::Reconciler;
 
@@ -67,8 +68,21 @@ pub fn sync_packages(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageSummary {
     pub name: String,
+    /// Absent in a background sync record written before kinds were reported.
+    #[serde(default)]
+    pub kind: PackageKind,
     #[serde(flatten)]
     pub status: PackageStatus,
+}
+
+impl PackageSummary {
+    pub fn new(name: String, status: PackageStatus) -> Self {
+        Self {
+            kind: PackageKind::of(&name),
+            name,
+            status,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +193,7 @@ fn project_name(project_key: &Path, typed_root: &Path) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PackageFiles {
     pub name: String,
+    pub kind: PackageKind,
     pub files: Vec<String>,
     #[serde(flatten)]
     pub state: FilesState,
@@ -218,22 +233,25 @@ pub fn project_files(
     });
     Ok(outcomes
         .into_iter()
-        .map(|outcome| match outcome {
-            PackageOutcome::Ready(package) => PackageFiles {
-                state: notebook_state(&manifest, &package.name, &package.content_hash),
-                name: package.name,
-                files: package.document_files,
-            },
-            PackageOutcome::Skipped { name, reason } => PackageFiles {
+        .map(|outcome| {
+            let (name, files, state) = match outcome {
+                PackageOutcome::Ready(package) => {
+                    let state = notebook_state(&manifest, &package.name, &package.content_hash);
+                    (package.name, package.document_files, state)
+                }
+                PackageOutcome::Skipped { name, reason } => {
+                    (name, Vec::new(), FilesState::Skipped { reason })
+                }
+                PackageOutcome::Failed { name, reason } => {
+                    (name, Vec::new(), FilesState::Failed { reason })
+                }
+            };
+            PackageFiles {
+                kind: PackageKind::of(&name),
                 name,
-                files: Vec::new(),
-                state: FilesState::Skipped { reason },
-            },
-            PackageOutcome::Failed { name, reason } => PackageFiles {
-                name,
-                files: Vec::new(),
-                state: FilesState::Failed { reason },
-            },
+                files,
+                state,
+            }
         })
         .collect())
 }

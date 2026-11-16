@@ -36,3 +36,37 @@ Triage: ready-for-agent
 - [ ] Нет `docs/client/` — пакет пропущен с причиной, синхронизация успешна.
 - [ ] Секреты в документах заказчика вырезаются.
 - [ ] Описание устройства и архитектуры перечисляет новые пакеты.
+
+## План
+
+- **Base:** `feat/mismatch-analysis` @ `3a62251`
+- **Seams:**
+  - `composer::compose` — состав, разметка, пропуск и деление новых пакетов (`tests/composer.rs`);
+  - `sync::sync_project` и `sync::project_files` — вид в итоге синхронизации и в «Файлах проекта» (`tests/sync.rs`, `tests/project_files.rs`);
+  - `chat::ask_project` — вид цитаты (`tests/chat.rs`);
+  - `document::open_citation` / `open_file` — файл заказчика с отмеченной цитатой (`tests/open_document.rs`);
+  - компоненты окна `ChatPanel`, `ProjectFiles`, `SyncPanel` с подменённым `invoke` (vitest).
+- **Решения:**
+  - Вид определяется в одном месте ядра по имени пакета: `package::PackageKind { Docs, Client, Code }` и `PackageKind::of(name)`. По имени, а не полем `Package`: итог синхронизации называет и удалённые пакеты, от которых остался только ключ манифеста. В JSON — `"docs" | "client" | "code"`.
+  - Поле `kind` получают `PackageSummary`, `PackageFiles`, `Citation` (`null` у источника вне проекта) и `DocumentView`; окно перестаёт выводить вид из префикса `«Код: »`. `document::DocumentKind` заменяется на `PackageKind`.
+  - `PackageSummary` читается обратно из записи фоновой синхронизации, поэтому `kind` там с `#[serde(default)]`: запись, сделанная до обновления, остаётся читаемой и до следующей синхронизации показывает вид «документация».
+  - Порядок каталога: обзор, глоссарий, ADR, история, спеки и тикеты, **«Описание проекта»**, **«Документация заказчика»**, код.
+  - Причины пропуска: «нет .md в docs» и «нет docs/client» (папка есть, но без `.md` — «нет .md в docs/client»).
+  - Подписи: вид — «документация заказчика», короткая метка в дереве файлов — «заказчик», свой цвет `--client`.
+  - Строка «Сверка» показывается, когда ответ опирается хотя бы на два вида, и перечисляет присутствующие в порядке «документация заказчика ↔ документация ↔ код».
+  - Итог синхронизации перечисляет только пакеты с причиной, вид там — метка перед именем пакета.
+  - Меняются типы IPC (`src/api.ts`), поэтому integration-гейт идёт уже на тикете.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Тесты компоновщика: «Описание проекта» из `docs/*.md` с разметкой файлов, без `docs/adr/…`, `docs/client/…`, `docs/mismatches/…`; «Документация заказчика» из `docs/client/**/*.md` по путям, без `_template/client.css`, `_template/feature.html` и `project.pdf`; пустой проект пропускает оба пакета с причинами в порядке каталога; `docs/client` без `.md` — своя причина; строка с токеном в документе заказчика вырезана; пакет заказчика больше лимита делится на части; `docs/client`-ссылка не читается | `crates/livingdocs-core/tests/composer.rs` | `cargo test -p livingdocs-core --test composer` → FAIL: `no package "Описание проекта"` / `no package "Документация заказчика"`, в тесте порядка каталога — несовпадение списков |
+| 2 | Два пакета в `compose`: `markdown_files(repo, "docs")` для описания; рекурсивный обход `docs/client` через `entry_names` (ссылки не проходятся, имена с точки не берутся) для заказчика | `crates/livingdocs-core/src/composer.rs` | та же команда → PASS |
+| 3 | Тесты вида: `sync_project` отдаёт `kind: Client` у «Документация заказчика», `Docs` у «Описание проекта», `Code` у `Код: src`; без `docs/client` пакет `Skipped { "нет docs/client" }`, а остальные пакеты добавлены; `project_files` отдаёт те же виды и файлы; `ask_project` отдаёт `kind: Some(Client)` у цитаты пакета заказчика (в том числе части «(часть 1 из 2)») и `None` у источника вне проекта; `open_citation("Документация заказчика", …)` открывает `docs/client/project.md` с отмеченным NFR-003 и видом `Client`; `open_file("docs/architecture.md")` — вид `Docs`; `open_file("docs/client/project.pdf")` — `NotInNotebook` | `tests/sync.rs`, `tests/project_files.rs`, `tests/chat.rs`, `tests/open_document.rs` | `cargo check --workspace --tests` → FAIL компиляции (нет `PackageKind`, нет поля `kind`) — это ещё не RED; после шага 4a тесты падают на утверждениях |
+| 4a | Каркас: `PackageKind` с `of()`, возвращающим только `Docs`/`Code` по прежнему правилу, и поле `kind` во всех четырёх структурах | `src/package.rs`, `src/sync.rs`, `src/reconcile.rs`, `src/chat.rs`, `src/document.rs` | `cargo test -p livingdocs-core --test sync --test project_files --test chat --test open_document` → FAIL: `left: Docs, right: Client` (RED засчитан здесь) |
+| 4b | `PackageKind::of` узнаёт «Документация заказчика» и её части | `src/package.rs` | та же команда → PASS |
+| 5 | Тесты Tauri-слоя: JSON итога синхронизации и списка файлов несёт `kind`; запись фоновой синхронизации без `kind` читается | `src-tauri/src/commands.rs`, `src-tauri/src/background.rs` (блоки тестов) | `cargo test -p livingdocs --lib` → FAIL: JSON без `kind` не равен ожидаемому; затем правка ожиданий существующих тестов → PASS |
+| 6 | Тесты окна: сноска «Сноска 1: документация заказчика» с классом `footnote--client`; метка вида у цитаты; «Сверка: документация заказчика [1] ↔ код [2]» и строка на три вида; в дереве файлов метка «заказчик» у `docs/client/project.md`; в итоге синхронизации метка вида у пропущенного пакета; модалка показывает «документация заказчика» | `src/ChatPanel.test.tsx`, `src/ProjectFiles.test.tsx`, `src/SyncPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx src/ProjectFiles.test.tsx src/SyncPanel.test.tsx` → FAIL: `Unable to find role="button" name "Сноска 1: документация заказчика"`, нет текста «заказчик» |
+| 7 | Окно читает `kind` из ответа ядра; третий вид в `KIND_NAMES`, стилях и строке «Сверка» | `src/api.ts`, `src/DocumentModal.tsx`, `src/ChatPanel.tsx`, `src/ProjectFiles.tsx`, `src/SyncPanel.tsx`, `src/App.css` | та же команда → PASS; `npx tsc --noEmit` → 0 ошибок |
+| 8 | Документация: новые пакеты и третий вид | `README.md`, `docs/how-it-works.md`, `docs/architecture.md`, `docs/user-guide.md`, `CONTEXT.md` («Сноска», «Компоновщик») | вычитка диффа; `cargo test -p livingdocs-core --test composer` → PASS (документы репо читаются тестами на живом каталоге, если такие есть) |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` → 0 failures; `npx tsc --noEmit`; `npm test` → 0 failures. Живое окно (CDP): синхронизация LivingDocs фейковым провайдером показывает оба пакета в «Файлах проекта», `docs/client/project.md` открывается в модалке с видом «документация заказчика». Шаги демо 2–3 (вопрос настоящему блокноту) требуют входа в Gemini Notebook и разрешения на отправку — остаются на ручную проверку.

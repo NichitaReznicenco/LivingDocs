@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use common::{built_at, commit_all, init_repo};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::package::PackageKind;
 use livingdocs_core::provider::{
     Answer, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
@@ -72,6 +73,7 @@ fn glossary_reaches_the_provider_and_is_reported_added() {
         glossary_summary(&summary),
         &PackageSummary {
             name: "Глоссарий домена".into(),
+            kind: PackageKind::Docs,
             status: PackageStatus::Added {
                 source_id: sources[0].id.clone()
             },
@@ -152,6 +154,7 @@ fn missing_context_is_reported_skipped_and_creates_no_notebook() {
         glossary_summary(&summary),
         &PackageSummary {
             name: "Глоссарий домена".into(),
+            kind: PackageKind::Docs,
             status: PackageStatus::Skipped {
                 reason: "нет CONTEXT.md".into()
             },
@@ -360,6 +363,131 @@ fn every_ready_package_reaches_the_notebook_in_catalog_order() {
             ("Архитектурные решения", "skipped"),
             ("История разработки 2026-11", "added"),
             ("Спеки и тикеты", "added"),
+            ("Описание проекта", "skipped"),
+            ("Документация заказчика", "skipped"),
         ]
+    );
+}
+
+fn write(root: &std::path::Path, relative: &str, text: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn every_package_is_reported_with_its_kind() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    write(&root, "docs/architecture.md", "# Архитектура\n");
+    write(&root, "docs/client/project.md", "# Требования\n");
+    write(&root, "src/app.ts", "export const one = 1;\n");
+
+    let summary = sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
+
+    let kinds: Vec<(&str, PackageKind)> = summary
+        .packages
+        .iter()
+        .map(|package| (package.name.as_str(), package.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("Обзор проекта", PackageKind::Docs),
+            ("Глоссарий домена", PackageKind::Docs),
+            ("Архитектурные решения", PackageKind::Docs),
+            ("История разработки", PackageKind::Docs),
+            ("Спеки и тикеты", PackageKind::Docs),
+            ("Описание проекта", PackageKind::Docs),
+            ("Документация заказчика", PackageKind::Client),
+            ("Код: src", PackageKind::Code),
+        ]
+    );
+}
+
+#[test]
+fn project_without_client_documents_syncs_and_reports_the_package_skipped() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let client = summary
+        .packages
+        .iter()
+        .find(|package| package.name == "Документация заказчика")
+        .unwrap_or_else(|| panic!("no client package in {summary:?}"));
+    assert_eq!(
+        client,
+        &PackageSummary {
+            name: "Документация заказчика".into(),
+            kind: PackageKind::Client,
+            status: PackageStatus::Skipped {
+                reason: "нет docs/client".into()
+            },
+        }
+    );
+    assert!(matches!(
+        glossary_summary(&summary).status,
+        PackageStatus::Added { .. }
+    ));
+}
+
+#[test]
+fn summary_goes_to_the_window_with_kinds_and_one_saved_without_them_still_reads() {
+    let summary = SyncSummary {
+        project: "LivingDocs".into(),
+        packages: vec![PackageSummary::new(
+            "Документация заказчика".into(),
+            PackageStatus::Skipped {
+                reason: "нет docs/client".into(),
+            },
+        )],
+    };
+
+    assert_eq!(
+        serde_json::to_value(&summary).unwrap(),
+        serde_json::json!({
+            "project": "LivingDocs",
+            "packages": [{
+                "name": "Документация заказчика",
+                "kind": "client",
+                "status": "skipped",
+                "reason": "нет docs/client"
+            }]
+        })
+    );
+    let saved_before_kinds = serde_json::json!({
+        "project": "LivingDocs",
+        "packages": [{ "name": "Глоссарий домена", "status": "unchanged", "source_id": "s-1" }]
+    });
+    let read: SyncSummary = serde_json::from_value(saved_before_kinds).unwrap();
+    assert_eq!(read.packages[0].kind, PackageKind::Docs);
+    assert_eq!(read.packages[0].name, "Глоссарий домена");
+}
+
+#[test]
+fn removed_client_documentation_keeps_its_kind_in_the_summary() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    write(&root, "docs/client/project.md", "# Требования\n");
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    fs::remove_dir_all(root.join("docs/client")).unwrap();
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let client = summary
+        .packages
+        .iter()
+        .find(|package| package.name == "Документация заказчика")
+        .unwrap_or_else(|| panic!("no client package in {summary:?}"));
+    assert_eq!(client.kind, PackageKind::Client);
+    assert_eq!(
+        client.status,
+        PackageStatus::Removed {
+            reason: "нет docs/client".into()
+        }
     );
 }

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
 
-import { DocumentView } from "./api";
+import { DocumentView, PackageKind } from "./api";
 
-export const KIND_NAMES: Record<DocumentView["kind"], string> = {
+export const KIND_NAMES: Record<PackageKind, string> = {
+  client: "документация заказчика",
   docs: "документация",
   code: "код",
 };

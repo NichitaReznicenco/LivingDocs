@@ -788,6 +788,7 @@ mod tests {
             json!([{
                 "number": 1,
                 "package": "Глоссарий домена",
+                "kind": "docs",
                 "commit": "вне git",
                 "built_at": null,
                 "cited_text": "Пакет — единица компоновки."
@@ -1142,7 +1143,7 @@ mod tests {
         assert_eq!(
             glossary,
             Some(
-                json!({ "name": "Глоссарий домена", "files": ["CONTEXT.md"], "state": "in_notebook" })
+                json!({ "name": "Глоссарий домена", "kind": "docs", "files": ["CONTEXT.md"], "state": "in_notebook" })
             )
         );
 
@@ -1331,12 +1332,12 @@ mod tests {
         let state = AppState::new(data.path());
         let summary = SyncSummary {
             project: "LivingDocs".into(),
-            packages: vec![PackageSummary {
-                name: "Глоссарий домена".into(),
-                status: PackageStatus::Failed {
+            packages: vec![PackageSummary::new(
+                "Глоссарий домена".into(),
+                PackageStatus::Failed {
                     reason: "CONTEXT.md не в кодировке UTF-8".into(),
                 },
-            }],
+            )],
         };
 
         let run = state.finish_background(&root, Ok(summary));

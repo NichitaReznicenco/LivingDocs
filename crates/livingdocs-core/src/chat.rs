@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::manifest::{FileManifestStore, Manifest};
+use crate::package::PackageKind;
 use crate::provider::{NotebookProvider, Reference};
 use crate::sync::{SyncError, lost_notebook_is_not_synced, project_key, synced_notebook};
 
@@ -14,11 +15,12 @@ pub struct ChatAnswer {
     pub citations: Vec<Citation>,
 }
 
-/// `package`, `commit` and `built_at` are `None` for a source the manifest does not know.
+/// `package`, `kind`, `commit` and `built_at` are `None` for a source the manifest does not know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Citation {
     pub number: u32,
     pub package: Option<String>,
+    pub kind: Option<PackageKind>,
     pub commit: Option<String>,
     pub built_at: Option<String>,
     pub cited_text: String,
@@ -55,6 +57,7 @@ fn cite(manifest: &Manifest, reference: Reference) -> Citation {
     Citation {
         number: reference.number,
         package: package.map(|(name, _)| name.clone()),
+        kind: package.map(|(name, _)| PackageKind::of(name)),
         commit: package.and_then(|(_, entry)| entry.commit.clone()),
         built_at: package.and_then(|(_, entry)| entry.built_at.clone()),
         cited_text: reference.cited_text,

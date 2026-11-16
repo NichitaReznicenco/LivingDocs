@@ -1,9 +1,46 @@
 //! Package: a themed text file with a header that becomes exactly one notebook source.
 
 use chrono::{DateTime, FixedOffset};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const BUILT_AT_FORMAT: &str = "%Y-%m-%d %H:%M %:z";
+
+/// Every code package is named `Код: <module>`.
+pub const CODE_PACKAGE_PREFIX: &str = "Код: ";
+
+/// The package of the client's documentation; its parts add ` (часть i из n)`.
+pub const CLIENT_PACKAGE_NAME: &str = "Документация заказчика";
+
+/// How the name of a part goes on after the package name: `<name> (часть i из n)`.
+pub const PART_SUFFIX_START: &str = " (часть ";
+
+/// Whose word a package is: the client's documents, the project's own documentation, or code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageKind {
+    #[default]
+    Docs,
+    Client,
+    Code,
+}
+
+impl PackageKind {
+    /// Told by the name alone, so a package that is only a manifest key still has a kind.
+    pub fn of(package: &str) -> Self {
+        if package.starts_with(CODE_PACKAGE_PREFIX) {
+            Self::Code
+        } else if package == CLIENT_PACKAGE_NAME
+            || package
+                .strip_prefix(CLIENT_PACKAGE_NAME)
+                .is_some_and(|rest| rest.starts_with(PART_SUFFIX_START))
+        {
+            Self::Client
+        } else {
+            Self::Docs
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header<'a> {

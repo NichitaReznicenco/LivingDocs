@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
@@ -24,6 +24,7 @@ const decision: ChatAnswer = {
     {
       number: 1,
       package: "Архитектурные решения",
+      kind: "docs",
       commit: "abc1234",
       built_at: "2026-11-09 10:00 +02:00",
       cited_text: "Ядро на Rust, блокнот через notebooklm-py.",
@@ -115,7 +116,7 @@ describe("ChatPanel", () => {
   it("labels a citation of a source outside the project", async () => {
     mockAsk(() => ({
       answer: "Так решил автор [1].",
-      citations: [{ number: 1, package: null, commit: null, built_at: null, cited_text: "Заметка пользователя." }],
+      citations: [{ number: 1, package: null, kind: null, commit: null, built_at: null, cited_text: "Заметка пользователя." }],
     }));
     const user = renderPanel();
 
@@ -146,6 +147,7 @@ describe("ChatPanel", () => {
         {
           number: 1,
           package: "Архитектурные решения",
+          kind: "docs",
           commit: "abc1234",
           built_at: "2026-11-09 10:00 +02:00",
           cited_text: "# Ядро на Rust, блокнот через `notebooklm-py`",
@@ -194,6 +196,7 @@ const comparison: ChatAnswer = {
     {
       number: 1,
       package: "Глоссарий домена",
+      kind: "docs",
       commit: "abc1234",
       built_at: "2026-11-10 10:00 +02:00",
       cited_text: "Манифест — запись о последней синхронизации.",
@@ -201,9 +204,40 @@ const comparison: ChatAnswer = {
     {
       number: 2,
       package: "Код: crates/livingdocs-core",
+      kind: "code",
       commit: "abc1234",
       built_at: "2026-11-10 10:00 +02:00",
       cited_text: "pub commit: Option<String>,",
+    },
+  ],
+};
+
+const threeSides: ChatAnswer = {
+  answer: "Заказчик требует разрешения [1], архитектура его описывает [2], код проверяет [3].",
+  citations: [
+    {
+      number: 1,
+      package: "Документация заказчика",
+      kind: "client",
+      commit: "abc1234",
+      built_at: "2026-11-16 10:00 +02:00",
+      cited_text: "NFR-003 Документы уходят в блокнот только с разрешения.",
+    },
+    {
+      number: 2,
+      package: "Описание проекта",
+      kind: "docs",
+      commit: "abc1234",
+      built_at: "2026-11-16 10:00 +02:00",
+      cited_text: "Разрешение хранится в .livingdocs.json.",
+    },
+    {
+      number: 3,
+      package: "Код: crates/livingdocs-core",
+      kind: "code",
+      commit: "abc1234",
+      built_at: "2026-11-16 10:00 +02:00",
+      cited_text: "pub fn read_consent(",
     },
   ],
 };
@@ -229,6 +263,72 @@ describe("ChatPanel footnotes", () => {
     expect(await screen.findAllByRole("button", { name: "Сноска 1: документация" })).not.toHaveLength(0);
     expect(screen.getAllByRole("button", { name: "Сноска 2: код" })).not.toHaveLength(0);
     expect(screen.getByText("Сверка: документация [1] ↔ код [2]")).toBeInTheDocument();
+  });
+
+  it("marks a footnote on the client's documentation as a third kind and compares all three sides", async () => {
+    mockCommands({ ask: () => threeSides });
+    const user = renderPanel();
+
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    const footnote = (await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0];
+    expect(footnote).toHaveClass("footnote--client");
+    expect(screen.getAllByRole("button", { name: "Сноска 2: документация" })).not.toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: "Сноска 3: код" })).not.toHaveLength(0);
+    expect(
+      screen.getByText("Сверка: документация заказчика [1] ↔ документация [2] ↔ код [3]"),
+    ).toBeInTheDocument();
+    const cited = screen.getByRole("button", { name: /^\[1\] Документация заказчика/ }).closest("li")!;
+    expect(cited).toHaveClass("citation--client");
+    expect(within(cited).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+  });
+
+  it("compares the client's documentation with code when the answer leans on just these two", async () => {
+    mockCommands({ ask: () => ({ ...threeSides, citations: [threeSides.citations[0], threeSides.citations[2]] }) });
+    const user = renderPanel();
+
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    expect(await screen.findByText("Сверка: документация заказчика [1] ↔ код [3]")).toBeInTheDocument();
+  });
+
+  it("compares nothing when the answer leans on the client's documentation alone", async () => {
+    mockCommands({ ask: () => ({ ...threeSides, citations: [threeSides.citations[0]] }) });
+    const user = renderPanel();
+
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" });
+    expect(screen.queryByText(/^Сверка:/)).not.toBeInTheDocument();
+  });
+
+  it("opens the client's document with the requirement marked", async () => {
+    const calls = mockCommands({
+      ask: () => threeSides,
+      open_citation: () => ({
+        path: "docs/client/project.md",
+        kind: "client",
+        before: "# Общие требования\n\n- **",
+        marked: "NFR-003** Документы уходят в блокнот только с разрешения",
+        after: ".\n",
+      }),
+    });
+    const user = renderPanel();
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    await user.click((await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: "docs/client/project.md" });
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: {
+        root: "D:\\LivingDocs",
+        package: "Документация заказчика",
+        citedText: "NFR-003 Документы уходят в блокнот только с разрешения.",
+      },
+    });
+    expect(dialog.querySelector("mark")).toHaveTextContent("NFR-003** Документы уходят в блокнот только с разрешения");
+    expect(within(dialog).getByText("документация заказчика")).toHaveClass("kind-badge--client");
   });
 
   it("opens the cited file in a dialog with the citation marked, and closes it", async () => {

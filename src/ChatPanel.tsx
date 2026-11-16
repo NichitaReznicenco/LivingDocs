@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 
-import { ChatAnswer, Citation, DocumentView, Settings, askNotebook, errorMessage, isCommandError, openCitation } from "./api";
+import { ChatAnswer, Citation, PackageKind, Settings, askNotebook, errorMessage, isCommandError, openCitation } from "./api";
 import { DocumentModal, KIND_NAMES, Opened } from "./DocumentModal";
 
 type Outcome =
@@ -25,18 +25,14 @@ const PREPARED_QUESTIONS: ReadonlyArray<{ label: string; question: string }> = [
   },
 ];
 
-const CODE_PACKAGE_PREFIX = "Код: ";
-
 /** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
 function askedOf(root: string, provider: Settings["provider"] | null): string {
   const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
   return provider === null ? folder : `${folder} · ${PROVIDER_NAMES[provider]}`;
 }
 
-function citationKind(citation: Citation): DocumentView["kind"] | null {
-  if (citation.package === null) return null;
-  return citation.package.startsWith(CODE_PACKAGE_PREFIX) ? "code" : "docs";
-}
+/** The sides of a comparison, in the order its line names them. */
+const COMPARED_KINDS: readonly PackageKind[] = ["client", "docs", "code"];
 
 const INLINE_MARKUP = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[\d+(?:\s*[,–-]\s*\d+)*\])/;
 const HEADING_MARK = /^#{1,6}\s+/gm;
@@ -56,7 +52,7 @@ function footnoteNumbers(reference: string): number[] {
 type OpenCitation = (citation: Citation) => void;
 
 function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitation }) {
-  const kind = citationKind(citation);
+  const kind = citation.kind;
   if (kind === null) return <span className="footnote footnote--outside">[{citation.number}]</span>;
   return (
     <button
@@ -109,17 +105,16 @@ function citationLabel(citation: Citation): string {
     .join(" · ");
 }
 
-/** "Сверка: документация [1][3] ↔ код [2]" — only when the answer leans on both sides. */
+/** "Сверка: документация [1][3] ↔ код [2]" — only when the answer leans on at least two sides. */
 function comparisonLine(citations: Citation[]): string | null {
-  const numbers = (kind: DocumentView["kind"]) =>
-    [...new Set(citations.filter((c) => citationKind(c) === kind).map((c) => c.number))]
+  const numbers = (kind: PackageKind) =>
+    [...new Set(citations.filter((c) => c.kind === kind).map((c) => c.number))]
       .sort((a, b) => a - b)
       .map((n) => `[${n}]`)
       .join("");
-  const docs = numbers("docs");
-  const code = numbers("code");
-  if (docs === "" || code === "") return null;
-  return `Сверка: ${KIND_NAMES.docs} ${docs} ↔ ${KIND_NAMES.code} ${code}`;
+  const sides = COMPARED_KINDS.map((kind) => [kind, numbers(kind)] as const).filter(([, cited]) => cited !== "");
+  if (sides.length < 2) return null;
+  return `Сверка: ${sides.map(([kind, cited]) => `${KIND_NAMES[kind]} ${cited}`).join(" ↔ ")}`;
 }
 
 function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitation }) {
@@ -133,7 +128,7 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
-            const kind = citationKind(citation);
+            const kind = citation.kind;
             return (
               <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
                 {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}

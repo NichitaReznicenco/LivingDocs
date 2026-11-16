@@ -79,7 +79,7 @@ describe("SyncPanel", () => {
   });
 
   it("asks for the project's files again once a sync finishes", async () => {
-    const calls = mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "s2" }]));
+    const calls = mockBackend(() => summary([{ name: "Глоссарий домена", kind: "docs", status: "added", source_id: "s2" }]));
     await renderWithDefaultRoot();
     await waitFor(() => expect(calls.filter((call) => call.cmd === "project_files").length).toBeGreaterThan(0));
     const before = calls.filter((call) => call.cmd === "project_files").length;
@@ -92,7 +92,7 @@ describe("SyncPanel", () => {
 
   it("syncs the default project root and counts the glossary as added", async () => {
     const calls = mockBackend(() =>
-      summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]),
+      summary([{ name: "Глоссарий домена", kind: "docs", status: "added", source_id: "fake-source-2" }]),
     );
 
     await syncWithDefaultRoot();
@@ -106,11 +106,11 @@ describe("SyncPanel", () => {
   it("counts changed and unchanged packages", async () => {
     mockBackend(() =>
       summary([
-        { name: "Обзор проекта", status: "unchanged", source_id: "s1" },
-        { name: "Глоссарий домена", status: "unchanged", source_id: "s2" },
-        { name: "Архитектурные решения", status: "replaced", source_id: "s9" },
-        { name: "История разработки 2026-11", status: "unchanged", source_id: "s4" },
-        { name: "Спеки и тикеты", status: "unchanged", source_id: "s5" },
+        { name: "Обзор проекта", kind: "docs", status: "unchanged", source_id: "s1" },
+        { name: "Глоссарий домена", kind: "docs", status: "unchanged", source_id: "s2" },
+        { name: "Архитектурные решения", kind: "docs", status: "replaced", source_id: "s9" },
+        { name: "История разработки 2026-11", kind: "docs", status: "unchanged", source_id: "s4" },
+        { name: "Спеки и тикеты", kind: "docs", status: "unchanged", source_id: "s5" },
       ]),
     );
 
@@ -124,8 +124,8 @@ describe("SyncPanel", () => {
   it("shows a removed package with its reason", async () => {
     mockBackend(() =>
       summary([
-        { name: "Глоссарий домена", status: "unchanged", source_id: "s2" },
-        { name: "Спеки и тикеты", status: "removed", reason: "пакета больше нет" },
+        { name: "Глоссарий домена", kind: "docs", status: "unchanged", source_id: "s2" },
+        { name: "Спеки и тикеты", kind: "docs", status: "removed", reason: "пакета больше нет" },
       ]),
     );
 
@@ -136,16 +136,32 @@ describe("SyncPanel", () => {
   });
 
   it("shows a skipped package with its reason", async () => {
-    mockBackend(() => summary([{ name: "Глоссарий домена", status: "skipped", reason: "нет CONTEXT.md" }]));
+    mockBackend(() => summary([{ name: "Глоссарий домена", kind: "docs", status: "skipped", reason: "нет CONTEXT.md" }]));
 
     await syncWithDefaultRoot();
 
     expect(await screen.findByRole("listitem")).toHaveTextContent("Глоссарий домена — пропущен: нет CONTEXT.md");
   });
 
+  it("shows the kind of a package it reports", async () => {
+    mockBackend(() =>
+      summary([
+        { name: "Документация заказчика", kind: "client", status: "skipped", reason: "нет docs/client" },
+        { name: "Код: src", kind: "code", status: "failed", reason: "не удалось прочитать" },
+      ]),
+    );
+
+    await syncWithDefaultRoot();
+
+    const [client, code] = await screen.findAllByRole("listitem");
+    expect(client).toHaveTextContent("Документация заказчика — пропущен: нет docs/client");
+    expect(within(client).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+    expect(within(code).getByText("код")).toHaveClass("kind-badge--code");
+  });
+
   it("shows a failed package with its reason", async () => {
     mockBackend(() =>
-      summary([{ name: "Глоссарий домена", status: "failed", reason: "CONTEXT.md не в кодировке UTF-8" }]),
+      summary([{ name: "Глоссарий домена", kind: "docs", status: "failed", reason: "CONTEXT.md не в кодировке UTF-8" }]),
     );
 
     await syncWithDefaultRoot();
@@ -305,7 +321,7 @@ describe("SyncPanel", () => {
   });
 
   it("hides the summary while another folder is typed and shows it again for the synced one", async () => {
-    mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]));
+    mockBackend(() => summary([{ name: "Глоссарий домена", kind: "docs", status: "added", source_id: "fake-source-2" }]));
     const user = await syncWithDefaultRoot();
     const report = () => screen.queryByRole("region", { name: "Итог синхронизации" });
     await waitFor(() => expect(report()).toBeInTheDocument());
@@ -425,7 +441,7 @@ describe("SyncPanel", () => {
         root: "D:\\LivingDocs",
         finished_at: secondsFromNow(1),
         result: "synced",
-        summary: summary([{ name: "Архитектурные решения", status: "replaced", source_id: "s9" }]),
+        summary: summary([{ name: "Архитектурные решения", kind: "docs", status: "replaced", source_id: "s9" }]),
       }));
 
       expect(await screen.findByText(/Фоновая синхронизация в \d{2}:\d{2}/)).toBeInTheDocument();

@@ -11,27 +11,20 @@ use chrono::DateTime;
 use serde::Serialize;
 
 use crate::composer::{
-    BuildContext, CODE_PACKAGE_PREFIX, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose,
-    read_document,
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose, read_document,
 };
+use crate::package::PackageKind;
 use crate::sync::{SyncError, project_key};
 
 /// A quote longer than this is anchored by its start and end, so an edit in its middle still
 /// leaves it found.
 const ANCHOR_CHARS: usize = 40;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DocumentKind {
-    Docs,
-    Code,
-}
-
 /// The file's text split around the marked fragment; `marked` is `None` when nothing is marked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocumentView {
     pub path: String,
-    pub kind: DocumentKind,
+    pub kind: PackageKind,
     pub before: String,
     pub marked: Option<String>,
     pub after: String,
@@ -69,7 +62,7 @@ pub fn open_citation(
         if let Some((start, end)) = locate(&text, cited_text) {
             return Ok(DocumentView {
                 path: file.path,
-                kind: kind_of(package),
+                kind: PackageKind::of(package),
                 before: text[..start].to_string(),
                 marked: Some(text[start..end].to_string()),
                 after: text[end..].to_string(),
@@ -81,17 +74,9 @@ pub fn open_citation(
     Ok(unmarked(file, text))
 }
 
-fn kind_of(package: &str) -> DocumentKind {
-    if package.starts_with(CODE_PACKAGE_PREFIX) {
-        DocumentKind::Code
-    } else {
-        DocumentKind::Docs
-    }
-}
-
 fn unmarked(file: CatalogFile, text: String) -> DocumentView {
     DocumentView {
-        kind: kind_of(&file.package),
+        kind: PackageKind::of(&file.package),
         path: file.path,
         before: text,
         marked: None,
