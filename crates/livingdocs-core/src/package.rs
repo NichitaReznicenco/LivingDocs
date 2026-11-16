@@ -12,6 +12,9 @@ pub const CODE_PACKAGE_PREFIX: &str = "Код: ";
 /// The package of the client's documentation; its parts add ` (часть i из n)`.
 pub const CLIENT_PACKAGE_NAME: &str = "Документация заказчика";
 
+/// Every journal package is named `История разработки <YYYY-MM>`.
+pub const HISTORY_NAME: &str = "История разработки";
+
 /// How the name of a part goes on after the package name: `<name> (часть i из n)`.
 pub const PART_SUFFIX_START: &str = " (часть ";
 

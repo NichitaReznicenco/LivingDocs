@@ -1,30 +1,41 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 
-import { ChatAnswer, Citation, PackageKind, Settings, askNotebook, errorMessage, isCommandError, openCitation } from "./api";
+import {
+  ChatAnswer,
+  Citation,
+  MismatchReport,
+  PackageKind,
+  PairReport,
+  Place,
+  Settings,
+  analyzeProject,
+  askNotebook,
+  errorMessage,
+  isCommandError,
+  openCitation,
+} from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
-import { KIND_NAMES } from "./kinds";
+import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
+  | { state: "reported"; report: MismatchReport }
   | { state: "failed"; message: string; notSynced: boolean };
 
-type Turn = { id: number; question: string; askedOf: string } & ({ state: "pending" } | Outcome);
+/** `wait` is what the reply says while it is pending. */
+type Turn = { id: number; question: string; askedOf: string; wait: string } & ({ state: "pending" } | Outcome);
 
 const PROVIDER_NAMES: Record<Settings["provider"], string> = {
   fake: "Фейковый",
   notebooklm: "Gemini Notebook",
 };
 
-/** Questions with a short label for the history and the full wording the notebook needs to compare both sides. */
-const PREPARED_QUESTIONS: ReadonlyArray<{ label: string; question: string }> = [
-  {
-    label: "Где документация расходится с кодом?",
-    question:
-      "Сравни утверждения документации (README, глоссарий, ADR, тикеты, журнал) с пакетами кода «Код: …». " +
-      "Для каждого расхождения процитируй и документ, и код и скажи, что из них устарело. " +
-      "Если расхождений нет, так и скажи.",
-  },
-];
+const ANALYSIS_LABEL = "Найти несоответствия";
+const ANALYSIS_COST_ID = "analysis-cost";
+const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
+const SHORT_SHA_CHARS = 7;
+/** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
+const MINUTE_PRECISION_CHARS = 16;
 
 /** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
 function askedOf(root: string, provider: Settings["provider"] | null): string {
@@ -152,7 +163,78 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
   );
 }
 
-function TurnView({ turn, onOpen }: { turn: Turn; onOpen: OpenCitation }) {
+type OpenSource = (pkg: string, cited: string) => void;
+
+function placeLabel(place: Place): string {
+  return `${place.path}:${place.line_from}-${place.line_to}`;
+}
+
+function pairLayers(pair: PairReport): string {
+  return `${LAYER_NAMES[pair.left]} ↔ ${LAYER_NAMES[pair.right]}`;
+}
+
+function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
+  const layers = pairLayers(pair);
+  return (
+    <section aria-label={layers} className="report-pair">
+      <h3>{layers}</h3>
+      {pair.state === "no_mismatches" && <p className="report-note">несоответствий нет</p>}
+      {pair.state === "not_checked" && <p className="report-note">не проверена: {LAYER_MISSING[pair.missing]}</p>}
+      {pair.state === "checked" && (
+        <ol className="report-items">
+          {pair.items.map((item) => (
+            <li key={item.number} className="report-item">
+              <p className="report-item-head">
+                <span className={`mismatch-kind mismatch-kind--${item.kind ?? "unknown"}`}>
+                  {item.kind === null ? UNKNOWN_MISMATCH_KIND : MISMATCH_KIND_NAMES[item.kind]}
+                </span>
+                <span className="report-layers">{layers}</span>
+              </p>
+              <p className="report-text">
+                <NotebookText text={item.text} />
+              </p>
+              {item.places.length === 0 ? (
+                <p className="report-note">без точных строк</p>
+              ) : (
+                <p className="report-places">
+                  {item.places.map((place) => (
+                    <button
+                      key={placeLabel(place)}
+                      type="button"
+                      className={`report-place report-place--${place.layer}`}
+                      title={`${LAYER_NAMES[place.layer]} — открыть`}
+                      onClick={() => onOpen(place.package, place.cited_text)}
+                    >
+                      {placeLabel(place)}
+                    </button>
+                  ))}
+                </p>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+/** The mismatch report as a card of the chat: when and on which commit it ran, then every pair of layers. */
+function ReportCard({ report, onOpen }: { report: MismatchReport; onOpen: OpenSource }) {
+  const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}`;
+  const started = report.started_at.slice(0, MINUTE_PRECISION_CHARS).replace("T", " ");
+  return (
+    <section aria-label="Отчёт о несоответствиях" className="report">
+      <p className="report-head">
+        Отчёт о несоответствиях · {started} · {commit}
+      </p>
+      {report.pairs.map((pair) => (
+        <PairView key={pairLayers(pair)} pair={pair} onOpen={onOpen} />
+      ))}
+    </section>
+  );
+}
+
+function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCitation; onOpenSource: OpenSource }) {
   return (
     <li className="chat-turn">
       <div className="chat-mine">
@@ -162,10 +244,11 @@ function TurnView({ turn, onOpen }: { turn: Turn; onOpen: OpenCitation }) {
       <div className="chat-reply">
         {turn.state === "pending" && (
           <p role="status" className="chat-wait">
-            Блокнот думает…
+            {turn.wait}
           </p>
         )}
         {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} />}
+        {turn.state === "reported" && <ReportCard report={turn.report} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
             <p role="status" className="chat-hint">
@@ -182,17 +265,22 @@ function TurnView({ turn, onOpen }: { turn: Turn; onOpen: OpenCitation }) {
 }
 
 /**
- * Questions to the project's notebook; the history lives only as long as the window.
- * `blocked` holds asking while the provider choice is still being saved.
+ * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window.
+ * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
+ * the analysis, which syncs the project first.
  */
 export function ChatPanel({
   root,
   provider,
   blocked = false,
+  syncing = false,
+  consentMissing = false,
 }: {
   root: string;
   provider: Settings["provider"] | null;
   blocked?: boolean;
+  syncing?: boolean;
+  consentMissing?: boolean;
 }) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -203,6 +291,7 @@ export function ChatPanel({
   const waiting = turns.some((turn) => turn.state === "pending");
   const project = root.trim();
   const canAsk = !waiting && !blocked && project !== "";
+  const canAnalyze = canAsk && !syncing && !consentMissing;
 
   useEffect(() => {
     const history = scroller.current;
@@ -213,13 +302,12 @@ export function ChatPanel({
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
 
-  /** `shown` goes to the history, `asked` to the notebook. */
-  async function send(shown: string, asked: string) {
-    if (!canAsk) return;
+  /** Adds a pending turn and settles it with what `run` brings. */
+  async function start(shown: string, wait: string, run: () => Promise<Outcome>) {
     const id = ++lastId.current;
-    setTurns((current) => [...current, { id, question: shown, askedOf: askedOf(project, provider), state: "pending" }]);
+    setTurns((current) => [...current, { id, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" }]);
     try {
-      settle(id, { state: "answered", answer: await askNotebook(project, asked) });
+      settle(id, await run());
     } catch (failure) {
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
@@ -230,19 +318,30 @@ export function ChatPanel({
     const asked = question.trim();
     if (asked === "" || !canAsk) return;
     setQuestion("");
-    await send(asked, asked);
+    await start(asked, "Блокнот думает…", async () => ({ state: "answered", answer: await askNotebook(project, asked) }));
   }
 
-  async function openCited(citation: Citation) {
-    if (citation.package === null) return;
+  async function analyze() {
+    if (!canAnalyze) return;
+    await start(ANALYSIS_LABEL, "Идёт анализ…", async () => ({
+      state: "reported",
+      report: await analyzeProject(project),
+    }));
+  }
+
+  async function openSource(pkg: string, cited: string) {
     const id = ++lastOpen.current;
-    setOpened({ state: "loading", title: citation.package, cited: citation.cited_text });
+    setOpened({ state: "loading", title: pkg, cited });
     try {
-      const view = await openCitation(project, citation.package, citation.cited_text);
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited: citation.cited_text });
+      const view = await openCitation(project, pkg, cited);
+      if (id === lastOpen.current) setOpened({ state: "shown", view, cited });
     } catch (failure) {
-      if (id === lastOpen.current) setOpened({ state: "failed", title: citation.package, message: errorMessage(failure) });
+      if (id === lastOpen.current) setOpened({ state: "failed", title: pkg, message: errorMessage(failure) });
     }
+  }
+
+  function openCited(citation: Citation) {
+    if (citation.package !== null) void openSource(citation.package, citation.cited_text);
   }
 
   function closeDocument() {
@@ -256,29 +355,36 @@ export function ChatPanel({
       <div className="chat-scroll" ref={scroller}>
         {turns.length === 0 ? (
           <p className="chat-empty">
-            Спросите о проекте — блокнот знает и документацию, и код проекта, ответит со сносками на них и покажет, где
-            они расходятся.
+            Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
+            {ANALYSIS_LABEL}» сверит документацию заказчика, техническую документацию и код и соберёт отчёт с точными
+            строками.
           </p>
         ) : (
           <ol className="chat-history">
             {turns.map((turn) => (
-              <TurnView key={turn.id} turn={turn} onOpen={openCited} />
+              <TurnView key={turn.id} turn={turn} onOpen={openCited} onOpenSource={(pkg, cited) => void openSource(pkg, cited)} />
             ))}
           </ol>
         )}
       </div>
       <div className="chat-prepared">
-        {PREPARED_QUESTIONS.map((prepared) => (
-          <button
-            key={prepared.label}
-            type="button"
-            className="chat-prepared-button"
-            disabled={!canAsk}
-            onClick={() => void send(prepared.label, prepared.question)}
-          >
-            {prepared.label}
-          </button>
-        ))}
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canAnalyze}
+          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+          onClick={() => void analyze()}
+        >
+          {ANALYSIS_LABEL}
+        </button>
+        <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
+          3 вопроса блокноту
+        </p>
+        {consentMissing && (
+          <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
+            Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
+          </p>
+        )}
       </div>
       <form className="chat-form" onSubmit={handleSubmit}>
         <label htmlFor="chat-question" className="visually-hidden">

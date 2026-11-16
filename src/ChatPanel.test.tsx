@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 
-import type { ChatAnswer, CommandError } from "./api";
+import type { ChatAnswer, CommandError, MismatchReport } from "./api";
 import { ChatPanel } from "./ChatPanel";
 
 type AskHandler = (question: string) => ChatAnswer | Promise<ChatAnswer>;
@@ -373,17 +373,140 @@ describe("ChatPanel footnotes", () => {
     expect(dialog).toHaveTextContent("Файл изменился после синхронизации — фрагмент не найден");
     expect(dialog).toHaveTextContent("Манифест — запись о последней синхронизации.");
   });
+});
 
-  it("asks the prepared comparison question and keeps it short in the history", async () => {
-    const calls = mockCommands({ ask: () => ({ answer: "Расхождений нет.", citations: [] }) });
+const report: MismatchReport = {
+  started_at: "2026-11-16T18:34:00+02:00",
+  commit: "7f1da4bc0ffee",
+  pairs: [
+    {
+      left: "client",
+      right: "tech_docs",
+      state: "checked",
+      items: [
+        {
+          number: 1,
+          kind: "unimplemented",
+          text: "**Требование без реализации**: отчёт должен сохраняться в проекте [1].",
+          places: [
+            {
+              layer: "client",
+              package: "Документация заказчика",
+              path: "docs/client/F-001.md",
+              line_from: 3,
+              line_to: 4,
+              cited_text: "REQ-001. Отчёт сохраняется в docs/mismatches.",
+            },
+          ],
+        },
+        { number: 2, kind: null, text: "Странность без сносок.", places: [] },
+      ],
+    },
+    { left: "client", right: "code", state: "no_mismatches" },
+    { left: "tech_docs", right: "code", state: "not_checked", missing: "code" },
+  ],
+};
+
+const analyzeButton = () => screen.getByRole("button", { name: "Найти несоответствия" });
+const card = () => screen.findByRole("region", { name: "Отчёт о несоответствиях" });
+
+describe("ChatPanel mismatch analysis", () => {
+  it("offers the analysis in place of the prepared question and says what it costs", () => {
+    mockCommands({});
+    renderPanel();
+
+    expect(analyzeButton()).toBeEnabled();
+    expect(analyzeButton()).toHaveAccessibleDescription("3 вопроса блокноту");
+    expect(screen.queryByRole("button", { name: "Где документация расходится с кодом?" })).not.toBeInTheDocument();
+  });
+
+  it("shows the analysis under way, then the report card in the chat", async () => {
+    let finish: (value: MismatchReport) => void = () => {};
+    const calls = mockCommands({ analyze: () => new Promise<MismatchReport>((resolve) => (finish = resolve)) });
     const user = renderPanel();
 
-    await user.click(screen.getByRole("button", { name: "Где документация расходится с кодом?" }));
+    await user.click(analyzeButton());
 
-    expect(await screen.findByText("Расхождений нет.")).toBeInTheDocument();
-    const asked = calls.find((call) => call.cmd === "ask")?.args as { question: string };
-    expect(asked.question).toMatch(/^Сравни утверждения документации/);
-    expect(asked.question).toMatch(/процитируй и документ, и код/);
-    expect(screen.getByText("Где документация расходится с кодом?", { selector: ".chat-question" })).toBeInTheDocument();
+    expect(await screen.findByText("Идёт анализ…")).toBeInTheDocument();
+    expect(analyzeButton()).toBeDisabled();
+    expect(calls).toContainEqual({ cmd: "analyze", args: { root: "D:\\LivingDocs" } });
+    finish(report);
+
+    const shown = await card();
+    expect(shown).toHaveTextContent("2026-11-16 18:34");
+    expect(shown).toHaveTextContent("коммит 7f1da4b");
+    const clientDocs = within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" });
+    const [first, second] = within(clientDocs).getAllByRole("listitem");
+    expect(within(first).getByText("Требование без реализации", { selector: ".mismatch-kind" })).toBeInTheDocument();
+    expect(first).toHaveTextContent("Требование без реализации: отчёт должен сохраняться в проекте [1].");
+    expect(within(first).getByRole("button", { name: "docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(within(second).getByText("не определён", { selector: ".mismatch-kind" })).toBeInTheDocument();
+    expect(second).toHaveTextContent("без точных строк");
+    expect(within(shown).getByRole("region", { name: "документация заказчика ↔ код" })).toHaveTextContent(
+      "несоответствий нет",
+    );
+    expect(within(shown).getByRole("region", { name: "техническая документация ↔ код" })).toHaveTextContent(
+      "не проверена: нет кода",
+    );
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("opens a place of an item with its quote marked", async () => {
+    const calls = mockCommands({
+      analyze: () => report,
+      open_citation: () => ({
+        path: "docs/client/F-001.md",
+        kind: "client",
+        before: "# F-001\n\nREQ-001. ",
+        marked: "Отчёт сохраняется в docs/mismatches.",
+        after: "\n",
+      }),
+    });
+    const user = renderPanel();
+    await user.click(analyzeButton());
+
+    await user.click(within(await card()).getByRole("button", { name: "docs/client/F-001.md:3-4" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "docs/client/F-001.md" });
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: {
+        root: "D:\\LivingDocs",
+        package: "Документация заказчика",
+        citedText: "REQ-001. Отчёт сохраняется в docs/mismatches.",
+      },
+    });
+    expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт сохраняется в docs/mismatches.");
+  });
+
+  it("shows why the analysis failed and no card", async () => {
+    const failure: CommandError = {
+      kind: "provider",
+      message: "Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
+    };
+    mockCommands({
+      analyze: () => {
+        throw failure;
+      },
+    });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
+    expect(screen.queryByRole("region", { name: "Отчёт о несоответствиях" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the analysis off without consent and says why, and while a sync runs", () => {
+    mockCommands({});
+    const { rerender } = render(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" consentMissing />);
+
+    expect(analyzeButton()).toBeDisabled();
+    expect(analyzeButton()).toHaveAccessibleDescription(
+      "3 вопроса блокноту Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.",
+    );
+
+    rerender(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" syncing />);
+    expect(analyzeButton()).toBeDisabled();
   });
 });

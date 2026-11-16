@@ -15,8 +15,8 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 
 use crate::code_files::code_modules;
 use crate::package::{
-    CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, Header, PART_SUFFIX_START, Package, content_hash,
-    format_built_at, render,
+    CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, HISTORY_NAME, Header, PART_SUFFIX_START, Package,
+    content_hash, format_built_at, render,
 };
 use crate::secrets::redact;
 
@@ -75,7 +75,6 @@ const DECISIONS_DIR: &str = "docs/adr";
 const HISTORY_DIR: &str = "docs/journal";
 const JOURNAL_DAY_FORMAT: &str = "%Y-%m-%d";
 const JOURNAL_MONTH_FORMAT: &str = "%Y-%m";
-const HISTORY_NAME: &str = "История разработки";
 const SPECS_NAME: &str = "Спеки и тикеты";
 const SPECS_DIR: &str = "docs/specs";
 const TICKETS_DIR: &str = "docs/issues";

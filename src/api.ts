@@ -55,6 +55,38 @@ export type DocumentView = {
   after: string;
 };
 
+/** One of the three parts of a project the analysis compares; the journal is none of them. */
+export type Layer = "client" | "tech_docs" | "code";
+
+export type MismatchKind = "contradiction" | "unimplemented" | "unrequested" | "out_of_scope";
+
+/** Exact lines of one side of a mismatch, 1-based and inclusive; `package` and `cited_text` reopen it marked. */
+export type Place = {
+  layer: Layer;
+  package: string;
+  path: string;
+  line_from: number;
+  line_to: number;
+  cited_text: string;
+};
+
+/** One mismatch as the notebook worded it; `kind` is null when its label is not a known kind. */
+export type MismatchItem = { number: number; kind: MismatchKind | null; text: string; places: Place[] };
+
+export type PairReport = { left: Layer; right: Layer } & (
+  | { state: "checked"; items: MismatchItem[] }
+  | { state: "no_mismatches" }
+  | { state: "not_checked"; missing: Layer }
+);
+
+/** `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git. */
+export type MismatchReport = { started_at: string; commit: string | null; pairs: PairReport[] };
+
+/** Syncs the project, asks the notebook one question per pair of layers and returns the report. */
+export function analyzeProject(root: string): Promise<MismatchReport> {
+  return invoke<MismatchReport>("analyze", { root });
+}
+
 export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
 }

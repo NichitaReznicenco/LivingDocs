@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod chat;
 pub mod code_files;
 pub mod composer;

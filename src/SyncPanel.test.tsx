@@ -190,6 +190,7 @@ describe("SyncPanel", () => {
     await syncWithDefaultRoot();
 
     expect(screen.getByRole("button", { name: "Синхронизация…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Найти несоответствия" })).toBeDisabled();
     finish(summary([]));
     await waitFor(() => expect(syncButton()).toBeEnabled());
   });
@@ -364,6 +365,18 @@ describe("SyncPanel", () => {
         "Синхронизация недоступна: отправка в Gemini Notebook не разрешена для этого проекта.",
       );
       expect(consentCalls(calls, "get_consent")).toContainEqual({ root: "D:\\LivingDocs" });
+    });
+
+    it("keeps the analysis off without consent and frees it once consent is there", async () => {
+      const analyze = () => screen.getByRole("button", { name: "Найти несоответствия" });
+      mockRealProvider({ allowed: false, problem: null });
+      const user = await renderWithDefaultRoot();
+
+      await consentBox();
+      expect(analyze()).toBeDisabled();
+
+      await user.click(await consentBox());
+      await waitFor(() => expect(analyze()).toBeEnabled());
     });
 
     it("lets the project sync once consent is there", async () => {

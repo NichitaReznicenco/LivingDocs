@@ -643,6 +643,7 @@ body {
 .chat-prepared {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   padding: 6px 0 0;
 }
@@ -661,6 +662,116 @@ body {
 .chat-prepared-button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.chat-prepared-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.chat-prepared .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* Mismatch report card: pairs of layers, each item with its kind, layers, text and exact lines. */
+.report {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.report-head {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.report-pair + .report-pair {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.report-pair h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.report-note {
+  margin: 2px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.report-items {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.report-item + .report-item {
+  margin-top: 6px;
+}
+
+.report-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  margin: 0;
+}
+
+.mismatch-kind {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mismatch-kind--unknown {
+  background: color-mix(in srgb, var(--muted) 18%, transparent);
+}
+
+.report-layers {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.report-text {
+  margin: 2px 0;
+}
+
+.report-places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 0;
+}
+
+.report-place {
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.report-place--client {
+  color: var(--client);
+}
+
+.report-place--tech_docs {
+  color: var(--docs);
+}
+
+.report-place--code {
+  color: var(--code);
 }
 
 .modal-backdrop {

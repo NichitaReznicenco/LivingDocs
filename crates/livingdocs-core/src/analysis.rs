@@ -1,0 +1,409 @@
+//! Mismatch analysis: asks the notebook about each pair of layers and cuts its answers into a
+//! report whose items point at exact lines of the project's files.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use chrono::{DateTime, FixedOffset};
+use regex::Regex;
+use serde::Serialize;
+
+use crate::document::Catalog;
+use crate::git;
+use crate::manifest::{FileManifestStore, Manifest};
+use crate::package::{HISTORY_NAME, PackageKind};
+use crate::provider::{Answer, NotebookProvider, Reference, SourceId};
+use crate::sync::{
+    SyncError, lost_notebook_is_not_synced, project_key, sync_project, synced_notebook,
+};
+
+/// One of the three parts of a project compared with each other; the journal is none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layer {
+    Client,
+    TechDocs,
+    Code,
+}
+
+impl Layer {
+    /// The layer a package belongs to; `None` for the journal, which no question is given.
+    pub fn of(package: &str) -> Option<Self> {
+        if package.starts_with(HISTORY_NAME) {
+            return None;
+        }
+        Some(match PackageKind::of(package) {
+            PackageKind::Client => Self::Client,
+            PackageKind::Docs => Self::TechDocs,
+            PackageKind::Code => Self::Code,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MismatchKind {
+    Contradiction,
+    Unimplemented,
+    Unrequested,
+    OutOfScope,
+}
+
+impl MismatchKind {
+    const ALL: [MismatchKind; 4] = [
+        Self::Contradiction,
+        Self::Unimplemented,
+        Self::Unrequested,
+        Self::OutOfScope,
+    ];
+
+    /// By the label the item starts with; markup and punctuation around it do not count.
+    fn of_item(text: &str) -> Option<Self> {
+        let start = letters(text);
+        Self::ALL
+            .into_iter()
+            .find(|kind| start.starts_with(&letters(kind.label())))
+    }
+
+    /// The label an item of the answer starts with, worded as the glossary names the kind.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Contradiction => "Документация и код говорят разное",
+            Self::Unimplemented => "Требование без реализации",
+            Self::Unrequested => "Реализация без требования",
+            Self::OutOfScope => "Сделано вне рамок",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MismatchReport {
+    /// RFC 3339.
+    pub started_at: String,
+    /// Full HEAD sha; `None` outside git or before the first commit.
+    pub commit: Option<String>,
+    pub pairs: Vec<PairReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PairReport {
+    pub left: Layer,
+    pub right: Layer,
+    #[serde(flatten)]
+    pub state: PairState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PairState {
+    Checked { items: Vec<Item> },
+    NoMismatches,
+    NotChecked { missing: Layer },
+}
+
+/// One mismatch: `kind` is `None` when the item's label is not one of the known kinds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Item {
+    pub number: u32,
+    pub kind: Option<MismatchKind>,
+    pub text: String,
+    pub places: Vec<Place>,
+}
+
+/// Exact lines of one side of a mismatch, 1-based and inclusive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Place {
+    pub layer: Layer,
+    pub package: String,
+    pub path: String,
+    pub line_from: usize,
+    pub line_to: usize,
+    pub cited_text: String,
+}
+
+/// Two layers compared by one question, and what each kind of mismatch means between them.
+struct Pair {
+    left: Layer,
+    right: Layer,
+    task: &'static str,
+    kinds: &'static [(MismatchKind, &'static str)],
+}
+
+const PAIRS: [Pair; 3] = [
+    Pair {
+        left: Layer::Client,
+        right: Layer::TechDocs,
+        task: "Сравни документацию заказчика (пакет «Документация заказчика») с технической \
+               документацией проекта (обзор проекта, глоссарий, архитектурные решения, описание \
+               проекта, спеки и тикеты).",
+        kinds: &[
+            (
+                MismatchKind::Contradiction,
+                "техническая документация говорит не то, что документация заказчика",
+            ),
+            (
+                MismatchKind::Unimplemented,
+                "требования заказчика нет в технической документации",
+            ),
+            (
+                MismatchKind::Unrequested,
+                "в технической документации есть то, чего заказчик не просил",
+            ),
+        ],
+    },
+    Pair {
+        left: Layer::Client,
+        right: Layer::Code,
+        task: "Сравни документацию заказчика (пакет «Документация заказчика») с кодом проекта \
+               (пакеты «Код: …»).",
+        kinds: &[
+            (
+                MismatchKind::Contradiction,
+                "код делает не то, что просил заказчик",
+            ),
+            (
+                MismatchKind::Unimplemented,
+                "требование заказчика не реализовано в коде",
+            ),
+            (
+                MismatchKind::Unrequested,
+                "в коде есть то, чего заказчик не просил",
+            ),
+            (
+                MismatchKind::OutOfScope,
+                "в коде сделано то, что заказчик вынес за рамки",
+            ),
+        ],
+    },
+    Pair {
+        left: Layer::TechDocs,
+        right: Layer::Code,
+        task: "Сравни техническую документацию проекта (обзор проекта, глоссарий, архитектурные \
+               решения, описание проекта, спеки и тикеты) с кодом проекта (пакеты «Код: …»).",
+        kinds: &[
+            (
+                MismatchKind::Contradiction,
+                "документация говорит одно, а код делает другое",
+            ),
+            (
+                MismatchKind::Unimplemented,
+                "в документации описано то, чего нет в коде",
+            ),
+            (
+                MismatchKind::Unrequested,
+                "в коде есть то, чего нет в документации",
+            ),
+        ],
+    },
+];
+
+const CLEAN_ANSWER: &str = "Несоответствий нет";
+
+impl Pair {
+    fn question(&self) -> String {
+        let kinds = self
+            .kinds
+            .iter()
+            .map(|(kind, meaning)| format!("«{}» — {meaning}", kind.label()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!(
+            "{task} Найди несоответствия между ними. Виды несоответствий: {kinds}.\n\n\
+             Ответь нумерованным списком: один пункт — одно несоответствие. Начни пункт с метки \
+             вида ровно так, как она написана выше, дальше одной фразой — суть. Процитируй обе \
+             стороны, где они есть. Не ищи ошибки в коде: нужны только несоответствия между \
+             этими двумя частями проекта. Не опирайся на предыдущие вопросы и ответы этого \
+             разговора. Если несоответствий нет, ответь ровно «{CLEAN_ANSWER}».",
+            task = self.task,
+        )
+    }
+
+    /// Sources of both layers, by the manifest; or the layer that has none.
+    fn sources(&self, manifest: &Manifest) -> Result<Vec<SourceId>, Layer> {
+        let of = |layer: Layer| -> Vec<SourceId> {
+            manifest
+                .packages
+                .iter()
+                .filter(|(name, _)| Layer::of(name) == Some(layer))
+                .map(|(_, entry)| entry.source_id.clone())
+                .collect()
+        };
+        let (left, right) = (of(self.left), of(self.right));
+        if left.is_empty() {
+            return Err(self.left);
+        }
+        if right.is_empty() {
+            return Err(self.right);
+        }
+        Ok([left, right].concat())
+    }
+}
+
+/// Syncs the project first, so the exact lines match the files as they are now, then asks one
+/// question per pair of layers, each narrowed to the sources of its pair.
+pub fn analyze_project(
+    root: &Path,
+    provider: &dyn NotebookProvider,
+    store: &FileManifestStore,
+    started_at: DateTime<FixedOffset>,
+) -> Result<MismatchReport, SyncError> {
+    sync_project(root, provider, store, started_at)?;
+    let manifest = store.load(&project_key(root)?)?;
+    let notebook = synced_notebook(&manifest)?;
+    let catalog = Catalog::load(root)?;
+    let mut pairs = Vec::with_capacity(PAIRS.len());
+    for pair in &PAIRS {
+        let state = match pair.sources(&manifest) {
+            Err(missing) => PairState::NotChecked { missing },
+            Ok(sources) => {
+                let answer = provider
+                    .ask(notebook, &pair.question(), &sources)
+                    .map_err(lost_notebook_is_not_synced)?;
+                report_on(answer, &manifest, &catalog)
+            }
+        };
+        pairs.push(PairReport {
+            left: pair.left,
+            right: pair.right,
+            state,
+        });
+    }
+    Ok(MismatchReport {
+        started_at: started_at.to_rfc3339(),
+        commit: git::head_sha(root),
+        pairs,
+    })
+}
+
+fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairState {
+    if is_clean(&answer.text) {
+        return PairState::NoMismatches;
+    }
+    let items = split_items(&answer.text)
+        .into_iter()
+        .map(|(number, text)| Item {
+            number,
+            kind: MismatchKind::of_item(&text),
+            places: places(&text, &answer.references, manifest, catalog),
+            text,
+        })
+        .collect();
+    PairState::Checked { items }
+}
+
+/// Item k + 1 starts on a line beginning with `k+1.` or `k+1)`, so a nested list numbered
+/// afresh stays inside its item; text before the first item is left out. An answer that is not
+/// a list is one item.
+fn split_items(text: &str) -> Vec<(u32, String)> {
+    let mut items: Vec<(u32, String)> = Vec::new();
+    for line in text.lines() {
+        let next = items.len() as u32 + 1;
+        if let Some(rest) = numbered(line, next) {
+            items.push((next, rest.to_string()));
+        } else if let Some((_, item)) = items.last_mut() {
+            item.push('\n');
+            item.push_str(line);
+        }
+    }
+    if items.is_empty() {
+        return vec![(1, text.trim().to_string())];
+    }
+    items
+        .into_iter()
+        .map(|(number, item)| (number, item.trim().to_string()))
+        .collect()
+}
+
+/// `1. text`, `**1.** text` and a bare `1.` whose text follows on the next lines.
+fn numbered(line: &str, number: u32) -> Option<&str> {
+    let rest = line.trim_start().trim_start_matches(EMPHASIS);
+    let rest = rest.strip_prefix(&number.to_string())?;
+    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    let rest = rest.trim_start_matches(EMPHASIS);
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
+}
+
+const EMPHASIS: [char; 2] = ['*', '_'];
+
+static FOOTNOTES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]").expect("footnote pattern is valid")
+});
+
+/// `[1]`, `[2, 3]` and `[4-6]` in `text`, in order of appearance, each number once.
+fn footnotes(text: &str) -> Vec<u32> {
+    let mut numbers = Vec::new();
+    for group in FOOTNOTES.captures_iter(text) {
+        for part in group[1].split(',') {
+            let mut bounds = part.split(['–', '-']).map(|n| n.trim().parse::<u32>());
+            let (Some(Ok(from)), to) = (bounds.next(), bounds.next()) else {
+                continue;
+            };
+            let to = match to {
+                Some(Ok(to)) if to >= from => to,
+                _ => from,
+            };
+            numbers.extend(
+                (from..=to)
+                    .filter(|n| !numbers.contains(n))
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    numbers
+}
+
+/// The exact lines of every footnote of `text` that leads to a project file still holding its
+/// quote; a footnote on the journal, on a source outside the project or on a changed file is
+/// no place.
+fn places(
+    text: &str,
+    references: &[Reference],
+    manifest: &Manifest,
+    catalog: &Catalog,
+) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for number in footnotes(text) {
+        for reference in references.iter().filter(|r| r.number == number) {
+            let Some(place) = place(reference, manifest, catalog) else {
+                continue;
+            };
+            let known = places.iter().any(|p| {
+                (&p.path, p.line_from, p.line_to) == (&place.path, place.line_from, place.line_to)
+            });
+            if !known {
+                places.push(place);
+            }
+        }
+    }
+    places
+}
+
+fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Option<Place> {
+    let (package, _) = manifest
+        .packages
+        .iter()
+        .find(|(_, entry)| entry.source_id == reference.source_id)?;
+    let layer = Layer::of(package)?;
+    let found = catalog.find(package, &reference.cited_text).ok()??;
+    let line_at = |at: usize| found.text[..at].matches('\n').count() + 1;
+    Some(Place {
+        layer,
+        package: package.clone(),
+        line_from: line_at(found.start),
+        line_to: line_at(found.end),
+        path: found.path,
+        cited_text: reference.cited_text.clone(),
+    })
+}
+
+/// "Несоответствий нет." and "**Несоответствий нет**" alike: only letters count.
+fn is_clean(text: &str) -> bool {
+    letters(text) == letters(CLEAN_ANSWER)
+}
+
+fn letters(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect()
+}

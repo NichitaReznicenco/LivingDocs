@@ -52,3 +52,36 @@ Triage: ready-for-agent
 - [ ] Клик по месту открывает модалку с отмеченной цитатой.
 - [ ] Во время анализа синхронизация из окна получает «занято», а хук ждёт.
 - [ ] Сбой провайдера на любом вопросе показывает причину, карточка не появляется.
+
+## План
+
+- **Base:** `feat/mismatch-analysis` @ `7f1da4b`. После зелёного прогона на `f1bb720` (cargo 242/242, npm 89/89) были только коммиты в `docs/journal`.
+- **Швы:**
+  - ядро — `analysis::analyze_project(root, provider, store, started_at) -> Result<MismatchReport, SyncError>`; в тесте провайдер-заглушка оборачивает `FakeProvider` (синхронизация настоящая, `ask` отвечает заготовкой и записывает вопрос и источники);
+  - Tauri — `AppState::analyze(root)`: блокировка, разрешение, JSON-форма;
+  - окно — `ChatPanel` через `mockIPC` (`analyze`, `open_citation`), проводка из `SyncPanel` через `mockIPC`.
+- **Модель отчёта** (JSON для окна):
+  - `MismatchReport { started_at (RFC 3339), commit: string|null, pairs: [PairReport] }`;
+  - `PairReport { left, right: Layer, state: "checked" {items} | "no_mismatches" | "not_checked" {missing: Layer} }`;
+  - `Item { number, kind: MismatchKind|null, text, places: [Place] }`;
+  - `Place { layer, package, path, line_from, line_to, cited_text }`;
+  - `Layer` = `client | tech_docs | code`;
+  - `MismatchKind` = `contradiction | unimplemented | unrequested | out_of_scope`, метки вида — формулировки глоссария: «Документация и код говорят разное», «Требование без реализации», «Реализация без требования», «Сделано вне рамок»; `null` — «не определён».
+- **Слои пакетов:** `Client` → документация заказчика, `Code` → код, остальное → техническая документация, кроме пакетов «История разработки …»: они не входят ни в один слой. Константа `HISTORY_NAME` переезжает из `composer` в `package`.
+- **Как ищутся места:** каталог пакетов собирается один раз на анализ, поиск цитаты — тот же `locate`, что у `open_citation`. Номера строк считаются по отредактированному тексту, тому же, что видит модалка. Ограничение: свёрнутый блок приватного ключа сдвигает строки ниже себя.
+- **Вне тикета:** PDF (`NNN-client-pdf`), файлы отчёта, колбэк шагов и состояние анализа в `AppState` (`NNN-mismatch-report-files-and-progress`).
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Префакторинг: `HISTORY_NAME` в `package.rs`; в `document.rs` выделить `Catalog` (каталог один раз и `locate` → путь и байтовый диапазон), `open_citation` работает через него | `src/package.rs`, `src/composer.rs`, `src/document.rs` | `cargo test -p livingdocs-core --test open_document --test composer` → PASS (поведение то же) |
+| 2 | Тесты синхронизации и вопросов: синхронизация до первого `ask`; три вопроса по порядку, у каждого только источники своей пары, журнала нет; пара без заказчика не спрашивается, `not_checked {missing: client}`; сбой провайдера на втором вопросе → `Err` с причиной | `tests/analysis.rs` (новый) | `cargo test -p livingdocs-core --test analysis` → FAIL: компиляция, нет `analysis` → после заглушки модуля (типы, `analyze_project` → `todo!`) FAIL на `todo!`/assert |
+| 3 | `analysis.rs`: `Layer`, пары, тексты вопросов, `analyze_project` (`sync_project` → манифест → `ask` по парам) | `src/analysis.rs`, `src/lib.rs` | шаг 2 → PASS |
+| 4 | Тесты нарезки ответа: два пункта → два `Item` с `path:с-по` (строки выписаны по фикстуре вручную); метка «Требование без реализации» → `unimplemented`, нераспознанная → `null`; сноска вне проекта или изменённый файл → `places: []`; ответ без списка → один пункт со всеми сносками; «Несоответствий нет» → `no_mismatches`; дата и коммит HEAD в отчёте | `tests/analysis.rs` | → FAIL: assert (пункты пока не режутся) |
+| 5 | Нарезка по нумерованному списку (следующий пункт — строка `k+1.` или `k+1)`), метка вида, сноски `[n]`/`[n, m]`/`[n-m]` → места через `Catalog`, без дублей | `src/analysis.rs`, `src/document.rs` | шаг 4 → PASS |
+| 6 | Tauri-тесты: JSON-форма отчёта на фейковом провайдере; настоящий провайдер без разрешения → `no_consent` раньше «программа не найдена»; при чужой блокировке анализ получает `busy` | `src-tauri/src/commands.rs` | `cargo test -p livingdocs --lib analy` → FAIL: нет `analyze` |
+| 7 | `AppState::analyze`: `lock_sync(Refuse)` на всё время → `require_consent` → `analyze_project`; команда `analyze` в `lib.rs`. Сообщение «занято» становится общим: «Синхронизация или анализ уже идут — дождитесь итога» (тест на окно обновляется) | `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` | шаг 6 → PASS |
+| 8 | UI-тесты: кнопка «Найти несоответствия» с подписью «3 вопроса блокноту» вместо готового вопроса; неактивна без разрешения (с объяснением), во время синхронизации и анализа; «Идёт анализ…» → карточка: дата, коммит, три пары, метка вида, слои, текст, места `путь:с-по`, «без точных строк», «не определён», «не проверена: нет документации заказчика», «несоответствий нет»; клик по месту → модалка с `<mark>`; сбой → причина, карточки нет | `src/ChatPanel.test.tsx`, `src/SyncPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx src/SyncPanel.test.tsx` → FAIL: нет кнопки |
+| 9 | `api.ts` (типы и `analyzeProject`); `ChatPanel`: ход анализа в ленте и карточка отчёта (тот же `NotebookText`), `openCited(package, cited)`; `SyncPanel` передаёт `syncing` и `consentMissing`; стили карточки | `src/api.ts`, `src/ChatPanel.tsx`, `src/SyncPanel.tsx`, `src/App.css` | шаг 8 → PASS; `npx tsc --noEmit` → 0 |
+| 10 | Документация: кнопка и отчёт в руководстве, `analysis` в архитектуре | `docs/user-guide.md`, `docs/how-it-works.md`, `docs/architecture.md` | — |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (через очередь) → 0 failures; `npm test` → 0 failures; `npx tsc --noEmit`. Демо в живом окне через CDP: фейковый провайдер, папка LivingDocs → карточка с тремя парами → клик по месту открывает файл с отмеченным фрагментом.

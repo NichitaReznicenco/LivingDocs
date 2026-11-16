@@ -36,13 +36,88 @@ struct CatalogFile {
     path: String,
 }
 
+/// A file of `package` read as the notebook got it, with the byte range of a cited fragment.
+pub(crate) struct Found {
+    pub path: String,
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Every file of every ready package, the way a sync would compose them now; composed once and
+/// searched for as many citations as needed.
+pub(crate) struct Catalog<'a> {
+    root: &'a Path,
+    files: Vec<CatalogFile>,
+}
+
+impl<'a> Catalog<'a> {
+    pub(crate) fn load(root: &'a Path) -> Result<Self, SyncError> {
+        project_key(root)?;
+        let no_commit = |_: &[String]| String::new();
+        let outcomes = compose(&BuildContext {
+            repo: root,
+            project: "",
+            built_at: DateTime::UNIX_EPOCH.fixed_offset(),
+            max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+            commit_label: &no_commit,
+        });
+        let files = outcomes
+            .into_iter()
+            .filter_map(|outcome| match outcome {
+                PackageOutcome::Ready(package) => Some(package),
+                _ => None,
+            })
+            .flat_map(|package| {
+                let name = package.name;
+                package
+                    .document_files
+                    .into_iter()
+                    .map(move |path| CatalogFile {
+                        package: name.clone(),
+                        path,
+                    })
+            })
+            .collect();
+        Ok(Self { root, files })
+    }
+
+    /// The first file of `package`, in catalog order, that holds `cited_text`.
+    pub(crate) fn find(&self, package: &str, cited_text: &str) -> Result<Option<Found>, SyncError> {
+        for file in self.files_of(package) {
+            let text = self.read(file)?;
+            if let Some((start, end)) = locate(&text, cited_text) {
+                return Ok(Some(Found {
+                    path: file.path.clone(),
+                    text,
+                    start,
+                    end,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn files_of<'s>(&'s self, package: &'s str) -> impl Iterator<Item = &'s CatalogFile> {
+        self.files
+            .iter()
+            .filter(move |file| file.package == package)
+    }
+
+    fn read(&self, file: &CatalogFile) -> Result<String, SyncError> {
+        read_document(self.root, &file.path)
+            .map_err(|_| SyncError::NotInNotebook(file.path.clone()))
+    }
+}
+
 pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
-    let file = catalog(root)?
-        .into_iter()
+    let catalog = Catalog::load(root)?;
+    let file = catalog
+        .files
+        .iter()
         .find(|file| file.path == path)
         .ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
-    let text = read(root, &file)?;
-    Ok(unmarked(file, text))
+    Ok(unmarked(file, catalog.read(file)?))
 }
 
 /// Opens the file of `package` that holds `cited_text`, marked; when none does any longer, the
@@ -52,70 +127,31 @@ pub fn open_citation(
     package: &str,
     cited_text: &str,
 ) -> Result<DocumentView, SyncError> {
-    let files: Vec<CatalogFile> = catalog(root)?
-        .into_iter()
-        .filter(|file| file.package == package)
-        .collect();
-    let mut first = None;
-    for file in files {
-        let text = read(root, &file)?;
-        if let Some((start, end)) = locate(&text, cited_text) {
-            return Ok(DocumentView {
-                path: file.path,
-                kind: PackageKind::of(package),
-                before: text[..start].to_string(),
-                marked: Some(text[start..end].to_string()),
-                after: text[end..].to_string(),
-            });
-        }
-        first.get_or_insert((file, text));
+    let catalog = Catalog::load(root)?;
+    if let Some(found) = catalog.find(package, cited_text)? {
+        return Ok(DocumentView {
+            path: found.path,
+            kind: PackageKind::of(package),
+            before: found.text[..found.start].to_string(),
+            marked: Some(found.text[found.start..found.end].to_string()),
+            after: found.text[found.end..].to_string(),
+        });
     }
-    let (file, text) = first.ok_or_else(|| SyncError::NotInNotebook(package.to_string()))?;
-    Ok(unmarked(file, text))
+    let file = catalog
+        .files_of(package)
+        .next()
+        .ok_or_else(|| SyncError::NotInNotebook(package.to_string()))?;
+    Ok(unmarked(file, catalog.read(file)?))
 }
 
-fn unmarked(file: CatalogFile, text: String) -> DocumentView {
+fn unmarked(file: &CatalogFile, text: String) -> DocumentView {
     DocumentView {
         kind: PackageKind::of(&file.package),
-        path: file.path,
+        path: file.path.clone(),
         before: text,
         marked: None,
         after: String::new(),
     }
-}
-
-/// Every file of every ready package, the way a sync would compose them now.
-fn catalog(root: &Path) -> Result<Vec<CatalogFile>, SyncError> {
-    project_key(root)?;
-    let no_commit = |_: &[String]| String::new();
-    let outcomes = compose(&BuildContext {
-        repo: root,
-        project: "",
-        built_at: DateTime::UNIX_EPOCH.fixed_offset(),
-        max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
-        commit_label: &no_commit,
-    });
-    Ok(outcomes
-        .into_iter()
-        .filter_map(|outcome| match outcome {
-            PackageOutcome::Ready(package) => Some(package),
-            _ => None,
-        })
-        .flat_map(|package| {
-            let name = package.name;
-            package
-                .document_files
-                .into_iter()
-                .map(move |path| CatalogFile {
-                    package: name.clone(),
-                    path,
-                })
-        })
-        .collect())
-}
-
-fn read(root: &Path, file: &CatalogFile) -> Result<String, SyncError> {
-    read_document(root, &file.path).map_err(|_| SyncError::NotInNotebook(file.path.clone()))
 }
 
 /// Byte range in `text` of the fragment whose letters and digits are those of `cited`.

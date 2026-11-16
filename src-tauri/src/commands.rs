@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use livingdocs_core::analysis::{self, MismatchReport};
 use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::consent;
 use livingdocs_core::document::{self, DocumentView};
@@ -31,7 +32,7 @@ const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
 const NO_CONSENT: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
-const SYNC_BUSY: &str = "Синхронизация уже идёт в фоне — дождитесь её итога";
+const SYNC_BUSY: &str = "Синхронизация или анализ уже идут — дождитесь итога";
 
 #[derive(Clone, Copy)]
 enum LockWait {
@@ -304,6 +305,19 @@ impl AppState {
         BackgroundStore::new(self.background_root.join(self.settings().provider.key()))
     }
 
+    /// Holds the sync lock from its sync to the last answer, so the notebook cannot change
+    /// between its questions: the window is refused at once, the `Stop` hook waits. The consent
+    /// gate stands before anything is sent, as for any sync.
+    fn analyze(&self, root: &Path) -> Result<MismatchReport, CommandError> {
+        let _lock = self.lock_sync(LockWait::Refuse)?;
+        let started_at = chrono::Local::now().fixed_offset();
+        self.with_provider(|provider, manifests, choice| {
+            self.require_consent(root, choice)?;
+            analysis::analyze_project(root, provider, manifests, started_at)
+                .map_err(CommandError::from)
+        })
+    }
+
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
     fn ask(&self, root: &Path, question: &str) -> Result<ChatAnswer, SyncError> {
         self.with_provider(|provider, manifests, _| {
@@ -544,6 +558,17 @@ pub async fn sync(
 ) -> Result<SyncSummary, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.sync(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn analyze(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<MismatchReport, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.analyze(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -1182,6 +1207,82 @@ mod tests {
     }
 
     #[test]
+    fn analysis_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let error = state.analyze(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn analysis_reaches_the_window_as_a_report_of_three_pairs() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().join("LivingDocs");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("CONTEXT.md"),
+            "# Глоссарий\n\nОписание проекта: глоссарий, спеки и тикеты.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("main.rs"),
+            "// пакеты кода проекта\nfn main() {}\n",
+        )
+        .unwrap();
+        let state = AppState::new(data.path());
+
+        let mut report = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
+
+        let started_at = report["started_at"].take();
+        assert!(started_at.is_string(), "{started_at}");
+        assert_eq!(
+            report,
+            json!({
+                "started_at": null,
+                "commit": null,
+                "pairs": [
+                    {"left": "client", "right": "tech_docs", "state": "not_checked", "missing": "client"},
+                    {"left": "client", "right": "code", "state": "not_checked", "missing": "client"},
+                    {
+                        "left": "tech_docs",
+                        "right": "code",
+                        "state": "checked",
+                        "items": [{
+                            "number": 1,
+                            "kind": null,
+                            "text": "Фейковый блокнот: ответ найден в «Глоссарий домена» [1], «Код: корень» [2].",
+                            "places": [
+                                {
+                                    "layer": "tech_docs",
+                                    "package": "Глоссарий домена",
+                                    "path": "CONTEXT.md",
+                                    "line_from": 3,
+                                    "line_to": 3,
+                                    "cited_text": "Описание проекта: глоссарий, спеки и тикеты."
+                                },
+                                {
+                                    "layer": "code",
+                                    "package": "Код: корень",
+                                    "path": "main.rs",
+                                    "line_from": 1,
+                                    "line_to": 1,
+                                    "cited_text": "// пакеты кода проекта"
+                                }
+                            ]
+                        }]
+                    }
+                ]
+            })
+        );
+    }
+
+    #[test]
     fn real_provider_with_consent_goes_on_to_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
@@ -1438,9 +1539,31 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(
             outcome.expect("the window sync waited for the lock instead of refusing"),
-            Err(CommandError::busy(
-                "Синхронизация уже идёт в фоне — дождитесь её итога"
-            ))
+            Err(CommandError::busy(BUSY_SHOWN))
+        );
+    }
+
+    const BUSY_SHOWN: &str = "Синхронизация или анализ уже идут — дождитесь итога";
+
+    #[test]
+    fn analysis_is_refused_at_once_while_another_process_holds_the_sync_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || finished.send(state.analyze(&root).map(|_| ())).unwrap())
+        };
+
+        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        drop(held);
+        worker.join().unwrap();
+        assert_eq!(
+            outcome.expect("the analysis waited for the lock instead of refusing"),
+            Err(CommandError::busy(BUSY_SHOWN))
         );
     }
 
