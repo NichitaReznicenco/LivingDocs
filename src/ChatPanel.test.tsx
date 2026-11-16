@@ -1,9 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatAnswer, CommandError, MismatchReport } from "./api";
+import type { ChatAnswer, CommandError, MismatchReport, SavedReport } from "./api";
 import { ChatPanel } from "./ChatPanel";
 
 type AskHandler = (question: string) => ChatAnswer | Promise<ChatAnswer>;
@@ -13,6 +13,7 @@ function mockAsk(onAsk: AskHandler) {
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "ask") return onAsk((args as { question: string }).question);
+    if (cmd === "latest_report" || cmd === "analysis_state") return null;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -174,7 +175,7 @@ describe("ChatPanel", () => {
     expect(askButton()).toBeDisabled();
     await user.type(questionBox(), "   ");
     expect(askButton()).toBeDisabled();
-    expect(calls).toEqual([]);
+    expect(calls.filter((call) => call.cmd === "ask")).toEqual([]);
   });
 
   it("invites a first question while the chat is empty, and drops the invitation once asked", async () => {
@@ -242,11 +243,16 @@ const threeSides: ChatAnswer = {
   ],
 };
 
-function mockCommands(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
+type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
+
+/** Opening a project asks for its latest report and a running analysis: none, unless a test says otherwise. */
+const NOTHING_SAVED_OR_RUNNING: Handlers = { latest_report: () => null, analysis_state: () => null };
+
+function mockCommands(handlers: Handlers) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
-    const handler = handlers[cmd];
+    const handler = { ...NOTHING_SAVED_OR_RUNNING, ...handlers }[cmd];
     if (!handler) throw new Error(`unexpected command ${cmd}`);
     return handler(args as Record<string, unknown>);
   });
@@ -417,10 +423,17 @@ const report: MismatchReport = {
   ],
 };
 
+const saved: SavedReport = { path: "docs/mismatches/2026-11-16-1834.md", report };
+
 const analyzeButton = () => screen.getByRole("button", { name: "Найти несоответствия" });
+const noAnalyzeButton = () => screen.queryByRole("button", { name: "Найти несоответствия" });
 const card = () => screen.findByRole("region", { name: "Отчёт о несоответствиях" });
 
 describe("ChatPanel mismatch analysis", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("offers the analysis in place of the prepared question and says what it costs", () => {
     mockCommands({});
     renderPanel();
@@ -430,21 +443,24 @@ describe("ChatPanel mismatch analysis", () => {
     expect(screen.queryByRole("button", { name: "Где документация расходится с кодом?" })).not.toBeInTheDocument();
   });
 
-  it("shows the analysis under way, then the report card in the chat", async () => {
-    let finish: (value: MismatchReport) => void = () => {};
-    const calls = mockCommands({ analyze: () => new Promise<MismatchReport>((resolve) => (finish = resolve)) });
+  it("shows the analysis under way, then the report card in the chat with the path of its file", async () => {
+    let finish: (value: SavedReport) => void = () => {};
+    const calls = mockCommands({ analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)) });
     const user = renderPanel();
 
     await user.click(analyzeButton());
 
     expect(await screen.findByText("Идёт анализ…")).toBeInTheDocument();
-    expect(analyzeButton()).toBeDisabled();
+    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
+    expect(noAnalyzeButton()).not.toBeInTheDocument();
     expect(calls).toContainEqual({ cmd: "analyze", args: { root: "D:\\LivingDocs" } });
-    finish(report);
+    finish(saved);
 
     const shown = await card();
     expect(shown).toHaveTextContent("2026-11-16 18:34");
     expect(shown).toHaveTextContent("коммит 7f1da4b");
+    expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
+    expect(screen.queryByText("Анализ: синхронизация")).not.toBeInTheDocument();
     const clientDocs = within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" });
     const [first, second] = within(clientDocs).getAllByRole("listitem");
     expect(within(first).getByText("Требование без реализации", { selector: ".mismatch-kind" })).toBeInTheDocument();
@@ -463,7 +479,7 @@ describe("ChatPanel mismatch analysis", () => {
 
   it("opens a place of an item with its quote marked", async () => {
     const calls = mockCommands({
-      analyze: () => report,
+      analyze: () => saved,
       open_citation: () => ({
         path: "docs/client/F-001.md",
         kind: "client",
@@ -489,10 +505,11 @@ describe("ChatPanel mismatch analysis", () => {
     expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт сохраняется в docs/mismatches.");
   });
 
-  it("shows why the analysis failed and no card", async () => {
+  it("shows the step the analysis stopped at and why, and no card", async () => {
     const failure: CommandError = {
       kind: "provider",
-      message: "Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
+      message:
+        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
     };
     mockCommands({
       analyze: () => {
@@ -505,6 +522,96 @@ describe("ChatPanel mismatch analysis", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
     expect(screen.queryByRole("region", { name: "Отчёт о несоответствиях" })).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("shows the step of the analysis in words in place of the button as it moves on", async () => {
+    vi.useFakeTimers();
+    let step: string | null = null;
+    let finish: (value: SavedReport) => void = () => {};
+    mockCommands({
+      analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
+      analysis_state: () => (step === null ? null : { step }),
+    });
+    render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
+    await act(async () => {});
+
+    step = "синхронизация";
+    fireEvent.click(analyzeButton());
+    await act(async () => {});
+    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
+
+    for (const next of ["вопрос 2 из 3: документация заказчика ↔ код", "точные строки", "запись отчёта"]) {
+      step = next;
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(screen.getByText(`Анализ: ${next}`)).toBeInTheDocument();
+      expect(noAnalyzeButton()).not.toBeInTheDocument();
+    }
+
+    step = null;
+    await act(async () => finish(saved));
+    expect(screen.getByRole("region", { name: "Отчёт о несоответствиях" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Анализ: /)).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("shows the latest report of the project on opening it, with the path of its file", async () => {
+    const calls = mockCommands({ latest_report: () => saved });
+    renderPanel();
+
+    const shown = await card();
+
+    expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
+    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "latest_report", args: { root: "D:\\LivingDocs" } });
+    expect(calls.filter((call) => call.cmd === "analyze")).toEqual([]);
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("says which report file could not be read", async () => {
+    const failure: CommandError = {
+      kind: "internal",
+      message: "Отчёт docs/mismatches/2026-11-16-1834.json не прочитан: EOF while parsing an object at line 1 column 1",
+    };
+    mockCommands({
+      latest_report: () => {
+        throw failure;
+      },
+    });
+    renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
+  });
+
+  it("finds an analysis still running after a reload, shows its step, then its report once it ends", async () => {
+    vi.useFakeTimers();
+    let running = true;
+    mockCommands({
+      analysis_state: () => (running ? { step: "вопрос 2 из 3: документация заказчика ↔ код" } : null),
+      latest_report: () => (running ? null : saved),
+    });
+    render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(screen.getByText("Анализ: вопрос 2 из 3: документация заказчика ↔ код")).toBeInTheDocument();
+    expect(noAnalyzeButton()).not.toBeInTheDocument();
+
+    running = false;
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(screen.getByRole("region", { name: "Отчёт о несоответствиях" })).toHaveTextContent(
+      "docs/mismatches/2026-11-16-1834.md",
+    );
+    expect(screen.queryByText(/^Анализ: /)).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
   });
 
   it("keeps the analysis off without consent and says why, and while a sync runs", () => {

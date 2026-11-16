@@ -3,15 +3,17 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import {
   ChatAnswer,
   Citation,
-  MismatchReport,
   PackageKind,
   PairReport,
   Place,
+  SavedReport,
   Settings,
+  analysisState,
   analyzeProject,
   askNotebook,
   errorMessage,
   isCommandError,
+  latestReport,
   openCitation,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
@@ -19,7 +21,7 @@ import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MI
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
-  | { state: "reported"; report: MismatchReport }
+  | { state: "reported"; saved: SavedReport }
   | { state: "failed"; message: string; notSynced: boolean };
 
 /** `wait` is what the reply says while it is pending. */
@@ -33,6 +35,9 @@ const PROVIDER_NAMES: Record<Settings["provider"], string> = {
 const ANALYSIS_LABEL = "Найти несоответствия";
 const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
+/** The analysis always begins by syncing, so this is its step until the first poll tells otherwise. */
+const FIRST_ANALYSIS_STEP = "синхронизация";
+const ANALYSIS_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
 const MINUTE_PRECISION_CHARS = 16;
@@ -225,14 +230,18 @@ function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
   );
 }
 
-/** The mismatch report as a card of the chat: when and on which commit it ran, then every pair of layers. */
-function ReportCard({ report, onOpen }: { report: MismatchReport; onOpen: OpenSource }) {
+/**
+ * The mismatch report as a card of the chat: when and on which commit it ran, the file it is saved in, then every
+ * pair of layers.
+ */
+function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource }) {
+  const report = saved.report;
   const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}`;
   const started = report.started_at.slice(0, MINUTE_PRECISION_CHARS).replace("T", " ");
   return (
     <section aria-label="Отчёт о несоответствиях" className="report">
       <p className="report-head">
-        Отчёт о несоответствиях · {started} · {commit}
+        Отчёт о несоответствиях · {started} · {commit} · <code>{saved.path}</code>
       </p>
       {report.pairs.map((pair) => (
         <PairView key={pairLayers(pair)} pair={pair} onOpen={onOpen} />
@@ -255,7 +264,7 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
           </p>
         )}
         {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} />}
-        {turn.state === "reported" && <ReportCard report={turn.report} onOpen={onOpenSource} />}
+        {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
             <p role="status" className="chat-hint">
@@ -271,8 +280,11 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
   );
 }
 
+type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
+
 /**
- * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window.
+ * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window, while
+ * the latest saved report and a running analysis are asked of the app on opening the project.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
  * the analysis, which syncs the project first.
  */
@@ -292,13 +304,76 @@ export function ChatPanel({
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [latest, setLatest] = useState<Latest>({ state: "none" });
+  /** The running analysis's step in words; `resumed` when it was found running rather than started here. */
+  const [step, setStep] = useState<string | null>(null);
+  const [resumed, setResumed] = useState(false);
   const lastId = useRef(0);
   const lastOpen = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const waiting = turns.some((turn) => turn.state === "pending");
   const project = root.trim();
+  const shownProject = useRef(project);
+  shownProject.current = project;
+  const analyzing = step !== null;
   const canAsk = !waiting && !blocked && project !== "";
-  const canAnalyze = canAsk && !syncing && !consentMissing;
+  const canAnalyze = canAsk && !analyzing && !syncing && !consentMissing;
+
+  function showLatest(requested: string) {
+    latestReport(requested)
+      .then((saved) => {
+        if (shownProject.current === requested) setLatest(saved === null ? { state: "none" } : { state: "shown", saved });
+      })
+      .catch((failure) => {
+        if (shownProject.current === requested) setLatest({ state: "failed", message: errorMessage(failure) });
+      });
+  }
+
+  useEffect(() => {
+    setLatest({ state: "none" });
+    if (project === "") return;
+    let cancelled = false;
+    showLatest(project);
+    analysisState(project)
+      .then((running) => {
+        if (cancelled || running === null) return;
+        setResumed(true);
+        setStep(running.step);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [project]);
+
+  useEffect(() => {
+    if (!analyzing || project === "") return;
+    let cancelled = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function look() {
+      analysisState(project)
+        .then((running) => {
+          if (cancelled) return;
+          if (running !== null) {
+            setStep(running.step);
+          } else if (resumed) {
+            setResumed(false);
+            setStep(null);
+            showLatest(project);
+            return;
+          }
+          poll = setTimeout(look, ANALYSIS_POLL_MS);
+        })
+        .catch(() => {
+          if (!cancelled) poll = setTimeout(look, ANALYSIS_POLL_MS);
+        });
+    }
+    poll = setTimeout(look, ANALYSIS_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(poll);
+    };
+  }, [analyzing, resumed, project]);
 
   useEffect(() => {
     const history = scroller.current;
@@ -330,10 +405,16 @@ export function ChatPanel({
 
   async function analyze() {
     if (!canAnalyze) return;
-    await start(ANALYSIS_LABEL, "Идёт анализ…", async () => ({
-      state: "reported",
-      report: await analyzeProject(project),
-    }));
+    setResumed(false);
+    setStep(FIRST_ANALYSIS_STEP);
+    try {
+      await start(ANALYSIS_LABEL, "Идёт анализ…", async () => ({
+        state: "reported",
+        saved: await analyzeProject(project),
+      }));
+    } finally {
+      setStep(null);
+    }
   }
 
   async function openSource(pkg: string, cited: string) {
@@ -360,12 +441,25 @@ export function ChatPanel({
     <section aria-label="Чат с блокнотом" className="chat">
       <h2>Чат с блокнотом</h2>
       <div className="chat-scroll" ref={scroller}>
+        {latest.state === "failed" && (
+          <p role="alert" className="error">
+            {latest.message}
+          </p>
+        )}
+        {latest.state === "shown" && (
+          <div className="chat-latest">
+            <p className="chat-asked-of">Последний отчёт</p>
+            <ReportCard saved={latest.saved} onOpen={(pkg, cited) => void openSource(pkg, cited)} />
+          </div>
+        )}
         {turns.length === 0 ? (
+          latest.state === "none" && (
           <p className="chat-empty">
             Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
             {ANALYSIS_LABEL}» сверит документацию заказчика, техническую документацию и код и соберёт отчёт с точными
             строками.
           </p>
+          )
         ) : (
           <ol className="chat-history">
             {turns.map((turn) => (
@@ -375,15 +469,21 @@ export function ChatPanel({
         )}
       </div>
       <div className="chat-prepared">
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canAnalyze}
-          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-          onClick={() => void analyze()}
-        >
-          {ANALYSIS_LABEL}
-        </button>
+        {analyzing ? (
+          <p role="status" className="analysis-step">
+            {`Анализ: ${step}`}
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="chat-prepared-button"
+            disabled={!canAnalyze}
+            aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+            onClick={() => void analyze()}
+          >
+            {ANALYSIS_LABEL}
+          </button>
+        )}
         <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
           3 вопроса блокноту
         </p>

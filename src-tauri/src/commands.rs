@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use livingdocs_core::analysis::{self, MismatchReport};
+use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
 use livingdocs_core::chat::{self, ChatAnswer};
 use livingdocs_core::consent;
 use livingdocs_core::document::{self, DocumentView};
@@ -16,6 +16,7 @@ use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::provider::{MediaKind, NotebookProvider};
+use livingdocs_core::report_files;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageFiles, PackageStatus, SyncError, SyncSummary,
 };
@@ -62,6 +63,32 @@ pub struct AppState {
     /// each spends the provider's media quota for minutes; it outlives a window reload, so the
     /// window asks here.
     generating: Mutex<Option<PathBuf>>,
+    /// The project an analysis runs for and the step it is at, in words; it outlives a window
+    /// reload, so the window asks here.
+    analysis: Mutex<Option<(PathBuf, String)>>,
+}
+
+/// Tells the running analysis's step and clears it when the analysis ends, however it ends.
+struct AnalysisMark<'a>(&'a Mutex<Option<(PathBuf, String)>>);
+
+impl AnalysisMark<'_> {
+    fn step(&self, step: &AnalysisStep) {
+        if let Some((_, words)) = lock(self.0).as_mut() {
+            *words = step.to_string();
+        }
+    }
+}
+
+impl Drop for AnalysisMark<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+/// The step a running analysis is at, in words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnalysisProgress {
+    step: String,
 }
 
 /// Clears the running generation when it ends, however it ends.
@@ -128,6 +155,7 @@ impl AppState {
             settings: Mutex::new(settings),
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
             generating: Mutex::new(None),
+            analysis: Mutex::new(None),
         }
     }
 
@@ -307,15 +335,36 @@ impl AppState {
 
     /// Holds the sync lock from its sync to the last answer, so the notebook cannot change
     /// between its questions: the window is refused at once, the `Stop` hook waits. The consent
-    /// gate stands before anything is sent, as for any sync.
-    fn analyze(&self, root: &Path) -> Result<MismatchReport, CommandError> {
+    /// gate stands before anything is sent, as for any sync. Its step is kept for
+    /// `analysis_state` until it ends.
+    fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
         let _lock = self.lock_sync(LockWait::Refuse)?;
         let started_at = chrono::Local::now().fixed_offset();
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
-            analysis::analyze_project(root, provider, manifests, started_at)
-                .map_err(CommandError::from)
+            let mark = self.start_analysis(core_sync::project_key(root)?);
+            analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
+                mark.step(step)
+            })
+            .map_err(CommandError::from)
         })
+    }
+
+    /// Only one can run, since it holds the sync lock all along.
+    fn start_analysis(&self, key: PathBuf) -> AnalysisMark<'_> {
+        *lock(&self.analysis) = Some((key, AnalysisStep::Syncing.to_string()));
+        AnalysisMark(&self.analysis)
+    }
+
+    fn analysis_state(&self, root: &Path) -> Option<AnalysisProgress> {
+        let key = core_sync::project_key(root).ok()?;
+        let running = lock(&self.analysis);
+        let (project, step) = running.as_ref()?;
+        (*project == key).then(|| AnalysisProgress { step: step.clone() })
+    }
+
+    fn latest_report(&self, root: &Path) -> Result<Option<SavedReport>, CommandError> {
+        report_files::latest_report(root).map_err(CommandError::from)
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
@@ -508,11 +557,25 @@ impl From<SyncError> for CommandError {
             SyncError::Provider(_) => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
-            SyncError::MediaStore(_) | SyncError::NotInNotebook(_) => ErrorKind::Internal,
+            SyncError::MediaStore(_)
+            | SyncError::NotInNotebook(_)
+            | SyncError::ReportNotSaved(_)
+            | SyncError::ReportUnreadable { .. } => ErrorKind::Internal,
         };
         Self {
             kind,
             message: error.to_string(),
+        }
+    }
+}
+
+/// Of the kind of its cause, worded with the step it stopped at.
+impl From<AnalysisError> for CommandError {
+    fn from(failure: AnalysisError) -> Self {
+        let message = failure.to_string();
+        Self {
+            message,
+            ..failure.error.into()
         }
     }
 }
@@ -566,9 +629,33 @@ pub async fn sync(
 pub async fn analyze(
     root: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<MismatchReport, CommandError> {
+) -> Result<SavedReport, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.analyze(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The step of the analysis running for this project, if one runs: it outlives a window reload.
+#[tauri::command]
+pub async fn analysis_state(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<AnalysisProgress>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.analysis_state(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// The newest report saved in the project, for the window to show on opening it.
+#[tauri::command]
+pub async fn latest_report(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<SavedReport>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.latest_report(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -1237,8 +1324,26 @@ mod tests {
         .unwrap();
         let state = AppState::new(data.path());
 
-        let mut report = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
+            json!(null)
+        );
 
+        let saved = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
+
+        let path = saved["path"].as_str().unwrap();
+        assert!(
+            path.starts_with("docs/mismatches/") && path.ends_with(".md"),
+            "{path}"
+        );
+        assert!(root.join(path).is_file(), "{path} is not in the project");
+        assert!(root.join(path.replace(".md", ".json")).is_file());
+        assert_eq!(
+            serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
+            saved,
+            "the window would not see the same report on opening the project"
+        );
+        let mut report = saved["report"].clone();
         let started_at = report["started_at"].take();
         assert!(started_at.is_string(), "{started_at}");
         assert_eq!(
@@ -1279,6 +1384,72 @@ mod tests {
                     }
                 ]
             })
+        );
+    }
+
+    #[test]
+    fn analysis_step_is_told_for_its_project_while_it_runs_and_forgotten_after() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let shown = |root: &Path| serde_json::to_value(state.analysis_state(root)).unwrap();
+        assert_eq!(shown(&root), json!(null));
+
+        let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
+        assert_eq!(shown(&root), json!({ "step": "синхронизация" }));
+        mark.step(&AnalysisStep::Asking {
+            number: 2,
+            of: 3,
+            left: analysis::Layer::Client,
+            right: analysis::Layer::Code,
+        });
+
+        assert_eq!(
+            shown(&root),
+            json!({ "step": "вопрос 2 из 3: документация заказчика ↔ код" })
+        );
+        assert_eq!(shown(&other), json!(null));
+        drop(mark);
+        assert_eq!(shown(&root), json!(null));
+    }
+
+    #[test]
+    fn corrupt_latest_report_reaches_the_window_naming_its_file() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs/mismatches")).unwrap();
+        fs::write(root.join("docs/mismatches/2026-11-16-1200.json"), "{ обрыв").unwrap();
+        let state = AppState::new(data.path());
+
+        let error = state.latest_report(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error
+                .message
+                .starts_with("Отчёт docs/mismatches/2026-11-16-1200.json не прочитан: "),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn failed_analysis_keeps_the_kind_of_its_cause_and_names_its_step() {
+        let error = CommandError::from(AnalysisError {
+            step: AnalysisStep::Asking {
+                number: 1,
+                of: 1,
+                left: analysis::Layer::TechDocs,
+                right: analysis::Layer::Code,
+            },
+            error: SyncError::NotSynced,
+        });
+
+        assert_eq!(error.kind, ErrorKind::NotSynced);
+        assert_eq!(
+            error.message,
+            "Анализ остановился на шаге «вопрос 1 из 1: техническая документация ↔ код»: Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
         );
     }
 

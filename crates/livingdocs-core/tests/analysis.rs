@@ -7,14 +7,15 @@ use std::sync::Mutex;
 
 use common::{built_at, commit_all, git, init_repo, write};
 use livingdocs_core::analysis::{
-    Item, Layer, MismatchKind, MismatchReport, PairState, Place, analyze_project,
+    AnalysisError, AnalysisStep, Item, Layer, MismatchKind, MismatchReport, PairState, Place,
+    SavedReport, analyze_project,
 };
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::provider::{
     Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
 };
-use livingdocs_core::sync::SyncError;
+use livingdocs_core::report_files::latest_report;
 
 const CLIENT: &str = "Документация заказчика";
 const GLOSSARY: &str = "Глоссарий домена";
@@ -175,9 +176,26 @@ fn clean() -> Reply {
     text("Несоответствий нет", vec![])
 }
 
-fn analyze(root: &std::path::Path, provider: &Scripted) -> Result<MismatchReport, SyncError> {
+fn analyze(root: &std::path::Path, provider: &Scripted) -> Result<MismatchReport, AnalysisError> {
     let (_app, store) = store();
-    analyze_project(root, provider, &store, built_at())
+    analyze_project(root, provider, &store, built_at(), &mut |_| {}).map(|saved| saved.report)
+}
+
+/// Every step the callback got, with how many questions had been asked by then.
+fn analyze_noting_steps(
+    root: &std::path::Path,
+    provider: &Scripted,
+) -> (Result<SavedReport, AnalysisError>, Vec<(String, usize)>) {
+    let (_app, store) = store();
+    let mut steps = Vec::new();
+    let result = analyze_project(root, provider, &store, built_at(), &mut |step| {
+        steps.push((step.to_string(), provider.asked().len()))
+    });
+    (result, steps)
+}
+
+fn step(words: &str, asked_before: usize) -> (String, usize) {
+    (words.to_string(), asked_before)
 }
 
 fn titles(names: &[&str]) -> BTreeSet<String> {
@@ -281,7 +299,68 @@ fn pairs_without_client_docs_are_not_asked_and_marked_not_checked() {
 }
 
 #[test]
-fn provider_failure_on_the_second_question_fails_the_analysis_with_its_reason() {
+fn steps_reach_the_callback_in_order_each_before_it_runs() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    let (result, steps) = analyze_noting_steps(&root, &provider);
+
+    result.unwrap();
+    assert_eq!(
+        steps,
+        [
+            step("синхронизация", 0),
+            step(
+                "вопрос 1 из 3: документация заказчика ↔ техническая документация",
+                0
+            ),
+            step("вопрос 2 из 3: документация заказчика ↔ код", 1),
+            step("вопрос 3 из 3: техническая документация ↔ код", 2),
+            step("точные строки", 3),
+            step("запись отчёта", 3),
+        ]
+    );
+}
+
+#[test]
+fn questions_are_counted_among_the_pairs_really_asked() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean()]);
+
+    let (result, steps) = analyze_noting_steps(&root, &provider);
+
+    result.unwrap();
+    assert_eq!(
+        steps,
+        [
+            step("синхронизация", 0),
+            step("вопрос 1 из 1: техническая документация ↔ код", 0),
+            step("точные строки", 1),
+            step("запись отчёта", 1),
+        ]
+    );
+}
+
+#[test]
+fn failed_sync_names_the_sync_as_the_step_the_analysis_stopped_at() {
+    let (project, _root) = project();
+    let gone = project.path().join("нет такой папки");
+    let provider = Scripted::new(vec![]);
+
+    let error = analyze(&gone, &provider).unwrap_err();
+
+    assert_eq!(error.step, AnalysisStep::Syncing);
+    assert!(
+        error
+            .to_string()
+            .starts_with("Анализ остановился на шаге «синхронизация»: Папка проекта не найдена: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn provider_failure_on_the_second_question_fails_the_analysis_with_its_step_and_reason() {
     let (_project, root) = project();
     with_client_docs(&root);
     let provider = Scripted::new(vec![clean(), Reply::Fail(ProviderError::RateLimited)]);
@@ -289,8 +368,17 @@ fn provider_failure_on_the_second_question_fails_the_analysis_with_its_reason() 
     let error = analyze(&root, &provider).unwrap_err();
 
     assert_eq!(
+        error.step,
+        AnalysisStep::Asking {
+            number: 2,
+            of: 3,
+            left: Layer::Client,
+            right: Layer::Code
+        }
+    );
+    assert_eq!(
         error.to_string(),
-        "Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов"
+        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов"
     );
     assert_eq!(
         provider.asked().len(),
@@ -552,4 +640,257 @@ fn report_names_its_start_and_the_head_commit() {
 
     assert_eq!(report.started_at, "2026-11-08T03:46:00+02:00");
     assert_eq!(report.commit, Some(git(&root, &["rev-parse", "HEAD"])));
+}
+
+const REPORT_MD: &str = "docs/mismatches/2026-11-08-0346.md";
+const REPORT_JSON: &str = "docs/mismatches/2026-11-08-0346.json";
+
+fn names_in(dir: &std::path::Path) -> BTreeSet<String> {
+    match fs::read_dir(dir) {
+        Err(_) => BTreeSet::new(),
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect(),
+    }
+}
+
+fn report_files(root: &std::path::Path) -> BTreeSet<String> {
+    names_in(&root.join("docs/mismatches"))
+}
+
+fn analyze_saving(root: &std::path::Path, provider: &Scripted) -> SavedReport {
+    let (_app, store) = store();
+    analyze_project(root, provider, &store, built_at(), &mut |_| {}).unwrap()
+}
+
+#[test]
+fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_start() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![
+        text(
+            "Найдены несоответствия:\n\
+             1. **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий \
+             держит его только в окне [2].\n\
+             2. Документация и код говорят разное — заказчик просит точные строки [3].\n",
+            vec![
+                (1, CLIENT, REQ_SAVED),
+                (2, GLOSSARY, ONLY_IN_WINDOW),
+                (3, CLIENT, BOTH_REQUIREMENTS),
+            ],
+        ),
+        clean(),
+        text("Расхождение в именах [1].", vec![(1, OUTSIDE, "имена")]),
+    ]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert_eq!(saved.path, REPORT_MD);
+    assert_eq!(
+        report_files(&root),
+        titles(&["2026-11-08-0346.json", "2026-11-08-0346.md"])
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(REPORT_MD)).unwrap(),
+        "# Отчёт о несоответствиях\n\
+         \n\
+         - Запуск: 2026-11-08 03:46 +02:00\n\
+         - Коммит: вне git\n\
+         \n\
+         ## Документация заказчика ↔ техническая документация\n\
+         \n\
+         ### 1. Требование без реализации\n\
+         \n\
+         Слои: документация заказчика ↔ техническая документация\n\
+         \n\
+         **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий держит \
+         его только в окне [2].\n\
+         \n\
+         Точные строки:\n\
+         - `docs/client/F-001.md:3-3` — документация заказчика\n\
+         - `CONTEXT.md:4-4` — техническая документация\n\
+         \n\
+         ### 2. Документация и код говорят разное\n\
+         \n\
+         Слои: документация заказчика ↔ техническая документация\n\
+         \n\
+         Документация и код говорят разное — заказчик просит точные строки [3].\n\
+         \n\
+         Точные строки:\n\
+         - `docs/client/F-001.md:3-4` — документация заказчика\n\
+         \n\
+         ## Документация заказчика ↔ код\n\
+         \n\
+         Несоответствий нет.\n\
+         \n\
+         ## Техническая документация ↔ код\n\
+         \n\
+         ### 1. Вид не определён\n\
+         \n\
+         Слои: техническая документация ↔ код\n\
+         \n\
+         Расхождение в именах [1].\n\
+         \n\
+         Без точных строк.\n"
+    );
+    let json: MismatchReport =
+        serde_json::from_str(&fs::read_to_string(root.join(REPORT_JSON)).unwrap()).unwrap();
+    assert_eq!(json, saved.report);
+}
+
+#[test]
+fn markdown_report_names_the_head_commit_and_the_pairs_not_checked() {
+    let (_project, root) = project();
+    init_repo(&root);
+    commit_all(&root, "первый");
+    let provider = Scripted::new(vec![clean()]);
+
+    analyze_saving(&root, &provider);
+
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        fs::read_to_string(root.join(REPORT_MD)).unwrap(),
+        format!(
+            "# Отчёт о несоответствиях\n\
+             \n\
+             - Запуск: 2026-11-08 03:46 +02:00\n\
+             - Коммит: {sha}\n\
+             \n\
+             ## Документация заказчика ↔ техническая документация\n\
+             \n\
+             Не проверена: нет документации заказчика.\n\
+             \n\
+             ## Документация заказчика ↔ код\n\
+             \n\
+             Не проверена: нет документации заказчика.\n\
+             \n\
+             ## Техническая документация ↔ код\n\
+             \n\
+             Несоответствий нет.\n"
+        )
+    );
+}
+
+#[test]
+fn second_report_started_in_the_same_minute_gets_a_suffix() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean(), clean()]);
+
+    analyze_saving(&root, &provider);
+    let second = analyze_saving(&root, &provider);
+
+    assert_eq!(second.path, "docs/mismatches/2026-11-08-0346-2.md");
+    assert_eq!(
+        report_files(&root),
+        titles(&[
+            "2026-11-08-0346-2.json",
+            "2026-11-08-0346-2.md",
+            "2026-11-08-0346.json",
+            "2026-11-08-0346.md",
+        ])
+    );
+}
+
+#[test]
+fn failed_analysis_leaves_no_new_file_and_earlier_reports_untouched() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "docs/mismatches/2026-11-01-1200.md", "прежний отчёт");
+    write(&root, "docs/mismatches/2026-11-01-1200.json", "{}");
+    let provider = Scripted::new(vec![clean(), Reply::Fail(ProviderError::RateLimited)]);
+
+    analyze(&root, &provider).unwrap_err();
+
+    assert_eq!(
+        report_files(&root),
+        titles(&["2026-11-01-1200.json", "2026-11-01-1200.md"])
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/mismatches/2026-11-01-1200.md")).unwrap(),
+        "прежний отчёт"
+    );
+}
+
+#[test]
+fn report_that_cannot_be_written_fails_at_the_writing_step_and_leaves_nothing() {
+    let (_project, root) = project();
+    write(&root, "docs/mismatches", "не папка");
+    let provider = Scripted::new(vec![clean()]);
+
+    let error = analyze(&root, &provider).unwrap_err();
+
+    assert_eq!(error.step, AnalysisStep::Writing);
+    assert!(
+        error
+            .to_string()
+            .starts_with("Анализ остановился на шаге «запись отчёта»: Отчёт не сохранён: "),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/mismatches")).unwrap(),
+        "не папка"
+    );
+    assert_eq!(
+        names_in(&root.join("docs")),
+        titles(&["journal", "mismatches"])
+    );
+}
+
+#[test]
+fn saved_reports_never_reach_the_notebook() {
+    let (_project, root) = project();
+    let (_app, store) = store();
+    let provider = Scripted::new(vec![clean(), clean()]);
+
+    analyze_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
+    let writes = provider.fake.writes().len();
+    analyze_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
+
+    assert!(root.join(REPORT_MD).is_file(), "no report was saved");
+    assert_eq!(
+        provider.fake.writes().len(),
+        writes,
+        "the second sync sent something: the first report reached a package"
+    );
+}
+
+#[test]
+fn project_without_reports_has_no_latest_one() {
+    let (_project, root) = project();
+
+    assert_eq!(latest_report(&root).unwrap(), None);
+}
+
+#[test]
+fn latest_report_is_the_newest_saved_with_its_suffix_counted_and_other_files_ignored() {
+    let (_project, root) = project();
+    write(
+        &root,
+        "docs/mismatches/2026-11-07-2359.json",
+        "{ прежний и битый",
+    );
+    let provider = Scripted::new(vec![clean(), clean()]);
+    analyze_saving(&root, &provider);
+    let second = analyze_saving(&root, &provider);
+    write(&root, "docs/mismatches/notes.json", "не отчёт");
+    write(&root, "docs/mismatches/2026-11-09-0000.json.tmp", "обрывок");
+
+    assert_eq!(latest_report(&root).unwrap(), Some(second));
+}
+
+#[test]
+fn corrupt_latest_report_is_an_error_naming_its_file() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean()]);
+    analyze_saving(&root, &provider);
+    write(&root, "docs/mismatches/2026-11-08-0346-2.json", "{ обрыв");
+
+    let error = latest_report(&root).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("Отчёт docs/mismatches/2026-11-08-0346-2.json не прочитан: "),
+        "{error}"
+    );
 }

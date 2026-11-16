@@ -82,9 +82,25 @@ export type PairReport = { left: Layer; right: Layer } & (
 /** `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git. */
 export type MismatchReport = { started_at: string; commit: string | null; pairs: PairReport[] };
 
-/** Syncs the project, asks the notebook one question per pair of layers and returns the report. */
-export function analyzeProject(root: string): Promise<MismatchReport> {
-  return invoke<MismatchReport>("analyze", { root });
+/** A report as saved in the project: `path` is its Markdown file, relative to the project. */
+export type SavedReport = { path: string; report: MismatchReport };
+
+/** The step a running analysis is at, in words. */
+export type AnalysisProgress = { step: string };
+
+/** Syncs the project, asks the notebook one question per pair of layers, saves the report and returns it. */
+export function analyzeProject(root: string): Promise<SavedReport> {
+  return invoke<SavedReport>("analyze", { root });
+}
+
+/** The step of the analysis running for this project, if one runs; it outlives a window reload. */
+export function analysisState(root: string): Promise<AnalysisProgress | null> {
+  return invoke<AnalysisProgress | null>("analysis_state", { root });
+}
+
+/** The newest report saved in the project, if any. */
+export function latestReport(root: string): Promise<SavedReport | null> {
+  return invoke<SavedReport | null>("latest_report", { root });
 }
 
 export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {

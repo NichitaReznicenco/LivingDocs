@@ -455,7 +455,7 @@ pub(crate) enum DocumentProblem {
 
 /// False when any component of `relative` under `root` is a symlink or junction, so no
 /// file or folder of the catalog can redirect reading outside its root.
-fn stays_inside(root: &Path, relative: &str) -> bool {
+pub(crate) fn stays_inside(root: &Path, relative: &str) -> bool {
     let mut path = root.to_path_buf();
     Path::new(relative).components().all(|component| {
         path.push(component);

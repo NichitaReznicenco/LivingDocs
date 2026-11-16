@@ -38,6 +38,7 @@ function mockBackend(
     if (cmd === "media_supported") return true;
     if (cmd === "media_state") return { infographic: null, podcast: null, video: null, generating: null };
     if (cmd === "project_files") return [];
+    if (cmd === "latest_report" || cmd === "analysis_state") return null;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;

@@ -12,6 +12,7 @@ pub mod notebooklm_provider;
 pub mod package;
 pub mod provider;
 mod reconcile;
+pub mod report_files;
 pub mod secrets;
 pub mod store_file;
 pub mod sync;

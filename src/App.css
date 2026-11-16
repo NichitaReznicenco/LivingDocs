@@ -675,6 +675,23 @@ body {
   margin: 0;
 }
 
+.analysis-step {
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px dashed var(--code);
+  border-radius: 14px;
+  color: var(--code);
+}
+
+.chat-latest {
+  margin-bottom: 16px;
+}
+
+.report-head code {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
 /* Mismatch report card: pairs of layers, each item with its kind, layers, text and exact lines. */
 .report {
   padding: 8px 10px;

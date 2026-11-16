@@ -1,25 +1,27 @@
 //! Mismatch analysis: asks the notebook about each pair of layers and cuts its answers into a
 //! report whose items point at exact lines of the project's files.
 
+use std::fmt;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, FixedOffset};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::document::Catalog;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::{HISTORY_NAME, PackageKind};
-use crate::provider::{Answer, NotebookProvider, Reference, SourceId};
+use crate::provider::{Answer, NotebookId, NotebookProvider, Reference, SourceId};
+use crate::report_files;
 use crate::sync::{
     SyncError, lost_notebook_is_not_synced, project_key, sync_project, synced_notebook,
 };
 
 /// One of the three parts of a project compared with each other; the journal is none of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layer {
     Client,
@@ -39,9 +41,17 @@ impl Layer {
             PackageKind::Code => Self::Code,
         })
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Client => "документация заказчика",
+            Self::TechDocs => "техническая документация",
+            Self::Code => "код",
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MismatchKind {
     Contradiction,
@@ -77,7 +87,57 @@ impl MismatchKind {
     }
 }
 
+/// What the analysis is doing now, in the order it goes; `Asking` counts only the pairs asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisStep {
+    Syncing,
+    Asking {
+        number: usize,
+        of: usize,
+        left: Layer,
+        right: Layer,
+    },
+    Placing,
+    Writing,
+}
+
+impl fmt::Display for AnalysisStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syncing => f.write_str("синхронизация"),
+            Self::Asking {
+                number,
+                of,
+                left,
+                right,
+            } => write!(
+                f,
+                "вопрос {number} из {of}: {} ↔ {}",
+                left.name(),
+                right.name()
+            ),
+            Self::Placing => f.write_str("точные строки"),
+            Self::Writing => f.write_str("запись отчёта"),
+        }
+    }
+}
+
+/// The step the analysis stopped at, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("Анализ остановился на шаге «{step}»: {error}")]
+pub struct AnalysisError {
+    pub step: AnalysisStep,
+    pub error: SyncError,
+}
+
+/// A report as saved in the project: `path` is its Markdown file, relative to the root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SavedReport {
+    pub path: String,
+    pub report: MismatchReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MismatchReport {
     /// RFC 3339.
     pub started_at: String,
@@ -86,7 +146,7 @@ pub struct MismatchReport {
     pub pairs: Vec<PairReport>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairReport {
     pub left: Layer,
     pub right: Layer,
@@ -94,7 +154,7 @@ pub struct PairReport {
     pub state: PairState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PairState {
     Checked { items: Vec<Item> },
@@ -103,7 +163,7 @@ pub enum PairState {
 }
 
 /// One mismatch: `kind` is `None` when the item's label is not one of the known kinds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub number: u32,
     pub kind: Option<MismatchKind>,
@@ -112,7 +172,7 @@ pub struct Item {
 }
 
 /// Exact lines of one side of a mismatch, 1-based and inclusive.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub layer: Layer,
     pub package: String,
@@ -241,39 +301,110 @@ impl Pair {
 }
 
 /// Syncs the project first, so the exact lines match the files as they are now, then asks one
-/// question per pair of layers, each narrowed to the sources of its pair.
+/// question per pair of layers, each narrowed to the sources of its pair, and only then ties the
+/// answers to exact lines. `on_step` hears of every step before it runs.
 pub fn analyze_project(
     root: &Path,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     started_at: DateTime<FixedOffset>,
-) -> Result<MismatchReport, SyncError> {
-    sync_project(root, provider, store, started_at)?;
-    let manifest = store.load(&project_key(root)?)?;
-    let notebook = synced_notebook(&manifest)?;
-    let catalog = Catalog::load(root)?;
-    let mut pairs = Vec::with_capacity(PAIRS.len());
-    for pair in &PAIRS {
-        let state = match pair.sources(&manifest) {
-            Err(missing) => PairState::NotChecked { missing },
+    on_step: &mut dyn FnMut(&AnalysisStep),
+) -> Result<SavedReport, AnalysisError> {
+    let mut progress = Progress::start(on_step);
+    let (manifest, notebook) =
+        synced(root, provider, store, started_at).map_err(|error| progress.fail(error))?;
+    let questions: Vec<_> = PAIRS
+        .iter()
+        .map(|pair| (pair, pair.sources(&manifest)))
+        .collect();
+    let of = questions
+        .iter()
+        .filter(|(_, sources)| sources.is_ok())
+        .count();
+    let mut answers = Vec::with_capacity(questions.len());
+    let mut asked = 0;
+    for (pair, sources) in questions {
+        let answer = match sources {
+            Err(missing) => Err(missing),
             Ok(sources) => {
+                asked += 1;
+                progress.enter(AnalysisStep::Asking {
+                    number: asked,
+                    of,
+                    left: pair.left,
+                    right: pair.right,
+                });
                 let answer = provider
-                    .ask(notebook, &pair.question(), &sources)
-                    .map_err(lost_notebook_is_not_synced)?;
-                report_on(answer, &manifest, &catalog)
+                    .ask(&notebook, &pair.question(), &sources)
+                    .map_err(|error| progress.fail(lost_notebook_is_not_synced(error)))?;
+                Ok(answer)
             }
         };
-        pairs.push(PairReport {
+        answers.push((pair, answer));
+    }
+    progress.enter(AnalysisStep::Placing);
+    let catalog = Catalog::load(root).map_err(|error| progress.fail(error))?;
+    let pairs = answers
+        .into_iter()
+        .map(|(pair, answer)| PairReport {
             left: pair.left,
             right: pair.right,
-            state,
-        });
-    }
-    Ok(MismatchReport {
+            state: match answer {
+                Err(missing) => PairState::NotChecked { missing },
+                Ok(answer) => report_on(answer, &manifest, &catalog),
+            },
+        })
+        .collect();
+    let report = MismatchReport {
         started_at: started_at.to_rfc3339(),
         commit: git::head_sha(root),
         pairs,
-    })
+    };
+    progress.enter(AnalysisStep::Writing);
+    let path =
+        report_files::save(root, &report, started_at).map_err(|error| progress.fail(error))?;
+    Ok(SavedReport { path, report })
+}
+
+/// The step the analysis is at, told to the caller as it begins and named by a failure.
+struct Progress<'a> {
+    current: AnalysisStep,
+    on_step: &'a mut dyn FnMut(&AnalysisStep),
+}
+
+impl<'a> Progress<'a> {
+    fn start(on_step: &'a mut dyn FnMut(&AnalysisStep)) -> Self {
+        on_step(&AnalysisStep::Syncing);
+        Self {
+            current: AnalysisStep::Syncing,
+            on_step,
+        }
+    }
+
+    fn enter(&mut self, step: AnalysisStep) {
+        (self.on_step)(&step);
+        self.current = step;
+    }
+
+    fn fail(&self, error: SyncError) -> AnalysisError {
+        AnalysisError {
+            step: self.current.clone(),
+            error,
+        }
+    }
+}
+
+/// The manifest and notebook a fresh sync of the project leaves.
+fn synced(
+    root: &Path,
+    provider: &dyn NotebookProvider,
+    store: &FileManifestStore,
+    started_at: DateTime<FixedOffset>,
+) -> Result<(Manifest, NotebookId), SyncError> {
+    sync_project(root, provider, store, started_at)?;
+    let manifest = store.load(&project_key(root)?)?;
+    let notebook = synced_notebook(&manifest)?.clone();
+    Ok((manifest, notebook))
 }
 
 fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairState {

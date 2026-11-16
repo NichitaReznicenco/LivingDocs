@@ -45,6 +45,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::last_background_sync,
             commands::ask,
             commands::analyze,
+            commands::analysis_state,
+            commands::latest_report,
             commands::infographic,
             commands::podcast,
             commands::video,
