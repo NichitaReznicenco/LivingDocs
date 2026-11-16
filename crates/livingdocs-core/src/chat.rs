@@ -35,7 +35,7 @@ pub fn ask_project(
     let manifest = store.load(&project_key(root)?)?;
     let notebook = synced_notebook(&manifest)?;
     let answer = provider
-        .ask(notebook, question)
+        .ask(notebook, question, &[])
         .map_err(lost_notebook_is_not_synced)?;
     Ok(ChatAnswer {
         answer: answer.text,

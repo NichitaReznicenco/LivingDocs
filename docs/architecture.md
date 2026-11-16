@@ -40,7 +40,7 @@ trait NotebookProvider: Send + Sync {
     fn add_source(&self, notebook: &NotebookId, title: &str, content: &str) -> Result<SourceId, ProviderError>;
     fn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError>;
     fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError>;
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError>;
+    fn ask(&self, notebook: &NotebookId, question: &str, sources: &[SourceId]) -> Result<Answer, ProviderError>;
     fn media(&self) -> Option<&dyn MediaGenerator> { None }
 }
 

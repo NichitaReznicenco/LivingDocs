@@ -231,7 +231,7 @@ impl NotebookProvider for UnreachableProvider {
         unreachable!("no notebook was created")
     }
 
-    fn ask(&self, _: &NotebookId, _: &str) -> Result<Answer, ProviderError> {
+    fn ask(&self, _: &NotebookId, _: &str, _: &[SourceId]) -> Result<Answer, ProviderError> {
         unreachable!("sync never asks")
     }
 }

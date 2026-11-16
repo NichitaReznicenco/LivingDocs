@@ -610,8 +610,13 @@ impl NotebookProvider for FlakyProvider<'_> {
         self.write(|| self.inner.delete_source(notebook, source))
     }
 
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
-        self.inner.ask(notebook, question)
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError> {
+        self.inner.ask(notebook, question, sources)
     }
 }
 

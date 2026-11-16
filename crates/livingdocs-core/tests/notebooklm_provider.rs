@@ -302,7 +302,7 @@ fn ask_sends_the_question_on_stdin_and_reads_every_reference() {
     let provider = NotebookLmProvider::new(&runner);
     let question = "Что такое манифест и почему ядро написано на Rust? Сошлись на источники.";
 
-    let answer = provider.ask(&notebook(), question).unwrap();
+    let answer = provider.ask(&notebook(), question, &[]).unwrap();
 
     assert_eq!(
         runner.calls(),
@@ -341,11 +341,43 @@ fn ask_sends_the_question_on_stdin_and_reads_every_reference() {
 }
 
 #[test]
+fn ask_limited_to_sources_passes_each_as_an_option() {
+    let runner = ScriptedRunner::replying([ok("10-ask-citations")]);
+    let provider = NotebookLmProvider::new(&runner);
+    let question = "Чем глоссарий расходится с решениями?";
+    let sources = [
+        SourceId(GLOSSARY_SOURCE.into()),
+        SourceId(DECISIONS_SOURCE.into()),
+    ];
+
+    provider.ask(&notebook(), question, &sources).unwrap();
+
+    assert_eq!(
+        runner.calls(),
+        vec![Call {
+            args: args(&[
+                "ask",
+                "--prompt-file",
+                "-",
+                "-n",
+                NOTEBOOK,
+                "-s",
+                GLOSSARY_SOURCE,
+                "-s",
+                DECISIONS_SOURCE,
+                "--json"
+            ]),
+            stdin: Some(question.into()),
+        }]
+    );
+}
+
+#[test]
 fn asking_a_missing_notebook_reports_it_not_found() {
     let runner = ScriptedRunner::replying([exit(1, "15-list-missing-notebook")]);
 
     assert_eq!(
-        NotebookLmProvider::new(&runner).ask(&notebook(), "Почему ядро на Rust?"),
+        NotebookLmProvider::new(&runner).ask(&notebook(), "Почему ядро на Rust?", &[]),
         Err(ProviderError::NotebookNotFound(notebook()))
     );
 }

@@ -150,8 +150,13 @@ pub trait NotebookProvider: Send + Sync {
 
     fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError>;
 
-    /// Answers only from the notebook's sources.
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError>;
+    /// Answers only from the notebook's sources; a non-empty `sources` narrows them to that list.
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError>;
 
     /// `None` for a provider that cannot generate media.
     fn media(&self) -> Option<&dyn MediaGenerator> {
