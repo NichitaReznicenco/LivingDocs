@@ -147,6 +147,27 @@ body {
   cursor: default;
 }
 
+.consent {
+  margin-top: 12px;
+}
+
+.sync-form .consent label {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-bottom: 0;
+  color: var(--fg);
+}
+
+.consent .hint {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+.consent .error {
+  margin-top: 6px;
+}
+
 .provider-settings {
   display: grid;
   grid-template-columns: max-content 1fr;

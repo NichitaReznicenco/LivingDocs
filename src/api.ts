@@ -89,9 +89,20 @@ export type BackgroundSync = { root: string; finished_at: string } & (
 );
 
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "internal";
+  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "no_consent" | "internal";
   message: string;
 };
+
+/** Whether the project lets its files go to the real notebook; `problem` tells why its consent file could not be read. */
+export type ConsentState = { allowed: boolean; problem: string | null };
+
+export function getConsent(root: string): Promise<ConsentState> {
+  return invoke<ConsentState>("get_consent", { root });
+}
+
+export function setConsent(root: string, allowed: boolean): Promise<ConsentState> {
+  return invoke<ConsentState>("set_consent", { root, allowed });
+}
 
 export function defaultProjectRoot(): Promise<string | null> {
   return invoke<string | null>("default_project_root");

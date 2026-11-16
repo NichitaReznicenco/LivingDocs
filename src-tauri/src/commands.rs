@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::chat::{self, ChatAnswer};
+use livingdocs_core::consent;
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
@@ -29,6 +30,7 @@ const MANIFEST_DIR: &str = "manifests";
 const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
+const NO_CONSENT: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
 const SYNC_BUSY: &str = "Синхронизация уже идёт в фоне — дождитесь её итога";
 
 #[derive(Clone, Copy)]
@@ -104,6 +106,14 @@ pub struct MediaState {
     generating: Option<MediaKind>,
 }
 
+/// Whether the project lets its files go to the real notebook; `problem` tells why a consent file
+/// that is there could not be read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConsentState {
+    allowed: bool,
+    problem: Option<String>,
+}
+
 impl AppState {
     pub fn new(data_dir: &Path) -> Self {
         let settings_store = SettingsStore::new(data_dir.join(SETTINGS_FILE));
@@ -161,12 +171,59 @@ impl AppState {
         self.sync_holding_lock(root)
     }
 
+    /// A consent file that cannot be read counts as a refusal, with the reason to show.
+    pub fn consent(&self, root: &Path) -> ConsentState {
+        match consent::read(root) {
+            Ok(allowed) => ConsentState {
+                allowed,
+                problem: None,
+            },
+            Err(error) => ConsentState {
+                allowed: false,
+                problem: Some(format!("{error} — отправка не разрешена")),
+            },
+        }
+    }
+
+    /// Never creates the folder: a mistyped path must not leave a consent file behind.
+    pub fn set_consent(&self, root: &Path, allowed: bool) -> Result<ConsentState, CommandError> {
+        if !root.is_dir() {
+            return Err(SyncError::RootNotFound(root.to_path_buf()).into());
+        }
+        consent::write(root, allowed).map_err(|error| {
+            CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
+        })?;
+        Ok(self.consent(root))
+    }
+
+    /// The one gate every sync with the real provider passes — the window, the `Stop` hook — and
+    /// it stands before the provider is asked for anything, so nothing leaves without consent.
+    /// `provider` is the very choice the sync runs with, never a second reading of the settings.
+    /// The fake provider sends nothing anywhere. A folder that is not there has no consent to
+    /// read, so the gate refuses it itself rather than let it through.
+    fn require_consent(&self, root: &Path, provider: ProviderChoice) -> Result<(), CommandError> {
+        if provider != ProviderChoice::NotebookLm {
+            return Ok(());
+        }
+        if !root.is_dir() {
+            return Err(SyncError::RootNotFound(root.to_path_buf()).into());
+        }
+        let consent = self.consent(root);
+        if consent.allowed {
+            return Ok(());
+        }
+        Err(CommandError {
+            kind: ErrorKind::NoConsent,
+            message: consent.problem.unwrap_or_else(|| NO_CONSENT.to_string()),
+        })
+    }
+
     fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         let built_at = chrono::Local::now().fixed_offset();
-        self.with_provider(|provider, manifests, _| {
-            core_sync::sync_project(root, provider, manifests, built_at)
+        self.with_provider(|provider, manifests, choice| {
+            self.require_consent(root, choice)?;
+            core_sync::sync_project(root, provider, manifests, built_at).map_err(CommandError::from)
         })
-        .map_err(CommandError::from)
     }
 
     /// One sync at a time across processes; the OS drops the lock with the file, even if its
@@ -420,6 +477,7 @@ pub enum ErrorKind {
     Manifest,
     NotSynced,
     Busy,
+    NoConsent,
     Internal,
 }
 
@@ -560,6 +618,29 @@ pub async fn last_background_sync(
 }
 
 #[tauri::command]
+pub async fn get_consent(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConsentState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.consent(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub async fn set_consent(
+    root: String,
+    allowed: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConsentState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.set_consent(Path::new(&root), allowed))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
 pub fn media_supported(state: State<'_, Arc<AppState>>) -> bool {
     state.media_supported()
 }
@@ -663,6 +744,7 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
+        state.set_consent(&root, true).unwrap();
         state
             .set_settings(Settings {
                 provider: ProviderChoice::NotebookLm,
@@ -1083,6 +1165,143 @@ mod tests {
         }
     }
 
+    const NO_CONSENT_SHOWN: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
+
+    #[test]
+    fn real_provider_without_consent_refuses_before_looking_for_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn real_provider_with_consent_goes_on_to_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Provider);
+    }
+
+    #[test]
+    fn withdrawn_consent_refuses_the_next_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.set_consent(&root, false).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+    }
+
+    #[test]
+    fn fake_provider_syncs_without_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let summary = state.sync(&root).unwrap();
+
+        assert_eq!(summary.project, "LivingDocs");
+        assert!(!root.join(".livingdocs.json").exists());
+    }
+
+    #[test]
+    fn background_sync_without_consent_exits_1_and_records_why() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let run = state.sync_in_background(&root);
+
+        assert_eq!(run.exit.code(), 1);
+        assert_eq!(run.report, NO_CONSENT_SHOWN);
+        let record = state
+            .last_background_sync(&root)
+            .expect("a record for the window");
+        assert_eq!(
+            serde_json::to_value(&record.outcome).unwrap(),
+            json!({ "result": "failed", "error": { "kind": "no_consent", "message": NO_CONSENT_SHOWN } })
+        );
+    }
+
+    #[test]
+    fn consent_is_kept_in_the_project_and_read_back() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        assert_eq!(
+            serde_json::to_value(state.consent(&root)).unwrap(),
+            json!({ "allowed": false, "problem": null })
+        );
+
+        let allowed = state.set_consent(&root, true).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&allowed).unwrap(),
+            json!({ "allowed": true, "problem": null })
+        );
+        assert_eq!(state.consent(&root), allowed);
+        assert!(root.join(".livingdocs.json").is_file());
+
+        let withdrawn = state.set_consent(&root, false).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&withdrawn).unwrap(),
+            json!({ "allowed": false, "problem": null })
+        );
+        assert!(root.join(".livingdocs.json").is_file());
+    }
+
+    #[test]
+    fn unreadable_consent_file_is_a_refusal_that_names_the_file() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let consent = state.consent(&root);
+        let error = state.sync(&root).unwrap_err();
+
+        assert!(!consent.allowed);
+        let problem = consent.problem.expect("a problem to show");
+        assert!(problem.contains(".livingdocs.json"), "{problem}");
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert!(
+            error.message.contains(".livingdocs.json"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn consent_for_a_missing_folder_is_not_found_and_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let gone = data.path().join("nowhere");
+
+        let error = state.set_consent(&gone, true).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::RootNotFound);
+        assert!(!gone.exists());
+    }
+
     #[test]
     fn finished_background_sync_is_recorded_for_the_window_and_exits_0() {
         let data = tempfile::tempdir().unwrap();
@@ -1132,6 +1351,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
 
         let run = state.sync_in_background(&root);
 

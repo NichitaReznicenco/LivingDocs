@@ -49,6 +49,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::video,
             commands::media_state,
             commands::media_supported,
+            commands::get_consent,
+            commands::set_consent,
             commands::get_settings,
             commands::save_settings
         ])

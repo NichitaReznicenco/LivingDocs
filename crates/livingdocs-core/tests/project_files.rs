@@ -105,3 +105,24 @@ fn missing_folder_is_not_found() {
         "{result:?}"
     );
 }
+
+#[test]
+fn upload_consent_file_is_in_no_package() {
+    let (_project, root) = project();
+    let (_store, store) = store();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "notebook_upload": true }"#,
+    )
+    .unwrap();
+    fs::write(root.join("package.json"), r#"{ "name": "livingdocs" }"#).unwrap();
+
+    let listed = project_files(&root, &store).unwrap();
+
+    let files: Vec<&str> = listed
+        .iter()
+        .flat_map(|package| package.files.iter().map(String::as_str))
+        .collect();
+    assert!(files.contains(&"package.json"), "{files:?}");
+    assert!(!files.contains(&".livingdocs.json"), "{files:?}");
+}
