@@ -15,8 +15,8 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 
 use crate::code_files::code_modules;
 use crate::package::{
-    CLIENT_PACKAGE_NAME as CLIENT_NAME, CODE_PACKAGE_PREFIX, Header, PART_SUFFIX_START, Package,
-    content_hash, format_built_at, render,
+    CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, Header, PART_SUFFIX_START, Package, content_hash,
+    format_built_at, render,
 };
 use crate::secrets::redact;
 
@@ -228,17 +228,17 @@ fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
 /// order. Styles, templates and PDFs of the same documents are not read.
 fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
     if !stays_inside(ctx.repo, CLIENT_DIR) {
-        return vec![skipped(CLIENT_NAME, &linked_reason(CLIENT_DIR))];
+        return vec![skipped(CLIENT_PACKAGE_NAME, &linked_reason(CLIENT_DIR))];
     }
     if !ctx.repo.join(CLIENT_DIR).is_dir() {
-        return vec![skipped(CLIENT_NAME, "нет docs/client")];
+        return vec![skipped(CLIENT_PACKAGE_NAME, "нет docs/client")];
     }
     let mut files = markdown_tree(ctx.repo, CLIENT_DIR);
     if files.is_empty() {
-        return vec![skipped(CLIENT_NAME, "нет .md в docs/client")];
+        return vec![skipped(CLIENT_PACKAGE_NAME, "нет .md в docs/client")];
     }
     files.sort();
-    let plan = PackagePlan::marked(CLIENT_NAME, "документация заказчика (docs/client)");
+    let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика (docs/client)");
     read_and_assemble(ctx, &plan, &files)
 }
 

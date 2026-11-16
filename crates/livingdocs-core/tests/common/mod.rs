@@ -37,3 +37,10 @@ pub fn commit_all(dir: &Path, message: &str) {
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
 }
+
+/// Writes `relative` under `root`, creating its folders.
+pub fn write(root: &Path, relative: &str, text: &str) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}

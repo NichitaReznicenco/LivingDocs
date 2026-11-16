@@ -2,12 +2,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { PackageFiles, PackageKind, Settings, errorMessage, openFile, projectFiles } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
+import { KIND_MARKS } from "./kinds";
 
 /** Typing a path fires a change per keystroke; each lookup reads every document of the project. */
 const TYPING_PAUSE_MS = 250;
 
-/** Short enough for a row of the tree; the full names are in `KIND_NAMES`. */
-const KIND_MARKS: Record<PackageKind, string> = { client: "заказчик", docs: "док", code: "код" };
 
 type Listed = Extract<PackageFiles, { state: "in_notebook" | "changed" | "not_in_notebook" }>;
 

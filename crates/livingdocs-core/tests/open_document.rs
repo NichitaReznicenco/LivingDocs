@@ -1,15 +1,11 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+mod common;
 
+use std::path::PathBuf;
+
+use common::write;
 use livingdocs_core::document::{open_citation, open_file};
 use livingdocs_core::package::PackageKind;
 use livingdocs_core::sync::SyncError;
-
-fn write(root: &Path, relative: &str, text: &str) {
-    let path = root.join(relative);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
 
 fn project() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();

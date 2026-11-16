@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{built_at, commit_all, init_repo};
+use common::{built_at, commit_all, init_repo, write};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::PackageKind;
@@ -367,12 +367,6 @@ fn every_ready_package_reaches_the_notebook_in_catalog_order() {
             ("Документация заказчика", "skipped"),
         ]
     );
-}
-
-fn write(root: &std::path::Path, relative: &str, text: &str) {
-    let path = root.join(relative);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
 }
 
 #[test]

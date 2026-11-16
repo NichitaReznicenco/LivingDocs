@@ -1,7 +1,8 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 
 import { ChatAnswer, Citation, PackageKind, Settings, askNotebook, errorMessage, isCommandError, openCitation } from "./api";
-import { DocumentModal, KIND_NAMES, Opened } from "./DocumentModal";
+import { DocumentModal, Opened } from "./DocumentModal";
+import { KIND_NAMES } from "./kinds";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }

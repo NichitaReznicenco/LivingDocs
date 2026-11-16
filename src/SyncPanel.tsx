@@ -19,7 +19,7 @@ import {
   syncProject,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
-import { KIND_NAMES } from "./DocumentModal";
+import { KIND_NAMES } from "./kinds";
 import { MediaPanel } from "./MediaPanel";
 import { ProjectFiles } from "./ProjectFiles";
 

@@ -199,6 +199,17 @@ pub struct PackageFiles {
     pub state: FilesState,
 }
 
+impl PackageFiles {
+    pub fn new(name: String, files: Vec<String>, state: FilesState) -> Self {
+        Self {
+            kind: PackageKind::of(&name),
+            name,
+            files,
+            state,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum FilesState {
@@ -246,12 +257,7 @@ pub fn project_files(
                     (name, Vec::new(), FilesState::Failed { reason })
                 }
             };
-            PackageFiles {
-                kind: PackageKind::of(&name),
-                name,
-                files,
-                state,
-            }
+            PackageFiles::new(name, files, state)
         })
         .collect())
 }

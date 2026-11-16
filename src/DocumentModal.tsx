@@ -1,12 +1,7 @@
 import { useEffect, useRef } from "react";
 
-import { DocumentView, PackageKind } from "./api";
-
-export const KIND_NAMES: Record<PackageKind, string> = {
-  client: "документация заказчика",
-  docs: "документация",
-  code: "код",
-};
+import { DocumentView } from "./api";
+import { KIND_NAMES } from "./kinds";
 
 /** What the dialog shows: the file once it is read, or why it could not be. `cited` is the citation it was opened from. */
 export type Opened =
