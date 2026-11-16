@@ -49,15 +49,20 @@ const COMPARED_KINDS: readonly PackageKind[] = ["client", "docs", "code"];
 const INLINE_MARKUP = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[\d+(?:\s*[,–-]\s*\d+)*\])/;
 const HEADING_MARK = /^#{1,6}\s+/gm;
 
-/** "[1, 3-5]" → [1, 3, 4, 5] */
-function footnoteNumbers(reference: string): number[] {
+/**
+ * "[1, 3-5]" → [1, 3, 4, 5], none past `last`: the answer is the notebook's text, so a range in it is cut to the
+ * citations it really has.
+ */
+function footnoteNumbers(reference: string, last: number): number[] {
   return reference
     .slice(1, -1)
     .split(",")
     .flatMap((part) => {
       const [from, to] = part.split(/[–-]/).map((n) => Number(n.trim()));
+      if (from > last) return [];
       if (to === undefined || to < from) return [from];
-      return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+      const end = Math.min(to, last);
+      return Array.from({ length: end - from + 1 }, (_, i) => from + i);
     });
 }
 
@@ -85,14 +90,16 @@ function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitati
  */
 function NotebookText({ text, citations = [], onOpen }: { text: string; citations?: Citation[]; onOpen?: OpenCitation }) {
   const parts = text.replace(HEADING_MARK, "").split(INLINE_MARKUP);
+  const last = Math.max(0, ...citations.map((citation) => citation.number));
   return (
     <>
       {parts.map((part, index): ReactNode => {
         if (index % 2 === 0) return part;
         if (part.startsWith("**")) return <strong key={index}>{part.slice(2, -2)}</strong>;
         if (part.startsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
-        const cited = footnoteNumbers(part).map((number) => citations.find((c) => c.number === number));
-        if (onOpen === undefined || cited.some((citation) => citation === undefined)) return part;
+        if (onOpen === undefined) return part;
+        const cited = footnoteNumbers(part, last).map((number) => citations.find((c) => c.number === number));
+        if (cited.length === 0 || cited.some((citation) => citation === undefined)) return part;
         return (
           <span key={index} className="footnotes">
             {cited.map((citation) => (

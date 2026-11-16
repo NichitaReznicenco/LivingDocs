@@ -265,6 +265,16 @@ describe("ChatPanel footnotes", () => {
     expect(screen.getByText("Сверка: документация [1] ↔ код [2]")).toBeInTheDocument();
   });
 
+  it("cuts a footnote range at the last citation the answer has", async () => {
+    mockCommands({ ask: () => ({ ...comparison, answer: "Манифест хранит хеш [1-4000000000]." }) });
+    const user = renderPanel();
+
+    await ask(user, "Где расходится?");
+
+    const footnotes = await screen.findAllByRole("button", { name: /^Сноска \d+:/ });
+    expect(footnotes.map((footnote) => footnote.textContent)).toEqual(["[1]", "[2]"]);
+  });
+
   it("marks a footnote on the client's documentation as a third kind and compares all three sides", async () => {
     mockCommands({ ask: () => threeSides });
     const user = renderPanel();
