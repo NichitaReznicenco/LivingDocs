@@ -451,7 +451,7 @@ describe("ChatPanel mismatch analysis", () => {
     await user.click(analyzeButton());
 
     expect(await screen.findByText("Идёт анализ…")).toBeInTheDocument();
-    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
+    expect(screen.getByText("Анализ…")).toBeInTheDocument();
     expect(noAnalyzeButton()).not.toBeInTheDocument();
     expect(calls).toContainEqual({ cmd: "analyze", args: { root: "D:\\LivingDocs" } });
     finish(saved);
@@ -460,7 +460,7 @@ describe("ChatPanel mismatch analysis", () => {
     expect(shown).toHaveTextContent("2026-11-16 18:34");
     expect(shown).toHaveTextContent("коммит 7f1da4b");
     expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
-    expect(screen.queryByText("Анализ: синхронизация")).not.toBeInTheDocument();
+    expect(screen.queryByText("Анализ…")).not.toBeInTheDocument();
     const clientDocs = within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" });
     const [first, second] = within(clientDocs).getAllByRole("listitem");
     expect(within(first).getByText("Требование без реализации", { selector: ".mismatch-kind" })).toBeInTheDocument();

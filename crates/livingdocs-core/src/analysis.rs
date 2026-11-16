@@ -49,6 +49,15 @@ impl Layer {
             Self::Code => "код",
         }
     }
+
+    /// Why a pair without this layer was not checked: "нет кода".
+    pub fn missing(self) -> &'static str {
+        match self {
+            Self::Client => "нет документации заказчика",
+            Self::TechDocs => "нет технической документации",
+            Self::Code => "нет кода",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,35 +322,7 @@ pub fn analyze_project(
     let mut progress = Progress::start(on_step);
     let (manifest, notebook) =
         synced(root, provider, store, started_at).map_err(|error| progress.fail(error))?;
-    let questions: Vec<_> = PAIRS
-        .iter()
-        .map(|pair| (pair, pair.sources(&manifest)))
-        .collect();
-    let of = questions
-        .iter()
-        .filter(|(_, sources)| sources.is_ok())
-        .count();
-    let mut answers = Vec::with_capacity(questions.len());
-    let mut asked = 0;
-    for (pair, sources) in questions {
-        let answer = match sources {
-            Err(missing) => Err(missing),
-            Ok(sources) => {
-                asked += 1;
-                progress.enter(AnalysisStep::Asking {
-                    number: asked,
-                    of,
-                    left: pair.left,
-                    right: pair.right,
-                });
-                let answer = provider
-                    .ask(&notebook, &pair.question(), &sources)
-                    .map_err(|error| progress.fail(lost_notebook_is_not_synced(error)))?;
-                Ok(answer)
-            }
-        };
-        answers.push((pair, answer));
-    }
+    let answers = ask_pairs(provider, &notebook, &manifest, &mut progress)?;
     progress.enter(AnalysisStep::Placing);
     let catalog = Catalog::load(root).map_err(|error| progress.fail(error))?;
     let pairs = answers
@@ -364,6 +345,48 @@ pub fn analyze_project(
     let path =
         report_files::save(root, &report, started_at).map_err(|error| progress.fail(error))?;
     Ok(SavedReport { path, report })
+}
+
+/// A pair of layers with the notebook's answer, or the layer it lacks.
+type PairAnswer = (&'static Pair, Result<Answer, Layer>);
+
+/// One answer per pair of layers, in order; a pair missing one of its layers is not asked.
+fn ask_pairs(
+    provider: &dyn NotebookProvider,
+    notebook: &NotebookId,
+    manifest: &Manifest,
+    progress: &mut Progress<'_>,
+) -> Result<Vec<PairAnswer>, AnalysisError> {
+    let questions: Vec<_> = PAIRS
+        .iter()
+        .map(|pair| (pair, pair.sources(manifest)))
+        .collect();
+    let of = questions
+        .iter()
+        .filter(|(_, sources)| sources.is_ok())
+        .count();
+    let mut answers = Vec::with_capacity(questions.len());
+    let mut asked = 0;
+    for (pair, sources) in questions {
+        let answer = match sources {
+            Err(missing) => Err(missing),
+            Ok(sources) => {
+                asked += 1;
+                progress.enter(AnalysisStep::Asking {
+                    number: asked,
+                    of,
+                    left: pair.left,
+                    right: pair.right,
+                });
+                let answer = provider
+                    .ask(notebook, &pair.question(), &sources)
+                    .map_err(|error| progress.fail(lost_notebook_is_not_synced(error)))?;
+                Ok(answer)
+            }
+        };
+        answers.push((pair, answer));
+    }
+    Ok(answers)
 }
 
 /// The step the analysis is at, told to the caller as it begins and named by a failure.

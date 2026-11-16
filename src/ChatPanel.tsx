@@ -35,8 +35,6 @@ const PROVIDER_NAMES: Record<Settings["provider"], string> = {
 const ANALYSIS_LABEL = "Найти несоответствия";
 const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
-/** The analysis always begins by syncing, so this is its step until the first poll tells otherwise. */
-const FIRST_ANALYSIS_STEP = "синхронизация";
 const ANALYSIS_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
@@ -283,6 +281,12 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
 type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
 
 /**
+ * A running analysis: its step as the app words it, null until the first poll answers, and whether it was found
+ * running rather than started here.
+ */
+type RunningAnalysis = { step: string | null; resumed: boolean };
+
+/**
  * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window, while
  * the latest saved report and a running analysis are asked of the app on opening the project.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
@@ -305,9 +309,7 @@ export function ChatPanel({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [latest, setLatest] = useState<Latest>({ state: "none" });
-  /** The running analysis's step in words; `resumed` when it was found running rather than started here. */
-  const [step, setStep] = useState<string | null>(null);
-  const [resumed, setResumed] = useState(false);
+  const [running, setRunning] = useState<RunningAnalysis | null>(null);
   const lastId = useRef(0);
   const lastOpen = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
@@ -315,7 +317,8 @@ export function ChatPanel({
   const project = root.trim();
   const shownProject = useRef(project);
   shownProject.current = project;
-  const analyzing = step !== null;
+  const analyzing = running !== null;
+  const resumed = running?.resumed ?? false;
   const canAsk = !waiting && !blocked && project !== "";
   const canAnalyze = canAsk && !analyzing && !syncing && !consentMissing;
 
@@ -335,10 +338,8 @@ export function ChatPanel({
     let cancelled = false;
     showLatest(project);
     analysisState(project)
-      .then((running) => {
-        if (cancelled || running === null) return;
-        setResumed(true);
-        setStep(running.step);
+      .then((found) => {
+        if (!cancelled && found !== null) setRunning({ step: found.step, resumed: true });
       })
       .catch(() => {});
     return () => {
@@ -350,25 +351,24 @@ export function ChatPanel({
     if (!analyzing || project === "") return;
     let cancelled = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
-    function look() {
+    function pollStep() {
       analysisState(project)
-        .then((running) => {
+        .then((found) => {
           if (cancelled) return;
-          if (running !== null) {
-            setStep(running.step);
+          if (found !== null) {
+            setRunning((current) => current && { ...current, step: found.step });
           } else if (resumed) {
-            setResumed(false);
-            setStep(null);
+            setRunning(null);
             showLatest(project);
             return;
           }
-          poll = setTimeout(look, ANALYSIS_POLL_MS);
+          poll = setTimeout(pollStep, ANALYSIS_POLL_MS);
         })
         .catch(() => {
-          if (!cancelled) poll = setTimeout(look, ANALYSIS_POLL_MS);
+          if (!cancelled) poll = setTimeout(pollStep, ANALYSIS_POLL_MS);
         });
     }
-    poll = setTimeout(look, ANALYSIS_POLL_MS);
+    pollStep();
     return () => {
       cancelled = true;
       clearTimeout(poll);
@@ -405,15 +405,14 @@ export function ChatPanel({
 
   async function analyze() {
     if (!canAnalyze) return;
-    setResumed(false);
-    setStep(FIRST_ANALYSIS_STEP);
+    setRunning({ step: null, resumed: false });
     try {
       await start(ANALYSIS_LABEL, "Идёт анализ…", async () => ({
         state: "reported",
         saved: await analyzeProject(project),
       }));
     } finally {
-      setStep(null);
+      setRunning(null);
     }
   }
 
@@ -469,9 +468,9 @@ export function ChatPanel({
         )}
       </div>
       <div className="chat-prepared">
-        {analyzing ? (
+        {running ? (
           <p role="status" className="analysis-step">
-            {`Анализ: ${step}`}
+            {running.step === null ? "Анализ…" : `Анализ: ${running.step}`}
           </p>
         ) : (
           <button

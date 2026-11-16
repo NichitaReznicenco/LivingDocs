@@ -8,7 +8,7 @@ use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
 
-use crate::analysis::{Layer, MismatchKind, MismatchReport, PairState, SavedReport};
+use crate::analysis::{MismatchKind, MismatchReport, PairState, SavedReport};
 use crate::composer::stays_inside;
 use crate::store_file::write_new;
 use crate::sync::SyncError;
@@ -17,6 +17,8 @@ pub const REPORTS_DIR: &str = "docs/mismatches";
 /// A report is named by the minute its analysis started: "2026-11-08-0346".
 const MINUTE_NAME: &str = "%Y-%m-%d-%H%M";
 const MINUTE_NAME_LEN: usize = "2026-11-08-0346".len();
+/// The second report of a minute is "-2"; the first has no suffix.
+const FIRST_SUFFIX: u32 = 2;
 
 /// Writes both files under a name no report has yet and returns the Markdown file's path,
 /// relative to the root. Both go to temp files first and are renamed only once both are written,
@@ -77,7 +79,7 @@ fn free_name(dir: &Path, base: &str) -> String {
     if !taken(base) {
         return base.to_string();
     }
-    (2..)
+    (FIRST_SUFFIX..)
         .map(|suffix| format!("{base}-{suffix}"))
         .find(|name| !taken(name))
         .expect("some suffix is free")
@@ -101,7 +103,7 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
         match &pair.state {
             PairState::NoMismatches => out.push_str("Несоответствий нет.\n"),
             PairState::NotChecked { missing } => {
-                let _ = writeln!(out, "Не проверена: {}.", missing_layer(*missing));
+                let _ = writeln!(out, "Не проверена: {}.", missing.missing());
             }
             PairState::Checked { items } => {
                 for (index, item) in items.iter().enumerate() {
@@ -134,14 +136,6 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
         }
     }
     out
-}
-
-fn missing_layer(layer: Layer) -> &'static str {
-    match layer {
-        Layer::Client => "нет документации заказчика",
-        Layer::TechDocs => "нет технической документации",
-        Layer::Code => "нет кода",
-    }
 }
 
 fn capitalized(text: &str) -> String {
@@ -198,13 +192,16 @@ fn report_order(stem: &str) -> Option<(NaiveDateTime, u32)> {
     let minute = stem.get(..MINUTE_NAME_LEN)?;
     let started = NaiveDateTime::parse_from_str(minute, MINUTE_NAME).ok()?;
     let suffix = match &stem[MINUTE_NAME_LEN..] {
-        "" => 1,
+        "" => FIRST_SUFFIX - 1,
         rest => {
             let digits = rest.strip_prefix('-')?;
             if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
                 return None;
             }
-            digits.parse().ok().filter(|&suffix| suffix >= 2)?
+            digits
+                .parse()
+                .ok()
+                .filter(|&suffix| suffix >= FIRST_SUFFIX)?
         }
     };
     Some((started, suffix))

@@ -63,18 +63,23 @@ pub struct AppState {
     /// each spends the provider's media quota for minutes; it outlives a window reload, so the
     /// window asks here.
     generating: Mutex<Option<PathBuf>>,
-    /// The project an analysis runs for and the step it is at, in words; it outlives a window
-    /// reload, so the window asks here.
-    analysis: Mutex<Option<(PathBuf, String)>>,
+    /// The analysis running now, if one runs; it outlives a window reload, so the window asks here.
+    analysis: Mutex<Option<RunningAnalysis>>,
+}
+
+/// The project an analysis runs for and the step it is at, in words.
+struct RunningAnalysis {
+    project: PathBuf,
+    step: String,
 }
 
 /// Tells the running analysis's step and clears it when the analysis ends, however it ends.
-struct AnalysisMark<'a>(&'a Mutex<Option<(PathBuf, String)>>);
+struct AnalysisMark<'a>(&'a Mutex<Option<RunningAnalysis>>);
 
 impl AnalysisMark<'_> {
     fn step(&self, step: &AnalysisStep) {
-        if let Some((_, words)) = lock(self.0).as_mut() {
-            *words = step.to_string();
+        if let Some(running) = lock(self.0).as_mut() {
+            running.step = step.to_string();
         }
     }
 }
@@ -352,15 +357,20 @@ impl AppState {
 
     /// Only one can run, since it holds the sync lock all along.
     fn start_analysis(&self, key: PathBuf) -> AnalysisMark<'_> {
-        *lock(&self.analysis) = Some((key, AnalysisStep::Syncing.to_string()));
+        *lock(&self.analysis) = Some(RunningAnalysis {
+            project: key,
+            step: AnalysisStep::Syncing.to_string(),
+        });
         AnalysisMark(&self.analysis)
     }
 
     fn analysis_state(&self, root: &Path) -> Option<AnalysisProgress> {
         let key = core_sync::project_key(root).ok()?;
         let running = lock(&self.analysis);
-        let (project, step) = running.as_ref()?;
-        (*project == key).then(|| AnalysisProgress { step: step.clone() })
+        let running = running.as_ref()?;
+        (running.project == key).then(|| AnalysisProgress {
+            step: running.step.clone(),
+        })
     }
 
     fn latest_report(&self, root: &Path) -> Result<Option<SavedReport>, CommandError> {
