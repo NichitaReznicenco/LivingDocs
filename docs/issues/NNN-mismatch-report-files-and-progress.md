@@ -1,6 +1,6 @@
 # NNN: Отчёты в проекте и прогресс анализа
 
-Status: todo
+Status: done
 Spec: ../specs/mismatch-analysis.md
 Blocked by: NNN-mismatch-report-tracer.md
 Touches: core/analysis, tauri/commands, ui/ChatPanel
