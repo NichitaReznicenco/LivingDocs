@@ -476,10 +476,10 @@ fn sections(document: &Document, layout: Layout, limit: usize) -> Vec<String> {
         ),
         (Body::Pages(pages), _) => pages
             .iter()
-            .flat_map(|(number, text)| {
+            .flat_map(|page| {
                 fitted(
-                    format!("=== файл: {path}, стр. {number} ===\n\n"),
-                    ending_line(text),
+                    format!("=== файл: {path}, стр. {} ===\n\n", page.number),
+                    ending_line(&page.text),
                     limit,
                 )
             })
@@ -565,7 +565,10 @@ pub(crate) fn read_pdf(root: &Path, relative: &str) -> Result<Vec<Page>, PdfProb
     let bytes = fs::read(&path).map_err(|_| PdfProblem::Unreadable)?;
     Ok(pdf::pages(&bytes)?
         .into_iter()
-        .map(|(number, text)| (number, redact(&text)))
+        .map(|page| Page {
+            number: page.number,
+            text: redact(&page.text),
+        })
         .collect())
 }
 

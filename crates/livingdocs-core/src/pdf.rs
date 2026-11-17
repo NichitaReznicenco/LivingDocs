@@ -27,7 +27,10 @@ impl fmt::Display for PdfProblem {
 }
 
 /// A page of a PDF with its 1-based number and its text without blank lines around it.
-pub(crate) type Page = (u32, String);
+pub(crate) struct Page {
+    pub number: u32,
+    pub text: String,
+}
 
 /// The pages that hold text; pages without any are left out and keep the others' numbers.
 pub(crate) fn pages(bytes: &[u8]) -> Result<Vec<Page>, PdfProblem> {
@@ -38,8 +41,11 @@ pub(crate) fn pages(bytes: &[u8]) -> Result<Vec<Page>, PdfProblem> {
     .map_err(|_| PdfProblem::Unreadable)?;
     let pages: Vec<Page> = (1..)
         .zip(extracted)
-        .map(|(number, text)| (number, text.trim().to_string()))
-        .filter(|(_, text)| !text.is_empty())
+        .map(|(number, text)| Page {
+            number,
+            text: text.trim().to_string(),
+        })
+        .filter(|page| !page.text.is_empty())
         .collect();
     if pages.is_empty() {
         return Err(PdfProblem::NoText);

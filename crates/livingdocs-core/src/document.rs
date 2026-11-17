@@ -100,12 +100,12 @@ impl<'a> Catalog<'a> {
     /// page by page, as the notebook got it.
     pub(crate) fn find(&self, package: &str, cited_text: &str) -> Result<Option<Found>, SyncError> {
         for file in self.files_of(package) {
-            for (page, text) in self.read(file)? {
-                if let Some((start, end)) = locate(&text, cited_text) {
+            for piece in self.read(file)? {
+                if let Some((start, end)) = locate(&piece.text, cited_text) {
                     return Ok(Some(Found {
                         path: file.path.clone(),
-                        page,
-                        file_text: text,
+                        page: piece.page,
+                        file_text: piece.text,
                         start,
                         end,
                     }));
@@ -122,18 +122,27 @@ impl<'a> Catalog<'a> {
     }
 
     /// The file's text as one unnumbered piece, or a PDF's pages with their numbers.
-    fn read(&self, file: &CatalogFile) -> Result<Vec<(Option<u32>, String)>, SyncError> {
+    fn read(&self, file: &CatalogFile) -> Result<Vec<Piece>, SyncError> {
         let not_in_notebook = || SyncError::NotInNotebook(file.path.clone());
         if is_pdf(&file.path) {
             let pages = read_pdf(self.root, &file.path).map_err(|_| not_in_notebook())?;
             return Ok(pages
                 .into_iter()
-                .map(|(number, text)| (Some(number), text))
+                .map(|page| Piece {
+                    page: Some(page.number),
+                    text: page.text,
+                })
                 .collect());
         }
         let text = read_document(self.root, &file.path).map_err(|_| not_in_notebook())?;
-        Ok(vec![(None, text)])
+        Ok(vec![Piece { page: None, text }])
     }
+}
+
+/// Text searched for a citation as one unit: a whole text file, or one page of a PDF.
+struct Piece {
+    page: Option<u32>,
+    text: String,
 }
 
 pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
@@ -172,12 +181,12 @@ pub fn open_citation(
 }
 
 /// The whole file; a PDF page by page, each page under its number.
-fn unmarked(file: &CatalogFile, pieces: Vec<(Option<u32>, String)>) -> DocumentView {
+fn unmarked(file: &CatalogFile, pieces: Vec<Piece>) -> DocumentView {
     let text = pieces
         .into_iter()
-        .map(|(page, text)| match page {
-            None => text,
-            Some(number) => format!("=== стр. {number} ===\n\n{text}\n"),
+        .map(|piece| match piece.page {
+            None => piece.text,
+            Some(number) => format!("=== стр. {number} ===\n\n{}\n", piece.text),
         })
         .collect::<Vec<_>>()
         .join("\n");
