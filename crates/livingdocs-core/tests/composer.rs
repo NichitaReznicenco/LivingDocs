@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 mod common;
 
 use chrono::DateTime;
-use common::{built_at, pdf_fixture};
+use common::{built_at, hostile_pdf, pdf_fixture};
 use livingdocs_core::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
 use livingdocs_core::package::Package;
 
@@ -330,6 +330,82 @@ fn client_pdf_without_a_text_layer_is_left_out_with_a_warning_naming_it() {
             "docs/client/originals/huge.pdf — больше 20 МБ, файл пропущен".to_string(),
             "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен".to_string(),
         ]
+    );
+}
+
+/// The client package of `project.md` plus one PDF built to exhaust the reader, with the warning
+/// expected for it.
+fn hostile_pdf_is_left_out_with_warning(name: &str, pdf: Vec<u8>, problem: &str) {
+    let project = Project::new();
+    let relative = format!("docs/client/originals/{name}");
+    project
+        .repo_file("docs/client/project.md", "# Общие требования\n")
+        .repo_file(&relative, pdf);
+
+    let outcomes = project.compose();
+
+    let client = ready(&outcomes, "Документация заказчика");
+    assert_eq!(
+        client.document_files,
+        vec!["docs/client/project.md".to_string()]
+    );
+    assert_eq!(
+        client.warnings,
+        vec![format!("{relative} — {problem}, файл пропущен")]
+    );
+}
+
+#[test]
+fn client_pdf_that_inflates_past_the_budget_is_left_out_before_it_is_read() {
+    hostile_pdf_is_left_out_with_warning(
+        "bomb.pdf",
+        hostile_pdf::flate_bomb(96),
+        "после распаковки больше 64 МБ",
+    );
+}
+
+#[test]
+fn client_pdf_whose_form_draws_itself_is_left_out() {
+    hostile_pdf_is_left_out_with_warning(
+        "loop.pdf",
+        hostile_pdf::self_referencing_form(),
+        "зацикленная структура",
+    );
+}
+
+#[test]
+fn client_pdf_whose_page_parent_is_its_own_parent_is_left_out() {
+    hostile_pdf_is_left_out_with_warning(
+        "knot.pdf",
+        hostile_pdf::parent_loop(),
+        "зацикленная структура",
+    );
+}
+
+#[test]
+fn client_pdf_whose_forms_fan_out_past_the_budget_is_left_out() {
+    hostile_pdf_is_left_out_with_warning(
+        "fan.pdf",
+        hostile_pdf::fanned_out_forms(10, 128),
+        "после распаковки больше 64 МБ",
+    );
+}
+
+#[test]
+fn client_pdf_whose_packed_objects_outweigh_the_budget_is_left_out() {
+    hostile_pdf_is_left_out_with_warning(
+        "packed.pdf",
+        hostile_pdf::packed_strings(70),
+        "после распаковки больше 64 МБ",
+    );
+}
+
+#[test]
+fn client_pdf_with_too_many_pages_is_left_out() {
+    hostile_pdf_is_left_out_with_warning(
+        "tome.pdf",
+        hostile_pdf::many_pages(1001),
+        "больше 1000 страниц",
     );
 }
 

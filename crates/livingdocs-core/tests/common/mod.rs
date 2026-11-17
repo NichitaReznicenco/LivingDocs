@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod hostile_pdf;
 pub mod scripted_cli;
 
 use std::path::Path;
