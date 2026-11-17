@@ -1,6 +1,6 @@
 # NNN: Чтение PDF в дочернем процессе — что осталось после ревью
 
-Status: done
+Status: done — `8826aa6`
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: core/pdf, core/pdf_child, core/composer, core/document
