@@ -29,6 +29,7 @@ const decision: ChatAnswer = {
       commit: "abc1234",
       built_at: "2026-11-09 10:00 +02:00",
       cited_text: "Ядро на Rust, блокнот через notebooklm-py.",
+      page: null,
     },
   ],
 };
@@ -117,7 +118,7 @@ describe("ChatPanel", () => {
   it("labels a citation of a source outside the project", async () => {
     mockAsk(() => ({
       answer: "Так решил автор [1].",
-      citations: [{ number: 1, package: null, kind: null, commit: null, built_at: null, cited_text: "Заметка пользователя." }],
+      citations: [{ number: 1, package: null, kind: null, commit: null, built_at: null, cited_text: "Заметка пользователя.", page: null }],
     }));
     const user = renderPanel();
 
@@ -152,6 +153,7 @@ describe("ChatPanel", () => {
           commit: "abc1234",
           built_at: "2026-11-09 10:00 +02:00",
           cited_text: "# Ядро на Rust, блокнот через `notebooklm-py`",
+          page: null,
         },
       ],
     }));
@@ -201,6 +203,7 @@ const comparison: ChatAnswer = {
       commit: "abc1234",
       built_at: "2026-11-10 10:00 +02:00",
       cited_text: "Манифест — запись о последней синхронизации.",
+      page: null,
     },
     {
       number: 2,
@@ -209,6 +212,7 @@ const comparison: ChatAnswer = {
       commit: "abc1234",
       built_at: "2026-11-10 10:00 +02:00",
       cited_text: "pub commit: Option<String>,",
+      page: null,
     },
   ],
 };
@@ -223,6 +227,7 @@ const threeSides: ChatAnswer = {
       commit: "abc1234",
       built_at: "2026-11-16 10:00 +02:00",
       cited_text: "NFR-003 Документы уходят в блокнот только с разрешения.",
+      page: null,
     },
     {
       number: 2,
@@ -231,6 +236,7 @@ const threeSides: ChatAnswer = {
       commit: "abc1234",
       built_at: "2026-11-16 10:00 +02:00",
       cited_text: "Разрешение хранится в .livingdocs.json.",
+      page: null,
     },
     {
       number: 3,
@@ -239,6 +245,7 @@ const threeSides: ChatAnswer = {
       commit: "abc1234",
       built_at: "2026-11-16 10:00 +02:00",
       cited_text: "pub fn read_consent(",
+      page: null,
     },
   ],
 };
@@ -324,6 +331,7 @@ describe("ChatPanel footnotes", () => {
       open_citation: () => ({
         path: "docs/client/project.md",
         kind: "client",
+        page: null,
         before: "# Общие требования\n\n- **",
         marked: "NFR-003** Документы уходят в блокнот только с разрешения",
         after: ".\n",
@@ -347,12 +355,58 @@ describe("ChatPanel footnotes", () => {
     expect(within(dialog).getByText("документация заказчика")).toHaveClass("kind-badge--client");
   });
 
+  it("signs a citation of a client PDF with its file and page and opens that page with the quote marked", async () => {
+    const brief = "docs/client/originals/2026-11-11-brief.pdf";
+    const calls = mockCommands({
+      ask: () => ({
+        answer: "Отчёт пишется на русском [1].",
+        citations: [
+          {
+            number: 1,
+            package: "Документация заказчика",
+            kind: "client",
+            commit: "abc1234",
+            built_at: "2026-11-16 10:00 +02:00",
+            cited_text: "Отчёт о несоответствиях пишется на",
+            page: { path: brief, page: 2 },
+          },
+        ],
+      }),
+      open_citation: () => ({
+        path: brief,
+        kind: "client",
+        page: 2,
+        before: "Вторая страница брифа.\n\n",
+        marked: "Отчёт о несоответствиях пишется на\nрусском",
+        after: ".",
+      }),
+    });
+    const user = renderPanel();
+    await ask(user, "На каком языке отчёт?");
+
+    const footnote = (await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0];
+    expect(footnote).toHaveAttribute("title", "2026-11-11-brief.pdf, стр. 2 — открыть");
+    expect(
+      screen.getByRole("button", { name: "[1] 2026-11-11-brief.pdf, стр. 2 · коммит abc1234 · 2026-11-16 10:00 +02:00" }),
+    ).toBeInTheDocument();
+    await user.click(footnote);
+
+    const dialog = await screen.findByRole("dialog", { name: `${brief}, стр. 2` });
+    expect(within(dialog).getByText(`${brief}, стр. 2`)).toBeInTheDocument();
+    expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт о несоответствиях пишется на русском");
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: "D:\\LivingDocs", package: "Документация заказчика", citedText: "Отчёт о несоответствиях пишется на" },
+    });
+  });
+
   it("opens the cited file in a dialog with the citation marked, and closes it", async () => {
     const calls = mockCommands({
       ask: () => comparison,
       open_citation: () => ({
         path: "crates/livingdocs-core/src/manifest.rs",
         kind: "code",
+        page: null,
         before: "pub struct PackageEntry {\n    ",
         marked: "pub commit: Option<String>",
         after: ",\n}\n",
@@ -378,7 +432,7 @@ describe("ChatPanel footnotes", () => {
   it("says when the cited fragment is no longer in the file", async () => {
     mockCommands({
       ask: () => comparison,
-      open_citation: () => ({ path: "CONTEXT.md", kind: "docs", before: "# Новый глоссарий\n", marked: null, after: "" }),
+      open_citation: () => ({ path: "CONTEXT.md", kind: "docs", page: null, before: "# Новый глоссарий\n", marked: null, after: "" }),
     });
     const user = renderPanel();
     await ask(user, "Где расходится?");
@@ -483,6 +537,7 @@ describe("ChatPanel mismatch analysis", () => {
       open_citation: () => ({
         path: "docs/client/F-001.md",
         kind: "client",
+        page: null,
         before: "# F-001\n\nREQ-001. ",
         marked: "Отчёт сохраняется в docs/mismatches.",
         after: "\n",
@@ -503,6 +558,48 @@ describe("ChatPanel mismatch analysis", () => {
       },
     });
     expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт сохраняется в docs/mismatches.");
+  });
+
+  it("labels a place in a client PDF with its file and page", async () => {
+    const onPdf: SavedReport = {
+      ...saved,
+      report: {
+        ...report,
+        pairs: [
+          {
+            left: "client",
+            right: "tech_docs",
+            state: "checked",
+            items: [
+              {
+                number: 1,
+                kind: "unimplemented",
+                text: "Язык отчёта задан в брифе [1].",
+                places: [
+                  {
+                    layer: "client",
+                    package: "Документация заказчика",
+                    path: "docs/client/originals/2026-11-11-brief.pdf",
+                    line_from: 3,
+                    line_to: 4,
+                    page: 2,
+                    cited_text: "Отчёт о несоответствиях пишется на русском",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    mockCommands({ analyze: () => onPdf });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    expect(
+      within(await card()).getByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2" }),
+    ).toBeInTheDocument();
   });
 
   it("shows the step the analysis stopped at and why, and no card", async () => {

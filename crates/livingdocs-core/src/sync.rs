@@ -71,6 +71,9 @@ pub struct PackageSummary {
     /// Absent in a background sync record written before kinds were reported.
     #[serde(default)]
     pub kind: PackageKind,
+    /// Files the package left out and why; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(flatten)]
     pub status: PackageStatus,
 }
@@ -80,6 +83,7 @@ impl PackageSummary {
         Self {
             kind: PackageKind::of(&name),
             name,
+            warnings: Vec::new(),
             status,
         }
     }

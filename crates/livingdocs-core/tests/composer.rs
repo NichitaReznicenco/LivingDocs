@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 mod common;
 
 use chrono::DateTime;
-use common::built_at;
+use common::{built_at, pdf_fixture};
 use livingdocs_core::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
 use livingdocs_core::package::Package;
 
@@ -154,6 +154,7 @@ fn project_description_is_the_top_level_docs_without_nested_folders() {
             content_hash: DESCRIPTION_BODY_SHA256.into(),
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
+            warnings: vec![],
         }
     );
     let texts = ready_texts(&outcomes);
@@ -242,7 +243,109 @@ fn client_folder_without_markdown_skips_the_package_with_its_own_reason() {
 
     assert_eq!(
         outcome(&outcomes, "Документация заказчика"),
-        &skipped("Документация заказчика", "нет .md в docs/client")
+        &skipped("Документация заказчика", "нет .md и .pdf в docs/client")
+    );
+}
+
+#[test]
+fn client_pdf_without_a_markdown_twin_goes_in_marked_page_by_page() {
+    let project = Project::new();
+    project
+        .repo_file("docs/client/project.md", "# Общие требования\n")
+        .repo_file(
+            "docs/client/originals/brief.pdf",
+            pdf_fixture("cyrillic-two-pages.pdf"),
+        )
+        .repo_file("docs/client/features/F-001.md", "# F-001\n")
+        .repo_file("docs/client/features/F-001.pdf", "LEAK-TWIN-PDF")
+        .repo_file("docs/client/originals/brief.docx", "LEAK-DOCX");
+
+    let outcomes = project.compose();
+
+    let client = ready(&outcomes, "Документация заказчика");
+    assert_eq!(
+        client.document_files,
+        vec![
+            "docs/client/features/F-001.md".to_string(),
+            "docs/client/originals/brief.pdf".to_string(),
+            "docs/client/project.md".to_string(),
+        ]
+    );
+    assert_eq!(
+        body(client),
+        "=== файл: docs/client/features/F-001.md ===\n\
+         \n\
+         # F-001\n\
+         \n\
+         === файл: docs/client/originals/brief.pdf, стр. 1 ===\n\
+         \n\
+         Первая страница брифа.\n\
+         \n\
+         Синхронизация занимает не больше минуты.\n\
+         \n\
+         === файл: docs/client/originals/brief.pdf, стр. 2 ===\n\
+         \n\
+         Вторая страница брифа.\n\
+         \n\
+         Отчёт о несоответствиях пишется на\n\
+         русском.\n\
+         \n\
+         === файл: docs/client/project.md ===\n\
+         \n\
+         # Общие требования\n"
+    );
+    assert!(client.warnings.is_empty(), "{:?}", client.warnings);
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+}
+
+#[test]
+fn client_pdf_without_a_text_layer_is_left_out_with_a_warning_naming_it() {
+    let project = Project::new();
+    project
+        .repo_file("docs/client/project.md", "# Общие требования\n")
+        .repo_file(
+            "docs/client/originals/scan.pdf",
+            pdf_fixture("no-text-layer.pdf"),
+        )
+        .repo_file("docs/client/originals/broken.pdf", "%PDF-1.7 не PDF");
+    // A sparse file one byte over the limit: the size is checked before anything is read.
+    let huge = project.repo.join("docs/client/originals/huge.pdf");
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(20 * 1024 * 1024 + 1)
+        .unwrap();
+
+    let outcomes = project.compose();
+
+    let client = ready(&outcomes, "Документация заказчика");
+    assert_eq!(
+        client.document_files,
+        vec!["docs/client/project.md".to_string()]
+    );
+    assert_eq!(
+        client.warnings,
+        vec![
+            "docs/client/originals/broken.pdf — не читается как PDF, файл пропущен".to_string(),
+            "docs/client/originals/huge.pdf — больше 20 МБ, файл пропущен".to_string(),
+            "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn client_folder_with_only_a_pdf_without_text_skips_the_package_naming_the_file() {
+    let project = Project::new();
+    project.repo_file("docs/client/scan.pdf", pdf_fixture("no-text-layer.pdf"));
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        outcome(&outcomes, "Документация заказчика"),
+        &skipped(
+            "Документация заказчика",
+            "docs/client/scan.pdf — нет текстового слоя, файл пропущен"
+        )
     );
 }
 
@@ -318,6 +421,7 @@ fn project_overview_is_the_readme_verbatim_under_a_header() {
             content_hash: OVERVIEW_BODY_SHA256.into(),
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
+            warnings: vec![],
         }
     );
 }
@@ -356,6 +460,7 @@ fn glossary_package_has_header_with_project_contents_commit_and_build_date() {
             content_hash: GLOSSARY_BODY_SHA256.into(),
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
+            warnings: vec![],
         }
     );
     assert_eq!(asked_files.into_inner(), vec!["CONTEXT.md".to_string()]);
@@ -431,6 +536,7 @@ fn decisions_are_one_package_newest_first_with_file_markers() {
             content_hash: DECISIONS_BODY_SHA256.into(),
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
+            warnings: vec![],
         }
     );
     assert!(asked.into_inner().contains(&decision_files));
@@ -509,6 +615,7 @@ fn journals_become_one_history_package_per_month_in_date_order() {
             content_hash: HISTORY_BODY_SHA256.into(),
             commit: "abc1234 + незакоммиченные правки".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
+            warnings: vec![],
         }
     );
 }
@@ -554,6 +661,7 @@ fn specs_then_tickets_form_one_package() {
             content_hash: SPECS_BODY_SHA256.into(),
             commit: "abc1234 + незакоммиченные правки".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
+            warnings: vec![],
         }
     );
 }

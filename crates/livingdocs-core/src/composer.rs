@@ -2,8 +2,8 @@
 //!
 //! Only the allowlisted catalog is read, all of it from the repository: `README.md`,
 //! `CONTEXT.md`, `docs/adr/*.md`, `docs/journal/<YYYY-MM-DD>/*.md`, `docs/specs/*.md`,
-//! `docs/issues/*.md`, `docs/*.md`, `docs/client/**/*.md` and the code files (see
-//! `code_files`), one code package per module.
+//! `docs/issues/*.md`, `docs/*.md`, `docs/client/**/*.md`, `docs/client/**/*.pdf` without a
+//! Markdown twin, and the code files (see `code_files`), one code package per module.
 //! Every document passes secret redaction before it is packaged.
 
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ use crate::package::{
     CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, HISTORY_NAME, Header, PART_SUFFIX_START, Package,
     content_hash, format_built_at, render,
 };
+use crate::pdf::{self, MAX_PDF_BYTES, Page, PdfProblem};
 use crate::secrets::redact;
 
 /// Comfortably below the notebook's per-source limit of 500 000 words.
@@ -70,6 +71,7 @@ const GLOSSARY: SingleFilePackage = SingleFilePackage {
 };
 
 const MARKDOWN_EXTENSION: &str = ".md";
+const PDF_EXTENSION: &str = ".pdf";
 const DECISIONS_NAME: &str = "Архитектурные решения";
 const DECISIONS_DIR: &str = "docs/adr";
 const HISTORY_DIR: &str = "docs/journal";
@@ -108,7 +110,10 @@ fn code(ctx: &BuildContext) -> Vec<PackageOutcome> {
                 .into_iter()
                 .filter_map(|path| {
                     let text = read_document(ctx.repo, &path).ok()?;
-                    Some(Document { path, text })
+                    Some(Document {
+                        path,
+                        body: Body::Text(text),
+                    })
                 })
                 .collect();
             if documents.is_empty() {
@@ -139,7 +144,7 @@ fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOu
     };
     let document = Document {
         path: package.file.to_string(),
-        text,
+        body: Body::Text(text),
     };
     assemble(ctx, &plan, &[document])
 }
@@ -223,8 +228,9 @@ fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
     read_and_assemble(ctx, &plan, &files)
 }
 
-/// Everything the client wrote in Markdown under `docs/client`, subfolders included, in path
-/// order. Styles, templates and PDFs of the same documents are not read.
+/// Everything the client wrote under `docs/client`, subfolders included, in path order: the
+/// Markdown files and the PDFs no Markdown file of the same name stands beside. Styles and
+/// templates are not read; a PDF without text is left out with a warning naming it.
 fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
     if !stays_inside(ctx.repo, CLIENT_DIR) {
         return vec![skipped(CLIENT_PACKAGE_NAME, &linked_reason(CLIENT_DIR))];
@@ -232,25 +238,70 @@ fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
     if !ctx.repo.join(CLIENT_DIR).is_dir() {
         return vec![skipped(CLIENT_PACKAGE_NAME, "нет docs/client")];
     }
-    let mut files = markdown_tree(ctx.repo, CLIENT_DIR);
-    if files.is_empty() {
-        return vec![skipped(CLIENT_PACKAGE_NAME, "нет .md в docs/client")];
-    }
+    let mut files = client_tree(ctx.repo, CLIENT_DIR);
     files.sort();
+    let mut documents = Vec::with_capacity(files.len());
+    let mut warnings = Vec::new();
+    for path in files {
+        if !is_pdf(&path) {
+            match read_text(ctx.repo, &path) {
+                Ok(document) => documents.push(document),
+                Err(reason) => return vec![failed(CLIENT_PACKAGE_NAME, reason)],
+            }
+            continue;
+        }
+        match read_pdf(ctx.repo, &path) {
+            Ok(pages) => documents.push(Document {
+                path,
+                body: Body::Pages(pages),
+            }),
+            Err(problem) => warnings.push(format!("{path} — {problem}, файл пропущен")),
+        }
+    }
+    if documents.is_empty() {
+        let reason = if warnings.is_empty() {
+            "нет .md и .pdf в docs/client".to_string()
+        } else {
+            warnings.join("; ")
+        };
+        return vec![skipped(CLIENT_PACKAGE_NAME, &reason)];
+    }
     let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика (docs/client)");
-    read_and_assemble(ctx, &plan, &files)
+    let mut outcomes = assemble(ctx, &plan, &documents);
+    if let Some(PackageOutcome::Ready(first)) = outcomes.first_mut() {
+        first.warnings = warnings;
+    }
+    outcomes
 }
 
-/// `markdown_files` of `dir` and of all its visible subfolders. Links are not entered, so the
-/// walk cannot loop.
-fn markdown_tree(root: &Path, dir: &str) -> Vec<String> {
-    let mut files = markdown_files(root, dir);
+/// The client's files directly in `dir` and in all its visible subfolders. Links are not
+/// entered, so the walk cannot loop.
+fn client_tree(root: &Path, dir: &str) -> Vec<String> {
+    let names = entry_names(root, dir, fs::FileType::is_file);
+    let mut files: Vec<String> = names
+        .iter()
+        .filter(|name| !name.starts_with('.'))
+        .filter(|name| {
+            name.ends_with(MARKDOWN_EXTENSION) || (is_pdf(name) && !has_markdown_twin(&names, name))
+        })
+        .map(|name| format!("{dir}/{name}"))
+        .collect();
     for folder in entry_names(root, dir, fs::FileType::is_dir) {
         if !folder.starts_with('.') {
-            files.extend(markdown_tree(root, &format!("{dir}/{folder}")));
+            files.extend(client_tree(root, &format!("{dir}/{folder}")));
         }
     }
     files
+}
+
+pub(crate) fn is_pdf(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(PDF_EXTENSION)
+}
+
+/// A PDF copy of a document the client also wrote in Markdown: `F-001.pdf` beside `F-001.md`.
+fn has_markdown_twin(names: &[String], pdf: &str) -> bool {
+    let stem = &pdf[..pdf.len() - PDF_EXTENSION.len()];
+    names.contains(&format!("{stem}{MARKDOWN_EXTENSION}"))
 }
 
 /// Regular, visible `*.md` files directly inside `dir`, as `dir/<name>`, sorted by name.
@@ -307,7 +358,13 @@ impl<'a> PackagePlan<'a> {
 
 struct Document {
     path: String,
-    text: String,
+    body: Body,
+}
+
+/// A text file as it is, or a PDF as its pages with text.
+enum Body {
+    Text(String),
+    Pages(Vec<Page>),
 }
 
 #[derive(Default)]
@@ -323,19 +380,25 @@ fn read_and_assemble(
 ) -> Vec<PackageOutcome> {
     let mut documents = Vec::with_capacity(files.len());
     for path in files {
-        match read_document(ctx.repo, path) {
-            Ok(text) => documents.push(Document {
-                path: path.clone(),
-                text,
-            }),
-            Err(DocumentProblem::Missing) => {
-                return vec![failed(plan.name, format!("{path} исчез во время сборки"))];
-            }
-            Err(DocumentProblem::Linked) => return vec![failed(plan.name, linked_reason(path))],
-            Err(DocumentProblem::Unreadable(reason)) => return vec![failed(plan.name, reason)],
+        match read_text(ctx.repo, path) {
+            Ok(document) => documents.push(document),
+            Err(reason) => return vec![failed(plan.name, reason)],
         }
     }
     assemble(ctx, plan, &documents)
+}
+
+/// A text document of the catalog, or why the package it belongs to fails.
+fn read_text(root: &Path, path: &str) -> Result<Document, String> {
+    match read_document(root, path) {
+        Ok(text) => Ok(Document {
+            path: path.to_string(),
+            body: Body::Text(text),
+        }),
+        Err(DocumentProblem::Missing) => Err(format!("{path} исчез во время сборки")),
+        Err(DocumentProblem::Linked) => Err(linked_reason(path)),
+        Err(DocumentProblem::Unreadable(reason)) => Err(reason),
+    }
 }
 
 /// Renders the plan as one package, or as numbered parts when the body exceeds the limit.
@@ -369,6 +432,7 @@ fn assemble(ctx: &BuildContext, plan: &PackagePlan, documents: &[Document]) -> V
                 document_files: part.files,
                 built_at: format_built_at(ctx.built_at),
                 commit,
+                warnings: Vec::new(),
             })
         })
         .collect()
@@ -400,17 +464,40 @@ fn split_into_parts(documents: &[Document], layout: Layout, limit: usize) -> Vec
     parts
 }
 
+/// A PDF goes in page by page, each page under a marker naming its number.
 fn sections(document: &Document, layout: Layout, limit: usize) -> Vec<String> {
-    let (prefix, text) = match layout {
-        Layout::Verbatim => (String::new(), document.text.clone()),
-        Layout::Marked => {
-            let mut text = document.text.clone();
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            (format!("=== файл: {} ===\n\n", document.path), text)
-        }
-    };
+    let path = &document.path;
+    match (&document.body, layout) {
+        (Body::Text(text), Layout::Verbatim) => fitted(String::new(), text.clone(), limit),
+        (Body::Text(text), Layout::Marked) => fitted(
+            format!("=== файл: {path} ===\n\n"),
+            ending_line(text),
+            limit,
+        ),
+        (Body::Pages(pages), _) => pages
+            .iter()
+            .flat_map(|(number, text)| {
+                fitted(
+                    format!("=== файл: {path}, стр. {number} ===\n\n"),
+                    ending_line(text),
+                    limit,
+                )
+            })
+            .collect(),
+    }
+}
+
+fn ending_line(text: &str) -> String {
+    let mut text = text.to_string();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// `prefix` and `text` as one section, or cut at line boundaries into sections under the same
+/// prefix when together they exceed `limit`.
+fn fitted(prefix: String, text: String, limit: usize) -> Vec<String> {
     if prefix.len() + text.len() <= limit {
         return vec![prefix + &text];
     }
@@ -461,6 +548,25 @@ pub(crate) fn stays_inside(root: &Path, relative: &str) -> bool {
         path.push(component);
         !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink())
     })
+}
+
+/// The pages of a PDF with text, with secret-looking lines cut out of each.
+pub(crate) fn read_pdf(root: &Path, relative: &str) -> Result<Vec<Page>, PdfProblem> {
+    if !stays_inside(root, relative) {
+        return Err(PdfProblem::Unreadable);
+    }
+    let path = root.join(relative);
+    let size = fs::metadata(&path)
+        .map_err(|_| PdfProblem::Unreadable)?
+        .len();
+    if size > MAX_PDF_BYTES {
+        return Err(PdfProblem::TooLarge);
+    }
+    let bytes = fs::read(&path).map_err(|_| PdfProblem::Unreadable)?;
+    Ok(pdf::pages(&bytes)?
+        .into_iter()
+        .map(|(number, text)| (number, redact(&text)))
+        .collect())
 }
 
 /// Reads a UTF-8 document without its byte order mark, with secret-looking lines cut out.

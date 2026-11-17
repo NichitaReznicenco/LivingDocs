@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{built_at, commit_all, init_repo, write};
+use common::{built_at, commit_all, init_repo, pdf_fixture, write};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::PackageKind;
@@ -74,6 +74,7 @@ fn glossary_reaches_the_provider_and_is_reported_added() {
         &PackageSummary {
             name: "Глоссарий домена".into(),
             kind: PackageKind::Docs,
+            warnings: vec![],
             status: PackageStatus::Added {
                 source_id: sources[0].id.clone()
             },
@@ -155,6 +156,7 @@ fn missing_context_is_reported_skipped_and_creates_no_notebook() {
         &PackageSummary {
             name: "Глоссарий домена".into(),
             kind: PackageKind::Docs,
+            warnings: vec![],
             status: PackageStatus::Skipped {
                 reason: "нет CONTEXT.md".into()
             },
@@ -417,6 +419,7 @@ fn project_without_client_documents_syncs_and_reports_the_package_skipped() {
         &PackageSummary {
             name: "Документация заказчика".into(),
             kind: PackageKind::Client,
+            warnings: vec![],
             status: PackageStatus::Skipped {
                 reason: "нет docs/client".into()
             },
@@ -426,6 +429,47 @@ fn project_without_client_documents_syncs_and_reports_the_package_skipped() {
         glossary_summary(&summary).status,
         PackageStatus::Added { .. }
     ));
+}
+
+#[test]
+fn client_pdf_without_text_is_named_by_a_warning_in_the_summary_every_sync() {
+    let (_tmp, root) = project(true);
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    write(&root, "docs/client/project.md", "# Требования\n");
+    let scan = root.join("docs/client/originals/scan.pdf");
+    fs::create_dir_all(scan.parent().unwrap()).unwrap();
+    fs::write(&scan, pdf_fixture("no-text-layer.pdf")).unwrap();
+
+    let first = sync_project(&root, &provider, &store, built_at()).unwrap();
+    let second = sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let warning = "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен";
+    for summary in [&first, &second] {
+        let client = summary
+            .packages
+            .iter()
+            .find(|package| package.name == "Документация заказчика")
+            .unwrap_or_else(|| panic!("no client package in {summary:?}"));
+        assert_eq!(client.warnings, vec![warning.to_string()], "{summary:?}");
+    }
+    assert!(matches!(
+        &second
+            .packages
+            .iter()
+            .find(|p| p.kind == PackageKind::Client)
+            .unwrap()
+            .status,
+        PackageStatus::Unchanged { .. }
+    ));
+    let json = serde_json::to_value(&first).unwrap();
+    let client_json = json["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["kind"] == "client")
+        .unwrap();
+    assert_eq!(client_json["warnings"], serde_json::json!([warning]));
 }
 
 #[test]

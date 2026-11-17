@@ -43,6 +43,12 @@ function statusText(report: PackageSummary): string {
 /** Statuses that carry a reason; the rest show up as notebook marks in the file list. */
 const NEEDS_ATTENTION: ReadonlySet<PackageStatus["status"]> = new Set(["removed", "skipped", "failed"]);
 
+/** What the summary says of a package: its reason when its status carries one, then a warning per file it left out. */
+function attentionNotes(report: PackageSummary): string[] {
+  const reason = NEEDS_ATTENTION.has(report.status) ? [statusText(report)] : [];
+  return [...reason, ...(report.warnings ?? []).map((warning) => `предупреждение: ${warning}`)];
+}
+
 const TALLY_LABELS: ReadonlyArray<[PackageStatus["status"], string]> = [
   ["added", "добавлено"],
   ["replaced", "изменено"],
@@ -359,7 +365,7 @@ export function SyncPanel() {
 
   const shown = synced !== null && synced.root === root.trim() ? synced : null;
   const summary = shown?.summary ?? null;
-  const attention = summary?.packages.filter((report) => NEEDS_ATTENTION.has(report.status)) ?? [];
+  const attention = summary?.packages.filter((report) => attentionNotes(report).length > 0) ?? [];
   const manifestProblem =
     freshnessProblem !== null && freshnessProblem.root === root.trim() && freshnessProblem.message !== error
       ? freshnessProblem.message
@@ -451,7 +457,7 @@ export function SyncPanel() {
                 {attention.map((report) => (
                   <li key={report.name} className={`package package--${report.status}`}>
                     <span className={`kind-badge kind-badge--${report.kind}`}>{KIND_NAMES[report.kind]}</span> {report.name} —{" "}
-                    {statusText(report)}
+                    {attentionNotes(report).join("; ")}
                   </li>
                 ))}
               </ul>

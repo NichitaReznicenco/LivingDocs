@@ -73,7 +73,7 @@ describe("ProjectFiles", () => {
   it("opens a file of the tree in the document dialog", async () => {
     const calls = mockFiles(
       () => listed,
-      (path) => ({ path, kind: "code", before: "export function api() {}\n", marked: null, after: "" }),
+      (path) => ({ path, kind: "code", page: null, before: "export function api() {}\n", marked: null, after: "" }),
     );
     const user = userEvent.setup();
     render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);

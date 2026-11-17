@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use common::{built_at, commit_all, git, init_repo, write};
+use common::{built_at, commit_all, git, init_repo, pdf_fixture, write};
 use livingdocs_core::analysis::{
     AnalysisError, AnalysisStep, Item, Layer, MismatchKind, MismatchReport, PairState, Place,
     SavedReport, analyze_project,
@@ -401,6 +401,7 @@ fn place(layer: Layer, package: &str, path: &str, lines: (usize, usize), cited: 
         path: path.into(),
         line_from: lines.0,
         line_to: lines.1,
+        page: None,
         cited_text: cited.into(),
     }
 }
@@ -736,6 +737,65 @@ fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_s
     let json: MismatchReport =
         serde_json::from_str(&fs::read_to_string(root.join(REPORT_JSON)).unwrap()).unwrap();
     assert_eq!(json, saved.report);
+}
+
+const IN_RUSSIAN: &str = "Отчёт о несоответствиях пишется на русском";
+
+#[test]
+fn footnote_on_a_client_pdf_gives_its_file_and_page_in_the_report_and_its_files() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let brief = root.join("docs/client/originals/brief.pdf");
+    fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    fs::write(&brief, pdf_fixture("cyrillic-two-pages.pdf")).unwrap();
+    let provider = Scripted::new(vec![
+        text(
+            "1. **Требование без реализации**: язык отчёта задан в брифе [1], а глоссарий держит \
+             отчёт только в окне [2].\n",
+            vec![(1, CLIENT, IN_RUSSIAN), (2, GLOSSARY, ONLY_IN_WINDOW)],
+        ),
+        clean(),
+        clean(),
+    ]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert_eq!(
+        items(&saved.report, 0)[0].places,
+        vec![
+            Place {
+                page: Some(2),
+                ..place(
+                    Layer::Client,
+                    CLIENT,
+                    "docs/client/originals/brief.pdf",
+                    (3, 4),
+                    IN_RUSSIAN
+                )
+            },
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW
+            ),
+        ]
+    );
+    let markdown = fs::read_to_string(root.join(REPORT_MD)).unwrap();
+    assert!(
+        markdown.contains(
+            "Точные строки:\n\
+             - `docs/client/originals/brief.pdf, стр. 2` — документация заказчика\n\
+             - `CONTEXT.md:4-4` — техническая документация\n"
+        ),
+        "{markdown}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(REPORT_JSON)).unwrap()).unwrap();
+    let places = &json["pairs"][0]["items"][0]["places"];
+    assert_eq!(places[0]["page"], 2);
+    assert!(places[1].get("page").is_none(), "{places}");
 }
 
 #[test]

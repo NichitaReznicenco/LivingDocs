@@ -38,6 +38,14 @@ pub fn commit_all(dir: &Path, message: &str) {
     git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
 }
 
+/// A PDF of `tests/fixtures/pdf`, printed by Edge from the HTML file of the same name.
+pub fn pdf_fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pdf")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
 /// Writes `relative` under `root`, creating its folders.
 pub fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);

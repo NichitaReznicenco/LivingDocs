@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::scripted_cli::{ScriptedRunner, ok};
-use common::{built_at, commit_all, git, init_repo};
-use livingdocs_core::chat::{ChatAnswer, Citation, ask_project};
+use common::{built_at, commit_all, git, init_repo, pdf_fixture};
+use livingdocs_core::chat::{ChatAnswer, Citation, CitedPage, ask_project};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
 use livingdocs_core::notebooklm_provider::NotebookLmProvider;
@@ -313,6 +313,62 @@ fn citation_of_a_client_document_is_of_the_client_kind() {
         .map(|c| (c.package.as_deref(), c.kind))
         .collect();
     assert_eq!(cited, vec![(Some("Код: src"), Some(PackageKind::Code))]);
+}
+
+#[test]
+fn citation_of_a_client_pdf_names_its_file_and_page_and_one_of_markdown_none() {
+    let provider = FakeProvider::new();
+    let (_project, root) = project_root();
+    fs::create_dir_all(root.join("docs/client/originals")).unwrap();
+    fs::write(
+        root.join("docs/client/project.md"),
+        "# Требования\n\nNFR-003: конфиденциальность — отправка только с разрешения.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/client/originals/brief.pdf"),
+        pdf_fixture("cyrillic-two-pages.pdf"),
+    )
+    .unwrap();
+    let (_app, store) = app_store();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let about_pdf = ask_project(
+        &root,
+        "На каком языке пишется отчёт о несоответствиях?",
+        &provider,
+        &store,
+    )
+    .unwrap();
+    let about_markdown = ask_project(
+        &root,
+        "Что заказчик требует о конфиденциальности?",
+        &provider,
+        &store,
+    )
+    .unwrap();
+
+    let cited: Vec<(&str, Option<&CitedPage>)> = about_pdf
+        .citations
+        .iter()
+        .map(|c| (c.cited_text.as_str(), c.page.as_ref()))
+        .collect();
+    assert_eq!(
+        cited,
+        vec![(
+            "Отчёт о несоответствиях пишется на",
+            Some(&CitedPage {
+                path: "docs/client/originals/brief.pdf".into(),
+                page: 2,
+            })
+        )]
+    );
+    let pages: Vec<Option<&CitedPage>> = about_markdown
+        .citations
+        .iter()
+        .map(|c| c.page.as_ref())
+        .collect();
+    assert_eq!(pages, vec![None]);
 }
 
 #[test]

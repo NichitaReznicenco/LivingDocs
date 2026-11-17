@@ -180,7 +180,8 @@ pub struct Item {
     pub places: Vec<Place>,
 }
 
-/// Exact lines of one side of a mismatch, 1-based and inclusive.
+/// Exact lines of one side of a mismatch, 1-based and inclusive; in a PDF, `page` is its page and
+/// the lines are counted within that page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub layer: Layer,
@@ -188,6 +189,8 @@ pub struct Place {
     pub path: String,
     pub line_from: usize,
     pub line_to: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
     pub cited_text: String,
 }
 
@@ -530,9 +533,8 @@ fn places(
             let Some(place) = place(reference, manifest, catalog) else {
                 continue;
             };
-            let known = places.iter().any(|p| {
-                (&p.path, p.line_from, p.line_to) == (&place.path, place.line_from, place.line_to)
-            });
+            let at = |p: &Place| (p.path.clone(), p.page, p.line_from, p.line_to);
+            let known = places.iter().any(|p| at(p) == at(&place));
             if !known {
                 places.push(place);
             }
@@ -554,6 +556,7 @@ fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Optio
         package: package.clone(),
         line_from,
         line_to,
+        page: found.page,
         path: found.path,
         cited_text: reference.cited_text.clone(),
     })

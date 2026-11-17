@@ -9,6 +9,11 @@ export type Opened =
   | { state: "shown"; view: DocumentView; cited: string | null }
   | { state: "failed"; title: string; message: string };
 
+/** The file's path, with the page when one page of a PDF is shown. */
+function viewTitle(view: DocumentView): string {
+  return view.page === null ? view.path : `${view.path}, стр. ${view.page}`;
+}
+
 /**
  * A project file over the window, the cited fragment marked and scrolled into view.
  * Esc, the close button and a click on the backdrop close it; focus goes back where it was.
@@ -36,7 +41,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     mark.current?.scrollIntoView?.({ block: "center" });
   }, [opened]);
 
-  const title = opened.state === "shown" ? opened.view.path : opened.title;
+  const title = opened.state === "shown" ? viewTitle(opened.view) : opened.title;
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>

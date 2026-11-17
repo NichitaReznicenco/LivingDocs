@@ -10,6 +10,7 @@ pub mod manifest;
 pub mod media;
 pub mod notebooklm_provider;
 pub mod package;
+mod pdf;
 pub mod provider;
 mod reconcile;
 pub mod report_files;

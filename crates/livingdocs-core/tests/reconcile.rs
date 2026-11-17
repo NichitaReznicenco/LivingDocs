@@ -100,6 +100,7 @@ fn built(name: &str, body: &str, commit: &str, built_at: &str) -> PackageOutcome
         content_hash: content_hash(body),
         commit: commit.into(),
         built_at: built_at.into(),
+        warnings: vec![],
     })
 }
 

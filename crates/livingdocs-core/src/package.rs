@@ -63,6 +63,8 @@ pub struct Package {
     /// The header's commit and build date, kept so a citation can name the build it came from.
     pub commit: String,
     pub built_at: String,
+    /// Files left out of the package and why, told in the sync summary; on the first part only.
+    pub warnings: Vec<String>,
 }
 
 /// Renders the front-matter header followed by the body verbatim.

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
 
-use crate::analysis::{MismatchKind, MismatchReport, PairState, SavedReport};
+use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
 use crate::composer::stays_inside;
 use crate::store_file::write_new;
 use crate::sync::SyncError;
@@ -122,20 +122,22 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
                     }
                     out.push_str("Точные строки:\n");
                     for place in &item.places {
-                        let _ = writeln!(
-                            out,
-                            "- `{}:{}-{}` — {}",
-                            place.path,
-                            place.line_from,
-                            place.line_to,
-                            place.layer.name()
-                        );
+                        let _ =
+                            writeln!(out, "- `{}` — {}", place_label(place), place.layer.name());
                     }
                 }
             }
         }
     }
     out
+}
+
+/// `path:from-to`, or `path, стр. N` in a PDF, where lines within a page mean little to people.
+fn place_label(place: &Place) -> String {
+    match place.page {
+        Some(page) => format!("{}, стр. {page}", place.path),
+        None => format!("{}:{}-{}", place.path, place.line_from, place.line_to),
+    }
 }
 
 fn capitalized(text: &str) -> String {

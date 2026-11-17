@@ -11,7 +11,8 @@ use chrono::DateTime;
 use serde::Serialize;
 
 use crate::composer::{
-    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose, read_document,
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose, is_pdf, read_document,
+    read_pdf,
 };
 use crate::package::PackageKind;
 use crate::sync::{SyncError, project_key};
@@ -21,10 +22,12 @@ use crate::sync::{SyncError, project_key};
 const ANCHOR_CHARS: usize = 40;
 
 /// The file's text split around the marked fragment; `marked` is `None` when nothing is marked.
+/// `page` is the PDF page shown alone; a whole PDF is shown page by page with `page` `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocumentView {
     pub path: String,
     pub kind: PackageKind,
+    pub page: Option<u32>,
     pub before: String,
     pub marked: Option<String>,
     pub after: String,
@@ -36,9 +39,11 @@ struct CatalogFile {
     path: String,
 }
 
-/// A file of `package` read as the notebook got it, with the byte range of a cited fragment.
+/// A file of `package` read as the notebook got it, with the byte range of a cited fragment; for
+/// a PDF, `file_text` is the text of `page` alone.
 pub(crate) struct Found {
     pub path: String,
+    pub page: Option<u32>,
     pub file_text: String,
     pub start: usize,
     pub end: usize,
@@ -91,17 +96,20 @@ impl<'a> Catalog<'a> {
         Ok(Self { root, files })
     }
 
-    /// The first file of `package`, in catalog order, that holds `cited_text`.
+    /// The first file of `package`, in catalog order, that holds `cited_text`; a PDF is searched
+    /// page by page, as the notebook got it.
     pub(crate) fn find(&self, package: &str, cited_text: &str) -> Result<Option<Found>, SyncError> {
         for file in self.files_of(package) {
-            let text = self.read(file)?;
-            if let Some((start, end)) = locate(&text, cited_text) {
-                return Ok(Some(Found {
-                    path: file.path.clone(),
-                    file_text: text,
-                    start,
-                    end,
-                }));
+            for (page, text) in self.read(file)? {
+                if let Some((start, end)) = locate(&text, cited_text) {
+                    return Ok(Some(Found {
+                        path: file.path.clone(),
+                        page,
+                        file_text: text,
+                        start,
+                        end,
+                    }));
+                }
             }
         }
         Ok(None)
@@ -113,9 +121,18 @@ impl<'a> Catalog<'a> {
             .filter(move |file| file.package == package)
     }
 
-    fn read(&self, file: &CatalogFile) -> Result<String, SyncError> {
-        read_document(self.root, &file.path)
-            .map_err(|_| SyncError::NotInNotebook(file.path.clone()))
+    /// The file's text as one unnumbered piece, or a PDF's pages with their numbers.
+    fn read(&self, file: &CatalogFile) -> Result<Vec<(Option<u32>, String)>, SyncError> {
+        let not_in_notebook = || SyncError::NotInNotebook(file.path.clone());
+        if is_pdf(&file.path) {
+            let pages = read_pdf(self.root, &file.path).map_err(|_| not_in_notebook())?;
+            return Ok(pages
+                .into_iter()
+                .map(|(number, text)| (Some(number), text))
+                .collect());
+        }
+        let text = read_document(self.root, &file.path).map_err(|_| not_in_notebook())?;
+        Ok(vec![(None, text)])
     }
 }
 
@@ -141,6 +158,7 @@ pub fn open_citation(
         return Ok(DocumentView {
             path: found.path,
             kind: PackageKind::of(package),
+            page: found.page,
             before: found.file_text[..found.start].to_string(),
             marked: Some(found.file_text[found.start..found.end].to_string()),
             after: found.file_text[found.end..].to_string(),
@@ -153,9 +171,19 @@ pub fn open_citation(
     Ok(unmarked(file, catalog.read(file)?))
 }
 
-fn unmarked(file: &CatalogFile, text: String) -> DocumentView {
+/// The whole file; a PDF page by page, each page under its number.
+fn unmarked(file: &CatalogFile, pieces: Vec<(Option<u32>, String)>) -> DocumentView {
+    let text = pieces
+        .into_iter()
+        .map(|(page, text)| match page {
+            None => text,
+            Some(number) => format!("=== стр. {number} ===\n\n{text}\n"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     DocumentView {
         kind: PackageKind::of(&file.package),
+        page: None,
         path: file.path.clone(),
         before: text,
         marked: None,

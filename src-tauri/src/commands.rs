@@ -913,7 +913,8 @@ mod tests {
                 "kind": "docs",
                 "commit": "вне git",
                 "built_at": null,
-                "cited_text": "Пакет — единица компоновки."
+                "cited_text": "Пакет — единица компоновки.",
+                "page": null
             }])
         );
     }

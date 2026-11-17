@@ -160,6 +160,29 @@ describe("SyncPanel", () => {
     expect(within(code).getByText("код")).toHaveClass("kind-badge--code");
   });
 
+  it("warns of a file a synced package left out, naming it", async () => {
+    mockBackend(() =>
+      summary([
+        {
+          name: "Документация заказчика",
+          kind: "client",
+          status: "unchanged",
+          source_id: "s-1",
+          warnings: ["docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен"],
+        },
+        { name: "Глоссарий домена", kind: "docs", status: "unchanged", source_id: "s-2" },
+      ]),
+    );
+
+    await syncWithDefaultRoot();
+
+    const [client] = await screen.findAllByRole("listitem");
+    expect(client).toHaveTextContent(
+      "Документация заказчика — предупреждение: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("shows a failed package with its reason", async () => {
     mockBackend(() =>
       summary([{ name: "Глоссарий домена", kind: "docs", status: "failed", reason: "CONTEXT.md не в кодировке UTF-8" }]),

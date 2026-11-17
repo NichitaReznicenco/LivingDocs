@@ -2,7 +2,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::write;
+use common::{pdf_fixture, write};
 use livingdocs_core::document::{open_citation, open_file};
 use livingdocs_core::package::PackageKind;
 use livingdocs_core::sync::SyncError;
@@ -93,12 +93,71 @@ fn citation_of_a_client_document_opens_it_with_the_requirement_marked() {
 
     assert_eq!(view.path, "docs/client/project.md");
     assert_eq!(view.kind, PackageKind::Client);
+    assert_eq!(view.page, None);
     assert_eq!(view.before, "# Общие требования\n\n- **");
     assert_eq!(
         view.marked.as_deref(),
         Some("NFR-003** Документы уходят в блокнот только с разрешения")
     );
     assert_eq!(view.after, ".\n- **NFR-004** PDF читаются.\n");
+}
+
+/// The client's folder with a Markdown file and a brief in PDF only, which sorts first.
+fn project_with_pdf_brief() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = project();
+    write(&root, "docs/client/project.md", "# Общие требования\n");
+    let brief = root.join("docs/client/originals/brief.pdf");
+    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    std::fs::write(brief, pdf_fixture("cyrillic-two-pages.pdf")).unwrap();
+    (dir, root)
+}
+
+#[test]
+fn citation_of_a_client_pdf_opens_the_page_holding_it_with_the_quote_marked() {
+    let (_dir, root) = project_with_pdf_brief();
+
+    let view = open_citation(
+        &root,
+        "Документация заказчика",
+        "Отчёт о несоответствиях пишется на русском",
+    )
+    .unwrap();
+
+    assert_eq!(view.path, "docs/client/originals/brief.pdf");
+    assert_eq!(view.kind, PackageKind::Client);
+    assert_eq!(view.page, Some(2));
+    assert_eq!(view.before, "Вторая страница брифа.\n\n");
+    assert_eq!(
+        view.marked.as_deref(),
+        Some("Отчёт о несоответствиях пишется на\nрусском")
+    );
+    assert_eq!(view.after, ".");
+}
+
+#[test]
+fn client_pdf_opens_by_path_page_by_page() {
+    let (_dir, root) = project_with_pdf_brief();
+
+    let view = open_file(&root, "docs/client/originals/brief.pdf").unwrap();
+
+    assert_eq!(view.kind, PackageKind::Client);
+    assert_eq!(view.page, None);
+    assert_eq!(
+        view.before,
+        "=== стр. 1 ===\n\
+         \n\
+         Первая страница брифа.\n\
+         \n\
+         Синхронизация занимает не больше минуты.\n\
+         \n\
+         === стр. 2 ===\n\
+         \n\
+         Вторая страница брифа.\n\
+         \n\
+         Отчёт о несоответствиях пишется на\n\
+         русском.\n"
+    );
+    assert_eq!(view.marked, None);
 }
 
 #[test]

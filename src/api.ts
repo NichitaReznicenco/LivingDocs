@@ -13,7 +13,8 @@ export type Freshness = { state: "untracked" | "never_synced" | "up_to_date" | "
 /** Whose word a package is: the project's own documentation, the client's documents, or code. */
 export type PackageKind = "docs" | "client" | "code";
 
-export type PackageSummary = { name: string; kind: PackageKind } & PackageStatus;
+/** `warnings` name the files the package left out, such as a PDF without text; absent when there are none. */
+export type PackageSummary = { name: string; kind: PackageKind; warnings?: string[] } & PackageStatus;
 
 /** A package as the notebook would get it: the files it is built from and how it compares with the notebook. */
 export type PackageFiles = { name: string; kind: PackageKind; files: string[] } & (
@@ -31,7 +32,13 @@ export type Settings = {
   notebooklm_path: string | null;
 };
 
-/** `package`, `kind`, `commit` and `built_at` are null for a source the manifest does not know. */
+/** The PDF and its 1-based page a citation quotes. */
+export type CitedPage = { path: string; page: number };
+
+/**
+ * `package`, `kind`, `commit` and `built_at` are null for a source the manifest does not know;
+ * `page` is set only when the quote is found on a page of a client PDF.
+ */
 export type Citation = {
   number: number;
   package: string | null;
@@ -39,6 +46,7 @@ export type Citation = {
   commit: string | null;
   built_at: string | null;
   cited_text: string;
+  page: CitedPage | null;
 };
 
 export type ChatAnswer = {
@@ -50,6 +58,8 @@ export type ChatAnswer = {
 export type DocumentView = {
   path: string;
   kind: PackageKind;
+  /** The PDF page shown alone; null for other files and for a whole PDF shown page by page. */
+  page: number | null;
   before: string;
   marked: string | null;
   after: string;
@@ -67,6 +77,8 @@ export type Place = {
   path: string;
   line_from: number;
   line_to: number;
+  /** The page of a PDF, whose lines are counted within it; absent for other files. */
+  page?: number;
   cited_text: string;
 };
 

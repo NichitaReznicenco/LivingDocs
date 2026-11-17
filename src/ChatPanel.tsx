@@ -79,7 +79,7 @@ function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitati
       type="button"
       className={`footnote footnote--${kind}`}
       aria-label={`Сноска ${citation.number}: ${KIND_NAMES[kind]}`}
-      title={`${citation.package} — открыть`}
+      title={`${citedSource(citation)} — открыть`}
       onClick={() => onOpen(citation)}
     >
       [{citation.number}]
@@ -115,11 +115,18 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
   );
 }
 
+/** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
+function citedSource(citation: Citation): string | null {
+  if (citation.page === null) return citation.package;
+  const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
+  return `${fileName}, стр. ${citation.page.page}`;
+}
+
 /** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
 function citationLabel(citation: Citation): string {
   if (citation.package === null) return `[${citation.number}] источник вне проекта`;
   return [
-    `[${citation.number}] ${citation.package}`,
+    `[${citation.number}] ${citedSource(citation)}`,
     citation.commit === null ? "коммит неизвестен" : `коммит ${citation.commit}`,
     citation.built_at,
   ]
@@ -175,7 +182,9 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
 
 type OpenSource = (pkg: string, cited: string) => void;
 
+/** `path:from-to`, or `path, стр. N` in a PDF. */
 function placeLabel(place: Place): string {
+  if (place.page !== undefined) return `${place.path}, стр. ${place.page}`;
   return `${place.path}:${place.line_from}-${place.line_to}`;
 }
 
