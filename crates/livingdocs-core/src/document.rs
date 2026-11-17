@@ -5,17 +5,18 @@
 //! rendering of the source, without Markdown and with lines joined, so neither its text nor its
 //! character offsets match the file byte for byte.
 
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Instant;
 
 use chrono::DateTime;
 use serde::Serialize;
 
 use crate::composer::{
-    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
-    is_pdf, read_document, read_pdf,
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome,
+    compose_with_pdf_pages, is_pdf, read_document,
 };
 use crate::package::PackageKind;
+use crate::pdf::Page;
 use crate::sync::{SyncError, project_key};
 
 /// A quote longer than this is anchored by its start and end, so an edit in its middle still
@@ -60,17 +61,19 @@ impl Found {
 }
 
 /// Every file of every ready package, the way a sync would compose them now; composed once and
-/// searched for as many citations as needed.
+/// searched for as many citations as needed. The PDFs' pages are kept from composing: reading a
+/// PDF takes a child process each time.
 pub(crate) struct Catalog<'a> {
     root: &'a Path,
     files: Vec<CatalogFile>,
+    pdf_pages: BTreeMap<String, Vec<Page>>,
 }
 
 impl<'a> Catalog<'a> {
     pub(crate) fn load(root: &'a Path) -> Result<Self, SyncError> {
         project_key(root)?;
         let no_commit = |_: &[String]| String::new();
-        let outcomes = compose(&BuildContext {
+        let (outcomes, pdf_pages) = compose_with_pdf_pages(&BuildContext {
             repo: root,
             project: "",
             built_at: DateTime::UNIX_EPOCH.fixed_offset(),
@@ -95,7 +98,11 @@ impl<'a> Catalog<'a> {
                     })
             })
             .collect();
-        Ok(Self { root, files })
+        Ok(Self {
+            root,
+            files,
+            pdf_pages,
+        })
     }
 
     /// The first file of `package`, in catalog order, that holds `cited_text`; a PDF is searched
@@ -123,18 +130,16 @@ impl<'a> Catalog<'a> {
             .filter(move |file| file.package == package)
     }
 
-    /// The file's text as one unnumbered piece, or a PDF's pages with their numbers; one PDF
-    /// opened on its own gets the whole reading budget of a build.
+    /// The file's text as one unnumbered piece, or a PDF's pages, as composed, with their numbers.
     fn read(&self, file: &CatalogFile) -> Result<Vec<Piece>, SyncError> {
         let not_in_notebook = || SyncError::NotInNotebook(file.path.clone());
         if is_pdf(&file.path) {
-            let deadline = Instant::now() + DEFAULT_MAX_PDF_READING;
-            let pages = read_pdf(self.root, &file.path, deadline).map_err(|_| not_in_notebook())?;
+            let pages = self.pdf_pages.get(&file.path).ok_or_else(not_in_notebook)?;
             return Ok(pages
-                .into_iter()
+                .iter()
                 .map(|page| Piece {
                     page: Some(page.number),
-                    text: page.text,
+                    text: page.text.clone(),
                 })
                 .collect());
         }

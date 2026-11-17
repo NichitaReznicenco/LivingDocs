@@ -3,7 +3,7 @@ mod cli;
 mod commands;
 mod settings;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use background::HeadlessExit;
@@ -17,12 +17,14 @@ pub fn run() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match cli::parse(&args) {
         Launch::Window => {
-            read_pdfs_in_child();
-            run_window(context())
+            let context = context();
+            read_pdfs_in_child(app_data_dir(&context.config().identifier).as_deref());
+            run_window(context)
         }
         Launch::Sync { root } => {
-            read_pdfs_in_child();
-            let exit = sync_without_window(&root, &context().config().identifier);
+            let identifier = context().config().identifier.clone();
+            read_pdfs_in_child(app_data_dir(&identifier).as_deref());
+            let exit = sync_without_window(&root, &identifier);
             std::process::exit(exit.code())
         }
         Launch::PdfPages => {
@@ -39,9 +41,22 @@ pub fn run() {
 
 /// Client PDFs are read by this executable run as a child with a memory limit. Without a path
 /// to it the child cannot start, and every PDF is refused rather than read in this process.
-fn read_pdfs_in_child() {
+/// Refusals are remembered in `data_dir`; without one, every sync reads every PDF again.
+fn read_pdfs_in_child(data_dir: Option<&Path>) {
     let exe = std::env::current_exe().unwrap_or_default();
-    livingdocs_core::pdf::read_in_child(livingdocs_core::pdf::ChildReader::new(exe));
+    let reader = livingdocs_core::pdf::ChildReader::new(exe);
+    let reader = match data_dir {
+        Some(dir) => reader.with_refusals(dir.join(PDF_REFUSALS_FILE)),
+        None => reader,
+    };
+    livingdocs_core::pdf::read_in_child(reader);
+}
+
+const PDF_REFUSALS_FILE: &str = "pdf-refusals.json";
+
+/// The window's data folder: Tauri's `app_data_dir` is the OS data folder plus the identifier.
+fn app_data_dir(identifier: &str) -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join(identifier))
 }
 
 fn run_window(context: tauri::Context<tauri::Wry>) {
@@ -77,9 +92,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
         .expect("error while running tauri application");
 }
 
-/// Uses the window's data folder: Tauri's `app_data_dir` is the OS data folder plus the identifier.
 fn sync_without_window(root: &Path, identifier: &str) -> HeadlessExit {
-    let Some(data_dir) = dirs::data_dir().map(|dir| dir.join(identifier)) else {
+    let Some(data_dir) = app_data_dir(identifier) else {
         eprintln!("Папка данных приложения не найдена");
         return HeadlessExit::NotSynced;
     };
@@ -103,10 +117,12 @@ mod tests {
     use super::read_pdfs_in_child;
 
     /// The child is this test binary, which does not answer as the app does: a refused brief
-    /// shows it was sent to a child of this executable instead of being read here.
+    /// shows it was sent to a child of this executable instead of being read here, and the
+    /// refusal is remembered in the data folder given, never in the real one.
     #[test]
     fn client_pdfs_are_sent_to_a_child_of_this_executable() {
         let project = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
         let originals = project.path().join("docs/client/originals");
         fs::create_dir_all(&originals).unwrap();
         fs::write(
@@ -123,7 +139,7 @@ mod tests {
         )
         .unwrap();
 
-        read_pdfs_in_child();
+        read_pdfs_in_child(Some(data_dir.path()));
         let outcomes = compose(&BuildContext {
             repo: project.path(),
             project: "LivingDocs",
@@ -150,5 +166,8 @@ mod tests {
                     .to_string()
             ]]
         );
+        let refusals = fs::read_to_string(data_dir.path().join("pdf-refusals.json"))
+            .expect("the brief's refusal is not remembered in the data folder");
+        assert!(refusals.contains("\"Exhausted\""), "{refusals}");
     }
 }

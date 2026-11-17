@@ -64,8 +64,25 @@ pub enum PdfProblem {
     /// The child reading the PDF died: out of its memory limit, out of stack, or garbled.
     Exhausted,
     TimedOut,
-    /// Not read at all: the PDFs before it spent the build's reading budget.
+    /// The build's reading budget ran out before this PDF or while it was read, so nothing tells
+    /// whether the PDF itself is too slow.
     OutOfTime,
+}
+
+impl PdfProblem {
+    /// The same content gives the same problem again: worth remembering. `Unreadable` also
+    /// stands for a child that did not start, and the budget's problems belong to the build.
+    pub(crate) fn is_the_files_fault(self) -> bool {
+        match self {
+            Self::NoText
+            | Self::Inflates
+            | Self::TooManyPages
+            | Self::Looped
+            | Self::Exhausted
+            | Self::TimedOut => true,
+            Self::Unreadable | Self::TooLarge | Self::OutOfTime => false,
+        }
+    }
 }
 
 impl fmt::Display for PdfProblem {

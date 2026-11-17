@@ -169,6 +169,122 @@ fn answer_with_impossible_page_numbers_is_refused() {
     assert_eq!(reader.read(&brief()), Err(PdfProblem::Exhausted));
 }
 
+/// A stand-in child that adds a line to `runs.txt` beside it each time it starts, then runs
+/// `then`.
+#[cfg(windows)]
+fn counting_reader(folder: &Path, then: &str, timeout: Duration) -> ChildReader {
+    let script = format!("@echo run>>\"%~dp0runs.txt\"\r\n{then}");
+    batch_reader(folder, &script, timeout)
+}
+
+#[cfg(windows)]
+fn runs(folder: &Path) -> usize {
+    std::fs::read_to_string(folder.join("runs.txt")).map_or(0, |runs| runs.lines().count())
+}
+
+#[cfg(windows)]
+const DIES: &str = "@exit /b 1\r\n";
+#[cfg(windows)]
+const SPINS: &str = "@:spin\r\n@goto spin\r\n";
+#[cfg(windows)]
+const ANSWERS_A_PAGE: &str = "@echo {\"Ok\":[{\"number\":1,\"text\":\"x\"}]}\r\n";
+#[cfg(windows)]
+const PDF_A: &[u8] = b"%PDF-1.7 A";
+#[cfg(windows)]
+const PDF_B: &[u8] = b"%PDF-1.7 B";
+
+#[cfg(windows)]
+#[test]
+fn refused_pdf_starts_no_child_until_it_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let reader = counting_reader(folder.path(), DIES, TEST_TIMEOUT)
+        .with_refusals(folder.path().join("pdf-refusals.json"));
+
+    assert_eq!(reader.read(PDF_A), Err(PdfProblem::Exhausted));
+    assert_eq!(reader.read(PDF_A), Err(PdfProblem::Exhausted));
+    assert_eq!(runs(folder.path()), 1);
+    assert_eq!(reader.read(PDF_B), Err(PdfProblem::Exhausted));
+    assert_eq!(runs(folder.path()), 2);
+}
+
+/// A refusal holds for the reader that gave it: a reader with other limits tries again.
+#[cfg(windows)]
+#[test]
+fn refusal_by_a_reader_with_other_limits_is_tried_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let refusals = folder.path().join("pdf-refusals.json");
+    let strict = counting_reader(folder.path(), DIES, TEST_TIMEOUT).with_refusals(&refusals);
+    let roomier = counting_reader(folder.path(), DIES, TEST_TIMEOUT)
+        .with_limits(2 * TEST_MEMORY_LIMIT_BYTES, TEST_TIMEOUT)
+        .with_refusals(&refusals);
+
+    assert_eq!(strict.read(PDF_A), Err(PdfProblem::Exhausted));
+    assert_eq!(roomier.read(PDF_A), Err(PdfProblem::Exhausted));
+
+    assert_eq!(runs(folder.path()), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn pdf_that_took_the_whole_timeout_is_remembered() {
+    let folder = tempfile::tempdir().unwrap();
+    let reader = counting_reader(folder.path(), SPINS, Duration::from_secs(1))
+        .with_refusals(folder.path().join("pdf-refusals.json"));
+
+    assert_eq!(reader.read(PDF_A), Err(PdfProblem::TimedOut));
+    let again = std::time::Instant::now();
+    assert_eq!(reader.read(PDF_A), Err(PdfProblem::TimedOut));
+
+    assert!(
+        again.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        again.elapsed()
+    );
+    assert_eq!(runs(folder.path()), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn broken_refusal_file_counts_as_empty() {
+    let folder = tempfile::tempdir().unwrap();
+    let refusals = folder.path().join("pdf-refusals.json");
+    std::fs::write(&refusals, "не JSON").unwrap();
+    let reader = counting_reader(folder.path(), DIES, TEST_TIMEOUT).with_refusals(refusals);
+
+    assert_eq!(reader.read(PDF_A), Err(PdfProblem::Exhausted));
+    assert_eq!(reader.read(PDF_A), Err(PdfProblem::Exhausted));
+    assert_eq!(runs(folder.path()), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn pdf_read_once_is_read_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let reader = counting_reader(folder.path(), ANSWERS_A_PAGE, TEST_TIMEOUT)
+        .with_refusals(folder.path().join("pdf-refusals.json"));
+    let page = Ok(vec![Page {
+        number: 1,
+        text: "x".into(),
+    }]);
+
+    assert_eq!(reader.read(PDF_A), page);
+    assert_eq!(reader.read(PDF_A), page);
+    assert_eq!(runs(folder.path()), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn child_that_cannot_start_is_not_remembered() {
+    let folder = tempfile::tempdir().unwrap();
+    let refusals = folder.path().join("pdf-refusals.json");
+    let missing = ChildReader::new(folder.path().join("missing.exe")).with_refusals(&refusals);
+    let counting = counting_reader(folder.path(), DIES, TEST_TIMEOUT).with_refusals(&refusals);
+
+    assert_eq!(missing.read(PDF_A), Err(PdfProblem::Unreadable));
+    assert_eq!(counting.read(PDF_A), Err(PdfProblem::Exhausted));
+    assert_eq!(runs(folder.path()), 1);
+}
+
 #[test]
 fn pdf_read_past_the_timeout_is_given_up() {
     let impatient = ChildReader::new(env!("CARGO_BIN_EXE_livingdocs"))

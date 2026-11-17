@@ -1,6 +1,6 @@
 # NNN: Чтение PDF в дочернем процессе — что осталось после ревью
 
-Status: todo
+Status: done
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: core/pdf, core/pdf_child, core/composer, core/document
@@ -18,11 +18,44 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] PDF, отклонённый по своей вине, не запускает ребёнка на следующих синхронизациях, пока его содержимое не изменится.
-- [ ] PDF, не прочитанный из-за обстановки, читается на следующей синхронизации снова.
-- [ ] Открытие цитаты в модалке не читает PDF повторно.
-- [ ] Известно, появляется ли отчёт WER при нехватке памяти в ребёнке на release-сборке; если да, его нет.
+- [x] PDF, отклонённый по своей вине, не запускает ребёнка на следующих синхронизациях, пока его содержимое не изменится.
+- [x] PDF, не прочитанный из-за обстановки, читается на следующей синхронизации снова.
+- [x] Открытие цитаты в модалке не читает PDF повторно.
+- [x] Известно, появляется ли отчёт WER при нехватке памяти в ребёнке на release-сборке; если да, его нет — не появляется, см. `## Comments`.
 - [x] Пункты 4 и 5 решены или записаны как решение «не делаем» с причиной — записаны при триаже 2026-11-17.
+
+## План
+- **Base:** `feat/mismatch-analysis`, `f540e4d`
+- **Seams:**
+  - `ChildReader::with_refusals(<файл>)` + `ChildReader::read` — кэш отказов, без глобального состояния;
+  - `read_in_child` + `compose` — бюджет сборки (своя тестовая сборка `pdf_reading_budget`);
+  - `open_citation` / `open_file` — каталог модалки (своя тестовая сборка, ребёнок-счётчик);
+  - `read_pdfs_in_child(<папка данных>)` в `src-tauri` — подключение кэша к окну и `sync`.
+- **Счётчик запусков:** ребёнок в тестах — `.bat`, который дописывает строку в `runs.txt` рядом с собой; число строк = число запусков ребёнка.
+- **Решения:**
+  - Таймаут, урезанный остатком бюджета, становится `OutOfTime` («не прочитан: время на чтение PDF вышло»), а не `TimedOut`. Так `TimedOut` всегда значит полный таймаут, то есть вину файла.
+  - Кэш — `%APPDATA%\dev.livingdocs.desktop\pdf-refusals.json`, словарь «SHA-256 содержимого → `PdfProblem`», общий для всех проектов. После `/code-review medium` в ключ вошли версия приложения и лимиты читателя (память, таймаут): отказ старой версии или более строгих лимитов не мешает перечитать файл.
+  - Кэшируются `NoText`, `Inflates`, `TooManyPages`, `Looped`, `Exhausted`, `TimedOut`. Не кэшируются `Unreadable` (неудачный запуск ребёнка неотличим от битого файла, а читается он быстро), `TooLarge` (проверяется до ребёнка), `OutOfTime`.
+  - Гонка окна и хука: побеждает последний писатель, потерянная запись означает лишнее чтение в следующий раз, файл не портится.
+- **Риск:** `Exhausted` из-за нехватки памяти всей машины, а не лимита Job, запомнится как вина файла. Вероятность низкая: бриф читается в десятки МБ, лимит 512 МБ.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Каркас: `ChildReader::with_refusals(path)` хранит путь и не использует его; `read_pdfs_in_child(data_dir: Option<&Path>)` принимает папку и не использует её; `run()` передаёт `dirs::data_dir()/<identifier>` и окну, и `sync` | `src/pdf_child.rs`, `src-tauri/src/lib.rs` | `cargo check --workspace --tests` → ok |
+| 2 | RED: `refused_pdf_starts_no_child_until_it_changes` (падающий ребёнок, PDF A дважды, затем B), `pdf_that_took_the_whole_timeout_is_remembered`, `broken_refusal_file_counts_as_empty` (мусор в файле кэша → чтение идёт, кэш перезаписан) | `src-tauri/tests/pdf_child.rs` | `test-slot.sh -- cargo test -p livingdocs --test pdf_child` → FAIL: `left: 2, right: 1` (запусков) |
+| 2a | Охранные (PASS сразу, ловят пере-кэширование): `pdf_read_once_is_read_again` (ребёнок отвечает страницей → оба чтения запускают ребёнка), `child_that_cannot_start_is_not_remembered` (несуществующий exe → `Unreadable`; тот же PDF через рабочий ребёнок-счётчик запускается) | `src-tauri/tests/pdf_child.rs` | тот же прогон → эти два PASS |
+| 3 | GREEN: модуль `pdf_refusals` (`Refusals`: `known(hash)`, `remember(hash, problem)`, повреждённый файл = пустой, запись через `write_json_atomically`), `PdfProblem::is_the_files_fault()`, проверка кэша в `read_within` до запуска ребёнка и запись после отказа | `src/pdf_refusals.rs`, `src/pdf.rs`, `src/pdf_child.rs`, `src/lib.rs` | `cargo test -p livingdocs --test pdf_child` → PASS |
+| 4 | RED: бюджет — первый PDF при бюджете 1 с и таймауте читателя 2 с даёт «не прочитан: время на чтение PDF вышло»; с кэшем вторая сборка запускает ребёнка снова | `tests/pdf_reading_budget.rs` | `cargo test -p livingdocs-core --test pdf_reading_budget` → FAIL: «читается слишком долго» вместо «время на чтение PDF вышло» |
+| 5 | GREEN: в `read_within` таймаут, урезанный бюджетом, возвращает `OutOfTime` | `src/pdf_child.rs` | тот же → PASS; `pdf_child` → PASS |
+| 6 | RED: `client_pdfs_are_sent_to_a_child_of_this_executable` получает временную папку данных и проверяет, что отказ брифа записан в `pdf-refusals.json` там, а не в настоящем `%APPDATA%` | `src-tauri/src/lib.rs` | `cargo test -p livingdocs --lib` → FAIL: файла кэша нет |
+| 7 | GREEN: `read_pdfs_in_child` подключает `with_refusals(data_dir/pdf-refusals.json)`; без папки данных — без кэша | `src-tauri/src/lib.rs` | тот же → PASS |
+| 8 | RED: `open_citation_reads_each_pdf_once`, `open_file_reads_the_pdf_once` (ребёнок-счётчик отвечает одной страницей ASCII-текста) | `tests/catalog_pdf_reads.rs` (новый, `#![cfg(windows)]`) | `cargo test -p livingdocs-core --test catalog_pdf_reads` → FAIL: `left: 2, right: 1` |
+| 9 | GREEN: `compose` внутри — через `compose_keeping_pdf_pages`, где `client()` складывает прочитанные страницы в словарь; `Catalog` хранит их, `read()` берёт PDF оттуда | `src/composer.rs`, `src/document.rs` | тот же → PASS; `--test open_document`, `--test composer`, `--test chat`, `--test analysis` → PASS |
+| 10 | WER: отметка времени → `test-slot.sh -- cargo test --release -p livingdocs --test pdf_child pdf_that_` (ребёнок — release-exe) → поиск следов с отметки: события «Windows Error Reporting» 1001 и «Application Error» 1000 с `livingdocs.exe` в журнале «Приложение», папки `WER\ReportArchive`/`ReportQueue` (машина и пользователь), `%LOCALAPPDATA%\CrashDumps` | — | след есть или нет — результат в `## Comments` |
+| 10a | Только если след есть: в ветке `pdf-pages` включается глобальный аллокатор-обёртка над `System`, который при отказе выделения памяти завершает процесс через `ExitProcess` с ненулевым кодом, без `__fastfail`; повтор шага 10 | `src-tauri/src/lib.rs` или `src/pdf.rs` | следов нет |
+| 11 | Документация: строки `pdf_child`, `pdf_refusals` в таблице модулей и `pdf-refusals.json` в «Данных на диске» | `docs/architecture.md` | — |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `test-slot.sh -- cargo test --workspace` → 0 failures. `npm test` не нужен: окно и IPC не меняются.
 
 ## Comments
 
@@ -59,15 +92,28 @@ Triage: ready-for-agent
 - Ветка `pdf-pages` в точке входа приложения — место отключения WER, если оно понадобится.
 
 **Приёмка:**
-- [ ] Тест: PDF-бомба отклонена один раз → на второй сборке пакетов ребёнок не запускается, причина пропуска та же.
-- [ ] Тест: тот же путь с другим содержимым читается заново.
-- [ ] Тест: файл, получивший `OutOfTime` или урезанный `TimedOut`, на следующей сборке читается.
-- [ ] Тест: испорченный файл кэша не роняет сборку пакетов.
-- [ ] Тест: `open_citation` по нескольким цитатам одного PDF читает его один раз.
-- [ ] Результат проверки WER на release-сборке записан в тикет; если отчёт был — он подавлен и проверка повторена.
-- [ ] `cargo test` (через очередь `test-slot.sh`), `cargo clippy`, `cargo fmt --check` — зелёные.
+- [x] Тест: PDF-бомба отклонена один раз → на второй сборке пакетов ребёнок не запускается, причина пропуска та же — `refused_pdf_starts_no_child_until_it_changes`, `pdf_that_took_the_whole_timeout_is_remembered`.
+- [x] Тест: тот же путь с другим содержимым читается заново — там же, PDF B.
+- [x] Тест: файл, получивший `OutOfTime` или урезанный `TimedOut`, на следующей сборке читается — `pdfs_past_the_build_budget_are_left_out_and_read_again_next_time`.
+- [x] Тест: испорченный файл кэша не роняет сборку пакетов — `broken_refusal_file_counts_as_empty`.
+- [x] Тест: `open_citation` по нескольким цитатам одного PDF читает его один раз — `opening_a_client_pdf_reads_it_once` (поиск цитаты и открытие файла не запускают ребёнка сверх загрузки каталога).
+- [x] Результат проверки WER на release-сборке записан в тикет; отчёта нет.
+- [x] `cargo test --workspace` (304 passed), `cargo clippy -D warnings`, `cargo fmt --check` — зелёные.
 
 **Вне рамок:**
 - Песочница ребёнка (пункт 4) и лимит памяти на других ОС (пункт 5) — решено «не делаем».
 - Изменение самих лимитов (20 МБ, 64 МБ, 512 МБ, 30 с, 1000 страниц).
 - Показ кэша или его очистка в окне.
+
+### Проверка WER на release-сборке, 2026-11-17
+
+> *Сгенерировано ИИ во время реализации.*
+
+- **Настройки WER машины:** по умолчанию — `Disabled`, `DontShowUI` и `LoggingDisabled` не заданы ни в `HKCU`, ни в `HKLM`: отчёты включены и журналируются.
+- **Прогон:** `cargo test --release -p livingdocs --test pdf_child pdf_that_` — ребёнок `target/release/livingdocs.exe`; затем каждый сбой отдельно: `pdf_that_outgrows_the_memory_limit` (нехватка памяти в Job, `__fastfail`) и `pdf_that_overflows_the_stack` (переполнение стека). Все PASS.
+- **Следы с начала прогона (17:35:20):**
+  - событий «Windows Error Reporting» и «Application Error» в журнале «Приложение» — 0;
+  - в `WER\ReportArchive` и `WER\ReportQueue` (машинные и пользовательские), а также в `%LOCALAPPDATA%\CrashDumps` новых записей нет;
+  - диалогов не было.
+- **Единственная находка:** пустой файл в `ProgramData\Microsoft\Windows\WER\Temp` в 17:47:46, во время первого прогона. Отдельные повторы обоих сбоев нового файла не создали — к сбоям ребёнка он не относится.
+- **Вывод:** отчёта WER с содержимым клиентского PDF не появляется. Шаг 10a (аллокатор-обёртка) не нужен.

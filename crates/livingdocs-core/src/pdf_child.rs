@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pdf::{CHILD_COMMAND, MAX_PAGES, Page, PdfProblem};
+use crate::pdf_refusals::{Refusals, key_of};
 
 /// Far above what reading a 20 MB PDF of text takes, far below what the machine has.
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
@@ -25,6 +26,7 @@ pub struct ChildReader {
     exe: PathBuf,
     memory_limit_bytes: usize,
     timeout: Duration,
+    refusals: Option<Refusals>,
 }
 
 impl ChildReader {
@@ -33,6 +35,16 @@ impl ChildReader {
             exe: exe.into(),
             memory_limit_bytes: DEFAULT_MEMORY_LIMIT_BYTES,
             timeout: DEFAULT_TIMEOUT,
+            refusals: None,
+        }
+    }
+
+    /// PDFs refused for what they are, remembered in `file` by their content, start no child
+    /// again until they change.
+    pub fn with_refusals(self, file: impl Into<PathBuf>) -> Self {
+        Self {
+            refusals: Some(Refusals::new(file.into())),
+            ..self
         }
     }
 
@@ -48,15 +60,48 @@ impl ChildReader {
         self.read_within(bytes, self.timeout)
     }
 
-    /// The PDF goes in and the answer comes out on threads of their own, so the timeout holds
-    /// even for a child that never reads its stdin. It is the shorter of `left` and the
-    /// reader's own.
+    /// A PDF refused for what it is before gets the same problem without a child.
     pub(crate) fn read_within(
         &self,
         bytes: &[u8],
         left: Duration,
     ) -> Result<Vec<Page>, PdfProblem> {
+        let Some(refusals) = &self.refusals else {
+            return self.read_in_child(bytes, left);
+        };
+        let key = key_of(&self.signature(), bytes);
+        if let Some(problem) = refusals.known(&key) {
+            return Err(problem);
+        }
+        let read = self.read_in_child(bytes, left);
+        if let Err(problem) = read
+            && problem.is_the_files_fault()
+        {
+            refusals.remember(&key, problem);
+        }
+        read
+    }
+
+    /// What a refusal depends on besides the PDF: the reading code and the limits it ran under.
+    fn signature(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            env!("CARGO_PKG_VERSION"),
+            self.memory_limit_bytes,
+            self.timeout.as_millis()
+        )
+    }
+
+    /// The PDF goes in and the answer comes out on threads of their own, so the timeout holds
+    /// even for a child that never reads its stdin. It is the shorter of `left` and the
+    /// reader's own; cut short by `left`, it is the build's time that ran out, not the PDF's.
+    fn read_in_child(&self, bytes: &[u8], left: Duration) -> Result<Vec<Page>, PdfProblem> {
         let timeout = self.timeout.min(left);
+        let timed_out = if timeout < self.timeout {
+            PdfProblem::OutOfTime
+        } else {
+            PdfProblem::TimedOut
+        };
         let mut child = self.spawn().map_err(|_| PdfProblem::Unreadable)?;
         let job = match job::limit_memory(&child, self.memory_limit_bytes) {
             Ok(job) => job,
@@ -77,7 +122,7 @@ impl ChildReader {
             let Some(status) = status else {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(PdfProblem::TimedOut);
+                return Err(timed_out);
             };
             parse(status, answer.join().ok().and_then(Result::ok))
         })

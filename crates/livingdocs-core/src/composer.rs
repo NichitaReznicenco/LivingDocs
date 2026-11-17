@@ -93,6 +93,23 @@ const SECTION_SEPARATOR: &str = "\n";
 
 /// Every package of the catalog, in catalog order.
 pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
+    compose_into(ctx, None)
+}
+
+/// The packages and, by path, the pages of every client PDF read for them, so a caller that
+/// looks into the PDFs reads none of them twice.
+pub(crate) fn compose_with_pdf_pages(
+    ctx: &BuildContext,
+) -> (Vec<PackageOutcome>, BTreeMap<String, Vec<Page>>) {
+    let mut pdf_pages = BTreeMap::new();
+    let outcomes = compose_into(ctx, Some(&mut pdf_pages));
+    (outcomes, pdf_pages)
+}
+
+fn compose_into(
+    ctx: &BuildContext,
+    pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
+) -> Vec<PackageOutcome> {
     let mut outcomes = Vec::new();
     outcomes.extend(single_file(ctx, &OVERVIEW));
     outcomes.extend(single_file(ctx, &GLOSSARY));
@@ -100,7 +117,7 @@ pub fn compose(ctx: &BuildContext) -> Vec<PackageOutcome> {
     outcomes.extend(history(ctx));
     outcomes.extend(specs_and_tickets(ctx));
     outcomes.extend(description(ctx));
-    outcomes.extend(client(ctx));
+    outcomes.extend(client(ctx, pdf_pages));
     outcomes.extend(code(ctx));
     outcomes
 }
@@ -237,7 +254,10 @@ fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
 /// Everything the client wrote under `docs/client`, subfolders included, in path order: the
 /// Markdown files and the PDFs no Markdown file of the same name stands beside. Styles and
 /// templates are not read; a PDF without text is left out with a warning naming it.
-fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
+fn client(
+    ctx: &BuildContext,
+    mut pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
+) -> Vec<PackageOutcome> {
     if !stays_inside(ctx.repo, CLIENT_DIR) {
         return vec![skipped(CLIENT_PACKAGE_NAME, &linked_reason(CLIENT_DIR))];
     }
@@ -258,10 +278,15 @@ fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
             continue;
         }
         match read_pdf(ctx.repo, &path, pdf_deadline) {
-            Ok(pages) => documents.push(Document {
-                path,
-                body: Body::Pages(pages),
-            }),
+            Ok(pages) => {
+                if let Some(kept) = pdf_pages.as_deref_mut() {
+                    kept.insert(path.clone(), pages.clone());
+                }
+                documents.push(Document {
+                    path,
+                    body: Body::Pages(pages),
+                });
+            }
             Err(problem) => warnings.push(format!("{path} — {problem}, файл пропущен")),
         }
     }
