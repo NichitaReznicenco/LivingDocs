@@ -29,3 +29,22 @@ Triage: ready-for-agent
 - [ ] Время синхронизации, каждого вопроса и всего анализа записано в spec; если NFR-005 превышен, записана причина.
 - [ ] Способ отделить анализ от разговора чата выбран и записан; разговор чата не удалён без решения человека.
 - [ ] ACC-01 подтверждён живым прогоном и отмечен в spec; документы заказчика не правились.
+
+## План
+- **Base:** `feat/mismatch-analysis`, `616bec6`
+- **Seams:** команды Tauri `analyze` и `analysis_state` (через `window.__TAURI_INTERNALS__.invoke` в окне с CDP), отчёт в `docs/mismatches/`, формулировки вопросов `PAIRS` в `crates/livingdocs-core/src/analysis.rs` (правятся, только если ответы не режутся), раздел «Примечания» в `docs/specs/mismatch-analysis.md`. Кода не добавляем: замеры снимает внешний скрипт, а не продукт.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Человек: вход в Gemini Notebook | — | `notebooklm.exe auth check --test` → ok, без «signed-out page» |
+| 2 | Резервная копия данных приложения и пересборка exe хука на текущем коде | `%APPDATA%\dev.livingdocs.desktop` → `~/.claude/backups/`; `target/debug/livingdocs.exe` | `bash ~/.claude/scripts/test-slot.sh -- cargo build -p livingdocs` → exit 0 |
+| 3 | Запуск окна с отладочным портом из `D:\LivingDocs`; разрешение на LivingDocs поставлено в окне | скрипт `analysis-run.mjs` в scratchpad (polling `analysis_state` раз в 2 с с отметками времени) | `http://127.0.0.1:9222/json/list` → page; `invoke("get_consent", {root})` → `allowed: true` |
+| 4 | Контрольный вопрос в чат с меткой-словом, которого нет в проекте, затем запуск анализа | — | сноска ответа чата сохранена; затем `invoke("analyze", {root})` |
+| 5 | Замер: время каждого шага по смене `analysis_state.step` | лог скрипта в scratchpad | таблица «шаг → секунды», сумма против NFR-005 (≤ 600 с) |
+| 6 | Разбор отчёта: виды пунктов, места обеих сторон, упоминания метки из шага 4 | `docs/mismatches/<дата>.md` + JSON | ≥ 1 пункт с распознанным видом на каждую пару; метка-слово не встречается |
+| 7 | Если ответы не режутся: правка формулировки `PAIRS`, юнит-тесты парсера, пересборка, повтор шагов 4–6 — не больше 3 итераций | `crates/livingdocs-core/src/analysis.rs` | `cargo test -p livingdocs-core analysis` → PASS, затем живой повтор |
+| 8 | Открыть 3 места из отчёта в окне и сверить строки с файлами | — | строки в редакторе совпадают с цитатой |
+| 9 | Если метка просочилась: решение человека о `--new` или о другом способе; иначе запись «разговор чата не влияет» | — | решение записано |
+| 10 | Записать замеры, формулировки, способ отделения и ACC-01 в spec; закрыть тикет | `docs/specs/mismatch-analysis.md` (Примечания), этот тикет | критерии приёмки отмечены, `Status: done` |
+
+**Итоговая проверка:** если менялся код — `bash ~/.claude/scripts/test-slot.sh -- cargo test` → 0 failures и `npm test`; иначе — файл отчёта в `docs/mismatches/`, таблица замеров и отметка ACC-01 в spec; `git diff docs/client/` пуст.
