@@ -10,6 +10,9 @@ edition = "2024"
 livingdocs-core = { path = "crates/livingdocs-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ignore = "0.4"
+# pdf-extract pins lopdf 0.42, which inflates streams without a limit; 0.47 is used to bound a PDF
+# before pdf-extract reads it
+lopdf = { version = "0.47", default-features = false }
 pdf-extract = "0.12.1"
 regex = "1.13"
 serde = { version = "1", features = ["derive"] }
