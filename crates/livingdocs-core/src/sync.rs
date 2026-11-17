@@ -8,7 +8,9 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
+use crate::composer::{
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
+};
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
 use crate::package::PackageKind;
@@ -146,6 +148,7 @@ pub fn sync_project(
         project: &project,
         built_at,
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+        max_pdf_reading: DEFAULT_MAX_PDF_READING,
         commit_label: &commit_label,
     });
     let target = SyncTarget {
@@ -248,6 +251,7 @@ pub fn project_files(
         project: &project,
         built_at: DateTime::UNIX_EPOCH.fixed_offset(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+        max_pdf_reading: DEFAULT_MAX_PDF_READING,
         commit_label: &no_commit,
     });
     Ok(outcomes

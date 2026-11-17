@@ -13,19 +13,35 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let context = tauri::generate_context!();
+    let context = || tauri::generate_context!();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match cli::parse(&args) {
-        Launch::Window => run_window(context),
+        Launch::Window => {
+            read_pdfs_in_child();
+            run_window(context())
+        }
         Launch::Sync { root } => {
-            let exit = sync_without_window(&root, &context.config().identifier);
+            read_pdfs_in_child();
+            let exit = sync_without_window(&root, &context().config().identifier);
             std::process::exit(exit.code())
+        }
+        Launch::PdfPages => {
+            let served =
+                livingdocs_core::pdf::serve_child(&mut std::io::stdin(), &mut std::io::stdout());
+            std::process::exit(if served.is_ok() { 0 } else { 1 })
         }
         Launch::Usage => {
             eprintln!("{}", cli::USAGE);
             std::process::exit(HeadlessExit::Usage.code())
         }
     }
+}
+
+/// Client PDFs are read by this executable run as a child with a memory limit. Without a path
+/// to it the child cannot start, and every PDF is refused rather than read in this process.
+fn read_pdfs_in_child() {
+    let exe = std::env::current_exe().unwrap_or_default();
+    livingdocs_core::pdf::read_in_child(livingdocs_core::pdf::ChildReader::new(exe));
 }
 
 fn run_window(context: tauri::Context<tauri::Wry>) {
@@ -74,4 +90,65 @@ fn sync_without_window(root: &Path, identifier: &str) -> HeadlessExit {
         eprintln!("{}", run.report);
     }
     run.exit
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use livingdocs_core::composer::{
+        BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
+    };
+
+    use super::read_pdfs_in_child;
+
+    /// The child is this test binary, which does not answer as the app does: a refused brief
+    /// shows it was sent to a child of this executable instead of being read here.
+    #[test]
+    fn client_pdfs_are_sent_to_a_child_of_this_executable() {
+        let project = tempfile::tempdir().unwrap();
+        let originals = project.path().join("docs/client/originals");
+        fs::create_dir_all(&originals).unwrap();
+        fs::write(
+            project.path().join("docs/client/project.md"),
+            "# Общие требования\n",
+        )
+        .unwrap();
+        fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../crates/livingdocs-core/tests/fixtures/pdf/cyrillic-two-pages.pdf"
+            ),
+            originals.join("brief.pdf"),
+        )
+        .unwrap();
+
+        read_pdfs_in_child();
+        let outcomes = compose(&BuildContext {
+            repo: project.path(),
+            project: "LivingDocs",
+            built_at: chrono::Local::now().fixed_offset(),
+            max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+            max_pdf_reading: DEFAULT_MAX_PDF_READING,
+            commit_label: &|_| "abc1234".into(),
+        });
+
+        let warnings: Vec<_> = outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                PackageOutcome::Ready(package) if package.name == "Документация заказчика" => {
+                    Some(package.warnings.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            warnings,
+            vec![vec![
+                "docs/client/originals/brief.pdf — чтение прервано: файл исчерпал память или \
+                 стек, файл пропущен"
+                    .to_string()
+            ]]
+        );
+    }
 }

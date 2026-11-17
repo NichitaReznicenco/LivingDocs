@@ -5,18 +5,28 @@
 //! a depth limit; an out-of-memory or a stack overflow aborts the process, which no
 //! `catch_unwind` survives. So a PDF is first walked with lopdf 0.47 the way pdf-extract will
 //! walk it, with every inflated byte counted, and refused before pdf-extract sees it.
+//!
+//! That walk cannot follow every path of pdf-extract's interpreter (fonts, character maps, the
+//! graphics state), so the app reads each PDF in a child process with a memory limit
+//! (`pdf_child`); an abort there only fails that PDF.
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
+use std::io::{self, Read, Write};
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{PoisonError, RwLock};
+use std::time::Instant;
 
 use lopdf::content::{Content, Operation};
 use lopdf::{
     DecompressError, Dictionary, Document, Error as LopdfError, LoadOptions, Object, ObjectId,
     Stream,
 };
+use serde::{Deserialize, Serialize};
+
+pub use crate::pdf_child::ChildReader;
 
 /// The parser decompresses streams in memory and nothing catches an out-of-memory or a stack
 /// overflow, so a file is sized before a byte of it is read; the client's brief is 150 KB.
@@ -30,20 +40,32 @@ const MAX_INFLATED_LABEL: &str = "64 МБ";
 
 /// pdf-extract builds the whole page list again for every page, so its work grows with the
 /// square of the page count.
-const MAX_PAGES: usize = 1000;
+pub(crate) const MAX_PAGES: usize = 1000;
 
 /// No real page tree or form nesting comes near these; past them it is a loop or an attack.
 const MAX_PARENT_CHAIN: usize = 64;
 const MAX_FORM_DEPTH: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PdfProblem {
+/// What one drawing of an XObject costs at least, so a million drawings of an empty form are
+/// work the budget sees.
+const MIN_DRAW_BYTES: usize = 1024;
+
+/// The argument that makes the app's executable the child reading one PDF.
+pub const CHILD_COMMAND: &str = "pdf-pages";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PdfProblem {
     NoText,
     Unreadable,
     TooLarge,
     Inflates,
     TooManyPages,
     Looped,
+    /// The child reading the PDF died: out of its memory limit, out of stack, or garbled.
+    Exhausted,
+    TimedOut,
+    /// Not read at all: the PDFs before it spent the build's reading budget.
+    OutOfTime,
 }
 
 impl fmt::Display for PdfProblem {
@@ -55,18 +77,59 @@ impl fmt::Display for PdfProblem {
             Self::Inflates => write!(f, "после распаковки больше {MAX_INFLATED_LABEL}"),
             Self::TooManyPages => write!(f, "больше {MAX_PAGES} страниц"),
             Self::Looped => f.write_str("зацикленная структура"),
+            Self::Exhausted => f.write_str("чтение прервано: файл исчерпал память или стек"),
+            Self::TimedOut => f.write_str("читается слишком долго"),
+            Self::OutOfTime => f.write_str("не прочитан: время на чтение PDF вышло"),
         }
     }
 }
 
 /// A page of a PDF with its 1-based number and its text without blank lines around it.
-pub(crate) struct Page {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
     pub number: u32,
     pub text: String,
 }
 
+/// How this process reads client PDFs; unset, it reads them itself, as tests do.
+static CHILD_READER: RwLock<Option<ChildReader>> = RwLock::new(None);
+
+/// Every client PDF this process reads from now on is read by `reader`'s child.
+pub fn read_in_child(reader: ChildReader) {
+    *CHILD_READER.write().unwrap_or_else(PoisonError::into_inner) = Some(reader);
+}
+
+/// The pages of `bytes`, in the child when one is set, which gets no longer than `deadline`.
+pub(crate) fn read(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, PdfProblem> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(PdfProblem::OutOfTime);
+    }
+    match CHILD_READER
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        Some(reader) => reader.read_within(bytes, left),
+        None => pages(bytes),
+    }
+}
+
+/// The child's side: one PDF from `input`, its pages or its problem as JSON to `output`.
+pub fn serve_child(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    input.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes)?;
+    let result = if bytes.len() as u64 > MAX_PDF_BYTES {
+        Err(PdfProblem::TooLarge)
+    } else {
+        pages(&bytes)
+    };
+    serde_json::to_writer(&mut *output, &result).map_err(io::Error::other)?;
+    output.flush()
+}
+
 /// The pages that hold text; pages without any are left out and keep the others' numbers.
-pub(crate) fn pages(bytes: &[u8]) -> Result<Vec<Page>, PdfProblem> {
+fn pages(bytes: &[u8]) -> Result<Vec<Page>, PdfProblem> {
     catch_unwind(|| inspect(bytes)).map_err(|_| PdfProblem::Unreadable)??;
     let extracted = catch_unwind(AssertUnwindSafe(|| {
         pdf_extract::extract_text_from_mem_by_pages(bytes)
@@ -231,6 +294,7 @@ fn draw(
         if depth == MAX_FORM_DEPTH {
             return Err(PdfProblem::Looped);
         }
+        budget.charge(MIN_DRAW_BYTES)?;
         let inner = budget.inflate(xobject)?;
         let inner_resources = xobject
             .dict

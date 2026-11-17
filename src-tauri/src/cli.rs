@@ -1,21 +1,30 @@
-//! Command line: no arguments opens the window, `sync <folder>` syncs without one.
+//! Command line: no arguments opens the window, `sync <folder>` syncs without one, and
+//! `pdf-pages` is the child the app reads one client PDF in.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+
+use livingdocs_core::pdf::CHILD_COMMAND;
 
 pub const USAGE: &str = "использование: livingdocs sync <папка проекта>";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Launch {
     Window,
-    Sync { root: PathBuf },
+    Sync {
+        root: PathBuf,
+    },
+    /// Reads one PDF from stdin and writes its pages to stdout: the child the app reads client
+    /// PDFs in, so a PDF that exhausts memory or the stack kills only it.
+    PdfPages,
     Usage,
 }
 
 /// `args` excludes the program name and may hold any OS string, so no launch panics on a
-/// non-Unicode path. Anything that is not `sync` opens the window as before.
+/// non-Unicode path. Anything that is not `sync` or a lone `pdf-pages` opens the window as before.
 pub fn parse(args: &[OsString]) -> Launch {
     match args {
+        [command] if command.to_str() == Some(CHILD_COMMAND) => Launch::PdfPages,
         [command, rest @ ..] if command.to_str() == Some("sync") => match rest {
             [root] => Launch::Sync {
                 root: PathBuf::from(root),
@@ -42,6 +51,11 @@ mod tests {
                 root: PathBuf::from(r"D:\LivingDocs")
             }
         );
+    }
+
+    #[test]
+    fn pdf_pages_reads_one_pdf_without_a_window() {
+        assert_eq!(parse(&args(&["pdf-pages"])), Launch::PdfPages);
     }
 
     #[test]

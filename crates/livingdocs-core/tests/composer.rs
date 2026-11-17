@@ -6,7 +6,9 @@ mod common;
 
 use chrono::DateTime;
 use common::{built_at, hostile_pdf, pdf_fixture};
-use livingdocs_core::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
+use livingdocs_core::composer::{
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
+};
 use livingdocs_core::package::Package;
 
 /// `sha256sum` of the UTF-8 bodies of the literal packages below.
@@ -54,6 +56,7 @@ impl Project {
             project: "LivingDocs",
             built_at: built_at(),
             max_package_bytes,
+            max_pdf_reading: DEFAULT_MAX_PDF_READING,
             commit_label,
         })
     }
@@ -387,6 +390,15 @@ fn client_pdf_whose_forms_fan_out_past_the_budget_is_left_out() {
     hostile_pdf_is_left_out_with_warning(
         "fan.pdf",
         hostile_pdf::fanned_out_forms(10, 128),
+        "после распаковки больше 64 МБ",
+    );
+}
+
+#[test]
+fn client_pdf_drawing_an_empty_form_too_many_times_is_left_out() {
+    hostile_pdf_is_left_out_with_warning(
+        "draws.pdf",
+        hostile_pdf::many_empty_draws(70_000),
         "после распаковки больше 64 МБ",
     );
 }
@@ -1007,6 +1019,7 @@ fn content_hash_ignores_build_date_and_commit() {
         project: "LivingDocs",
         built_at: DateTime::parse_from_rfc3339("2026-12-01T10:00:00+02:00").unwrap(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+        max_pdf_reading: DEFAULT_MAX_PDF_READING,
         commit_label: &|_| "def5678 + незакоммиченные правки".into(),
     });
 

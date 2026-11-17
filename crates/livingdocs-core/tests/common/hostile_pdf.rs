@@ -91,6 +91,24 @@ pub fn fanned_out_forms(levels: usize, leaf_kibibytes: usize) -> Vec<u8> {
     finish(doc, pages_id, vec![page_id])
 }
 
+/// One page drawing an empty form `count` times: nothing inflates, but every drawing is work.
+pub fn many_empty_draws(count: usize) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let form_id = doc.add_object(Stream::new(form_dict(None), Vec::new()));
+    let mut content = Stream::new(dictionary! {}, b"/E Do\n".repeat(count));
+    content.compress().unwrap();
+    let content_id = doc.add_object(content);
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => media_box(),
+        "Resources" => dictionary! { "XObject" => dictionary! { "E" => form_id } },
+        "Contents" => content_id,
+    });
+    finish(doc, pages_id, vec![page_id])
+}
+
 /// One page and `count` strings of a mebibyte each, packed one per compressed object stream: no
 /// single stream is large, but all of them together are held in memory once loaded.
 pub fn packed_strings(count: usize) -> Vec<u8> {

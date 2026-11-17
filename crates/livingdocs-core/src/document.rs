@@ -6,13 +6,14 @@
 //! character offsets match the file byte for byte.
 
 use std::path::Path;
+use std::time::Instant;
 
 use chrono::DateTime;
 use serde::Serialize;
 
 use crate::composer::{
-    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose, is_pdf, read_document,
-    read_pdf,
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
+    is_pdf, read_document, read_pdf,
 };
 use crate::package::PackageKind;
 use crate::sync::{SyncError, project_key};
@@ -74,6 +75,7 @@ impl<'a> Catalog<'a> {
             project: "",
             built_at: DateTime::UNIX_EPOCH.fixed_offset(),
             max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+            max_pdf_reading: DEFAULT_MAX_PDF_READING,
             commit_label: &no_commit,
         });
         let files = outcomes
@@ -121,11 +123,13 @@ impl<'a> Catalog<'a> {
             .filter(move |file| file.package == package)
     }
 
-    /// The file's text as one unnumbered piece, or a PDF's pages with their numbers.
+    /// The file's text as one unnumbered piece, or a PDF's pages with their numbers; one PDF
+    /// opened on its own gets the whole reading budget of a build.
     fn read(&self, file: &CatalogFile) -> Result<Vec<Piece>, SyncError> {
         let not_in_notebook = || SyncError::NotInNotebook(file.path.clone());
         if is_pdf(&file.path) {
-            let pages = read_pdf(self.root, &file.path).map_err(|_| not_in_notebook())?;
+            let deadline = Instant::now() + DEFAULT_MAX_PDF_READING;
+            let pages = read_pdf(self.root, &file.path, deadline).map_err(|_| not_in_notebook())?;
             return Ok(pages
                 .into_iter()
                 .map(|page| Piece {

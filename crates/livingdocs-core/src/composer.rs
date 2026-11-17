@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
@@ -23,6 +24,9 @@ use crate::secrets::redact;
 
 /// Comfortably below the notebook's per-source limit of 500 000 words.
 pub const DEFAULT_MAX_PACKAGE_BYTES: usize = 1_000_000;
+/// All client PDFs of one build share it, so a folder of slow PDFs cannot stall every sync of
+/// the `Stop` hook; a brief reads in under a second.
+pub const DEFAULT_MAX_PDF_READING: Duration = Duration::from_secs(60);
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
 pub struct BuildContext<'a> {
@@ -31,6 +35,8 @@ pub struct BuildContext<'a> {
     pub built_at: DateTime<FixedOffset>,
     /// Upper bound for a package body; larger packages are split into parts.
     pub max_package_bytes: usize,
+    /// Time all client PDFs of this build may take to read; the ones past it are left out.
+    pub max_pdf_reading: Duration,
     /// Commit label for the given repository document files (relative to `repo`).
     pub commit_label: &'a dyn Fn(&[String]) -> String,
 }
@@ -242,6 +248,7 @@ fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
     files.sort();
     let mut documents = Vec::with_capacity(files.len());
     let mut warnings = Vec::new();
+    let pdf_deadline = Instant::now() + ctx.max_pdf_reading;
     for path in files {
         if !is_pdf(&path) {
             match read_text(ctx.repo, &path) {
@@ -250,7 +257,7 @@ fn client(ctx: &BuildContext) -> Vec<PackageOutcome> {
             }
             continue;
         }
-        match read_pdf(ctx.repo, &path) {
+        match read_pdf(ctx.repo, &path, pdf_deadline) {
             Ok(pages) => documents.push(Document {
                 path,
                 body: Body::Pages(pages),
@@ -550,8 +557,13 @@ pub(crate) fn stays_inside(root: &Path, relative: &str) -> bool {
     })
 }
 
-/// The pages of a PDF with text, with secret-looking lines cut out of each.
-pub(crate) fn read_pdf(root: &Path, relative: &str) -> Result<Vec<Page>, PdfProblem> {
+/// The pages of a PDF with text, with secret-looking lines cut out of each; a file that grows
+/// between its size check and its reading is still read no further than the limit.
+pub(crate) fn read_pdf(
+    root: &Path,
+    relative: &str,
+    deadline: Instant,
+) -> Result<Vec<Page>, PdfProblem> {
     if !stays_inside(root, relative) {
         return Err(PdfProblem::Unreadable);
     }
@@ -562,8 +574,14 @@ pub(crate) fn read_pdf(root: &Path, relative: &str) -> Result<Vec<Page>, PdfProb
     if size > MAX_PDF_BYTES {
         return Err(PdfProblem::TooLarge);
     }
-    let bytes = fs::read(&path).map_err(|_| PdfProblem::Unreadable)?;
-    Ok(pdf::pages(&bytes)?
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| PdfProblem::Unreadable)?;
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(PdfProblem::TooLarge);
+    }
+    Ok(pdf::read(&bytes, deadline)?
         .into_iter()
         .map(|page| Page {
             number: page.number,
