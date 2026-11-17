@@ -1,0 +1,138 @@
+{
+  "project": "LivingDocs",
+  "since": "a8a7e1c",
+  "refs": [
+    {
+      "text": "feat/mismatch-analysis",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "75ab758",
+      "emoji": "📝",
+      "message": "[#pdf-reader-followups] Triage the PDF reader follow-ups ticket",
+      "files": [
+        "docs/issues/NNN-pdf-reader-followups.md"
+      ]
+    },
+    {
+      "hash": "f540e4d",
+      "emoji": "📝",
+      "message": "[#mismatch-analysis-live-check] Plan the live check of the mismatch analysis",
+      "files": [
+        "docs/issues/NNN-mismatch-analysis-live-check.md"
+      ]
+    },
+    {
+      "hash": "8826aa6",
+      "emoji": "✨",
+      "message": "[#pdf-reader-followups] Remember refused client PDFs and read each PDF once",
+      "files": [
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/document.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/pdf.rs",
+        "crates/livingdocs-core/src/pdf_child.rs",
+        "crates/livingdocs-core/src/pdf_refusals.rs",
+        "crates/livingdocs-core/tests/catalog_pdf_reads.rs",
+        "crates/livingdocs-core/tests/pdf_reading_budget.rs",
+        "docs/architecture.md",
+        "docs/issues/NNN-pdf-reader-followups.md",
+        "src-tauri/src/lib.rs",
+        "src-tauri/tests/pdf_child.rs"
+      ]
+    },
+    {
+      "hash": "f22e6ff",
+      "emoji": "📝",
+      "message": "[#pdf-reader-followups] Close the PDF reader follow-ups ticket",
+      "files": [
+        "docs/issues/NNN-pdf-reader-followups.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 31,
+      "deletions": 6
+    },
+    {
+      "path": "crates/livingdocs-core/src/document.rs",
+      "change": "",
+      "additions": 17,
+      "deletions": 12
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/pdf.rs",
+      "change": "",
+      "additions": 18,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/pdf_child.rs",
+      "change": "",
+      "additions": 49,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/src/pdf_refusals.rs",
+      "change": "",
+      "additions": 64,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/catalog_pdf_reads.rs",
+      "change": "",
+      "additions": 52,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/pdf_reading_budget.rs",
+      "change": "",
+      "additions": 49,
+      "deletions": 24
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/NNN-mismatch-analysis-live-check.md",
+      "change": "",
+      "additions": 19,
+      "deletions": 0
+    },
+    {
+      "path": "docs/issues/NNN-pdf-reader-followups.md",
+      "change": "",
+      "additions": 104,
+      "deletions": 9
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 30,
+      "deletions": 11
+    },
+    {
+      "path": "src-tauri/tests/pdf_child.rs",
+      "change": "",
+      "additions": 116,
+      "deletions": 0
+    }
+  ]
+}

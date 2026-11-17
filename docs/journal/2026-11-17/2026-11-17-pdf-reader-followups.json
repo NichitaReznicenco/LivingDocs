@@ -1,0 +1,165 @@
+{
+  "title": "Кэш отказов PDF и однократное чтение PDF в окне",
+  "date": "2026-11-17",
+  "slug": "pdf-reader-followups",
+  "refs": [
+    { "text": "PR #11", "status": "info", "label": "draft, запушен f22e6ff" },
+    { "text": "NNN-pdf-reader-followups", "status": "ok", "label": "done — 8826aa6" }
+  ],
+  "metrics": [
+    { "label": "Тесты", "value": "298 → 305", "note": "cargo test --workspace" },
+    { "label": "Находки ревью", "value": "10 → 2 исправлены", "note": "/code-review medium" },
+    { "label": "Release-сборка", "value": "746 с", "note": "проверка WER" }
+  ],
+  "summary": {
+    "outcomes": [
+      "PDF, отклонённый по своей вине, запоминается в `pdf-refusals.json` и не запускает дочерний процесс, пока не изменится содержимое, версия приложения или лимиты читателя.",
+      "PDF, не дочитанный из-за общего бюджета сборки, получает «не прочитан: время на чтение PDF вышло» и читается на следующей синхронизации.",
+      "Окно открывает цитату и PDF без повторного чтения: каталог хранит страницы, прочитанные при сборке.",
+      "Release-сборка: нехватка памяти и переполнение стека в ребёнке не оставляют отчётов WER и событий в журнале.",
+      "Тикет `NNN-pdf-reader-followups` прошёл триаж: песочница и лимит памяти вне Windows записаны как «не делаем»."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "bash ~/.claude/scripts/test-slot.sh -- cargo test -p livingdocs --test pdf_child", "note": "кэш отказов на ребёнке-счётчике" },
+      { "cmd": "bash ~/.claude/scripts/test-slot.sh -- cargo test -p livingdocs-core --test pdf_reading_budget --test catalog_pdf_reads", "note": "бюджет сборки и однократное чтение в каталоге" }
+    ],
+    "behavior": [
+      { "where": "Синхронизация, PDF-бомба", "before": "ребёнок до 512 МБ или 30 с на каждой синхронизации", "after": "один раз; дальше пропуск с той же причиной без ребёнка" },
+      { "where": "Предупреждение о PDF, оборванном бюджетом", "before": "«читается слишком долго»", "after": "«не прочитан: время на чтение PDF вышло»" },
+      { "where": "Открытие цитаты из PDF", "before": "PDF читается при загрузке каталога и ещё раз на каждую цитату", "after": "только при загрузке каталога" }
+    ],
+    "limits": [
+      "Удачные чтения не кэшируются: каждое действие окна собирает пакеты и читает PDF заново.",
+      "`Exhausted` из-за нехватки памяти всей машины запоминается как вина файла.",
+      "Хук `Stop` получит кэш после пересборки `livingdocs.exe`."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Модуль `pdf_refusals`", "before": "отказы не запоминались", "after": "словарь «ключ → `PdfProblem`» в данных приложения, атомарная запись" },
+      { "scope": "arch", "kind": "changed", "what": "`ChildReader::with_refusals`", "before": "читатель без состояния", "after": "проверяет кэш до запуска ребёнка и пополняет после отказа по вине файла" },
+      { "scope": "arch", "kind": "changed", "what": "`PdfProblem::OutOfTime`", "before": "только PDF, до которого не дошла очередь", "after": "также PDF, чей таймаут урезан остатком бюджета" },
+      { "scope": "code", "kind": "new", "what": "`compose_with_pdf_pages`", "before": "—", "after": "сборка пакетов плюс страницы прочитанных PDF по пути" },
+      { "scope": "code", "kind": "changed", "what": "`Catalog`", "before": "`read()` перечитывал PDF через `read_pdf`", "after": "берёт страницы из сборки" },
+      { "scope": "code", "kind": "changed", "what": "`read_pdfs_in_child(data_dir)`", "before": "без параметров", "after": "папка данных — параметр; тест передаёт временную" },
+      { "scope": "code", "kind": "new", "what": "Тесты на ребёнке-счётчике", "before": "—", "after": "`.bat` дописывает строку в `runs.txt` на каждый запуск" }
+    ],
+    "overview": [
+      "Отказы запоминаются внутри `ChildReader`, а не в `BuildContext`: точки сборки контекста в коде и тестах не менялись, тесты без кэша работают как прежде. Окно и `sync` подключают кэш в `read_pdfs_in_child` из `dirs::data_dir()/<identifier>`.",
+      "`PdfProblem` делится на вину файла (`NoText`, `Inflates`, `TooManyPages`, `Looped`, `Exhausted`, `TimedOut`) и вину обстановки (`Unreadable`, `TooLarge`, `OutOfTime`). Чтобы `TimedOut` всегда значил полный таймаут, таймаут, урезанный бюджетом, возвращается как `OutOfTime`.",
+      "Ключ кэша — SHA-256 от подписи читателя (версия крейта, лимит памяти, таймаут) и содержимого. Хэш считается потоково, без копии PDF. Файл больше 1 МБ или испорченный читается как пустой.",
+      "Каталог окна вызывает `compose_with_pdf_pages`: `client()` кладёт копии прочитанных страниц в словарь. Обычная синхронизация идёт через `compose` без словаря и ничего не копирует."
+    ],
+    "internals": [
+      {
+        "kind": "function", "name": "ChildReader::read_within", "where": "crates/livingdocs-core/src/pdf_child.rs",
+        "signature": "pub(crate) fn read_within(&self, bytes: &[u8], left: Duration) -> Result<Vec<Page>, PdfProblem>",
+        "text": ["Без кэша — прямое чтение в ребёнке. С кэшем ключ считается до запуска; известный отказ возвращается без ребёнка. После чтения запоминается только отказ, для которого `is_the_files_fault()` истинно."],
+        "code": "let Some(refusals) = &self.refusals else {\n    return self.read_in_child(bytes, left);\n};\nlet key = key_of(&self.signature(), bytes);\nif let Some(problem) = refusals.known(&key) {\n    return Err(problem);\n}\nlet read = self.read_in_child(bytes, left);\nif let Err(problem) = read\n    && problem.is_the_files_fault()\n{\n    refusals.remember(&key, problem);\n}\nread",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "ChildReader::signature", "where": "crates/livingdocs-core/src/pdf_child.rs",
+        "signature": "fn signature(&self) -> String",
+        "text": ["Добавлена по ревью: отказ, полученный старой версией или при более строгих лимитах, не мешает перечитать файл. Регрессионный тест `refusal_by_a_reader_with_other_limits_is_tried_again` без неё падал с `left: 1, right: 2`."],
+        "code": "format!(\n    \"{}:{}:{}\",\n    env!(\"CARGO_PKG_VERSION\"),\n    self.memory_limit_bytes,\n    self.timeout.as_millis()\n)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "PdfProblem::is_the_files_fault", "where": "crates/livingdocs-core/src/pdf.rs",
+        "signature": "pub(crate) fn is_the_files_fault(self) -> bool",
+        "text": ["`Unreadable` не кэшируется: его же возвращает ребёнок, который не запустился, а битый файл и так отклоняется быстро."],
+        "code": "match self {\n    Self::NoText\n    | Self::Inflates\n    | Self::TooManyPages\n    | Self::Looped\n    | Self::Exhausted\n    | Self::TimedOut => true,\n    Self::Unreadable | Self::TooLarge | Self::OutOfTime => false,\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "module", "name": "Refusals", "where": "crates/livingdocs-core/src/pdf_refusals.rs",
+        "signature": "pub(crate) struct Refusals { file: PathBuf }",
+        "text": ["`known` и `remember` каждый раз читают файл, ограничивая чтение 1 МБ. Запись через `write_json_atomically`; ошибка записи игнорируется — кэш, а не источник истины. Гонка окна и хука теряет запись, но не портит файл."]
+      },
+      {
+        "kind": "function", "name": "compose_with_pdf_pages", "where": "crates/livingdocs-core/src/composer.rs",
+        "signature": "pub(crate) fn compose_with_pdf_pages(ctx: &BuildContext) -> (Vec<PackageOutcome>, BTreeMap<String, Vec<Page>>)",
+        "text": ["`compose` и `compose_with_pdf_pages` вызывают общий `compose_into`; словарь передаётся только в `client()`, единственное место, где читаются PDF. Поле в `Package` отвергнуто: литералы `Package` в тестах `composer` и `reconcile` пришлось бы менять."]
+      },
+      {
+        "kind": "test", "name": "counting_reader", "where": "src-tauri/tests/pdf_child.rs",
+        "signature": "fn counting_reader(folder: &Path, then: &str, timeout: Duration) -> ChildReader",
+        "text": ["Ребёнок — `.bat`, который дописывает строку в `runs.txt` и затем падает, зависает или отвечает страницей. Число строк — число запусков; так проверяется, что кэш действительно не запускает ребёнка. Тесты, задающие глобальный `CHILD_READER`, живут каждый в своём бинарнике."],
+        "code": "let script = format!(\"@echo run>>\\\"%~dp0runs.txt\\\"\\r\\n{then}\");\nbatch_reader(folder, &script, timeout)",
+        "lang": "rust"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Чтение PDF с кэшем отказов",
+        "mermaid": "sequenceDiagram\n  participant C as composer::read_pdf\n  participant R as ChildReader\n  participant F as pdf-refusals.json\n  participant K as pdf-pages (ребёнок)\n  C->>R: read_within(bytes, left)\n  R->>F: known(key)\n  alt отказ известен\n    F-->>R: PdfProblem\n    R-->>C: Err(problem)\n  else неизвестен\n    R->>K: stdin = PDF (Job: память, таймаут)\n    K-->>R: страницы или сбой\n    opt вина файла\n      R->>F: remember(key, problem)\n    end\n    R-->>C: результат\n  end",
+        "note": "key = SHA-256(версия:память:таймаут, 0, содержимое)"
+      },
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  lib[src-tauri lib.rs]:::touched --> child[pdf_child]:::touched\n  child --> refusals[pdf_refusals]:::touched\n  child --> pdf[pdf]:::touched\n  composer[composer]:::touched --> pdf\n  document[document Catalog]:::touched --> composer\n  chat[chat] --> document\n  analysis[analysis] --> document\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/pdf_refusals.rs", "change": "кэш отказов: `Refusals`, `key_of` с подписью читателя" },
+      { "path": "crates/livingdocs-core/src/pdf_child.rs", "change": "`with_refusals`, `signature`, проверка кэша в `read_within`, урезанный таймаут → `OutOfTime`" },
+      { "path": "crates/livingdocs-core/src/pdf.rs", "change": "`is_the_files_fault`, doc-комментарий `OutOfTime`" },
+      { "path": "crates/livingdocs-core/src/composer.rs", "change": "`compose_with_pdf_pages`, `compose_into`, словарь страниц в `client()`" },
+      { "path": "crates/livingdocs-core/src/document.rs", "change": "`Catalog` хранит страницы PDF из сборки" },
+      { "path": "crates/livingdocs-core/src/lib.rs", "change": "модуль `pdf_refusals`" },
+      { "path": "crates/livingdocs-core/tests/catalog_pdf_reads.rs", "change": "открытие цитаты и PDF читает PDF один раз" },
+      { "path": "crates/livingdocs-core/tests/pdf_reading_budget.rs", "change": "оборванный бюджетом PDF — `OutOfTime` и читается на следующей сборке" },
+      { "path": "src-tauri/src/lib.rs", "change": "`read_pdfs_in_child(data_dir)`, `app_data_dir`, тест кладёт кэш во временную папку" },
+      { "path": "src-tauri/tests/pdf_child.rs", "change": "6 тестов кэша на ребёнке-счётчике" },
+      { "path": "docs/architecture.md", "change": "модули `pdf_child`, `pdf_refusals`; `pdf-refusals.json` в данных на диске" },
+      { "path": "docs/issues/NNN-pdf-reader-followups.md", "change": "триаж, задание агенту, «План», итог проверки WER, закрытие" },
+      { "path": "docs/issues/NNN-mismatch-analysis-live-check.md", "change": "«План» живой проверки анализа закоммичен" }
+    ],
+    "decisions": [
+      { "title": "Урезанный бюджетом таймаут — `OutOfTime`", "why": "`TimedOut` всегда значит полный таймаут, и кэш не нуждается в отдельном флаге", "rejected": "кэшировать любой `TimedOut` — здоровый PDF в конце бюджета выпадал бы навсегда" },
+      { "title": "Кэш внутри `ChildReader`", "why": "без изменения `BuildContext` и его точек сборки; тесты без кэша не меняются", "rejected": "поле в `BuildContext`" },
+      { "title": "Ключ — содержимое плюс подпись читателя", "tag": "/code-review", "why": "отказ устаревает со сменой версии или лимитов", "rejected": "только хэш содержимого; срок жизни записи — отклонён на триаже", "risk": "`Exhausted` от нехватки памяти машины запоминается как вина файла", "riskClosed": false },
+      { "title": "`Unreadable` не кэшируется", "why": "неотличим от неудачного запуска ребёнка; битый файл отклоняется быстро", "rejected": "новый вариант `PdfProblem` для сбоя запуска" },
+      { "title": "Страницы для каталога из сборки", "why": "один разбор PDF на загрузку каталога", "rejected": "поле в `Package`; ленивая память в `Catalog` — два чтения вместо одного" },
+      { "title": "WER не подавляется", "why": "release-прогон сбоев не оставил отчётов и событий", "rejected": "`WerAddExcludedApplication` для всего exe — скрыл бы падения окна" }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace", "result": "305 / 305", "status": "ok", "scope": "8826aa6" },
+      { "name": "cargo clippy -D warnings", "result": "0 предупреждений", "status": "ok" },
+      { "name": "cargo fmt --check", "result": "чисто", "status": "ok" },
+      { "name": "cargo test --release pdf_child pdf_that_", "result": "3 / 3, WER — 0 отчётов", "status": "ok" },
+      { "name": "/code-review medium", "result": "10 находок: 2 исправлены, 8 отклонены с причиной", "status": "info" }
+    ],
+    "gatesNote": "Baseline до работы — 298 / 298 на f540e4d. Статус CI на f22e6ff не проверен.",
+    "log": [
+      { "phase": "Обзор", "text": "Пять открытых тикетов; `NNN-pdf-reader-followups` выбран для триажа." },
+      { "phase": "Триаж", "text": "Пункты сверены с кодом; найдено, что кэш «время вышло» выкинул бы здоровый PDF. Решения: только вина файла, песочница и не-Windows — «не делаем»." },
+      { "phase": "План", "text": "11 шагов TDD, seams — `ChildReader`, `compose`, `open_citation`/`open_file`, `read_pdfs_in_child`." },
+      { "phase": "Кэш", "text": "RED `left: 2, right: 1` → `pdf_refusals` и проверка в `read_within` → 12/12." },
+      { "phase": "Бюджет и каталог", "text": "RED по тексту предупреждения и по числу запусков → `OutOfTime` для урезанного таймаута, страницы в `Catalog`." },
+      { "phase": "WER", "text": "Release-сборка 746 с, оба сбоя отдельно — следов нет." },
+      { "phase": "Ревью", "text": "`/code-review medium`: ключ дополнен подписью читателя (регрессионный тест), исправлен doc-комментарий `OutOfTime`." },
+      { "phase": "Завершение", "text": "Коммиты `8826aa6`, `f22e6ff`, пуш в PR #11." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Кэш удачных чтений PDF", "text": "Каждое действие окна заново собирает пакеты и читает все PDF; кэш страниц по содержимому хранил бы текст заказчика в `%APPDATA%` — нужен отдельный тикет с решением о приватности." },
+      { "title": "Пересобрать `livingdocs.exe`", "text": "Хук `Stop` получит кэш отказов после пересборки; по порядку — после слияния ветки в `main`." },
+      { "title": "Статус CI", "text": "Прогон GitHub Actions на `f22e6ff` не проверен." },
+      { "title": "Следующий тикет", "text": "`NNN-mismatch-analysis-live-check.md` — «План» закоммичен, нужен вход в Gemini Notebook и квота." }
+    ],
+    "closes": [
+      { "title": "Кэш страниц PDF в `Catalog`", "date": "2026-11-17" },
+      { "title": "Отложенное по чтению PDF", "date": "2026-11-17" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/NNN-pdf-reader-followups.md" },
+      { "label": "Архитектура", "text": "docs/architecture.md" },
+      { "label": "Spec", "text": "docs/specs/mismatch-analysis.md" }
+    ]
+  }
+}
