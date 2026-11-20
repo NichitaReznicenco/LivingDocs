@@ -1,4 +1,4 @@
-# NNN: Вопрос блокноту можно ограничить источниками
+# 021: Вопрос блокноту можно ограничить источниками
 
 Status: done
 Spec: ../specs/mismatch-analysis.md
@@ -38,4 +38,4 @@ Triage: ready-for-agent
 | 5 | Фейковый провайдер отбирает источники по списку до поиска строк | `crates/livingdocs-core/src/fake_provider.rs` | тесты шага 3 → PASS |
 | 6 | Обновить сигнатуру шва в документации | `docs/architecture.md` | сверка с `provider.rs` |
 
-**Итоговая проверка:** ticket-гейт — `cargo test -p livingdocs-core --test fake_provider`, `--test notebooklm_provider`, `--test chat`; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; затем integration — `cargo test --workspace` → 0 failures (меняется трейт, который реализуют тестовые обёртки по всему рабочему пространству). Фронтенд не затронут, `npm test` не нужен. Живая проверка `-s` на настоящем блокноте — в тикете `NNN-mismatch-analysis-live-check`.
+**Итоговая проверка:** ticket-гейт — `cargo test -p livingdocs-core --test fake_provider`, `--test notebooklm_provider`, `--test chat`; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; затем integration — `cargo test --workspace` → 0 failures (меняется трейт, который реализуют тестовые обёртки по всему рабочему пространству). Фронтенд не затронут, `npm test` не нужен. Живая проверка `-s` на настоящем блокноте — в тикете `027-mismatch-analysis-live-check`.

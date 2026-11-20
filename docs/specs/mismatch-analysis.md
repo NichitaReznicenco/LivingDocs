@@ -1,9 +1,9 @@
 # Анализ несоответствий: отчёт с точными строками по документации заказчика, технической документации и коду
 
-Status: sliced — NNN-upload-consent.md, NNN-client-docs-package.md, NNN-ask-limited-to-sources.md, NNN-mismatch-report-tracer.md, NNN-client-pdf.md, NNN-mismatch-report-files-and-progress.md, NNN-mismatch-analysis-live-check.md
+Status: sliced — 022-upload-consent.md, 023-client-docs-package.md, 021-ask-limited-to-sources.md, 024-mismatch-report-tracer.md, 025-client-pdf.md, 026-mismatch-report-files-and-progress.md, 027-mismatch-analysis-live-check.md
 Triage: ready-for-agent
 Client: F-001 — REQ-001, REQ-002, REQ-003, ACC-01; связанные NFR-002, NFR-003, NFR-004, NFR-005, NFR-006, NFR-007, OUT-01, OUT-04
-ADR: ../adr/NNNN-mismatch-report-from-citations.md
+ADR: ../adr/0005-mismatch-report-from-citations.md
 
 ## Проблема
 
@@ -21,7 +21,7 @@ ADR: ../adr/NNNN-mismatch-report-from-citations.md
 - Кнопка «Найти несоответствия» в чате синхронизирует проект, задаёт блокноту три вопроса — по одному на пару слоёв — и собирает отчёт о несоответствиях.
 - Отчёт — карточка в чате, по пункту на несоответствие. У пункта есть вид, слои, суть и точные строки: `путь:с-по`, для PDF — файл и страница. Клик по месту открывает файл с отмеченным фрагментом.
 - Каждый отчёт сохраняется в проекте, в `docs/mismatches/`, чтобы его можно было переслать и сравнить с прежними. Окно показывает последний.
-- Несоответствия по-прежнему находит блокнот. Приложение только режет его ответ на пункты и превращает сноски каждого пункта в точные строки (`../adr/NNNN-mismatch-report-from-citations.md`).
+- Несоответствия по-прежнему находит блокнот. Приложение только режет его ответ на пункты и превращает сноски каждого пункта в точные строки (`../adr/0005-mismatch-report-from-citations.md`).
 
 ## Пользовательские истории
 
@@ -226,7 +226,7 @@ ADR: ../adr/NNNN-mismatch-report-from-citations.md
 - Отдельный флажок «отправлять код» из `../adr/0003-code-and-sync-snapshot-in-notebook.md`: разрешение даётся на проект целиком.
 - Удаление блокнота или источников при снятии разрешения.
 - Автоматический коммит отчётов.
-- Поиск несоответствий без блокнота и другой движок анализа (`../adr/NNNN-mismatch-report-from-citations.md`).
+- Поиск несоответствий без блокнота и другой движок анализа (`../adr/0005-mismatch-report-from-citations.md`).
 - Распознавание текста в PDF без текстового слоя.
 - Правки по результатам анализа (F-003), сводка и обсуждения (F-002).
 - Отложенное из `doc-code-reconciliation.md`: снимок синхронизации, пакет изменений, дерево всей папки.

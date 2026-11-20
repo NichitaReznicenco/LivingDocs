@@ -1,8 +1,8 @@
-# NNN: Документация заказчика и описание проекта в блокноте
+# 023: Документация заказчика и описание проекта в блокноте
 
 Status: done
 Spec: ../specs/mismatch-analysis.md
-Blocked by: NNN-upload-consent.md
+Blocked by: 022-upload-consent.md
 Touches: core/composer, core/package, core/document, core/chat, ui/ChatPanel, ui/ProjectFiles
 Type: AFK
 Triage: ready-for-agent

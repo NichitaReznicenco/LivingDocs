@@ -1,8 +1,8 @@
-# NNN: Анализ несоответствий на настоящем блокноте
+# 027: Анализ несоответствий на настоящем блокноте
 
 Status: done
 Spec: ../specs/mismatch-analysis.md
-Blocked by: NNN-client-pdf.md, NNN-mismatch-report-files-and-progress.md
+Blocked by: 025-client-pdf.md, 026-mismatch-report-files-and-progress.md
 Touches: core/analysis, docs/specs
 Type: HITL — нужен ручной вход в Gemini Notebook и квота аккаунта; решение о `--new`, если другого способа нет
 Triage: ready-for-agent

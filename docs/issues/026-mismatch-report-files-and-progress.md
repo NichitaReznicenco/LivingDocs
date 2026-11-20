@@ -1,8 +1,8 @@
-# NNN: Отчёты в проекте и прогресс анализа
+# 026: Отчёты в проекте и прогресс анализа
 
 Status: done
 Spec: ../specs/mismatch-analysis.md
-Blocked by: NNN-mismatch-report-tracer.md
+Blocked by: 024-mismatch-report-tracer.md
 Touches: core/analysis, tauri/commands, ui/ChatPanel
 Type: AFK
 Triage: ready-for-agent

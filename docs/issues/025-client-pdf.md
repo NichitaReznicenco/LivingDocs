@@ -1,8 +1,8 @@
-# NNN: PDF документации заказчика
+# 025: PDF документации заказчика
 
 Status: done
 Spec: ../specs/mismatch-analysis.md
-Blocked by: NNN-mismatch-report-tracer.md
+Blocked by: 024-mismatch-report-tracer.md
 Touches: core/composer, core/pdf, core/document, core/analysis, ui/DocumentModal
 Type: AFK
 Triage: ready-for-agent
@@ -27,7 +27,7 @@ Triage: ready-for-agent
 - [x] PDF без одноимённого `.md` попадает в пакет с разметкой страниц; PDF с одноимённым `.md` — нет.
 - [x] Кириллица брифа извлекается читаемым текстом.
 - [x] PDF без текстового слоя пропущен, итог синхронизации предупреждает с именем файла.
-- [x] Сноска чата на PDF подписана «файл, стр. N»; модалка открывает текст страницы с пометкой. На живом блокноте — в `NNN-mismatch-analysis-live-check.md`.
+- [x] Сноска чата на PDF подписана «файл, стр. N»; модалка открывает текст страницы с пометкой. На живом блокноте — в `027-mismatch-analysis-live-check.md`.
 - [x] Место в отчёте о несоответствиях на PDF — «файл, стр. N».
 - [x] В фикстурах тестов есть PDF с кириллицей на двух страницах и PDF без текстового слоя.
 
