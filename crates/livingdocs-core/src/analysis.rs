@@ -701,10 +701,7 @@ fn places(
             match places.iter_mut().find(|p| at(p) == at(&place)) {
                 Some(known) if known.footnotes.contains(&number) => {}
                 Some(known) => known.footnotes.push(number),
-                None => places.push(Place {
-                    footnotes: vec![number],
-                    ..place
-                }),
+                None => places.push(place),
             }
         }
     }
@@ -727,7 +724,7 @@ fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Optio
         page: found.page,
         path: found.path,
         cited_text: reference.cited_text.clone(),
-        footnotes: Vec::new(),
+        footnotes: vec![reference.number],
     })
 }
 
