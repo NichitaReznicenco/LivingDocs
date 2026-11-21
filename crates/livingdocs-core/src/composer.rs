@@ -496,21 +496,35 @@ fn split_into_parts(documents: &[Document], layout: Layout, limit: usize) -> Vec
     parts
 }
 
+/// The separator a marked package puts before each file, and before each page of a PDF:
+/// `=== файл: <path> ===` or `=== файл: <path>, стр. N ===`. The notebook quotes it back, so
+/// citations are cut at it when they are looked up.
+pub(crate) const SEPARATOR_OPEN: &str = "=== файл: ";
+pub(crate) const SEPARATOR_PAGE: &str = ", стр. ";
+pub(crate) const SEPARATOR_CLOSE: &str = " ===";
+
+fn separator(path: &str, page: Option<u32>) -> String {
+    match page {
+        None => format!("{SEPARATOR_OPEN}{path}{SEPARATOR_CLOSE}\n\n"),
+        Some(number) => {
+            format!("{SEPARATOR_OPEN}{path}{SEPARATOR_PAGE}{number}{SEPARATOR_CLOSE}\n\n")
+        }
+    }
+}
+
 /// A PDF goes in page by page, each page under a marker naming its number.
 fn sections(document: &Document, layout: Layout, limit: usize) -> Vec<String> {
     let path = &document.path;
     match (&document.body, layout) {
         (Body::Text(text), Layout::Verbatim) => fitted(String::new(), text.clone(), limit),
-        (Body::Text(text), Layout::Marked) => fitted(
-            format!("=== файл: {path} ===\n\n"),
-            ending_line(text),
-            limit,
-        ),
+        (Body::Text(text), Layout::Marked) => {
+            fitted(separator(path, None), ending_line(text), limit)
+        }
         (Body::Pages(pages), _) => pages
             .iter()
             .flat_map(|page| {
                 fitted(
-                    format!("=== файл: {path}, стр. {} ===\n\n", page.number),
+                    separator(path, Some(page.number)),
                     ending_line(&page.text),
                     limit,
                 )

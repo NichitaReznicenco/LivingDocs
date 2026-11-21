@@ -420,7 +420,7 @@ fn numbered_answer_becomes_items_with_exact_lines_of_both_sides() {
             "Найдены несоответствия:\n\
              1. **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий \
              держит его только в окне [2].\n\
-             2. Документация и код говорят разное — заказчик просит точные строки [3].\n",
+             2. Слои говорят разное — заказчик просит точные строки [3].\n",
             vec![
                 (1, CLIENT, REQ_SAVED),
                 (2, GLOSSARY, ONLY_IN_WINDOW),
@@ -482,7 +482,7 @@ fn items_numbered_in_bold_or_with_the_text_on_the_next_line_are_still_cut_apart(
         "**1.** Требование без реализации: отчёт живёт только в окне [1].\n\
          **2)** Реализация без требования: код печатает отчёт.\n\
          3.\n\
-         Документация и код говорят разное: глоссарий и код [1].",
+         Слои говорят разное: глоссарий и код [1].",
         vec![(1, GLOSSARY, ONLY_IN_WINDOW)],
     )]);
 
@@ -498,10 +498,7 @@ fn items_numbered_in_bold_or_with_the_text_on_the_next_line_are_still_cut_apart(
             Some(MismatchKind::Contradiction),
         ]
     );
-    assert_eq!(
-        items[2].text,
-        "Документация и код говорят разное: глоссарий и код [1]."
-    );
+    assert_eq!(items[2].text, "Слои говорят разное: глоссарий и код [1].");
 }
 
 #[test]
@@ -673,7 +670,7 @@ fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_s
             "Найдены несоответствия:\n\
              1. **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий \
              держит его только в окне [2].\n\
-             2. Документация и код говорят разное — заказчик просит точные строки [3].\n",
+             2. Слои говорят разное — заказчик просит точные строки [3].\n",
             vec![
                 (1, CLIENT, REQ_SAVED),
                 (2, GLOSSARY, ONLY_IN_WINDOW),
@@ -711,11 +708,11 @@ fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_s
          - `docs/client/F-001.md:3-3` — документация заказчика\n\
          - `CONTEXT.md:4-4` — техническая документация\n\
          \n\
-         ### 2. Документация и код говорят разное\n\
+         ### 2. Слои говорят разное\n\
          \n\
          Слои: документация заказчика ↔ техническая документация\n\
          \n\
-         Документация и код говорят разное — заказчик просит точные строки [3].\n\
+         Слои говорят разное — заказчик просит точные строки [3].\n\
          \n\
          Точные строки:\n\
          - `docs/client/F-001.md:3-4` — документация заказчика\n\
@@ -1087,4 +1084,227 @@ fn report_saved_before_sync_warnings_were_kept_is_still_the_latest() {
 
     assert_eq!(latest.report.warnings, vec![]);
     assert_eq!(latest.report.pairs[0].state, PairState::NoMismatches);
+}
+
+#[test]
+fn contradiction_label_names_no_code_and_is_still_recognised() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![
+        text(
+            "1. **Слои говорят разное**: заказчик хранит отчёт в проекте, глоссарий — в окне.\n",
+            vec![],
+        ),
+        clean(),
+        clean(),
+    ]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    for asked in provider.asked() {
+        assert!(
+            asked.question.contains("«Слои говорят разное»"),
+            "{}",
+            asked.question
+        );
+        assert!(
+            !asked.question.contains("Документация и код говорят разное"),
+            "{}",
+            asked.question
+        );
+    }
+    assert_eq!(items(&report, 0)[0].kind, Some(MismatchKind::Contradiction));
+}
+
+const BACKGROUND_RS: &str = "//! Syncs run without a window (the Claude Code Stop hook): exit codes and the record the\n\
+                             //! window reads to show what the last one did.\n\
+                             \n\
+                             use std::fs;\n\
+                             use std::io;\n";
+const CLI_RS: &str = "//! Command line: no arguments opens the window, sync <folder> syncs without one, and\n\
+                      //! pdf-pages is the child the app reads one client PDF in.\n\
+                      \n\
+                      use std::ffi::OsString;\n\
+                      use std::path::PathBuf;\n";
+const STARTS_WITH_SEPARATOR: &str = "=== файл: src/background.rs ===//! Syncs run without a window (the Claude Code Stop hook): exit codes and the record the //! window reads to show what the last one did.use std::fs; use std::io;";
+const SPANS_TWO_FILES: &str = "}=== файл: src/cli.rs ===//! Command line: no arguments opens the window, sync <folder> syncs without one, and //! pdf-pages is the child the app reads one client PDF in.use std::ffi::OsString;";
+
+/// One client-to-code item citing `cited` on the code package, as the notebook quotes it.
+fn code_item_citing(cited: &'static str) -> Scripted {
+    Scripted::new(vec![
+        clean(),
+        text(
+            "1. **Реализация без требования**: синхронизация без окна [1].\n",
+            vec![(1, CODE, cited)],
+        ),
+        clean(),
+    ])
+}
+
+#[test]
+fn quote_opened_by_a_package_file_separator_is_placed_in_the_file_it_names() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "src/background.rs", BACKGROUND_RS);
+    let provider = code_item_citing(STARTS_WITH_SEPARATOR);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 1)[0].places,
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/background.rs",
+            (1, 5),
+            STARTS_WITH_SEPARATOR
+        )]
+    );
+}
+
+#[test]
+fn quote_running_from_one_package_file_into_the_next_is_placed_in_the_next() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "src/background.rs", BACKGROUND_RS);
+    write(&root, "src/cli.rs", CLI_RS);
+    let provider = code_item_citing(SPANS_TWO_FILES);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 1)[0].places,
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/cli.rs",
+            (1, 4),
+            SPANS_TWO_FILES
+        )]
+    );
+}
+
+const PDF_PAGE_WITH_SEPARATOR: &str = "=== файл: docs/client/originals/brief.pdf, стр. 2 ===Отчёт о несоответствиях пишется на русском";
+
+#[test]
+fn quote_opened_by_a_pdf_page_separator_is_placed_on_that_page() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let brief = root.join("docs/client/originals/brief.pdf");
+    fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    fs::write(&brief, pdf_fixture("cyrillic-two-pages.pdf")).unwrap();
+    let provider = Scripted::new(vec![
+        text(
+            "1. **Требование без реализации**: язык отчёта задан в брифе [1].\n",
+            vec![(1, CLIENT, PDF_PAGE_WITH_SEPARATOR)],
+        ),
+        clean(),
+        clean(),
+    ]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 0)[0].places,
+        vec![Place {
+            page: Some(2),
+            ..place(
+                Layer::Client,
+                CLIENT,
+                "docs/client/originals/brief.pdf",
+                (3, 4),
+                PDF_PAGE_WITH_SEPARATOR
+            )
+        }]
+    );
+}
+
+const COMPOSER_RS: &str = "fn separator(path: &str) -> String {\n    \
+                               format!(\"=== файл: {path} ===\")\n\
+                           }\n\
+                           \n\
+                           /// Every document of a marked package goes under its own separator, then a blank line.\n\
+                           fn marked(documents: &[Document]) -> String {\n";
+const QUOTES_A_SEPARATOR: &str = "format!(\"=== файл: {path} ===\") } /// Every document of a marked package goes under its own separator, then a blank line. fn marked(documents: &[Document]) -> String {";
+
+#[test]
+fn quote_of_code_that_writes_a_separator_is_placed_in_that_code() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "src/composer.rs", COMPOSER_RS);
+    let provider = code_item_citing(QUOTES_A_SEPARATOR);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 1)[0].places,
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/composer.rs",
+            (2, 6),
+            QUOTES_A_SEPARATOR
+        )]
+    );
+}
+
+const NAMES_A_CHANGED_FILE: &str = "ok;=== файл: src/cli.rs ===//! Command line: this text was in the file before it changed and is gone now.";
+
+#[test]
+fn short_scrap_before_a_separator_does_not_stand_in_for_a_changed_file() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "src/cli.rs", CLI_RS);
+    write(&root, "src/status.rs", "pub const STATUS: &str = \"ok\";\n");
+    let provider = code_item_citing(NAMES_A_CHANGED_FILE);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(items(&report, 1)[0].places, vec![]);
+}
+
+const NAMES_A_PATH_WITHOUT_UNDERSCORES: &str = "=== файл: src/syncview.rs ===//! Command line: no arguments opens the window, sync <folder> syncs without one, and //! pdf-pages is the child the app reads one client PDF in.";
+
+#[test]
+fn separator_naming_a_path_without_its_markup_characters_still_names_the_file() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "src/sync_view.rs", CLI_RS);
+    let provider = code_item_citing(NAMES_A_PATH_WITHOUT_UNDERSCORES);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 1)[0].places,
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/sync_view.rs",
+            (1, 2),
+            NAMES_A_PATH_WITHOUT_UNDERSCORES
+        )]
+    );
+}
+
+const PDF_PAGE_TOO_LARGE: &str = "=== файл: docs/client/originals/brief.pdf, стр. 99999999999 ===Отчёт о несоответствиях пишется на русском";
+
+#[test]
+fn pdf_page_separator_with_a_page_number_out_of_range_places_nothing() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let brief = root.join("docs/client/originals/brief.pdf");
+    fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    fs::write(&brief, pdf_fixture("cyrillic-two-pages.pdf")).unwrap();
+    let provider = Scripted::new(vec![
+        text(
+            "1. **Требование без реализации**: язык отчёта задан в брифе [1].\n",
+            vec![(1, CLIENT, PDF_PAGE_TOO_LARGE)],
+        ),
+        clean(),
+        clean(),
+    ]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(items(&report, 0)[0].places, vec![]);
 }
