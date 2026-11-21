@@ -304,9 +304,10 @@ impl Pair {
             .join("; ");
         format!(
             "{task} Найди несоответствия между ними. Виды несоответствий: {kinds}.\n\n\
-             Ответь нумерованным списком: один пункт — одно несоответствие. Начни пункт с метки \
-             вида ровно так, как она написана выше, дальше одной фразой — суть. Процитируй обе \
-             стороны, где они есть. Не ищи ошибки в коде: нужны только несоответствия между \
+             Ответь на русском только нумерованным списком, без вступления и заключения: один \
+             пункт — одно несоответствие. Начни пункт с метки вида ровно так, как она написана \
+             выше, дальше одной фразой — суть. Процитируй обе стороны, где они есть, дословно \
+             и без перевода. Не ищи ошибки в коде: нужны только несоответствия между \
              этими двумя частями проекта. Не опирайся на предыдущие вопросы и ответы этого \
              разговора. Если несоответствий нет, ответь ровно «{CLEAN_ANSWER}».",
             task = self.task,
@@ -518,18 +519,42 @@ fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairStat
     PairState::Checked { items }
 }
 
-/// Item k + 1 starts on a line beginning with `k+1.` or `k+1)`, so a nested list numbered
-/// afresh stays inside its item; text before the first item is left out. An answer that is not
-/// a list is one item.
+/// Cuts the answer as Markdown reads a list. A line indented past its item's number stays in the
+/// item, so a nested list or an indented paragraph does, and so do bullets and quotes; other
+/// unindented text after a blank line, or a heading, closes the item. Text outside the items is
+/// left out. A line numbered as the next item, or `1.` for a list numbered afresh, starts an
+/// item, and the report's numbers go on in order. An answer that is not a list is one item.
 fn split_items(text: &str) -> Vec<(u32, String)> {
     let mut items: Vec<(u32, String)> = Vec::new();
+    let mut open: Option<OpenItem> = None;
+    let mut listed = 0;
     for line in text.lines() {
-        let next = items.len() as u32 + 1;
-        if let Some(rest) = numbered(line, next) {
-            items.push((next, rest.to_string()));
-        } else if let Some((_, item)) = items.last_mut() {
-            item.push('\n');
-            item.push_str(line);
+        let body = line.trim_start();
+        let indent = line.len() - body.len();
+        let blank = body.is_empty();
+        if blank || open.as_ref().is_some_and(|item| item.nests(indent)) {
+            if let Some(item) = &mut open {
+                item.after_blank = blank;
+                push_line(&mut items, line);
+            }
+            continue;
+        }
+        if let Some((number, rest)) = item_start(line, listed) {
+            listed = number;
+            open = Some(OpenItem {
+                number_at: indent,
+                after_blank: false,
+            });
+            items.push((items.len() as u32 + 1, rest.to_string()));
+            continue;
+        }
+        let so_far = items.last().map_or("", |(_, item)| item.as_str());
+        match &mut open {
+            Some(item) if item.keeps(body, so_far) => {
+                item.after_blank = false;
+                push_line(&mut items, line);
+            }
+            _ => open = None,
         }
     }
     if items.is_empty() {
@@ -539,6 +564,51 @@ fn split_items(text: &str) -> Vec<(u32, String)> {
         .into_iter()
         .map(|(number, item)| (number, item.trim().to_string()))
         .collect()
+}
+
+/// Indent from which a line sits inside the item above it rather than beside it.
+const NESTED_INDENT: usize = 2;
+
+/// Starts of an unindented bullet or quote, which Markdown keeps in the item above.
+const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
+
+/// The item being cut: where its number stands and whether a blank line came last.
+struct OpenItem {
+    number_at: usize,
+    after_blank: bool,
+}
+
+impl OpenItem {
+    fn nests(&self, indent: usize) -> bool {
+        indent >= self.number_at + NESTED_INDENT
+    }
+
+    /// Whether an unindented line that numbers no item still belongs here: the text of a bare
+    /// number, a bullet or quote, or a line running on with no blank line or heading between.
+    fn keeps(&self, body: &str, so_far: &str) -> bool {
+        so_far.trim().is_empty()
+            || LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
+            || (!self.after_blank && !body.starts_with('#'))
+    }
+}
+
+/// The list number and text of the item `line` starts: the one after `listed`, or `1.` for a
+/// list numbered afresh.
+fn item_start(line: &str, listed: u32) -> Option<(u32, &str)> {
+    if let Some(rest) = numbered(line, listed + 1) {
+        return Some((listed + 1, rest));
+    }
+    (listed > 0)
+        .then(|| numbered(line, 1))
+        .flatten()
+        .map(|rest| (1, rest))
+}
+
+fn push_line(items: &mut [(u32, String)], line: &str) {
+    if let Some((_, item)) = items.last_mut() {
+        item.push('\n');
+        item.push_str(line);
+    }
 }
 
 /// `1. text`, `**1.** text` and a bare `1.` whose text follows on the next lines.
