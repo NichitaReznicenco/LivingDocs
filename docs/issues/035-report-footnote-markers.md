@@ -1,7 +1,6 @@
 # 035: Отчёт о несоответствиях — номера сносок в тексте пункта
 
-Status: in progress
-Claimed by: feat/report-footnote-markers
+Status: done — `68dcac5`, рефакторинг `4ee9692`
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: core/analysis, core/report_files, ui/ChatPanel
