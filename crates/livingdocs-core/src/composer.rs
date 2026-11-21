@@ -330,6 +330,10 @@ pub(crate) fn is_pdf(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(PDF_EXTENSION)
 }
 
+pub(crate) fn is_markdown(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(MARKDOWN_EXTENSION)
+}
+
 /// A PDF copy of a document the client also wrote in Markdown: `F-001.pdf` beside `F-001.md`.
 fn has_markdown_twin(names: &[String], pdf: &str) -> bool {
     let stem = &pdf[..pdf.len() - PDF_EXTENSION.len()];

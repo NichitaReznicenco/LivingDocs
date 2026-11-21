@@ -102,6 +102,71 @@ fn citation_of_a_client_document_opens_it_with_the_requirement_marked() {
     assert_eq!(view.after, ".\n- **NFR-004** PDF читаются.\n");
 }
 
+#[test]
+fn citation_starting_and_ending_in_markdown_link_texts_marks_the_links_whole() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        "docs/client/F-002.md",
+        "# F-002. Сводка\n\n- **Источник:** [бриф](../originals/2026-11-11-brief.pdf), п. 2.2\n- **Связано:** F-001 — см. [общие требования](../project.md)\n",
+    );
+
+    let view = open_citation(
+        &root,
+        "Документация заказчика",
+        "бриф, п. 2.2 Связано: F-001 — см. общие требования",
+    )
+    .unwrap();
+
+    assert_eq!(view.path, "docs/client/F-002.md");
+    assert_eq!(view.before, "# F-002. Сводка\n\n- **Источник:** ");
+    assert_eq!(
+        view.marked.as_deref(),
+        Some(
+            "[бриф](../originals/2026-11-11-brief.pdf), п. 2.2\n- **Связано:** F-001 — см. [общие требования](../project.md)"
+        )
+    );
+    assert_eq!(view.after, "\n");
+}
+
+#[test]
+fn citation_quoting_a_link_with_its_address_is_found_as_before() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        "docs/issues/033-links.md",
+        "# 033\n\nАдрес ссылки `[текст](адрес)` не сравнивается.\n",
+    );
+
+    let view = open_citation(
+        &root,
+        "Спеки и тикеты",
+        "Адрес ссылки [текст](адрес) не сравнивается.",
+    )
+    .unwrap();
+
+    assert_eq!(view.path, "docs/issues/033-links.md");
+    assert_eq!(
+        view.marked.as_deref(),
+        Some("Адрес ссылки `[текст](адрес)` не сравнивается")
+    );
+}
+
+#[test]
+fn citation_of_code_with_link_like_brackets_is_found_as_before() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        "src/links.rs",
+        "pub fn link(text: &str, url: &str) -> String {\n    format!(\"[{text}]({url})\")\n}\n",
+    );
+
+    let view = open_citation(&root, "Код: src", "format!(\"[{text}]({url})\")").unwrap();
+
+    assert_eq!(view.path, "src/links.rs");
+    assert_eq!(view.marked.as_deref(), Some("format!(\"[{text}]({url"));
+}
+
 /// The client's folder with a Markdown file and a brief in PDF only, which sorts first.
 fn project_with_pdf_brief() -> (tempfile::TempDir, PathBuf) {
     let (dir, root) = project();
