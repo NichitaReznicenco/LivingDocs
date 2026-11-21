@@ -80,6 +80,8 @@ export type Place = {
   /** The page of a PDF, whose lines are counted within it; absent for other files. */
   page?: number;
   cited_text: string;
+  /** Numbers of the item's footnotes that led here, in order of appearance; empty in reports saved before they were kept. */
+  footnotes: number[];
 };
 
 /** One mismatch as the notebook worded it; `kind` is null when its label is not a known kind. */

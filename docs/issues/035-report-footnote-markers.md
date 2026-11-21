@@ -1,11 +1,12 @@
 # 035: Отчёт о несоответствиях — номера сносок в тексте пункта
 
-Status: todo
+Status: in progress
+Claimed by: feat/report-footnote-markers
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
-Touches: core/report_files, ui/ChatPanel
-Type: HITL — нужно решение мейнтейнера, как быть с номерами сносок
-Triage: ready-for-human
+Touches: core/analysis, core/report_files, ui/ChatPanel
+Type: AFK — решение мейнтейнера принято 2026-11-22, см. `## Comments`
+Triage: ready-for-agent
 
 **Откуда:** `/code-review medium` 2026-11-21 (первый запуск на ветке `032-analysis-state-per-project.md`), находка 6.
 
@@ -36,7 +37,10 @@ Triage: ready-for-human
 
 ## Критерии приёмки
 
-- [ ] Решение записано в `## Comments`; при варианте 1 или 2 — бриф для агента и метка `ready-for-agent`, при варианте 3 — `wontfix` с причиной.
+- [x] Решение записано в `## Comments`; при варианте 1 или 2 — бриф для агента и метка `ready-for-agent`, при варианте 3 — `wontfix` с причиной.
+- [x] Каждое место пункта показывает номера своих сносок — в окне и в Markdown-отчёте; место под двумя сносками показывает оба номера.
+- [x] Отчёт, сохранённый до этого изменения, открывается и показывается без номеров.
+- [x] `cargo test --workspace` и `npm test` зелёные.
 
 ## Вне рамок
 
@@ -48,3 +52,34 @@ Triage: ready-for-human
 > *Сгенерировано ИИ при триаже.*
 
 **Триаж 2026-11-21.** Номера сносок в отчёте сквозные по ответу пары: блокнот нумерует ссылки ответа целиком, а нарезка на пункты их не трогает. Место знает свою сноску только при сборе — в сохранённый `Place` номер не попадает.
+
+**Решение мейнтейнера 2026-11-22: вариант 1 — номер у места.** Текст пункта остаётся как есть (ADR `0005-mismatch-report-from-citations.md` не меняется); каждое место показывает номера своих сносок — и в окне, и в Markdown-отчёте. Тикет переведён в `ready-for-agent` и берётся в работу в той же сессии.
+
+Бриф для агента:
+
+- `Place` хранит номера сносок пункта, которые к нему привели, в порядке их появления в тексте пункта. Места склеиваются по файлу, странице и строкам, поэтому у одного места может быть несколько номеров: `[2, 7]`.
+- Markdown-отчёт: `- [1] \`путь:с-по\` — слой`; окно: кнопка места подписана `[1] путь:с-по` (для PDF — `[1] файл, стр. N`).
+- Отчёт, сохранённый раньше, читается и показывается без номеров — как сейчас.
+- Сноска, которая местом не стала, расшифровки не получает (вне рамок).
+
+## План
+
+- **Base:** `main` @ `6964698`, ветка `feat/report-footnote-markers`, worktree `D:\LivingDocs-035`
+- **Seams:** `analyze` / `analyze_project` со скриптованным провайдером и `latest_report` (`crates/livingdocs-core/tests/analysis.rs`); IPC-снимок отчёта в `src-tauri/src/commands.rs`; `ChatPanel` через `mockCommands` (`src/ChatPanel.test.tsx`)
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Поле `Place.footnotes: Vec<u32>` (пока всегда пустое, без `serde(default)`); хелпер `place(…, &[n])` в тестах, ожидания существующих тестов получают номера сносок; новый тест `place_cited_by_two_footnotes_is_one_place_with_both_numbers` — сноски `[1]` и `[3]` на одну цитату дают одно место с `[1, 3]` | `crates/livingdocs-core/src/analysis.rs`, `crates/livingdocs-core/tests/analysis.rs` | `cargo test -p livingdocs-core --test analysis` → FAIL: `assertion left == right`, у мест `footnotes: []` вместо номеров |
+| 2 | `places()` записывает номер сноски в место; при склейке дописывает номер к уже найденному месту | `crates/livingdocs-core/src/analysis.rs` | то же → PASS |
+| 3 | Тест `report_saved_before_footnotes_were_kept_is_still_the_latest`: JSON с местом без `footnotes` читается, у места пустой список | `crates/livingdocs-core/tests/analysis.rs` | то же → FAIL: `ReportUnreadable … missing field \`footnotes\`` |
+| 4 | `#[serde(default)]` у `footnotes` | `crates/livingdocs-core/src/analysis.rs` | то же → PASS |
+| 5 | Ожидания Markdown в `report_is_saved_as_markdown_…` и `footnote_on_a_client_pdf_…`: `- [1] \`…\` — слой` | `crates/livingdocs-core/tests/analysis.rs` | то же → FAIL: строка отчёта без `[1] ` |
+| 6 | `report_files`: префикс номеров сносок у строки места (пустой список — без префикса) | `crates/livingdocs-core/src/report_files.rs` | то же → PASS |
+| 7 | IPC-снимок отчёта получает `"footnotes": [1]` / `[2]` | `src-tauri/src/commands.rs` | `cargo test -p livingdocs --lib` → до правки FAIL (снимок без `footnotes`), после → PASS |
+| 8 | Фикстура `report` с `footnotes: [1]`, кнопка `[1] docs/client/F-001.md:3-4`; PDF-тест с `footnotes: [1]` — `[1] файл, стр. N`; новый тест: место с `[2, 5]` подписано `[2, 5] …`, место с пустыми `footnotes` (старый отчёт, у которого `serde(default)` дал `[]`) — подпись без номеров | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → FAIL: `Unable to find role="button" and name "[1] docs/client/F-001.md:3-4"` |
+| 9 | `Place.footnotes: number[]` в `api.ts`; `placeLabel` с префиксом номеров | `src/api.ts`, `src/ChatPanel.tsx` | то же → PASS; `npx tsc --noEmit` → 0 ошибок |
+| 10 | Spec: места пункта — с номерами сносок | `docs/specs/mismatch-analysis.md` | вычитка |
+
+**Ревью 2026-11-22** (`/code-review medium`, 8 находок): в этом же изменении — `Place.footnotes` в TS обязательное (IPC отдаёт поле всегда, старый JSON получает `[]` от `serde(default)`), ключ React у кнопок мест из пути, страницы и строк (раньше два места на одной странице PDF делили ключ — баг был до тикета, исправлен по решению мейнтейнера), план сверен с тестами; отдельным ♻️ — номер сноски передаётся в `place()` вместо пустого `footnotes`, который тут же перезаписывался. Отклонены: потеря `cited_text` второй сноски при склейке (место задают строки, обе цитаты на них), склейка без учёта пакета (`path` относителен корню проекта), дублирование форматирования номеров в Rust и TS (как у `place_label`/`placeLabel`), номера в доступном имени кнопки.
+
+**Итоговая проверка:** меняются типы IPC (`src/api.ts`), поэтому уровень integration: `cargo test --workspace -j 1` (через очередь) → 0 failures; `npm test` → 0 failures; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `npx tsc --noEmit`.

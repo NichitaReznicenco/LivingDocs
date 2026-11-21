@@ -207,7 +207,8 @@ pub struct Item {
 }
 
 /// Exact lines of one side of a mismatch, 1-based and inclusive; in a PDF, `page` is its page and
-/// the lines are counted within that page.
+/// the lines are counted within that page. `footnotes` are the numbers in the item's text that
+/// led here, in order of appearance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub layer: Layer,
@@ -218,6 +219,8 @@ pub struct Place {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
     pub cited_text: String,
+    #[serde(default)]
+    pub footnotes: Vec<u32>,
 }
 
 /// Two layers compared by one question, and what each kind of mismatch means between them.
@@ -679,8 +682,8 @@ fn footnote_range(part: &str, last: u32) -> Option<RangeInclusive<u32>> {
 }
 
 /// The exact lines of every footnote of `text` that leads to a project file still holding its
-/// quote; a footnote on the journal, on a source outside the project or on a changed file is
-/// no place.
+/// quote, each with the footnotes that led to it; a footnote on the journal, on a source outside
+/// the project or on a changed file is no place.
 fn places(
     text: &str,
     references: &[Reference],
@@ -695,9 +698,13 @@ fn places(
                 continue;
             };
             let at = |p: &Place| (p.path.clone(), p.page, p.line_from, p.line_to);
-            let known = places.iter().any(|p| at(p) == at(&place));
-            if !known {
-                places.push(place);
+            match places.iter_mut().find(|p| at(p) == at(&place)) {
+                Some(known) if known.footnotes.contains(&number) => {}
+                Some(known) => known.footnotes.push(number),
+                None => places.push(Place {
+                    footnotes: vec![number],
+                    ..place
+                }),
             }
         }
     }
@@ -720,6 +727,7 @@ fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Optio
         page: found.page,
         path: found.path,
         cited_text: reference.cited_text.clone(),
+        footnotes: Vec::new(),
     })
 }
 

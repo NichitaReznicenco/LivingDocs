@@ -1434,7 +1434,8 @@ mod tests {
                                     "path": "CONTEXT.md",
                                     "line_from": 3,
                                     "line_to": 3,
-                                    "cited_text": "Описание проекта: глоссарий, спеки и тикеты."
+                                    "cited_text": "Описание проекта: глоссарий, спеки и тикеты.",
+                                    "footnotes": [1]
                                 },
                                 {
                                     "layer": "code",
@@ -1442,7 +1443,8 @@ mod tests {
                                     "path": "main.rs",
                                     "line_from": 1,
                                     "line_to": 1,
-                                    "cited_text": "// пакеты кода проекта"
+                                    "cited_text": "// пакеты кода проекта",
+                                    "footnotes": [2]
                                 }
                             ]
                         }]

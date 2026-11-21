@@ -139,8 +139,13 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
                     }
                     out.push_str("Точные строки:\n");
                     for place in &item.places {
-                        let _ =
-                            writeln!(out, "- `{}` — {}", place_label(place), place.layer.name());
+                        let _ = writeln!(
+                            out,
+                            "- {}`{}` — {}",
+                            footnote_marks(place),
+                            place_label(place),
+                            place.layer.name()
+                        );
                     }
                 }
             }
@@ -155,6 +160,16 @@ fn place_label(place: &Place) -> String {
         Some(page) => format!("{}, стр. {page}", place.path),
         None => format!("{}:{}-{}", place.path, place.line_from, place.line_to),
     }
+}
+
+/// `[2, 5] ` for the footnotes of the item's text that led to `place`, so the numbers in the text
+/// can be read without the window; nothing when there are none.
+fn footnote_marks(place: &Place) -> String {
+    if place.footnotes.is_empty() {
+        return String::new();
+    }
+    let numbers: Vec<String> = place.footnotes.iter().map(u32::to_string).collect();
+    format!("[{}] ", numbers.join(", "))
 }
 
 fn capitalized(text: &str) -> String {
