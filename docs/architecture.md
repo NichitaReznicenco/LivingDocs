@@ -24,6 +24,7 @@ crates/livingdocs-core  компоновщик, манифест, синхрон
 | `pdf_refusals` | Кэш отказов по SHA-256 содержимого PDF вместе с версией приложения и лимитами читателя: отказ по вине файла (нет текста, раздувание, цикл, больше 1000 страниц, исчерпал память, полный таймаут) не запускает ребёнка, пока файл не изменится |
 | `package` | Шапка пакета, `content_hash` тела (SHA-256 без шапки), вид пакета `PackageKind` (документация, документация заказчика, код) по его имени |
 | `secrets` | Вырезание строк, похожих на секреты |
+| `consent` | Разрешение на отправку в блокнот: `.livingdocs.json` в корне проекта, коммитится вместе с ним; файл недоверенный — только маленький обычный файл, не ссылка, неясное содержимое — отказ |
 | `git` | HEAD, метка коммита для набора файлов, корень репозитория |
 | `manifest` | `FileManifestStore`: манифест проекта (`<sha256 пути>.json`), атомарная запись через rename |
 | `sync` | `sync_project`, свежесть блокнота, `project_files` — список пакетов с файлами для окна |
@@ -71,7 +72,7 @@ trait MediaGenerator {
 |---|---|
 | `lib.rs` | Запуск: окно или `sync` без окна; регистрация команд |
 | `cli.rs` | Разбор аргументов: `sync <папка>`, иначе окно |
-| `commands.rs` | `AppState` и команды: `sync`, `ask`, `analyze`, `analysis_state`, `latest_report`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings` |
+| `commands.rs` | `AppState` и команды: `sync`, `ask`, `analyze`, `analysis_state`, `latest_report`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent` |
 | `settings.rs` | `settings.json`: провайдер и путь к `notebooklm.exe` |
 | `background.rs` | Итог фоновой синхронизации на диске, коды выхода |
 
