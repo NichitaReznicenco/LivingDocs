@@ -1,6 +1,7 @@
 # 032: Окно — исход анализа виден после перезагрузки и привязан к проекту
 
-Status: todo
+Status: in progress
+Claimed by: fix/analysis-state-per-project
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: tauri/commands, ui/ChatPanel
@@ -50,6 +51,26 @@ Triage: ready-for-agent
 - Хранение сбоя между перезапусками приложения.
 - Отмена анализа (вне рамок spec).
 - Несколько анализов разных проектов одновременно: блокировка синхронизации остаётся общей.
+
+## План
+- **Base:** `main`, `1c0a719`; ветка `fix/analysis-state-per-project` в worktree `D:\LivingDocs-032`. Тяжёлые прогоны — через очередь машины, по одному.
+- **Seams:** `AppState::analyze` и `AppState::analysis_state` в юнит-тестах `src-tauri/src/commands.rs` (`cargo test -p livingdocs --lib`); `ChatPanel` через `mockIPC` в `src/ChatPanel.test.tsx`.
+- **Ответ `analysis_state`:** `{ state: "running", step } | { state: "failed", message } | { state: "idle" }`. Сбой — текст той `CommandError`, которую вернула `analyze`, со шагом. Сохраняется только сбой самого анализа (`analyze_project`); отказ «занято», отказ без согласия и ошибки до начала анализа сбоем проекта не становятся — иначе отказ «занято» затёр бы идущий анализ.
+- **Окно:** при смене папки шаг и сбой прежней папки сбрасываются и спрашиваются у приложения заново, поэтому при возврате шаг виден снова. Кнопку анализа больше не блокирует висящий в истории ход анализа другой папки: блокирует только висящий вопрос. Отчёт, пришедший от анализа другой папки, не стирает последний отчёт открытой папки.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 0 | Захват тикета: `Status: in progress`, `Claimed by`, draft PR | этот тикет | `git push -u`, draft PR по ссылке |
+| 1 | Тест: анализ проекта, где `docs/mismatches` — файл, падает на записи; `analysis_state` этого проекта — `failed` с тем же `message`, другого — `idle` | `src-tauri/src/commands.rs` (tests) | `cargo test -p livingdocs --lib analysis` → FAIL: `null` вместо `{"state":"failed",…}` |
+| 2 | Тест: после сбоя новый анализ того же проекта — `running` с шагом, успешный конец — `idle`; ожидания старого теста шага — в новом виде | `src-tauri/src/commands.rs` (tests) | `… --lib analysis` → FAIL: `null` / `{"step":…}` вместо нового вида |
+| 3 | `AnalysisState` (тройка), сбои по проектам в `AppState`, `AnalysisMark` записывает сбой; команда `analysis_state` | `src-tauri/src/commands.rs` | `cargo test -p livingdocs --lib` → PASS |
+| 4 | Тип ответа в `api.ts`; моки `analysis_state` в тестах окна — в новом виде | `src/api.ts`, `src/ChatPanel.test.tsx`, `src/SyncPanel.test.tsx` | `npx tsc --noEmit` → FAIL в `ChatPanel.tsx` (`found.step`) |
+| 5 | Тест окна: открыт проект с упавшим анализом → ошибка со шагом и под ней прежний отчёт | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → FAIL: нет `alert` |
+| 6 | Тест окна: идущий анализ папки A (найден после перезагрузки и запущенный в окне) — в папке B нет «Анализ: …», кнопка доступна, нажатие даёт отказ «занято»; возврат в A — шаг снова виден | `src/ChatPanel.test.tsx` | `… ChatPanel.test.tsx` → FAIL: в папке B «Анализ: …», кнопки нет |
+| 7 | `ChatPanel`: сбой проекта, сброс и повторный запрос при смене папки, кнопка не ждёт чужой ход анализа, отчёт чужой папки не стирает последний | `src/ChatPanel.tsx` | `… ChatPanel.test.tsx` → PASS; `npx tsc --noEmit` → 0 |
+| 8 | Описание опроса шага в `docs/how-it-works.md` | `docs/how-it-works.md` | — |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` → 0 failures, `npx tsc --noEmit`, `npm test` → 0 failures (меняются команды Tauri и типы IPC — полный прогон уже на тикете).
 
 ## Comments
 
