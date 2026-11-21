@@ -1,5 +1,6 @@
 //! Tauri commands: a thin adapter from IPC to livingdocs-core.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -63,9 +64,22 @@ pub struct AppState {
     /// each spends the provider's media quota for minutes; it outlives a window reload, so the
     /// window asks here.
     generating: Mutex<Option<PathBuf>>,
-    /// The analysis running now, if one runs; it outlives a window reload, so the window asks here.
-    analysis: Mutex<Option<RunningAnalysis>>,
+    /// The analysis running now and the last failure of each project's; both outlive a window
+    /// reload, so the window asks here. Kept in memory only: a restart forgets the failures.
+    analyses: Mutex<Analyses>,
 }
+
+#[derive(Default)]
+struct Analyses {
+    running: Option<RunningAnalysis>,
+    /// Each project's last failed analysis on each provider, as `analyze` returned it, until the
+    /// next one of that project starts there.
+    failed: HashMap<FailureKey, CommandError>,
+}
+
+/// A provider by its key and a project by its key: as manifests and media, failures do not
+/// cross providers.
+type FailureKey = (&'static str, PathBuf);
 
 /// The project an analysis runs for and the step it is at, in words.
 struct RunningAnalysis {
@@ -73,27 +87,41 @@ struct RunningAnalysis {
     step: String,
 }
 
-/// Tells the running analysis's step and clears it when the analysis ends, however it ends.
-struct AnalysisMark<'a>(&'a Mutex<Option<RunningAnalysis>>);
+/// Tells the running analysis's step, keeps its failure for its project, and clears it when the
+/// analysis ends, however it ends.
+struct AnalysisMark<'a> {
+    analyses: &'a Mutex<Analyses>,
+    failure_key: FailureKey,
+}
 
 impl AnalysisMark<'_> {
     fn step(&self, step: &AnalysisStep) {
-        if let Some(running) = lock(self.0).as_mut() {
+        if let Some(running) = lock(self.analyses).running.as_mut() {
             running.step = step.to_string();
         }
+    }
+
+    fn fail(&self, error: &CommandError) {
+        lock(self.analyses)
+            .failed
+            .insert(self.failure_key.clone(), error.clone());
     }
 }
 
 impl Drop for AnalysisMark<'_> {
     fn drop(&mut self) {
-        *lock(self.0) = None;
+        lock(self.analyses).running = None;
     }
 }
 
-/// The step a running analysis is at, in words.
+/// What the window knows of a project's analysis: it runs at a step, it failed and why, or
+/// neither — a successful one leaves its report file.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AnalysisProgress {
-    step: String,
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AnalysisState {
+    Running { step: String },
+    Failed { kind: ErrorKind, message: String },
+    Idle,
 }
 
 /// Clears the running generation when it ends, however it ends.
@@ -160,7 +188,7 @@ impl AppState {
             settings: Mutex::new(settings),
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
             generating: Mutex::new(None),
-            analysis: Mutex::new(None),
+            analyses: Mutex::default(),
         }
     }
 
@@ -341,7 +369,8 @@ impl AppState {
     /// Holds the sync lock from its sync to the last answer, so the notebook cannot change
     /// between its questions: the window is refused at once, the `Stop` hook waits. The consent
     /// gate stands before anything is sent, as for any sync. Its step is kept for
-    /// `analysis_state` until it ends.
+    /// `analysis_state` until it ends, and its failure after that. A refusal before it starts
+    /// is no failure of the project: «busy» comes while an analysis runs, maybe this very one.
     fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
         let _lock = self.lock_sync(LockWait::Refuse)?;
         let started_at = chrono::Local::now().fixed_offset();
@@ -351,26 +380,50 @@ impl AppState {
             analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
                 mark.step(step)
             })
-            .map_err(CommandError::from)
+            .map_err(|failure| {
+                let error = CommandError::from(failure);
+                mark.fail(&error);
+                error
+            })
         })
     }
 
-    /// Only one can run, since it holds the sync lock all along.
+    /// Only one can run, since it holds the sync lock all along; it forgets the project's last
+    /// failure on the provider chosen now.
     fn start_analysis(&self, key: PathBuf) -> AnalysisMark<'_> {
-        *lock(&self.analysis) = Some(RunningAnalysis {
+        let failure_key = self.failure_key(key.clone());
+        let mut analyses = lock(&self.analyses);
+        analyses.failed.remove(&failure_key);
+        analyses.running = Some(RunningAnalysis {
             project: key,
             step: AnalysisStep::Syncing.to_string(),
         });
-        AnalysisMark(&self.analysis)
+        AnalysisMark {
+            analyses: &self.analyses,
+            failure_key,
+        }
     }
 
-    fn analysis_state(&self, root: &Path) -> Option<AnalysisProgress> {
-        let key = core_sync::project_key(root).ok()?;
-        let running = lock(&self.analysis);
-        let running = running.as_ref()?;
-        (running.project == key).then(|| AnalysisProgress {
-            step: running.step.clone(),
-        })
+    fn failure_key(&self, project: PathBuf) -> FailureKey {
+        (self.settings().provider.key(), project)
+    }
+
+    fn analysis_state(&self, root: &Path) -> AnalysisState {
+        let Ok(key) = core_sync::project_key(root) else {
+            return AnalysisState::Idle;
+        };
+        let failure_key = self.failure_key(key.clone());
+        let analyses = lock(&self.analyses);
+        match (&analyses.running, analyses.failed.get(&failure_key)) {
+            (Some(running), _) if running.project == key => AnalysisState::Running {
+                step: running.step.clone(),
+            },
+            (_, Some(error)) => AnalysisState::Failed {
+                kind: error.kind,
+                message: error.message.clone(),
+            },
+            _ => AnalysisState::Idle,
+        }
     }
 
     fn latest_report(&self, root: &Path) -> Result<Option<SavedReport>, CommandError> {
@@ -646,12 +699,13 @@ pub async fn analyze(
         .map_err(CommandError::internal)?
 }
 
-/// The step of the analysis running for this project, if one runs: it outlives a window reload.
+/// Whether this project's analysis runs and at which step, or failed and why: it outlives a
+/// window reload.
 #[tauri::command]
 pub async fn analysis_state(
     root: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<Option<AnalysisProgress>, CommandError> {
+) -> Result<AnalysisState, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.analysis_state(Path::new(&root)))
         .await
@@ -1405,10 +1459,13 @@ mod tests {
         let (_other_project, other) = project_with_glossary();
         let state = AppState::new(data.path());
         let shown = |root: &Path| serde_json::to_value(state.analysis_state(root)).unwrap();
-        assert_eq!(shown(&root), json!(null));
+        assert_eq!(shown(&root), idle());
 
         let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
-        assert_eq!(shown(&root), json!({ "step": "синхронизация" }));
+        assert_eq!(
+            shown(&root),
+            json!({ "state": "running", "step": "синхронизация" })
+        );
         mark.step(&AnalysisStep::Asking {
             number: 2,
             of: 3,
@@ -1418,11 +1475,102 @@ mod tests {
 
         assert_eq!(
             shown(&root),
-            json!({ "step": "вопрос 2 из 3: документация заказчика ↔ код" })
+            json!({ "state": "running", "step": "вопрос 2 из 3: документация заказчика ↔ код" })
         );
-        assert_eq!(shown(&other), json!(null));
+        assert_eq!(shown(&other), idle());
         drop(mark);
-        assert_eq!(shown(&root), json!(null));
+        assert_eq!(shown(&root), idle());
+    }
+
+    fn idle() -> serde_json::Value {
+        json!({ "state": "idle" })
+    }
+
+    /// A project whose report cannot be written: its analysis fails at the last step.
+    fn project_whose_analysis_fails() -> (tempfile::TempDir, PathBuf) {
+        let (project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/mismatches"), "не папка").unwrap();
+        (project, root)
+    }
+
+    #[test]
+    fn failed_analysis_is_told_for_its_project_with_the_message_analyze_returned() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_whose_analysis_fails();
+        let (_other_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state.analyze(&root).unwrap_err();
+
+        assert!(
+            error
+                .message
+                .starts_with("Анализ остановился на шаге «запись отчёта»: "),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            serde_json::to_value(state.analysis_state(&root)).unwrap(),
+            json!({ "state": "failed", "kind": "internal", "message": error.message })
+        );
+        assert_eq!(
+            serde_json::to_value(state.analysis_state(&other)).unwrap(),
+            idle()
+        );
+    }
+
+    #[test]
+    fn failure_of_an_analysis_on_one_provider_is_not_told_on_another() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_whose_analysis_fails();
+        let state = AppState::new(data.path());
+        state.analyze(&root).unwrap_err();
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(state.analysis_state(&root)).unwrap(),
+            idle()
+        );
+    }
+
+    #[test]
+    fn next_analysis_of_the_project_clears_its_failure_and_a_success_leaves_it_idle() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_whose_analysis_fails();
+        let state = AppState::new(data.path());
+        let shown = |root: &Path| serde_json::to_value(state.analysis_state(root)).unwrap();
+        state.analyze(&root).unwrap_err();
+
+        let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
+        assert_eq!(
+            shown(&root),
+            json!({ "state": "running", "step": "синхронизация" })
+        );
+        drop(mark);
+        assert_eq!(shown(&root), idle());
+        fs::remove_file(root.join("docs/mismatches")).unwrap();
+        state.analyze(&root).unwrap();
+
+        assert_eq!(shown(&root), idle());
+    }
+
+    #[test]
+    fn refusal_while_another_analysis_runs_is_not_a_failure_of_the_project() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let held = hold_sync_lock(data.path());
+
+        let error = state.analyze(&root).unwrap_err();
+        drop(held);
+
+        assert_eq!(error.kind, ErrorKind::Busy);
+        assert_eq!(
+            serde_json::to_value(state.analysis_state(&root)).unwrap(),
+            idle()
+        );
     }
 
     #[test]

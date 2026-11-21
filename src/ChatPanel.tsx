@@ -3,6 +3,7 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import {
   ChatAnswer,
   Citation,
+  CommandError,
   PackageKind,
   PairReport,
   Place,
@@ -24,8 +25,18 @@ type Outcome =
   | { state: "reported"; saved: SavedReport }
   | { state: "failed"; message: string; notSynced: boolean };
 
-/** `wait` is what the reply says while it is pending. */
-type Turn = { id: number; question: string; askedOf: string; wait: string } & ({ state: "pending" } | Outcome);
+/** `wait` is what the reply says while it is pending; `project` is the folder it was asked of. */
+type Turn = {
+  id: number;
+  kind: "question" | "analysis";
+  project: string;
+  question: string;
+  askedOf: string;
+  wait: string;
+} & (
+  | { state: "pending" }
+  | Outcome
+);
 
 const PROVIDER_NAMES: Record<Settings["provider"], string> = {
   fake: "Фейковый",
@@ -312,9 +323,20 @@ type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { sta
  */
 type RunningAnalysis = { step: string | null; resumed: boolean };
 
+/** Running analyses by the folder they run for, so a refused try in one folder leaves another's alone. */
+type RunningByFolder = Record<string, RunningAnalysis>;
+
+function without(running: RunningByFolder, folder: string): RunningByFolder {
+  if (!(folder in running)) return running;
+  const rest = { ...running };
+  delete rest[folder];
+  return rest;
+}
+
 /**
  * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window, while
- * the latest saved report and a running analysis are asked of the app on opening the project.
+ * the latest saved report and a running or failed analysis are asked of the app on opening the project, and shown
+ * for that project only.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
  * the analysis, which syncs the project first.
  */
@@ -335,18 +357,29 @@ export function ChatPanel({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [latest, setLatest] = useState<Latest>({ state: "none" });
-  const [running, setRunning] = useState<RunningAnalysis | null>(null);
+  const [running, setRunning] = useState<RunningByFolder>({});
+  const [stopped, setStopped] = useState<CommandError | null>(null);
   const lastId = useRef(0);
   const lastOpen = useRef(0);
+  const analysisStarts = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const waiting = turns.some((turn) => turn.state === "pending");
+  const asking = turns.some((turn) => turn.state === "pending" && turn.kind === "question");
   const project = root.trim();
   const shownProject = useRef(project);
   shownProject.current = project;
-  const analyzing = running !== null;
-  const resumed = running?.resumed ?? false;
+  const shownRunning = running[project] ?? null;
+  const analyzing = shownRunning !== null;
+  const stopShownInHistory =
+    stopped !== null &&
+    turns.some(
+      (turn) =>
+        turn.kind === "analysis" && turn.project === project && turn.state === "failed" && turn.message === stopped.message,
+    );
+  const shownStop = stopShownInHistory ? null : stopped;
+  const resumed = shownRunning?.resumed ?? false;
   const canAsk = !waiting && !blocked && project !== "";
-  const canAnalyze = canAsk && !analyzing && !syncing && !consentMissing;
+  const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
 
   function showLatest(requested: string) {
     latestReport(requested)
@@ -360,12 +393,21 @@ export function ChatPanel({
 
   useEffect(() => {
     setLatest({ state: "none" });
+    setStopped(null);
     if (project === "") return;
     let cancelled = false;
+    const startsAtOpen = analysisStarts.current;
     showLatest(project);
     analysisState(project)
       .then((found) => {
-        if (!cancelled && found !== null) setRunning({ step: found.step, resumed: true });
+        if (cancelled || analysisStarts.current !== startsAtOpen) return;
+        if (found.state === "running") {
+          setRunning((current) =>
+            project in current ? current : { ...current, [project]: { step: found.step, resumed: true } },
+          );
+        } else if (found.state === "failed") {
+          setStopped(found);
+        }
       })
       .catch(() => {});
     return () => {
@@ -381,10 +423,13 @@ export function ChatPanel({
       analysisState(project)
         .then((found) => {
           if (cancelled) return;
-          if (found !== null) {
-            setRunning((current) => current && { ...current, step: found.step });
+          if (found.state === "running") {
+            setRunning((current) =>
+              project in current ? { ...current, [project]: { ...current[project], step: found.step } } : current,
+            );
           } else if (resumed) {
-            setRunning(null);
+            setRunning((current) => without(current, project));
+            if (found.state === "failed") setStopped(found);
             showLatest(project);
             return;
           }
@@ -411,9 +456,12 @@ export function ChatPanel({
   }
 
   /** Adds a pending turn and settles it with what `run` brings. */
-  async function start(shown: string, wait: string, run: () => Promise<Outcome>) {
+  async function start(kind: Turn["kind"], shown: string, wait: string, run: () => Promise<Outcome>) {
     const id = ++lastId.current;
-    setTurns((current) => [...current, { id, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" }]);
+    setTurns((current) => [
+      ...current,
+      { id, kind, project, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" },
+    ]);
     try {
       settle(id, await run());
     } catch (failure) {
@@ -426,20 +474,30 @@ export function ChatPanel({
     const asked = question.trim();
     if (asked === "" || !canAsk) return;
     setQuestion("");
-    await start(asked, "Блокнот думает…", async () => ({ state: "answered", answer: await askNotebook(project, asked) }));
+    await start("question", asked, "Блокнот думает…", async () => ({
+      state: "answered",
+      answer: await askNotebook(project, asked),
+    }));
   }
 
+  /**
+   * The report it brings replaces the latest one only if its folder is still the one shown; a reply to opening the
+   * folder that comes after it starts is stale, since the app forgets the failure it may tell of.
+   */
   async function analyze() {
     if (!canAnalyze) return;
-    setRunning({ step: null, resumed: false });
+    const startedFor = project;
+    analysisStarts.current++;
+    setStopped(null);
+    setRunning((current) => ({ ...current, [startedFor]: { step: null, resumed: false } }));
     try {
-      await start(ANALYSIS_LABEL, "Идёт анализ…", async () => {
-        const saved = await analyzeProject(project);
-        setLatest({ state: "none" });
+      await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
+        const saved = await analyzeProject(startedFor);
+        if (shownProject.current === startedFor) setLatest({ state: "none" });
         return { state: "reported", saved };
       });
     } finally {
-      setRunning(null);
+      setRunning((current) => without(current, startedFor));
     }
   }
 
@@ -467,6 +525,16 @@ export function ChatPanel({
     <section aria-label="Чат с блокнотом" className="chat">
       <h2>Чат с блокнотом</h2>
       <div className="chat-scroll" ref={scroller}>
+        {shownStop !== null &&
+          (shownStop.kind === "not_synced" ? (
+            <p role="status" className="chat-hint">
+              {shownStop.message}
+            </p>
+          ) : (
+            <p role="alert" className="error">
+              {shownStop.message}
+            </p>
+          ))}
         {latest.state === "failed" && (
           <p role="alert" className="error">
             {latest.message}
@@ -495,9 +563,9 @@ export function ChatPanel({
         )}
       </div>
       <div className="chat-prepared">
-        {running ? (
+        {shownRunning ? (
           <p role="status" className="analysis-step">
-            {running.step === null ? "Анализ…" : `Анализ: ${running.step}`}
+            {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
           </p>
         ) : (
           <button
