@@ -304,9 +304,10 @@ impl Pair {
             .join("; ");
         format!(
             "{task} Найди несоответствия между ними. Виды несоответствий: {kinds}.\n\n\
-             Ответь нумерованным списком: один пункт — одно несоответствие. Начни пункт с метки \
-             вида ровно так, как она написана выше, дальше одной фразой — суть. Процитируй обе \
-             стороны, где они есть. Не ищи ошибки в коде: нужны только несоответствия между \
+             Ответь на русском только нумерованным списком, без вступления и заключения: один \
+             пункт — одно несоответствие. Начни пункт с метки вида ровно так, как она написана \
+             выше, дальше одной фразой — суть. Процитируй обе стороны, где они есть, дословно \
+             и без перевода. Не ищи ошибки в коде: нужны только несоответствия между \
              этими двумя частями проекта. Не опирайся на предыдущие вопросы и ответы этого \
              разговора. Если несоответствий нет, ответь ровно «{CLEAN_ANSWER}».",
             task = self.task,
@@ -518,18 +519,48 @@ fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairStat
     PairState::Checked { items }
 }
 
-/// Item k + 1 starts on a line beginning with `k+1.` or `k+1)`, so a nested list numbered
-/// afresh stays inside its item; text before the first item is left out. An answer that is not
-/// a list is one item.
+/// Cuts the answer as Markdown reads a list. A line indented past its item's number stays in the
+/// item, so a nested list or an indented paragraph does, and so do bullets and quotes; other
+/// unindented text after a blank line, or a heading, closes the item. Text outside the items is
+/// left out. A line numbered as the next item, or `1.` for a list numbered afresh, starts an
+/// item, and the report's numbers go on in order. An answer that is not a list is one item.
 fn split_items(text: &str) -> Vec<(u32, String)> {
     let mut items: Vec<(u32, String)> = Vec::new();
+    let mut open_at: Option<usize> = None;
+    let mut listed = 0;
+    let mut after_blank = false;
     for line in text.lines() {
-        let next = items.len() as u32 + 1;
-        if let Some(rest) = numbered(line, next) {
-            items.push((next, rest.to_string()));
-        } else if let Some((_, item)) = items.last_mut() {
-            item.push('\n');
-            item.push_str(line);
+        let blank = line.trim().is_empty();
+        let body = line.trim_start();
+        let indent = line.len() - body.len();
+        let nested = blank || open_at.is_some_and(|number_at| indent >= number_at + NESTED_INDENT);
+        let awaits_text = items.last().is_some_and(|(_, item)| item.trim().is_empty());
+        let continues = open_at.is_some()
+            && (nested
+                || awaits_text
+                || LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
+                || (!after_blank && !body.starts_with('#')));
+        after_blank = blank;
+        let starts = if nested {
+            None
+        } else if let Some(rest) = numbered(line, listed + 1) {
+            Some((listed + 1, rest))
+        } else {
+            numbered(line, 1).map(|rest| (1, rest))
+        };
+        match starts {
+            Some((number, rest)) => {
+                listed = number;
+                open_at = Some(indent);
+                items.push((items.len() as u32 + 1, rest.to_string()));
+            }
+            None if continues => {
+                if let Some((_, item)) = items.last_mut() {
+                    item.push('\n');
+                    item.push_str(line);
+                }
+            }
+            None => open_at = None,
         }
     }
     if items.is_empty() {
@@ -540,6 +571,12 @@ fn split_items(text: &str) -> Vec<(u32, String)> {
         .map(|(number, item)| (number, item.trim().to_string()))
         .collect()
 }
+
+/// Indent from which a line sits inside the item above it rather than beside it.
+const NESTED_INDENT: usize = 2;
+
+/// Starts of an unindented bullet or quote, which Markdown keeps in the item above.
+const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
 
 /// `1. text`, `**1.** text` and a bare `1.` whose text follows on the next lines.
 fn numbered(line: &str, number: u32) -> Option<&str> {

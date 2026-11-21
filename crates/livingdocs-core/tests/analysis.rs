@@ -275,6 +275,25 @@ fn every_question_asks_for_a_numbered_list_and_the_exact_clean_answer() {
 }
 
 #[test]
+fn every_question_asks_for_russian_quotes_as_they_are_and_the_list_alone() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    analyze(&root, &provider).unwrap();
+
+    for asked in provider.asked() {
+        for asks in [
+            "на русском",
+            "дословно и без перевода",
+            "без вступления и заключения",
+        ] {
+            assert!(asked.question.contains(asks), "{}", asked.question);
+        }
+    }
+}
+
+#[test]
 fn pairs_without_client_docs_are_not_asked_and_marked_not_checked() {
     let (_project, root) = project();
     let provider = Scripted::new(vec![clean()]);
@@ -499,6 +518,224 @@ fn items_numbered_in_bold_or_with_the_text_on_the_next_line_are_still_cut_apart(
         ]
     );
     assert_eq!(items[2].text, "Слои говорят разное: глоссарий и код [1].");
+}
+
+const PRINTS: &str = "println!(\"{report}\");";
+
+#[test]
+fn closing_paragraph_after_the_list_is_not_part_of_the_last_item() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Требование без реализации: отчёт живёт только в окне [1].\n\
+         2. Реализация без требования: код печатает отчёт [2].\n\
+         \n\
+         Итого: глоссарий и код расходятся в двух местах [1][2].",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW), (2, CODE, PRINTS)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(
+        items[1].text,
+        "Реализация без требования: код печатает отчёт [2]."
+    );
+    assert_eq!(
+        items[1].places,
+        vec![place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS)]
+    );
+}
+
+#[test]
+fn nested_list_and_indented_continuation_stay_in_their_item() {
+    let (_project, root) = project();
+    let first = concat!(
+        "Требование без реализации: отчёт нигде не сохраняется.\n",
+        "   1. Глоссарий: «Отчёт живёт только в окне.» [1]\n",
+        "   2. Код: только печатает отчёт [2].\n",
+        "\n",
+        "   Ни один слой не пишет его в docs/mismatches."
+    );
+    let provider = Scripted::new(vec![text(
+        concat!(
+            "1. Требование без реализации: отчёт нигде не сохраняется.\n",
+            "   1. Глоссарий: «Отчёт живёт только в окне.» [1]\n",
+            "   2. Код: только печатает отчёт [2].\n",
+            "\n",
+            "   Ни один слой не пишет его в docs/mismatches.\n",
+            "2. Реализация без требования: код печатает отчёт."
+        ),
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW), (2, CODE, PRINTS)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0].text, first);
+    assert_eq!(
+        items[0].places,
+        vec![
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW
+            ),
+            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS),
+        ]
+    );
+    assert_eq!(items[1].number, 2);
+    assert_eq!(items[1].kind, Some(MismatchKind::Unrequested));
+}
+
+#[test]
+fn lists_restarted_under_subheadings_continue_the_numbering() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "**Термины**\n\
+         \n\
+         1. Требование без реализации: отчёт живёт только в окне [1].\n\
+         2. Слои говорят разное: глоссарий и журнал.\n\
+         \n\
+         **Код**\n\
+         \n\
+         1. Реализация без требования: код печатает отчёт [2].\n\
+         2. Слои говорят разное: код не сохраняет отчёт.",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW), (2, CODE, PRINTS)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    let numbers: Vec<u32> = items.iter().map(|item| item.number).collect();
+    assert_eq!(numbers, vec![1, 2, 3, 4], "{items:?}");
+    let kinds: Vec<Option<MismatchKind>> = items.iter().map(|item| item.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Some(MismatchKind::Unimplemented),
+            Some(MismatchKind::Contradiction),
+            Some(MismatchKind::Unrequested),
+            Some(MismatchKind::Contradiction),
+        ]
+    );
+    assert_eq!(items[1].text, "Слои говорят разное: глоссарий и журнал.");
+    assert_eq!(
+        items[2].places,
+        vec![place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS)]
+    );
+}
+
+#[test]
+fn unindented_bullets_after_a_blank_line_stay_in_their_item() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Слои говорят разное: где живёт отчёт.\n\
+         \n\
+         * Глоссарий: «Отчёт живёт только в окне.» [1]\n\
+         * Код: печатает отчёт [2].\n\
+         \n\
+         2. Реализация без требования: код печатает отчёт.",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW), (2, CODE, PRINTS)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(
+        items[0].places,
+        vec![
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW
+            ),
+            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS),
+        ]
+    );
+}
+
+#[test]
+fn next_number_indented_by_a_space_is_still_the_next_item() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Требование без реализации: отчёт живёт только в окне.\n \
+         2. Реализация без требования: код печатает отчёт.",
+        vec![],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let kinds: Vec<Option<MismatchKind>> = items(&report, 2).iter().map(|item| item.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Some(MismatchKind::Unimplemented),
+            Some(MismatchKind::Unrequested)
+        ]
+    );
+}
+
+#[test]
+fn list_restarted_right_under_a_heading_continues_the_numbering() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "### Термины\n\
+         1. Требование без реализации: отчёт живёт только в окне [1].\n\
+         2. Слои говорят разное: глоссарий и журнал.\n\
+         ### Код\n\
+         1. Реализация без требования: код печатает отчёт [2].\n\
+         2. Слои говорят разное: код не сохраняет отчёт.",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW), (2, CODE, PRINTS)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    let numbers: Vec<u32> = items.iter().map(|item| item.number).collect();
+    assert_eq!(numbers, vec![1, 2, 3, 4], "{items:?}");
+    assert_eq!(items[1].text, "Слои говорят разное: глоссарий и журнал.");
+    assert_eq!(
+        items[2].places,
+        vec![place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS)]
+    );
+}
+
+#[test]
+fn bare_number_with_its_text_after_a_blank_line_keeps_the_text() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1.\n\
+         \n\
+         Требование без реализации: отчёт живёт только в окне [1].",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        items[0].text,
+        "Требование без реализации: отчёт живёт только в окне [1]."
+    );
+    assert_eq!(items[0].kind, Some(MismatchKind::Unimplemented));
+    assert_eq!(
+        items[0].places,
+        vec![place(
+            Layer::TechDocs,
+            GLOSSARY,
+            "CONTEXT.md",
+            (4, 4),
+            ONLY_IN_WINDOW
+        )]
+    );
 }
 
 #[test]
