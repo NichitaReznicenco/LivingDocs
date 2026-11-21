@@ -526,41 +526,35 @@ fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairStat
 /// item, and the report's numbers go on in order. An answer that is not a list is one item.
 fn split_items(text: &str) -> Vec<(u32, String)> {
     let mut items: Vec<(u32, String)> = Vec::new();
-    let mut open_at: Option<usize> = None;
+    let mut open: Option<OpenItem> = None;
     let mut listed = 0;
-    let mut after_blank = false;
     for line in text.lines() {
-        let blank = line.trim().is_empty();
         let body = line.trim_start();
         let indent = line.len() - body.len();
-        let nested = blank || open_at.is_some_and(|number_at| indent >= number_at + NESTED_INDENT);
-        let awaits_text = items.last().is_some_and(|(_, item)| item.trim().is_empty());
-        let continues = open_at.is_some()
-            && (nested
-                || awaits_text
-                || LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
-                || (!after_blank && !body.starts_with('#')));
-        after_blank = blank;
-        let starts = if nested {
-            None
-        } else if let Some(rest) = numbered(line, listed + 1) {
-            Some((listed + 1, rest))
-        } else {
-            numbered(line, 1).map(|rest| (1, rest))
-        };
-        match starts {
-            Some((number, rest)) => {
-                listed = number;
-                open_at = Some(indent);
-                items.push((items.len() as u32 + 1, rest.to_string()));
+        let blank = body.is_empty();
+        if blank || open.as_ref().is_some_and(|item| item.nests(indent)) {
+            if let Some(item) = &mut open {
+                item.after_blank = blank;
+                push_line(&mut items, line);
             }
-            None if continues => {
-                if let Some((_, item)) = items.last_mut() {
-                    item.push('\n');
-                    item.push_str(line);
-                }
+            continue;
+        }
+        if let Some((number, rest)) = item_start(line, listed) {
+            listed = number;
+            open = Some(OpenItem {
+                number_at: indent,
+                after_blank: false,
+            });
+            items.push((items.len() as u32 + 1, rest.to_string()));
+            continue;
+        }
+        let so_far = items.last().map_or("", |(_, item)| item.as_str());
+        match &mut open {
+            Some(item) if item.keeps(body, so_far) => {
+                item.after_blank = false;
+                push_line(&mut items, line);
             }
-            None => open_at = None,
+            _ => open = None,
         }
     }
     if items.is_empty() {
@@ -577,6 +571,45 @@ const NESTED_INDENT: usize = 2;
 
 /// Starts of an unindented bullet or quote, which Markdown keeps in the item above.
 const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
+
+/// The item being cut: where its number stands and whether a blank line came last.
+struct OpenItem {
+    number_at: usize,
+    after_blank: bool,
+}
+
+impl OpenItem {
+    fn nests(&self, indent: usize) -> bool {
+        indent >= self.number_at + NESTED_INDENT
+    }
+
+    /// Whether an unindented line that numbers no item still belongs here: the text of a bare
+    /// number, a bullet or quote, or a line running on with no blank line or heading between.
+    fn keeps(&self, body: &str, so_far: &str) -> bool {
+        so_far.trim().is_empty()
+            || LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
+            || (!self.after_blank && !body.starts_with('#'))
+    }
+}
+
+/// The list number and text of the item `line` starts: the one after `listed`, or `1.` for a
+/// list numbered afresh.
+fn item_start(line: &str, listed: u32) -> Option<(u32, &str)> {
+    if let Some(rest) = numbered(line, listed + 1) {
+        return Some((listed + 1, rest));
+    }
+    (listed > 0)
+        .then(|| numbered(line, 1))
+        .flatten()
+        .map(|rest| (1, rest))
+}
+
+fn push_line(items: &mut [(u32, String)], line: &str) {
+    if let Some((_, item)) = items.last_mut() {
+        item.push('\n');
+        item.push_str(line);
+    }
+}
 
 /// `1. text`, `**1.** text` and a bare `1.` whose text follows on the next lines.
 fn numbered(line: &str, number: u32) -> Option<&str> {
