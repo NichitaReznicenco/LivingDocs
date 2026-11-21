@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome,
-    compose_with_pdf_pages, is_pdf, read_document,
+    SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_pdf, read_document,
 };
 use crate::package::PackageKind;
 use crate::pdf::Page;
@@ -201,10 +201,15 @@ struct QuotedPart<'q> {
     text: &'q str,
 }
 
-/// `=== файл: <path> ===`, or `=== файл: <path>, стр. N ===` before a PDF page, as the composer
-/// writes them.
+/// The composer's file separator, with the path and, before a PDF page, its number.
 static FILE_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"=== файл: (.+?)(?:, стр\. (\d{1,9}))? ===").expect("valid separator pattern")
+    Regex::new(&format!(
+        r"{}(.+?)(?:{}(\d{{1,9}}))?{}",
+        regex::escape(SEPARATOR_OPEN),
+        regex::escape(SEPARATOR_PAGE),
+        regex::escape(SEPARATOR_CLOSE),
+    ))
+    .expect("valid separator pattern")
 });
 
 /// A part of a quote with fewer letters and digits than this, such as the closing brace of the
