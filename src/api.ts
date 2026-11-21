@@ -104,17 +104,23 @@ export type MismatchReport = { started_at: string; commit: string | null; pairs:
 /** A report as saved in the project: `path` is its Markdown file, relative to the project. */
 export type SavedReport = { path: string; report: MismatchReport };
 
-/** The step a running analysis is at, in words. */
-export type AnalysisProgress = { step: string };
+/**
+ * What the app knows of a project's analysis: it runs at a step, it failed and why (worded as `analyze` failed,
+ * with its step), or neither — a successful one leaves its report file.
+ */
+export type AnalysisState =
+  | { state: "running"; step: string }
+  | ({ state: "failed" } & CommandError)
+  | { state: "idle" };
 
 /** Syncs the project, asks the notebook one question per pair of layers, saves the report and returns it. */
 export function analyzeProject(root: string): Promise<SavedReport> {
   return invoke<SavedReport>("analyze", { root });
 }
 
-/** The step of the analysis running for this project, if one runs; it outlives a window reload. */
-export function analysisState(root: string): Promise<AnalysisProgress | null> {
-  return invoke<AnalysisProgress | null>("analysis_state", { root });
+/** Whether this project's analysis runs or failed; it outlives a window reload, a failure lasts until the next one. */
+export function analysisState(root: string): Promise<AnalysisState> {
+  return invoke<AnalysisState>("analysis_state", { root });
 }
 
 /** The newest report saved in the project, if any. */

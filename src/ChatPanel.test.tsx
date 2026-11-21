@@ -3,8 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatAnswer, CommandError, MismatchReport, SavedReport } from "./api";
+import type { AnalysisState, ChatAnswer, CommandError, MismatchReport, SavedReport } from "./api";
 import { ChatPanel } from "./ChatPanel";
+
+const IDLE: AnalysisState = { state: "idle" };
 
 type AskHandler = (question: string) => ChatAnswer | Promise<ChatAnswer>;
 
@@ -13,7 +15,8 @@ function mockAsk(onAsk: AskHandler) {
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "ask") return onAsk((args as { question: string }).question);
-    if (cmd === "latest_report" || cmd === "analysis_state") return null;
+    if (cmd === "latest_report") return null;
+    if (cmd === "analysis_state") return IDLE;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -253,7 +256,7 @@ const threeSides: ChatAnswer = {
 type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
 
 /** Opening a project asks for its latest report and a running analysis: none, unless a test says otherwise. */
-const NOTHING_SAVED_OR_RUNNING: Handlers = { latest_report: () => null, analysis_state: () => null };
+const NOTHING_SAVED_OR_RUNNING: Handlers = { latest_report: () => null, analysis_state: () => IDLE };
 
 function mockCommands(handlers: Handlers) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
@@ -628,7 +631,7 @@ describe("ChatPanel mismatch analysis", () => {
     let finish: (value: SavedReport) => void = () => {};
     mockCommands({
       analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
-      analysis_state: () => (step === null ? null : { step }),
+      analysis_state: (): AnalysisState => (step === null ? IDLE : { state: "running", step }),
     });
     render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
     await act(async () => {});
@@ -737,7 +740,8 @@ describe("ChatPanel mismatch analysis", () => {
     vi.useFakeTimers();
     let running = true;
     mockCommands({
-      analysis_state: () => (running ? { step: "вопрос 2 из 3: документация заказчика ↔ код" } : null),
+      analysis_state: (): AnalysisState =>
+        running ? { state: "running", step: "вопрос 2 из 3: документация заказчика ↔ код" } : IDLE,
       latest_report: () => (running ? null : saved),
     });
     render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
@@ -772,5 +776,197 @@ describe("ChatPanel mismatch analysis", () => {
 
     rerender(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" syncing />);
     expect(analyzeButton()).toBeDisabled();
+  });
+
+  it("shows the step and reason of an analysis that failed before the reload, with the earlier report under it", async () => {
+    const message =
+      "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов";
+    mockCommands({
+      latest_report: () => saved,
+      analysis_state: (): AnalysisState => ({ state: "failed", kind: "provider", message }),
+    });
+    renderPanel();
+
+    const shown = await card();
+    const stopped = await screen.findByRole("alert");
+
+    expect(stopped).toHaveTextContent(message);
+    expect(stopped.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("shows a kept failure for want of a sync as the hint to sync first, as the chat does", async () => {
+    const message =
+      "Анализ остановился на шаге «вопрос 1 из 3: документация заказчика ↔ техническая документация»: Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»";
+    mockCommands({ analysis_state: (): AnalysisState => ({ state: "failed", kind: "not_synced", message }) });
+    renderPanel();
+
+    expect(await screen.findByText(message)).toHaveClass("chat-hint");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not bring back a failure that the analysis started since has cleared", async () => {
+    const answers: Array<(found: AnalysisState) => void> = [];
+    mockCommands({
+      analysis_state: () => new Promise<AnalysisState>((resolve) => answers.push(resolve)),
+      analyze: () => new Promise<SavedReport>(() => {}),
+    });
+    render(<ChatPanel root={PROJECT} provider="fake" />);
+
+    fireEvent.click(analyzeButton());
+    await act(async () => answers[0]({ state: "failed", kind: "provider", message: "Прежний сбой анализа" }));
+
+    expect(screen.queryByText("Прежний сбой анализа")).not.toBeInTheDocument();
+  });
+});
+
+const PROJECT = "D:\\LivingDocs";
+const OTHER = "D:\\Other";
+const BUSY: CommandError = { kind: "busy", message: "Синхронизация или анализ уже идут — дождитесь итога" };
+
+describe("ChatPanel analysis of another folder", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function settle() {
+    await act(async () => {});
+    await act(async () => {});
+  }
+
+  it("shows a running analysis only in its folder, refuses another as busy, and shows the step again back home", async () => {
+    vi.useFakeTimers();
+    mockCommands({
+      analysis_state: ({ root }): AnalysisState =>
+        root === PROJECT ? { state: "running", step: "точные строки" } : IDLE,
+      analyze: () => {
+        throw BUSY;
+      },
+    });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+    expect(screen.getByText("Анализ: точные строки")).toBeInTheDocument();
+
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    await settle();
+    expect(screen.queryByText(/^Анализ/)).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+    fireEvent.click(analyzeButton());
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(BUSY.message);
+
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+    expect(screen.getByText("Анализ: точные строки")).toBeInTheDocument();
+  });
+
+  it("frees the button in another folder while this window's analysis runs on, and shows its step back home", async () => {
+    vi.useFakeTimers();
+    let started = false;
+    mockCommands({
+      analyze: () => {
+        started = true;
+        return new Promise<SavedReport>(() => {});
+      },
+      analysis_state: ({ root }): AnalysisState =>
+        started && root === PROJECT ? { state: "running", step: "вопрос 1 из 3: документация заказчика ↔ техническая документация" } : IDLE,
+    });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+    fireEvent.click(analyzeButton());
+    await settle();
+
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    await settle();
+    expect(screen.queryByText(/^Анализ/)).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+    expect(
+      screen.getByText("Анализ: вопрос 1 из 3: документация заказчика ↔ техническая документация"),
+    ).toBeInTheDocument();
+  });
+
+  it("waits for this window's analysis to answer, not the poll, after a refused try in another folder", async () => {
+    vi.useFakeTimers();
+    let finish: (value: SavedReport) => void = () => {};
+    let started = false;
+    let done = false;
+    mockCommands({
+      analyze: ({ root }) => {
+        if (root === OTHER) throw BUSY;
+        started = true;
+        return new Promise<SavedReport>((resolve) => (finish = resolve));
+      },
+      analysis_state: ({ root }): AnalysisState =>
+        root === PROJECT && started && !done ? { state: "running", step: "точные строки" } : IDLE,
+      latest_report: ({ root }) => (root === PROJECT && done ? saved : null),
+    });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+    fireEvent.click(analyzeButton());
+    await settle();
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    await settle();
+    fireEvent.click(analyzeButton());
+    await settle();
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+
+    done = true;
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await settle();
+    expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
+    expect(screen.getByText("Идёт анализ…")).toBeInTheDocument();
+
+    await act(async () => finish(saved));
+    await settle();
+    expect(screen.getAllByRole("region", { name: "Отчёт о несоответствиях" })).toHaveLength(1);
+  });
+
+  it("shows the failure of this window's analysis once after a trip to another folder", async () => {
+    vi.useFakeTimers();
+    const failure: CommandError = { kind: "provider", message: "Анализ остановился на шаге «точные строки»: сбой блокнота" };
+    let fail: (error: CommandError) => void = () => {};
+    let failed = false;
+    mockCommands({
+      analyze: () => new Promise<SavedReport>((_, reject) => (fail = reject)),
+      analysis_state: ({ root }): AnalysisState => (root === PROJECT && failed ? { state: "failed", ...failure } : IDLE),
+    });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+    fireEvent.click(analyzeButton());
+    await settle();
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    await settle();
+
+    failed = true;
+    await act(async () => fail(failure));
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+    await settle();
+
+    expect(screen.getAllByText(failure.message)).toHaveLength(1);
+  });
+
+  it("keeps the open folder's latest report when the analysis of another folder ends", async () => {
+    let finish: (value: SavedReport) => void = () => {};
+    const otherLatest: SavedReport = { ...saved, path: "docs/mismatches/2026-11-20-0900.md" };
+    mockCommands({
+      analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
+      latest_report: ({ root }) => (root === OTHER ? otherLatest : null),
+    });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await user.click(analyzeButton());
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    expect(await screen.findByText("Последний отчёт")).toBeInTheDocument();
+
+    await act(async () => finish(saved));
+
+    expect(screen.getByText("Последний отчёт")).toBeInTheDocument();
+    expect(screen.getByText("docs/mismatches/2026-11-20-0900.md")).toBeInTheDocument();
   });
 });
