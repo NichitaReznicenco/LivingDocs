@@ -1,7 +1,6 @@
 # 030: Анализ несоответствий — метка противоречия и места на одной стороне
 
-Status: in progress
-Claimed by: fix/analysis-label-and-places
+Status: done — `b9766dc`, `5b50e8d`
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: core/analysis, core/document
