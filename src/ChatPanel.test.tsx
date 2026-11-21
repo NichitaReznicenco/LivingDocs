@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AnalysisState, ChatAnswer, CommandError, MismatchReport, SavedReport } from "./api";
+import type { AnalysisState, ChatAnswer, CommandError, MismatchReport, Place, SavedReport } from "./api";
 import { ChatPanel } from "./ChatPanel";
 
 const IDLE: AnalysisState = { state: "idle" };
@@ -469,6 +469,7 @@ const report: MismatchReport = {
               line_from: 3,
               line_to: 4,
               cited_text: "REQ-001. Отчёт сохраняется в docs/mismatches.",
+              footnotes: [1],
             },
           ],
         },
@@ -522,7 +523,7 @@ describe("ChatPanel mismatch analysis", () => {
     const [first, second] = within(clientDocs).getAllByRole("listitem");
     expect(within(first).getByText("Требование без реализации", { selector: ".mismatch-kind" })).toBeInTheDocument();
     expect(first).toHaveTextContent("Требование без реализации: отчёт должен сохраняться в проекте [1].");
-    expect(within(first).getByRole("button", { name: "docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(within(first).getByRole("button", { name: "[1] docs/client/F-001.md:3-4" })).toBeInTheDocument();
     expect(within(second).getByText("не определён", { selector: ".mismatch-kind" })).toBeInTheDocument();
     expect(second).toHaveTextContent("без точных строк");
     expect(within(shown).getByRole("region", { name: "документация заказчика ↔ код" })).toHaveTextContent(
@@ -549,7 +550,7 @@ describe("ChatPanel mismatch analysis", () => {
     const user = renderPanel();
     await user.click(analyzeButton());
 
-    await user.click(within(await card()).getByRole("button", { name: "docs/client/F-001.md:3-4" }));
+    await user.click(within(await card()).getByRole("button", { name: "[1] docs/client/F-001.md:3-4" }));
 
     const dialog = await screen.findByRole("dialog", { name: "docs/client/F-001.md" });
     expect(calls).toContainEqual({
@@ -587,6 +588,7 @@ describe("ChatPanel mismatch analysis", () => {
                     line_to: 4,
                     page: 2,
                     cited_text: "Отчёт о несоответствиях пишется на русском",
+                    footnotes: [1],
                   },
                 ],
               },
@@ -601,8 +603,98 @@ describe("ChatPanel mismatch analysis", () => {
     await user.click(analyzeButton());
 
     expect(
-      within(await card()).getByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2" }),
+      within(await card()).getByRole("button", { name: "[1] docs/client/originals/2026-11-11-brief.pdf, стр. 2" }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps two places on one page of a client PDF apart", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPage: Place = {
+      layer: "client",
+      package: "Документация заказчика",
+      path: "docs/client/originals/2026-11-11-brief.pdf",
+      line_from: 3,
+      line_to: 4,
+      page: 2,
+      cited_text: "Отчёт о несоответствиях пишется на русском",
+      footnotes: [1],
+    };
+    const twoOnPage: SavedReport = {
+      ...saved,
+      report: {
+        ...report,
+        pairs: [
+          {
+            left: "client",
+            right: "tech_docs",
+            state: "checked",
+            items: [
+              {
+                number: 1,
+                kind: "unimplemented",
+                text: "Язык отчёта задан в брифе [1] и повторён ниже [3].",
+                places: [onPage, { ...onPage, line_from: 10, line_to: 12, cited_text: "Язык — русский", footnotes: [3] }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    mockCommands({ analyze: () => twoOnPage });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    const shown = await card();
+    expect(within(shown).getByRole("button", { name: "[1] docs/client/originals/2026-11-11-brief.pdf, стр. 2" })).toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "[3] docs/client/originals/2026-11-11-brief.pdf, стр. 2" })).toBeInTheDocument();
+    const logged = errors.mock.calls.flat().map(String);
+    errors.mockRestore();
+    expect(logged.filter((line) => line.includes("same key"))).toEqual([]);
+  });
+
+  it("labels a place with every footnote that led to it, and a place saved without them by its lines alone", async () => {
+    const cited: Place = {
+      layer: "client",
+      package: "Документация заказчика",
+      path: "docs/client/F-001.md",
+      line_from: 3,
+      line_to: 4,
+      cited_text: "REQ-001. Отчёт сохраняется в docs/mismatches.",
+      footnotes: [],
+    };
+    const older: SavedReport = {
+      ...saved,
+      report: {
+        ...report,
+        pairs: [
+          {
+            left: "client",
+            right: "tech_docs",
+            state: "checked",
+            items: [
+              {
+                number: 1,
+                kind: "unimplemented",
+                text: "Отчёт должен сохраняться [2], а держится в окне [3] и только там [5].",
+                places: [
+                  { ...cited, footnotes: [2, 5] },
+                  { ...cited, layer: "tech_docs", path: "CONTEXT.md", line_from: 4, line_to: 4 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    mockCommands({ analyze: () => older });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    const shown = await card();
+    expect(within(shown).getByRole("button", { name: "[2, 5] docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "CONTEXT.md:4-4" })).toBeInTheDocument();
   });
 
   it("shows the step the analysis stopped at and why, and no card", async () => {
@@ -715,7 +807,7 @@ describe("ChatPanel mismatch analysis", () => {
     const shown = await card();
 
     expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
-    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "[1] docs/client/F-001.md:3-4" })).toBeInTheDocument();
     expect(calls).toContainEqual({ cmd: "latest_report", args: { root: "D:\\LivingDocs" } });
     expect(calls.filter((call) => call.cmd === "analyze")).toEqual([]);
     expect(analyzeButton()).toBeEnabled();

@@ -201,6 +201,11 @@ function placeLabel(place: Place): string {
   return `${place.path}:${place.line_from}-${place.line_to}`;
 }
 
+/** `[2, 5] ` for the footnotes that led to a place; nothing for a report saved without them. */
+function footnoteMarks(place: Place): string {
+  return place.footnotes.length === 0 ? "" : `[${place.footnotes.join(", ")}] `;
+}
+
 function pairLayers(pair: PairReport): string {
   return `${LAYER_NAMES[pair.left]} ↔ ${LAYER_NAMES[pair.right]}`;
 }
@@ -236,12 +241,13 @@ function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
                 <p className="report-places">
                   {item.places.map((place) => (
                     <button
-                      key={placeLabel(place)}
+                      key={`${place.path}|${place.page ?? ""}|${place.line_from}-${place.line_to}`}
                       type="button"
                       className={`report-place report-place--${place.layer}`}
                       title={`${LAYER_NAMES[place.layer]} — открыть`}
                       onClick={() => onOpen(place.package, place.cited_text)}
                     >
+                      {footnoteMarks(place)}
                       {placeLabel(place)}
                     </button>
                   ))}

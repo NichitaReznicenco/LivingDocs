@@ -413,7 +413,14 @@ fn items(report: &MismatchReport, pair: usize) -> Vec<Item> {
     }
 }
 
-fn place(layer: Layer, package: &str, path: &str, lines: (usize, usize), cited: &str) -> Place {
+fn place(
+    layer: Layer,
+    package: &str,
+    path: &str,
+    lines: (usize, usize),
+    cited: &str,
+    footnotes: &[u32],
+) -> Place {
     Place {
         layer,
         package: package.into(),
@@ -422,6 +429,7 @@ fn place(layer: Layer, package: &str, path: &str, lines: (usize, usize), cited: 
         line_to: lines.1,
         page: None,
         cited_text: cited.into(),
+        footnotes: footnotes.to_vec(),
     }
 }
 
@@ -469,14 +477,16 @@ fn numbered_answer_becomes_items_with_exact_lines_of_both_sides() {
                 CLIENT,
                 "docs/client/F-001.md",
                 (3, 3),
-                REQ_SAVED
+                REQ_SAVED,
+                &[1]
             ),
             place(
                 Layer::TechDocs,
                 GLOSSARY,
                 "CONTEXT.md",
                 (4, 4),
-                ONLY_IN_WINDOW
+                ONLY_IN_WINDOW,
+                &[2]
             ),
         ]
     );
@@ -489,7 +499,8 @@ fn numbered_answer_becomes_items_with_exact_lines_of_both_sides() {
             CLIENT,
             "docs/client/F-001.md",
             (3, 4),
-            BOTH_REQUIREMENTS
+            BOTH_REQUIREMENTS,
+            &[3]
         )]
     );
 }
@@ -543,7 +554,14 @@ fn closing_paragraph_after_the_list_is_not_part_of_the_last_item() {
     );
     assert_eq!(
         items[1].places,
-        vec![place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS)]
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/report.rs",
+            (2, 2),
+            PRINTS,
+            &[2]
+        )]
     );
 }
 
@@ -582,9 +600,10 @@ fn nested_list_and_indented_continuation_stay_in_their_item() {
                 GLOSSARY,
                 "CONTEXT.md",
                 (4, 4),
-                ONLY_IN_WINDOW
+                ONLY_IN_WINDOW,
+                &[1]
             ),
-            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS),
+            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS, &[2]),
         ]
     );
     assert_eq!(items[1].number, 2);
@@ -625,7 +644,14 @@ fn lists_restarted_under_subheadings_continue_the_numbering() {
     assert_eq!(items[1].text, "Слои говорят разное: глоссарий и журнал.");
     assert_eq!(
         items[2].places,
-        vec![place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS)]
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/report.rs",
+            (2, 2),
+            PRINTS,
+            &[2]
+        )]
     );
 }
 
@@ -654,9 +680,10 @@ fn unindented_bullets_after_a_blank_line_stay_in_their_item() {
                 GLOSSARY,
                 "CONTEXT.md",
                 (4, 4),
-                ONLY_IN_WINDOW
+                ONLY_IN_WINDOW,
+                &[1]
             ),
-            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS),
+            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS, &[2]),
         ]
     );
 }
@@ -703,7 +730,14 @@ fn list_restarted_right_under_a_heading_continues_the_numbering() {
     assert_eq!(items[1].text, "Слои говорят разное: глоссарий и журнал.");
     assert_eq!(
         items[2].places,
-        vec![place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS)]
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/report.rs",
+            (2, 2),
+            PRINTS,
+            &[2]
+        )]
     );
 }
 
@@ -733,7 +767,8 @@ fn bare_number_with_its_text_after_a_blank_line_keeps_the_text() {
             GLOSSARY,
             "CONTEXT.md",
             (4, 4),
-            ONLY_IN_WINDOW
+            ONLY_IN_WINDOW,
+            &[1]
         )]
     );
 }
@@ -757,7 +792,8 @@ fn label_outside_the_known_kinds_leaves_the_kind_undetermined() {
             CODE,
             "src/report.rs",
             (2, 2),
-            "println!(\"{report}\");"
+            "println!(\"{report}\");",
+            &[1]
         )]
     );
 }
@@ -809,7 +845,8 @@ fn footnote_range_reaching_far_past_the_references_does_not_stall_the_analysis()
             GLOSSARY,
             "CONTEXT.md",
             (4, 4),
-            ONLY_IN_WINDOW
+            ONLY_IN_WINDOW,
+            &[1]
         )]
     );
 }
@@ -841,16 +878,58 @@ fn answer_without_a_list_is_one_item_with_all_its_footnotes() {
                 GLOSSARY,
                 "CONTEXT.md",
                 (4, 4),
-                ONLY_IN_WINDOW
+                ONLY_IN_WINDOW,
+                &[1]
             ),
             place(
                 Layer::Code,
                 CODE,
                 "src/report.rs",
                 (2, 2),
-                "println!(\"{report}\");"
+                "println!(\"{report}\");",
+                &[2]
             ),
         ]
+    );
+}
+
+#[test]
+fn place_cited_by_two_footnotes_is_one_place_with_both_numbers() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Требование без реализации: отчёт живёт только в окне [1], код его печатает [2], \
+         а сохранять его негде [3].",
+        vec![
+            (1, GLOSSARY, ONLY_IN_WINDOW),
+            (2, CODE, PRINTS),
+            (3, GLOSSARY, ONLY_IN_WINDOW),
+        ],
+    )]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert_eq!(
+        items(&saved.report, 2)[0].places,
+        vec![
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW,
+                &[1, 3]
+            ),
+            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS, &[2]),
+        ]
+    );
+    let markdown = fs::read_to_string(root.join(REPORT_MD)).unwrap();
+    assert!(
+        markdown.contains(
+            "Точные строки:\n\
+             - [1, 3] `CONTEXT.md:4-4` — техническая документация\n\
+             - [2] `src/report.rs:2-2` — код\n"
+        ),
+        "{markdown}"
     );
 }
 
@@ -943,8 +1022,8 @@ fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_s
          его только в окне [2].\n\
          \n\
          Точные строки:\n\
-         - `docs/client/F-001.md:3-3` — документация заказчика\n\
-         - `CONTEXT.md:4-4` — техническая документация\n\
+         - [1] `docs/client/F-001.md:3-3` — документация заказчика\n\
+         - [2] `CONTEXT.md:4-4` — техническая документация\n\
          \n\
          ### 2. Слои говорят разное\n\
          \n\
@@ -953,7 +1032,7 @@ fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_s
          Слои говорят разное — заказчик просит точные строки [3].\n\
          \n\
          Точные строки:\n\
-         - `docs/client/F-001.md:3-4` — документация заказчика\n\
+         - [3] `docs/client/F-001.md:3-4` — документация заказчика\n\
          \n\
          ## Документация заказчика ↔ код\n\
          \n\
@@ -1005,7 +1084,8 @@ fn footnote_on_a_client_pdf_gives_its_file_and_page_in_the_report_and_its_files(
                     CLIENT,
                     "docs/client/originals/brief.pdf",
                     (3, 4),
-                    IN_RUSSIAN
+                    IN_RUSSIAN,
+                    &[1]
                 )
             },
             place(
@@ -1013,7 +1093,8 @@ fn footnote_on_a_client_pdf_gives_its_file_and_page_in_the_report_and_its_files(
                 GLOSSARY,
                 "CONTEXT.md",
                 (4, 4),
-                ONLY_IN_WINDOW
+                ONLY_IN_WINDOW,
+                &[2]
             ),
         ]
     );
@@ -1021,8 +1102,8 @@ fn footnote_on_a_client_pdf_gives_its_file_and_page_in_the_report_and_its_files(
     assert!(
         markdown.contains(
             "Точные строки:\n\
-             - `docs/client/originals/brief.pdf, стр. 2` — документация заказчика\n\
-             - `CONTEXT.md:4-4` — техническая документация\n"
+             - [1] `docs/client/originals/brief.pdf, стр. 2` — документация заказчика\n\
+             - [2] `CONTEXT.md:4-4` — техническая документация\n"
         ),
         "{markdown}"
     );
@@ -1349,6 +1430,30 @@ fn report_saved_before_sync_warnings_were_kept_is_still_the_latest() {
 }
 
 #[test]
+fn report_saved_before_footnotes_were_kept_is_still_the_latest() {
+    let (_project, root) = project();
+    write(
+        &root,
+        "docs/mismatches/2026-11-16-1834.json",
+        r#"{"started_at":"2026-11-16T18:34:00+02:00","commit":null,"pairs":[{"left":"tech_docs","right":"code","state":"checked","items":[{"number":1,"kind":null,"text":"Код печатает отчёт [1].","places":[{"layer":"code","package":"Код: src","path":"src/report.rs","line_from":2,"line_to":2,"cited_text":"println!(\"{report}\");"}]}]}]}"#,
+    );
+
+    let latest = latest_report(&root).unwrap().unwrap();
+
+    assert_eq!(
+        items(&latest.report, 0)[0].places,
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/report.rs",
+            (2, 2),
+            PRINTS,
+            &[]
+        )]
+    );
+}
+
+#[test]
 fn contradiction_label_names_no_code_and_is_still_recognised() {
     let (_project, root) = project();
     with_client_docs(&root);
@@ -1419,7 +1524,8 @@ fn quote_opened_by_a_package_file_separator_is_placed_in_the_file_it_names() {
             CODE,
             "src/background.rs",
             (1, 5),
-            STARTS_WITH_SEPARATOR
+            STARTS_WITH_SEPARATOR,
+            &[1]
         )]
     );
 }
@@ -1441,7 +1547,8 @@ fn quote_running_from_one_package_file_into_the_next_is_placed_in_the_next() {
             CODE,
             "src/cli.rs",
             (1, 4),
-            SPANS_TWO_FILES
+            SPANS_TWO_FILES,
+            &[1]
         )]
     );
 }
@@ -1475,7 +1582,8 @@ fn quote_opened_by_a_pdf_page_separator_is_placed_on_that_page() {
                 CLIENT,
                 "docs/client/originals/brief.pdf",
                 (3, 4),
-                PDF_PAGE_WITH_SEPARATOR
+                PDF_PAGE_WITH_SEPARATOR,
+                &[1]
             )
         }]
     );
@@ -1505,7 +1613,8 @@ fn quote_of_code_that_writes_a_separator_is_placed_in_that_code() {
             CODE,
             "src/composer.rs",
             (2, 6),
-            QUOTES_A_SEPARATOR
+            QUOTES_A_SEPARATOR,
+            &[1]
         )]
     );
 }
@@ -1543,7 +1652,8 @@ fn separator_naming_a_path_without_its_markup_characters_still_names_the_file() 
             CODE,
             "src/sync_view.rs",
             (1, 2),
-            NAMES_A_PATH_WITHOUT_UNDERSCORES
+            NAMES_A_PATH_WITHOUT_UNDERSCORES,
+            &[1]
         )]
     );
 }
@@ -1596,7 +1706,8 @@ fn quote_running_through_markdown_links_is_placed_by_their_texts() {
             CLIENT,
             "docs/client/F-002.md",
             (3, 4),
-            QUOTES_LINK_TEXTS
+            QUOTES_LINK_TEXTS,
+            &[1]
         )]
     );
 }
@@ -1616,7 +1727,8 @@ fn quote_whose_named_file_part_crosses_markdown_links_is_placed_in_that_file() {
             CLIENT,
             "docs/client/F-002.md",
             (1, 4),
-            HISTORY_THEN_LINKED_HEADER
+            HISTORY_THEN_LINKED_HEADER,
+            &[1]
         )]
     );
 }
