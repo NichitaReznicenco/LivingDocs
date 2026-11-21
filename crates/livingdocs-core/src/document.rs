@@ -3,9 +3,11 @@
 //! Only files the composer puts into the notebook can be opened, read through the same
 //! redaction. A citation is found by letters and digits alone: the notebook quotes its own
 //! rendering of the source, without Markdown and with lines joined, so neither its text nor its
-//! character offsets match the file byte for byte.
+//! character offsets match the file byte for byte. A Markdown link keeps only its text in that
+//! rendering, so in a Markdown file the link's address is not compared.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -15,7 +17,8 @@ use serde::Serialize;
 
 use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome,
-    SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_pdf, read_document,
+    SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_markdown, is_pdf,
+    read_document,
 };
 use crate::package::PackageKind;
 use crate::pdf::Page;
@@ -55,7 +58,7 @@ pub(crate) struct Found {
 
 impl Found {
     /// First and last line of the fragment, 1-based; `end` is exclusive and never a line break,
-    /// since a fragment ends on a letter or digit.
+    /// since a fragment ends on a letter, a digit or a link's closing parenthesis.
     pub(crate) fn lines(&self) -> (usize, usize) {
         let line_at = |at: usize| self.file_text[..at].matches('\n').count() + 1;
         (line_at(self.start), line_at(self.end))
@@ -149,7 +152,7 @@ impl<'a> Catalog<'a> {
                 if part.page.is_some_and(|page| piece.page != Some(page)) {
                     continue;
                 }
-                if let Some((start, end)) = locate(&piece.text, part.text) {
+                if let Some((start, end)) = locate(&piece, part.text) {
                     return Ok(Some(Found {
                         path: file.path.clone(),
                         page: piece.page,
@@ -179,11 +182,16 @@ impl<'a> Catalog<'a> {
                 .map(|page| Piece {
                     page: Some(page.number),
                     text: page.text.clone(),
+                    markdown: false,
                 })
                 .collect());
         }
         let text = read_document(self.root, &file.path).map_err(|_| not_in_notebook())?;
-        Ok(vec![Piece { page: None, text }])
+        Ok(vec![Piece {
+            page: None,
+            text,
+            markdown: is_markdown(&file.path),
+        }])
     }
 }
 
@@ -191,6 +199,28 @@ impl<'a> Catalog<'a> {
 struct Piece {
     page: Option<u32>,
     text: String,
+    markdown: bool,
+}
+
+/// An inline link or image of a Markdown text, `[text](address)` or `![caption](address)`, on
+/// one line.
+static MARKDOWN_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!?\[[^\]\n]*\](\([^)\n]*\))").expect("valid link pattern"));
+
+/// Byte ranges of a Markdown link in its text: the whole link, and its address in parentheses.
+struct Link {
+    whole: Range<usize>,
+    address: Range<usize>,
+}
+
+fn markdown_links(text: &str) -> Vec<Link> {
+    MARKDOWN_LINK
+        .captures_iter(text)
+        .map(|link| Link {
+            whole: link.get(0).expect("a match has its whole").range(),
+            address: link.get(1).expect("a link has its address").range(),
+        })
+        .collect()
 }
 
 /// A stretch of a quote between the composer's file separators, with the file and PDF page the
@@ -296,14 +326,45 @@ fn unmarked(file: &CatalogFile, pieces: Vec<Piece>) -> DocumentView {
     }
 }
 
-/// Byte range in `text` of the fragment whose letters and digits are those of `cited`.
-fn locate(text: &str, cited: &str) -> Option<(usize, usize)> {
-    let (haystack, spans) = letters_and_digits(text);
+/// Byte range in the piece's text of the fragment whose letters and digits are those of `cited`.
+/// Markdown not found so is searched again with link addresses skipped, since the notebook
+/// quotes a link by its text; a link the fragment cuts is taken whole.
+fn locate(piece: &Piece, cited: &str) -> Option<(usize, usize)> {
+    let (haystack, spans) = letters_and_digits(&piece.text);
+    let found = matched(&haystack, &spans, cited);
+    if !piece.markdown {
+        return found;
+    }
+    let links = markdown_links(&piece.text);
+    let (start, end) = found.or_else(|| {
+        let addresses: Vec<Range<usize>> = links.iter().map(|link| link.address.clone()).collect();
+        let (haystack, spans) = letters_and_digits_outside(&piece.text, &addresses);
+        matched(&haystack, &spans, cited)
+    })?;
+    Some(widened(start, end, &links))
+}
+
+/// The fragment's start widened back to the link it starts in, and its end on to the end of
+/// the link it ends in.
+fn widened(mut start: usize, mut end: usize, links: &[Link]) -> (usize, usize) {
+    for link in links {
+        if link.whole.contains(&start) {
+            start = link.whole.start;
+        }
+        if link.whole.start < end && end < link.whole.end {
+            end = link.whole.end;
+        }
+    }
+    (start, end)
+}
+
+/// Byte range of `cited` in the text projected to `haystack`, whole or by its start and end.
+fn matched(haystack: &[char], spans: &[(usize, usize)], cited: &str) -> Option<(usize, usize)> {
     let (needle, _) = letters_and_digits(cited);
     if needle.is_empty() {
         return None;
     }
-    if let Some(at) = find(&haystack, &needle, 0) {
+    if let Some(at) = find(haystack, &needle, 0) {
         return Some((spans[at].0, spans[at + needle.len() - 1].1));
     }
     if needle.len() <= ANCHOR_CHARS * 2 {
@@ -311,22 +372,34 @@ fn locate(text: &str, cited: &str) -> Option<(usize, usize)> {
     }
     let head = &needle[..ANCHOR_CHARS];
     let tail = &needle[needle.len() - ANCHOR_CHARS..];
-    let start = find(&haystack, head, 0)?;
-    let tail_at = find(&haystack, tail, start + ANCHOR_CHARS)?;
+    let start = find(haystack, head, 0)?;
+    let tail_at = find(haystack, tail, start + ANCHOR_CHARS)?;
     Some((spans[start].0, spans[tail_at + ANCHOR_CHARS - 1].1))
 }
 
 /// Lowercased letters and digits of `text`, each with its byte span in `text`.
 fn letters_and_digits(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
-    text.char_indices()
-        .filter(|(_, ch)| ch.is_alphanumeric())
-        .map(|(at, ch)| {
-            (
-                ch.to_lowercase().next().unwrap_or(ch),
-                (at, at + ch.len_utf8()),
-            )
-        })
-        .unzip()
+    letters_and_digits_outside(text, &[])
+}
+
+/// Letters and digits of `text` as `letters_and_digits`, leaving out those inside `skipped`,
+/// byte ranges in order.
+fn letters_and_digits_outside(
+    text: &str,
+    skipped: &[Range<usize>],
+) -> (Vec<char>, Vec<(usize, usize)>) {
+    let mut skipped = skipped.iter().peekable();
+    let mut letters = Vec::new();
+    let mut spans = Vec::new();
+    for (at, ch) in text.char_indices() {
+        while skipped.next_if(|range| range.end <= at).is_some() {}
+        let is_skipped = skipped.peek().is_some_and(|range| range.contains(&at));
+        if ch.is_alphanumeric() && !is_skipped {
+            letters.push(ch.to_lowercase().next().unwrap_or(ch));
+            spans.push((at, at + ch.len_utf8()));
+        }
+    }
+    (letters, spans)
 }
 
 fn find(haystack: &[char], needle: &[char], from: usize) -> Option<usize> {
