@@ -875,6 +875,7 @@ fn report_names_its_start_and_the_head_commit() {
 
     assert_eq!(report.started_at, "2026-11-08T03:46:00+02:00");
     assert_eq!(report.commit, Some(git(&root, &["rev-parse", "HEAD"])));
+    assert!(!report.uncommitted);
 }
 
 const REPORT_MD: &str = "docs/mismatches/2026-11-08-0346.md";
@@ -1062,6 +1063,29 @@ fn markdown_report_names_the_head_commit_and_the_pairs_not_checked() {
              \n\
              Несоответствий нет.\n"
         )
+    );
+}
+
+#[test]
+fn report_on_uncommitted_edits_of_a_package_file_marks_its_commit_as_the_packages_do() {
+    let (_project, root) = project();
+    init_repo(&root);
+    commit_all(&root, "первый");
+    write(
+        &root,
+        "CONTEXT.md",
+        "# Глоссарий\n\nПакет — единица компоновки.\nОтчёт сохраняется в проекте.\n",
+    );
+    let provider = Scripted::new(vec![clean()]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert!(saved.report.uncommitted);
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    let markdown = fs::read_to_string(root.join(REPORT_MD)).unwrap();
+    assert!(
+        markdown.contains(&format!("- Коммит: {sha} + незакоммиченные правки\n")),
+        "{markdown}"
     );
 }
 
@@ -1320,6 +1344,7 @@ fn report_saved_before_sync_warnings_were_kept_is_still_the_latest() {
     let latest = latest_report(&root).unwrap().unwrap();
 
     assert_eq!(latest.report.warnings, vec![]);
+    assert!(!latest.report.uncommitted);
     assert_eq!(latest.report.pairs[0].state, PairState::NoMismatches);
 }
 

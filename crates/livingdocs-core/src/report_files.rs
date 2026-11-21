@@ -10,6 +10,7 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime};
 
 use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
 use crate::composer::stays_inside;
+use crate::git::{OUTSIDE_GIT, UNCOMMITTED_SUFFIX};
 use crate::store_file::write_new;
 use crate::sync::SyncError;
 
@@ -87,16 +88,21 @@ fn free_name(dir: &Path, base: &str) -> String {
 
 const NO_KIND: &str = "Вид не определён";
 
+/// The commit, marked as package headers mark theirs when the notebook got uncommitted edits.
+fn commit_line(report: &MismatchReport) -> String {
+    match &report.commit {
+        None => OUTSIDE_GIT.to_string(),
+        Some(sha) if report.uncommitted => format!("{sha}{UNCOMMITTED_SUFFIX}"),
+        Some(sha) => sha.clone(),
+    }
+}
+
 /// The report as people read it without the app: when and on which commit it ran, then every
 /// pair of layers with its items and their exact lines.
 fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> String {
     let mut out = String::from("# Отчёт о несоответствиях\n\n");
     let _ = writeln!(out, "- Запуск: {}", started_at.format("%Y-%m-%d %H:%M %:z"));
-    let _ = writeln!(
-        out,
-        "- Коммит: {}",
-        report.commit.as_deref().unwrap_or("вне git")
-    );
+    let _ = writeln!(out, "- Коммит: {}", commit_line(report));
     if !report.warnings.is_empty() {
         out.push_str("\n## Предупреждения синхронизации\n\n");
         for warning in &report.warnings {

@@ -721,6 +721,23 @@ describe("ChatPanel mismatch analysis", () => {
     expect(analyzeButton()).toBeEnabled();
   });
 
+  it("marks the commit of a report whose sync sent uncommitted edits as the packages mark theirs", async () => {
+    mockCommands({ latest_report: () => ({ ...saved, report: { ...report, uncommitted: true } }) });
+    renderPanel();
+
+    expect(await card()).toHaveTextContent("коммит 7f1da4b + незакоммиченные правки");
+  });
+
+  it("shows the commit of a report saved before edits were noted without the mark", async () => {
+    mockCommands({ latest_report: () => saved });
+    renderPanel();
+
+    const shown = await card();
+
+    expect(shown).toHaveTextContent("коммит 7f1da4b");
+    expect(shown).not.toHaveTextContent("незакоммиченные правки");
+  });
+
   it("says which report file could not be read", async () => {
     const failure: CommandError = {
       kind: "internal",

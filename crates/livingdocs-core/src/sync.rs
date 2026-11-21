@@ -1,5 +1,6 @@
 //! Sync: compose the project's packages and bring its notebook in line with them.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -139,10 +140,28 @@ pub fn sync_project(
     store: &FileManifestStore,
     built_at: DateTime<FixedOffset>,
 ) -> Result<SyncSummary, SyncError> {
+    sync_project_noting_edits(root, provider, store, built_at).map(|(summary, _)| summary)
+}
+
+/// The sync, and whether any package it built holds files that differ from HEAD: what the
+/// notebook now has, which an unchanged package's label in the manifest may no longer say.
+pub(crate) fn sync_project_noting_edits(
+    root: &Path,
+    provider: &dyn NotebookProvider,
+    store: &FileManifestStore,
+    built_at: DateTime<FixedOffset>,
+) -> Result<(SyncSummary, bool), SyncError> {
     let key = project_key(root)?;
     let project = project_name(&key, root);
     let head_commit = git::head_sha(root);
-    let commit_label = |files: &[String]| git::commit_label(root, files);
+    let uncommitted = Cell::new(false);
+    let commit_label = |files: &[String]| {
+        let label = git::commit_label(root, files);
+        if git::is_uncommitted(&label) {
+            uncommitted.set(true);
+        }
+        label
+    };
     let outcomes = compose(&BuildContext {
         repo: root,
         project: &project,
@@ -156,7 +175,8 @@ pub fn sync_project(
         project: &project,
         head_commit,
     };
-    sync_packages(&target, outcomes, provider, store)
+    let summary = sync_packages(&target, outcomes, provider, store)?;
+    Ok((summary, uncommitted.get()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

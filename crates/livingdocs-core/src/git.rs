@@ -10,7 +10,7 @@ use std::process::Command;
 
 pub const OUTSIDE_GIT: &str = "вне git";
 pub const NO_COMMITS: &str = "нет коммитов";
-const UNCOMMITTED_SUFFIX: &str = " + незакоммиченные правки";
+pub const UNCOMMITTED_SUFFIX: &str = " + незакоммиченные правки";
 
 /// Short HEAD sha, marked when any of `files` (relative to `root`) cannot be confirmed
 /// identical to its HEAD version.
@@ -26,6 +26,11 @@ pub fn commit_label(root: &Path, files: &[String]) -> String {
     } else {
         format!("{sha}{UNCOMMITTED_SUFFIX}")
     }
+}
+
+/// Whether `label`, as `commit_label` gave it, marks files that differ from HEAD.
+pub fn is_uncommitted(label: &str) -> bool {
+    label.ends_with(UNCOMMITTED_SUFFIX)
 }
 
 /// Full HEAD sha; `None` outside git or before the first commit.
