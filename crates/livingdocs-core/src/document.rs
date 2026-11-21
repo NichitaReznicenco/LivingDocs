@@ -205,9 +205,9 @@ struct Piece {
 /// An inline link or image of a Markdown text, `[text](address)` or `![caption](address)`, on
 /// one line.
 static MARKDOWN_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!?\[[^\]\n]*\]\([^)\n]*\)").expect("valid link pattern"));
+    LazyLock::new(|| Regex::new(r"!?\[[^\]\n]*\](\([^)\n]*\))").expect("valid link pattern"));
 
-/// Byte ranges of a Markdown link in its text: the whole link, and its address from `](` on.
+/// Byte ranges of a Markdown link in its text: the whole link, and its address in parentheses.
 struct Link {
     whole: Range<usize>,
     address: Range<usize>,
@@ -215,13 +215,10 @@ struct Link {
 
 fn markdown_links(text: &str) -> Vec<Link> {
     MARKDOWN_LINK
-        .find_iter(text)
-        .map(|link| {
-            let address_at = link.as_str().find("](").expect("a link has its address");
-            Link {
-                whole: link.range(),
-                address: link.start() + address_at..link.end(),
-            }
+        .captures_iter(text)
+        .map(|link| Link {
+            whole: link.get(0).expect("a match has its whole").range(),
+            address: link.get(1).expect("a link has its address").range(),
         })
         .collect()
 }
@@ -392,18 +389,17 @@ fn letters_and_digits_outside(
     skipped: &[Range<usize>],
 ) -> (Vec<char>, Vec<(usize, usize)>) {
     let mut skipped = skipped.iter().peekable();
-    text.char_indices()
-        .filter(|(at, ch)| {
-            while skipped.next_if(|range| range.end <= *at).is_some() {}
-            ch.is_alphanumeric() && !skipped.peek().is_some_and(|range| range.contains(at))
-        })
-        .map(|(at, ch)| {
-            (
-                ch.to_lowercase().next().unwrap_or(ch),
-                (at, at + ch.len_utf8()),
-            )
-        })
-        .unzip()
+    let mut letters = Vec::new();
+    let mut spans = Vec::new();
+    for (at, ch) in text.char_indices() {
+        while skipped.next_if(|range| range.end <= at).is_some() {}
+        let is_skipped = skipped.peek().is_some_and(|range| range.contains(&at));
+        if ch.is_alphanumeric() && !is_skipped {
+            letters.push(ch.to_lowercase().next().unwrap_or(ch));
+            spans.push((at, at + ch.len_utf8()));
+        }
+    }
+    (letters, spans)
 }
 
 fn find(haystack: &[char], needle: &[char], from: usize) -> Option<usize> {
