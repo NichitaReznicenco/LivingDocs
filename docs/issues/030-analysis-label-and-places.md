@@ -1,9 +1,10 @@
 # 030: Анализ несоответствий — метка противоречия и места на одной стороне
 
-Status: todo
+Status: in progress
+Claimed by: fix/analysis-label-and-places
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
-Touches: core/analysis
+Touches: core/analysis, core/document
 Type: HITL — нужен вход в Gemini Notebook, если сессия истекла, и квота на повтор одного вопроса анализа
 Triage: ready-for-agent
 
@@ -55,6 +56,24 @@ Triage: ready-for-agent
 - Сохранение в отчёт сносок, которые не стали местами (сейчас они пропадают молча) — отдельная задача, если понадобится.
 - Формулировки задач в `PAIRS`. Пункт «F-002 вне рамок» — верная находка: у обязательной заявки F-002 нет своей spec.
 - Правки `README.md` (видео) и `CONTEXT.md` (снимок синхронизации отложен) из того же отчёта — это правки документации без тикета.
+
+## План
+- **Base:** `main`, `d641509`; ветка `fix/analysis-label-and-places` в основном checkout `D:\LivingDocs`. Сборки и `cargo test`, которые перелинковывают `livingdocs.exe`, запускаются на переднем плане хода, после того как Stop-хук завершится.
+- **Seams:** `analyze_project` со скриптованным провайдером (`tests/analysis.rs`) — для метки и мест; `Catalog::find` через `open_citation` (`tests/open_document.rs`), если причина мест окажется в поиске цитаты; живой CLI `notebooklm ask` — только для того, чтобы снять сырые ссылки, без продуктового кода.
+- **Гипотеза о местах:** `Catalog::find` ищет цитату в каждом файле пакета отдельно, а цитата Gemini из склеенного пакета кода может захватить конец одного файла и начало следующего: ни точный поиск, ни поиск по началу и концу её не находят.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 0 | Захват тикета: `Status: in progress`, `Claimed by`, draft PR | этот тикет | `git push -u`, draft PR по ссылке |
+| 1 | Сырые ссылки: из манифеста `%APPDATA%\dev.livingdocs.desktop\manifests\notebooklm\` — блокнот и источники пакетов «Документация заказчика» и «Код: …»; вопрос пары «заказчик ↔ код» тем же текстом, что `Pair::question`, через `notebooklm ask --prompt-file - -n <блокнот> -s … --json`. Один вопрос квоты | ответ в scratchpad | JSON с `references`; среди них — сноски на `src-tauri` |
+| 2 | Для каждой сноски на файлы проекта проверить, находит ли её поиск цитаты; для ненайденных — почему. Причина записывается в `## Comments`. Если гипотеза не подтвердилась — остановка и согласование нового шага 4 | `## Comments` тикета | причина названа с цитатой из ответа |
+| 3 | Тест метки: в вопросах пары без кода нет «код», пункт с меткой «Слои говорят разное» распознан как противоречие | `crates/livingdocs-core/tests/analysis.rs` | `cargo test -p livingdocs-core --test analysis` → FAIL: в вопросе «Документация и код говорят разное», вид `None` |
+| 4 | Регрессионный тест мест: цитата из живого ответа шага 1, захватывающая два соседних файла пакета, становится местом в файле, где она начинается | `crates/livingdocs-core/tests/analysis.rs` | `cargo test -p livingdocs-core --test analysis` → FAIL: у пункта нет места на стороне кода |
+| 5 | Метка: «Слои говорят разное» в `MismatchKind::label` и в подписи вида окна; формулировки в spec (история 37) и `docs/user-guide.md` | `crates/livingdocs-core/src/analysis.rs`, `src/kinds.ts`, `docs/specs/mismatch-analysis.md`, `docs/user-guide.md`; старые ожидания меток в `tests/analysis.rs` | `cargo test -p livingdocs-core --test analysis` → тест шага 3 PASS |
+| 6 | Места: поиск цитаты, не найденной ни в одном файле целиком, ищет её начало и конец в соседних файлах пакета по порядку и отдаёт место в файле начала цитаты | `crates/livingdocs-core/src/document.rs` | `cargo test -p livingdocs-core --test analysis --test open_document --test chat` → тест шага 4 PASS, остальные зелёные |
+| 7 | Повтор живого анализа в окне с CDP: у пункта «заказчик ↔ код» со сносками на `src-tauri` есть места кода; метка противоречия в отчёте новая | отчёт в `docs/mismatches/` (не коммитится) | места на стороне кода есть |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` → 0 failures, `npx tsc --noEmit`, `npm test` → 0 failures; живой повтор шага 7.
 
 ## Comments
 
