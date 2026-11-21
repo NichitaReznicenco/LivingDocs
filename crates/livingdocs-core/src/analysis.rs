@@ -89,7 +89,7 @@ impl MismatchKind {
     /// The label an item of the answer starts with, worded as the glossary names the kind.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Contradiction => "Документация и код говорят разное",
+            Self::Contradiction => "Слои говорят разное",
             Self::Unimplemented => "Требование без реализации",
             Self::Unrequested => "Реализация без требования",
             Self::OutOfScope => "Сделано вне рамок",

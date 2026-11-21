@@ -25,7 +25,7 @@ export const LAYER_MISSING: Record<Layer, string> = {
 
 /** The labels the analysis asks the notebook to start an item with, as the glossary words the kinds. */
 export const MISMATCH_KIND_NAMES: Record<MismatchKind, string> = {
-  contradiction: "Документация и код говорят разное",
+  contradiction: "Слои говорят разное",
   unimplemented: "Требование без реализации",
   unrequested: "Реализация без требования",
   out_of_scope: "Сделано вне рамок",

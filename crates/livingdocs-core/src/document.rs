@@ -7,8 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use chrono::DateTime;
+use regex::Regex;
 use serde::Serialize;
 
 use crate::composer::{
@@ -105,12 +107,49 @@ impl<'a> Catalog<'a> {
         })
     }
 
-    /// The first file of `package`, in catalog order, that holds `cited_text`; a PDF is searched
-    /// page by page, as the notebook got it.
+    /// The file of `package` that holds `cited_text`; a PDF is searched page by page, as the
+    /// notebook got it. The notebook quotes a package as composed, file separators included, so
+    /// a quote found nowhere whole is cut at them: the text after a separator is looked for in
+    /// the file (and page) it names, the text before the first one in every file, longest part
+    /// first; a part too short to tell one file from another is not looked for.
     pub(crate) fn find(&self, package: &str, cited_text: &str) -> Result<Option<Found>, SyncError> {
-        for file in self.files_of(package) {
+        let whole = QuotedPart {
+            path: None,
+            page: None,
+            text: cited_text,
+        };
+        if let Some(found) = self.find_part(package, &whole)? {
+            return Ok(Some(found));
+        }
+        let mut parts: Vec<(usize, QuotedPart)> = quoted_parts(cited_text)
+            .into_iter()
+            .map(|part| (letters_and_digits(part.text).0.len(), part))
+            .filter(|(weight, _)| *weight >= MIN_PART_CHARS)
+            .collect();
+        parts.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
+        for (_, part) in &parts {
+            if let Some(found) = self.find_part(package, part)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The first file of `package`, in catalog order, that holds `part`, within the file and page
+    /// its separator names, if any; paths compare by letters and digits, as quotes do.
+    fn find_part(&self, package: &str, part: &QuotedPart) -> Result<Option<Found>, SyncError> {
+        let wanted = part.path.map(|path| letters_and_digits(path).0);
+        let named = |file: &&CatalogFile| {
+            wanted
+                .as_ref()
+                .is_none_or(|wanted| letters_and_digits(&file.path).0 == *wanted)
+        };
+        for file in self.files_of(package).filter(named) {
             for piece in self.read(file)? {
-                if let Some((start, end)) = locate(&piece.text, cited_text) {
+                if part.page.is_some_and(|page| piece.page != Some(page)) {
+                    continue;
+                }
+                if let Some((start, end)) = locate(&piece.text, part.text) {
                     return Ok(Some(Found {
                         path: file.path.clone(),
                         page: piece.page,
@@ -152,6 +191,49 @@ impl<'a> Catalog<'a> {
 struct Piece {
     page: Option<u32>,
     text: String,
+}
+
+/// A stretch of a quote between the composer's file separators, with the file and PDF page the
+/// separator before it names; the stretch before the first separator names none.
+struct QuotedPart<'q> {
+    path: Option<&'q str>,
+    page: Option<u32>,
+    text: &'q str,
+}
+
+/// `=== файл: <path> ===`, or `=== файл: <path>, стр. N ===` before a PDF page, as the composer
+/// writes them.
+static FILE_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"=== файл: (.+?)(?:, стр\. (\d{1,9}))? ===").expect("valid separator pattern")
+});
+
+/// A part of a quote with fewer letters and digits than this, such as the closing brace of the
+/// file before a separator, could be found in almost any file and names none.
+const MIN_PART_CHARS: usize = ANCHOR_CHARS / 2;
+
+fn quoted_parts(cited_text: &str) -> Vec<QuotedPart<'_>> {
+    let mut parts = Vec::new();
+    let mut named: (Option<&str>, Option<u32>) = (None, None);
+    let mut from = 0;
+    for separator in FILE_SEPARATOR.captures_iter(cited_text) {
+        let whole = separator.get(0).expect("a match has its whole");
+        parts.push(QuotedPart {
+            path: named.0,
+            page: named.1,
+            text: &cited_text[from..whole.start()],
+        });
+        named = (
+            separator.get(1).map(|path| path.as_str()),
+            separator.get(2).and_then(|page| page.as_str().parse().ok()),
+        );
+        from = whole.end();
+    }
+    parts.push(QuotedPart {
+        path: named.0,
+        page: named.1,
+        text: &cited_text[from..],
+    });
+    parts
 }
 
 pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
