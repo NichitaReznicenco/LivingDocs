@@ -655,6 +655,56 @@ describe("ChatPanel mismatch analysis", () => {
     expect(analyzeButton()).toBeEnabled();
   });
 
+  it("names the package that did not build in its pairs and the files the sync left out", async () => {
+    const withFailures: SavedReport = {
+      ...saved,
+      report: {
+        ...report,
+        pairs: [
+          {
+            left: "client",
+            right: "tech_docs",
+            state: "package_failed",
+            layer: "client",
+            package: "Документация заказчика",
+            reason: "docs/client/F-002.md не в кодировке UTF-8",
+          },
+        ],
+        warnings: [
+          {
+            package: "Документация заказчика",
+            text: "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
+          },
+        ],
+      },
+    };
+    mockCommands({ analyze: () => withFailures });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    const shown = await card();
+    expect(within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" })).toHaveTextContent(
+      "не проверена: пакет «Документация заказчика» не собран — docs/client/F-002.md не в кодировке UTF-8",
+    );
+    expect(within(shown).getByRole("region", { name: "Предупреждения синхронизации" })).toHaveTextContent(
+      "«Документация заказчика»: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
+    );
+  });
+
+  it("drops the earlier report once a new analysis brings its own", async () => {
+    const fresh: SavedReport = { ...saved, path: "docs/mismatches/2026-11-21-0117.md" };
+    mockCommands({ latest_report: () => saved, analyze: () => fresh });
+    const user = renderPanel();
+    await card();
+
+    await user.click(analyzeButton());
+
+    expect(await screen.findByText("docs/mismatches/2026-11-21-0117.md")).toBeInTheDocument();
+    expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("region", { name: "Отчёт о несоответствиях" })).toHaveLength(1);
+  });
+
   it("shows the latest report of the project on opening it, with the path of its file", async () => {
     const calls = mockCommands({ latest_report: () => saved });
     renderPanel();

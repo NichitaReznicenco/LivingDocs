@@ -199,6 +199,11 @@ function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
       <h3>{layers}</h3>
       {pair.state === "no_mismatches" && <p className="report-note">несоответствий нет</p>}
       {pair.state === "not_checked" && <p className="report-note">не проверена: {LAYER_MISSING[pair.missing]}</p>}
+      {pair.state === "package_failed" && (
+        <p className="report-note">
+          не проверена: пакет «{pair.package}» не собран — {pair.reason}
+        </p>
+      )}
       {pair.state === "checked" && (
         <ol className="report-items">
           {pair.items.map((item) => (
@@ -250,6 +255,18 @@ function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource 
       <p className="report-head">
         Отчёт о несоответствиях · {started} · {commit} · <code>{saved.path}</code>
       </p>
+      {report.warnings && report.warnings.length > 0 && (
+        <section aria-label="Предупреждения синхронизации" className="report-pair">
+          <h3>Предупреждения синхронизации</h3>
+          <ul className="report-warnings">
+            {report.warnings.map((warning) => (
+              <li key={`${warning.package}: ${warning.text}`} className="report-note">
+                «{warning.package}»: {warning.text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {report.pairs.map((pair) => (
         <PairView key={pairLayers(pair)} pair={pair} onOpen={onOpen} />
       ))}
@@ -416,10 +433,11 @@ export function ChatPanel({
     if (!canAnalyze) return;
     setRunning({ step: null, resumed: false });
     try {
-      await start(ANALYSIS_LABEL, "Идёт анализ…", async () => ({
-        state: "reported",
-        saved: await analyzeProject(project),
-      }));
+      await start(ANALYSIS_LABEL, "Идёт анализ…", async () => {
+        const saved = await analyzeProject(project);
+        setLatest({ state: "none" });
+        return { state: "reported", saved };
+      });
     } finally {
       setRunning(null);
     }

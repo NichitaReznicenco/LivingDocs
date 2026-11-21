@@ -97,6 +97,12 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
         "- Коммит: {}",
         report.commit.as_deref().unwrap_or("вне git")
     );
+    if !report.warnings.is_empty() {
+        out.push_str("\n## Предупреждения синхронизации\n\n");
+        for warning in &report.warnings {
+            let _ = writeln!(out, "- «{}»: {}", warning.package, warning.text);
+        }
+    }
     for pair in &report.pairs {
         let layers = format!("{} ↔ {}", pair.left.name(), pair.right.name());
         let _ = write!(out, "\n## {}\n\n", capitalized(&layers));
@@ -104,6 +110,11 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
             PairState::NoMismatches => out.push_str("Несоответствий нет.\n"),
             PairState::NotChecked { missing } => {
                 let _ = writeln!(out, "Не проверена: {}.", missing.missing());
+            }
+            PairState::PackageFailed {
+                package, reason, ..
+            } => {
+                let _ = writeln!(out, "Не проверена: пакет «{package}» не собран — {reason}.");
             }
             PairState::Checked { items } => {
                 for (index, item) in items.iter().enumerate() {

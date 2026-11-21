@@ -17,7 +17,8 @@ use crate::package::{HISTORY_NAME, PackageKind};
 use crate::provider::{Answer, NotebookId, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{
-    SyncError, lost_notebook_is_not_synced, project_key, sync_project, synced_notebook,
+    PackageStatus, SyncError, SyncSummary, lost_notebook_is_not_synced, project_key, sync_project,
+    synced_notebook,
 };
 
 /// One of the three parts of a project compared with each other; the journal is none of them.
@@ -153,6 +154,16 @@ pub struct MismatchReport {
     /// Full HEAD sha; `None` outside git or before the first commit.
     pub commit: Option<String>,
     pub pairs: Vec<PairReport>,
+    /// Files the analysis's own sync left out and why; absent in reports saved before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<SyncWarning>,
+}
+
+/// A file a package of the sync left out, named as the sync summary names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncWarning {
+    pub package: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,9 +177,20 @@ pub struct PairReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PairState {
-    Checked { items: Vec<Item> },
+    Checked {
+        items: Vec<Item>,
+    },
     NoMismatches,
-    NotChecked { missing: Layer },
+    NotChecked {
+        missing: Layer,
+    },
+    /// A package of one of the layers did not build, so the notebook holds an old version of it
+    /// or none; the pair is not asked.
+    PackageFailed {
+        layer: Layer,
+        package: String,
+        reason: String,
+    },
 }
 
 /// One mismatch: `kind` is `None` when the item's label is not one of the known kinds.
@@ -291,8 +313,39 @@ impl Pair {
         )
     }
 
-    /// Sources of both layers, by the manifest; or the layer that has none.
-    fn sources(&self, manifest: &Manifest) -> Result<Vec<SourceId>, Layer> {
+    /// Sources of both layers, by the manifest; or why the pair is not asked: a package of one
+    /// of its layers did not build in this sync, or a layer has no packages.
+    fn sources(
+        &self,
+        manifest: &Manifest,
+        summary: &SyncSummary,
+    ) -> Result<Vec<SourceId>, PairState> {
+        if let Some(failed) = self.failed_package(summary) {
+            return Err(failed);
+        }
+        self.sources_of_both(manifest)
+            .map_err(|missing| PairState::NotChecked { missing })
+    }
+
+    fn failed_package(&self, summary: &SyncSummary) -> Option<PairState> {
+        [self.left, self.right].into_iter().find_map(|layer| {
+            summary
+                .packages
+                .iter()
+                .find_map(|package| match &package.status {
+                    PackageStatus::Failed { reason } if Layer::of(&package.name) == Some(layer) => {
+                        Some(PairState::PackageFailed {
+                            layer,
+                            package: package.name.clone(),
+                            reason: reason.clone(),
+                        })
+                    }
+                    _ => None,
+                })
+        })
+    }
+
+    fn sources_of_both(&self, manifest: &Manifest) -> Result<Vec<SourceId>, Layer> {
         let of = |layer: Layer| -> Vec<SourceId> {
             manifest
                 .packages
@@ -323,9 +376,9 @@ pub fn analyze_project(
     on_step: &mut dyn FnMut(&AnalysisStep),
 ) -> Result<SavedReport, AnalysisError> {
     let mut progress = Progress::start(on_step);
-    let (manifest, notebook) =
+    let (summary, manifest, notebook) =
         synced(root, provider, store, started_at).map_err(|error| progress.fail(error))?;
-    let answers = ask_pairs(provider, &notebook, &manifest, &mut progress)?;
+    let answers = ask_pairs(provider, &notebook, &manifest, &summary, &mut progress)?;
     progress.enter(AnalysisStep::Placing);
     let catalog = Catalog::load(root).map_err(|error| progress.fail(error))?;
     let pairs = answers
@@ -334,7 +387,7 @@ pub fn analyze_project(
             left: pair.left,
             right: pair.right,
             state: match answer {
-                Err(missing) => PairState::NotChecked { missing },
+                Err(unasked) => unasked,
                 Ok(answer) => report_on(answer, &manifest, &catalog),
             },
         })
@@ -343,6 +396,7 @@ pub fn analyze_project(
         started_at: started_at.to_rfc3339(),
         commit: git::head_sha(root),
         pairs,
+        warnings: sync_warnings(&summary),
     };
     progress.enter(AnalysisStep::Writing);
     let path =
@@ -350,19 +404,34 @@ pub fn analyze_project(
     Ok(SavedReport { path, report })
 }
 
-/// A pair of layers with the notebook's answer, or the layer it lacks.
-type PairAnswer = (&'static Pair, Result<Answer, Layer>);
+fn sync_warnings(summary: &SyncSummary) -> Vec<SyncWarning> {
+    summary
+        .packages
+        .iter()
+        .flat_map(|package| {
+            package.warnings.iter().map(|text| SyncWarning {
+                package: package.name.clone(),
+                text: text.clone(),
+            })
+        })
+        .collect()
+}
 
-/// One answer per pair of layers, in order; a pair missing one of its layers is not asked.
+/// A pair of layers with the notebook's answer, or the state of a pair that was not asked.
+type PairAnswer = (&'static Pair, Result<Answer, PairState>);
+
+/// One answer per pair of layers, in order; a pair lacking a layer or with a package that did
+/// not build is not asked.
 fn ask_pairs(
     provider: &dyn NotebookProvider,
     notebook: &NotebookId,
     manifest: &Manifest,
+    summary: &SyncSummary,
     progress: &mut Progress<'_>,
 ) -> Result<Vec<PairAnswer>, AnalysisError> {
     let questions: Vec<_> = PAIRS
         .iter()
-        .map(|pair| (pair, pair.sources(manifest)))
+        .map(|pair| (pair, pair.sources(manifest, summary)))
         .collect();
     let of = questions
         .iter()
@@ -372,7 +441,7 @@ fn ask_pairs(
     let mut asked = 0;
     for (pair, sources) in questions {
         let answer = match sources {
-            Err(missing) => Err(missing),
+            Err(unasked) => Err(unasked),
             Ok(sources) => {
                 asked += 1;
                 progress.enter(AnalysisStep::Asking {
@@ -420,17 +489,17 @@ impl<'a> Progress<'a> {
     }
 }
 
-/// The manifest and notebook a fresh sync of the project leaves.
+/// The summary, manifest and notebook a fresh sync of the project leaves.
 fn synced(
     root: &Path,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     started_at: DateTime<FixedOffset>,
-) -> Result<(Manifest, NotebookId), SyncError> {
-    sync_project(root, provider, store, started_at)?;
+) -> Result<(SyncSummary, Manifest, NotebookId), SyncError> {
+    let summary = sync_project(root, provider, store, started_at)?;
     let manifest = store.load(&project_key(root)?)?;
     let notebook = synced_notebook(&manifest)?.clone();
-    Ok((manifest, notebook))
+    Ok((summary, manifest, notebook))
 }
 
 fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairState {

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use common::{built_at, commit_all, git, init_repo, pdf_fixture, write};
 use livingdocs_core::analysis::{
     AnalysisError, AnalysisStep, Item, Layer, MismatchKind, MismatchReport, PairState, Place,
-    SavedReport, analyze_project,
+    SavedReport, SyncWarning, analyze_project,
 };
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
@@ -953,4 +953,138 @@ fn corrupt_latest_report_is_an_error_naming_its_file() {
             .starts_with("Отчёт docs/mismatches/2026-11-08-0346-2.json не прочитан: "),
         "{error}"
     );
+}
+
+const BROKEN_CLIENT_DOC: &str = "docs/client/F-002.md";
+
+fn break_client_doc(root: &std::path::Path) {
+    let path = root.join(BROKEN_CLIENT_DOC);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, [0x23, 0x20, 0xff, 0xfe, 0x0a]).unwrap();
+}
+
+fn client_failed() -> PairState {
+    PairState::PackageFailed {
+        layer: Layer::Client,
+        package: CLIENT.to_string(),
+        reason: format!("{BROKEN_CLIENT_DOC} не в кодировке UTF-8"),
+    }
+}
+
+#[test]
+fn pairs_whose_package_did_not_build_are_not_asked_and_name_the_package_and_why() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    break_client_doc(&root);
+    let provider = Scripted::new(vec![clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let sources: Vec<BTreeSet<String>> = provider.asked().into_iter().map(|a| a.sources).collect();
+    assert_eq!(sources, vec![titles(&[GLOSSARY, CODE])]);
+    let states: Vec<&PairState> = report.pairs.iter().map(|p| &p.state).collect();
+    assert_eq!(
+        states,
+        vec![&client_failed(), &client_failed(), &PairState::NoMismatches]
+    );
+}
+
+#[test]
+fn package_that_stopped_building_is_not_asked_by_its_old_version_in_the_notebook() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let (_app, store) = store();
+    let provider = Scripted::new(vec![clean(), clean(), clean(), clean()]);
+    analyze_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
+    break_client_doc(&root);
+
+    let report = analyze_project(&root, &provider, &store, built_at(), &mut |_| {})
+        .unwrap()
+        .report;
+
+    let second: Vec<BTreeSet<String>> = provider.asked()[3..]
+        .iter()
+        .map(|a| a.sources.clone())
+        .collect();
+    assert_eq!(second, vec![titles(&[GLOSSARY, CODE])]);
+    assert_eq!(report.pairs[0].state, client_failed());
+    assert_eq!(report.pairs[1].state, client_failed());
+}
+
+const SCAN_WARNING: &str = "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен";
+
+fn with_client_scan_without_text(root: &std::path::Path) {
+    let scan = root.join("docs/client/originals/scan.pdf");
+    fs::create_dir_all(scan.parent().unwrap()).unwrap();
+    fs::write(&scan, pdf_fixture("no-text-layer.pdf")).unwrap();
+}
+
+#[test]
+fn report_names_the_files_its_sync_left_out() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    with_client_scan_without_text(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        report.warnings,
+        vec![SyncWarning {
+            package: CLIENT.to_string(),
+            text: SCAN_WARNING.to_string(),
+        }]
+    );
+}
+
+#[test]
+fn markdown_report_lists_the_sync_warnings_and_the_package_that_did_not_build() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    with_client_scan_without_text(&root);
+    fs::write(root.join("CONTEXT.md"), [0x23, 0x20, 0xff, 0xfe, 0x0a]).unwrap();
+    let provider = Scripted::new(vec![clean()]);
+
+    analyze_saving(&root, &provider);
+
+    assert_eq!(
+        fs::read_to_string(root.join(REPORT_MD)).unwrap(),
+        format!(
+            "# Отчёт о несоответствиях\n\
+             \n\
+             - Запуск: 2026-11-08 03:46 +02:00\n\
+             - Коммит: вне git\n\
+             \n\
+             ## Предупреждения синхронизации\n\
+             \n\
+             - «{CLIENT}»: {SCAN_WARNING}\n\
+             \n\
+             ## Документация заказчика ↔ техническая документация\n\
+             \n\
+             Не проверена: пакет «{GLOSSARY}» не собран — CONTEXT.md не в кодировке UTF-8.\n\
+             \n\
+             ## Документация заказчика ↔ код\n\
+             \n\
+             Несоответствий нет.\n\
+             \n\
+             ## Техническая документация ↔ код\n\
+             \n\
+             Не проверена: пакет «{GLOSSARY}» не собран — CONTEXT.md не в кодировке UTF-8.\n"
+        )
+    );
+}
+
+#[test]
+fn report_saved_before_sync_warnings_were_kept_is_still_the_latest() {
+    let (_project, root) = project();
+    write(
+        &root,
+        "docs/mismatches/2026-11-16-1834.json",
+        r#"{"started_at":"2026-11-16T18:34:00+02:00","commit":null,"pairs":[{"left":"tech_docs","right":"code","state":"no_mismatches"}]}"#,
+    );
+
+    let latest = latest_report(&root).unwrap().unwrap();
+
+    assert_eq!(latest.report.warnings, vec![]);
+    assert_eq!(latest.report.pairs[0].state, PairState::NoMismatches);
 }

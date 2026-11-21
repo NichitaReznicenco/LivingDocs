@@ -89,10 +89,17 @@ export type PairReport = { left: Layer; right: Layer } & (
   | { state: "checked"; items: MismatchItem[] }
   | { state: "no_mismatches" }
   | { state: "not_checked"; missing: Layer }
+  | { state: "package_failed"; layer: Layer; package: string; reason: string }
 );
 
-/** `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git. */
-export type MismatchReport = { started_at: string; commit: string | null; pairs: PairReport[] };
+/** A file a package of the analysis's own sync left out. */
+export type SyncWarning = { package: string; text: string };
+
+/**
+ * `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git; `warnings` is absent in reports saved
+ * before it was kept and when the sync left nothing out.
+ */
+export type MismatchReport = { started_at: string; commit: string | null; pairs: PairReport[]; warnings?: SyncWarning[] };
 
 /** A report as saved in the project: `path` is its Markdown file, relative to the project. */
 export type SavedReport = { path: string; report: MismatchReport };
