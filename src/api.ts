@@ -96,10 +96,17 @@ export type PairReport = { left: Layer; right: Layer } & (
 export type SyncWarning = { package: string; text: string };
 
 /**
- * `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git; `warnings` is absent in reports saved
- * before it was kept and when the sync left nothing out.
+ * `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git; `uncommitted` is true when the analysis's
+ * own sync sent files that differ from it, absent otherwise and in reports saved before it was kept; `warnings` is
+ * absent in reports saved before it was kept and when the sync left nothing out.
  */
-export type MismatchReport = { started_at: string; commit: string | null; pairs: PairReport[]; warnings?: SyncWarning[] };
+export type MismatchReport = {
+  started_at: string;
+  commit: string | null;
+  uncommitted?: boolean;
+  pairs: PairReport[];
+  warnings?: SyncWarning[];
+};
 
 /** A report as saved in the project: `path` is its Markdown file, relative to the project. */
 export type SavedReport = { path: string; report: MismatchReport };

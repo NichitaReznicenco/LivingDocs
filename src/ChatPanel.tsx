@@ -48,6 +48,8 @@ const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const ANALYSIS_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
+/** Worded as the commit label of a package built from uncommitted edits. */
+const UNCOMMITTED_MARK = " + незакоммиченные правки";
 /** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
 const MINUTE_PRECISION_CHARS = 16;
 
@@ -259,7 +261,8 @@ function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
  */
 function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource }) {
   const report = saved.report;
-  const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}`;
+  const edits = report.uncommitted ? UNCOMMITTED_MARK : "";
+  const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}${edits}`;
   const started = report.started_at.slice(0, MINUTE_PRECISION_CHARS).replace("T", " ");
   return (
     <section aria-label="Отчёт о несоответствиях" className="report">

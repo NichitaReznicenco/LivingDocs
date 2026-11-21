@@ -17,8 +17,8 @@ use crate::package::{HISTORY_NAME, PackageKind};
 use crate::provider::{Answer, NotebookId, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{
-    PackageStatus, SyncError, SyncSummary, lost_notebook_is_not_synced, project_key, sync_project,
-    synced_notebook,
+    PackageStatus, SyncError, SyncSummary, lost_notebook_is_not_synced, project_key,
+    sync_project_noting_edits, synced_notebook,
 };
 
 /// One of the three parts of a project compared with each other; the journal is none of them.
@@ -153,6 +153,10 @@ pub struct MismatchReport {
     pub started_at: String,
     /// Full HEAD sha; `None` outside git or before the first commit.
     pub commit: Option<String>,
+    /// The analysis's own sync sent files that differ from `commit`; absent when it did not and
+    /// in reports saved before it was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted: bool,
     pub pairs: Vec<PairReport>,
     /// Files the analysis's own sync left out and why; absent in reports saved before it was kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -377,8 +381,12 @@ pub fn analyze_project(
     on_step: &mut dyn FnMut(&AnalysisStep),
 ) -> Result<SavedReport, AnalysisError> {
     let mut progress = Progress::start(on_step);
-    let (summary, manifest, notebook) =
-        synced(root, provider, store, started_at).map_err(|error| progress.fail(error))?;
+    let Synced {
+        summary,
+        uncommitted,
+        manifest,
+        notebook,
+    } = synced(root, provider, store, started_at).map_err(|error| progress.fail(error))?;
     let answers = ask_pairs(provider, &notebook, &manifest, &summary, &mut progress)?;
     progress.enter(AnalysisStep::Placing);
     let catalog = Catalog::load(root).map_err(|error| progress.fail(error))?;
@@ -396,6 +404,7 @@ pub fn analyze_project(
     let report = MismatchReport {
         started_at: started_at.to_rfc3339(),
         commit: git::head_sha(root),
+        uncommitted,
         pairs,
         warnings: sync_warnings(&summary),
     };
@@ -490,17 +499,30 @@ impl<'a> Progress<'a> {
     }
 }
 
-/// The summary, manifest and notebook a fresh sync of the project leaves.
+/// What a fresh sync of the project leaves: `uncommitted` when it sent files that differ from
+/// HEAD.
+struct Synced {
+    summary: SyncSummary,
+    uncommitted: bool,
+    manifest: Manifest,
+    notebook: NotebookId,
+}
+
 fn synced(
     root: &Path,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     started_at: DateTime<FixedOffset>,
-) -> Result<(SyncSummary, Manifest, NotebookId), SyncError> {
-    let summary = sync_project(root, provider, store, started_at)?;
+) -> Result<Synced, SyncError> {
+    let (summary, uncommitted) = sync_project_noting_edits(root, provider, store, started_at)?;
     let manifest = store.load(&project_key(root)?)?;
     let notebook = synced_notebook(&manifest)?.clone();
-    Ok((summary, manifest, notebook))
+    Ok(Synced {
+        summary,
+        uncommitted,
+        manifest,
+        notebook,
+    })
 }
 
 fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairState {
