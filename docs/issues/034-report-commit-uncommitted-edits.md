@@ -1,6 +1,7 @@
 # 034: Отчёт о несоответствиях — коммит в шапке говорит о незакоммиченных правках
 
-Status: todo
+Status: in progress
+Claimed by: fix/report-commit-uncommitted-edits
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: core/analysis, core/report_files, ui/ChatPanel
@@ -46,6 +47,23 @@ Triage: ready-for-agent
 
 - Список изменённых файлов в отчёте.
 - Коммит не по HEAD (например, по манифесту прошлой синхронизации).
+
+## План
+- **Base:** `main`, `5f41acb`; ветка `fix/report-commit-uncommitted-edits` в worktree `D:\LivingDocs-034`. Тяжёлые прогоны — через очередь машины.
+- **Seams:** `analyze_project` со скриптованным провайдером и `latest_report` (`crates/livingdocs-core/tests/analysis.rs`); `ChatPanel` через `mockIPC` (`src/ChatPanel.test.tsx`).
+- **Правило:** «правки есть», если метка коммита хоть одного пакета, собранного этой синхронизацией, помечена — то есть ровно то, что `git::commit_label` уже решает по файлам пакета (CRLF и LF не различаются). Метки из манифеста не годятся: у пакета `Unchanged` там метка прошлой сборки. Поэтому синхронизация анализа отмечает пометку на лету, в замыкании `commit_label`; `SyncSummary` и `sync_project` для окна и хука не меняются. В отчёте — `uncommitted: bool`, в JSON только когда `true`; старый JSON без поля — `false`.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 0 | Захват тикета: `Status: in progress`, `Claimed by`, draft PR | этот тикет | `git push -u`, draft PR по ссылке |
+| 1 | Тест: проект закоммичен, потом `CONTEXT.md` изменён → в Markdown отчёта строка `- Коммит: <sha> + незакоммиченные правки` | `crates/livingdocs-core/tests/analysis.rs` | `cargo test -p livingdocs-core --test analysis uncommitted` → FAIL: строка `- Коммит: <sha>` без пометки |
+| 2 | Пометка: `sync_project_noting_edits` (крейт-внутренняя, `sync_project` через неё), `git::is_uncommitted(label)` и общий `UNCOMMITTED_SUFFIX`, поле `MismatchReport.uncommitted`, строка «Коммит» в Markdown | `crates/livingdocs-core/src/{sync,git,analysis,report_files}.rs` | `… --test analysis uncommitted` → PASS |
+| 3 | Стражи: в тесте шага 1 `report.uncommitted == true`; чистое дерево — `report_names_its_start_and_the_head_commit` дополняется `!report.uncommitted` (Markdown без пометки уже проверяет `markdown_report_names_the_head_commit_…`); старый JSON — `report_saved_before_sync_warnings_…` дополняется `!latest.report.uncommitted` | `crates/livingdocs-core/tests/analysis.rs` | `… --test analysis` → PASS; страж старого JSON без `#[serde(default)]` → FAIL `missing field` (проверяю и возвращаю) |
+| 4 | Тест: карточка отчёта с `uncommitted: true` показывает «коммит 7f1da4b + незакоммиченные правки»; карточка отчёта без поля — без пометки | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → FAIL: нет текста «+ незакоммиченные правки» |
+| 5 | `uncommitted?: boolean` в `MismatchReport`, пометка в `ReportCard` | `src/api.ts`, `src/ChatPanel.tsx` | `npx vitest run src/ChatPanel.test.tsx` → PASS; `npx tsc --noEmit` → 0 ошибок |
+| 6 | Описание записи отчёта: коммит в шапке помечен, как у пакетов | `docs/how-it-works.md` | — |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -j 1` (очередь) → 0 failures; `npx tsc --noEmit`; `npm test` → 0 failures (тип IPC в `api.ts` меняется — полный прогон уже на тикете).
 
 ## Comments
 
