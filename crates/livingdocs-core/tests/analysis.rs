@@ -1523,6 +1523,79 @@ fn separator_naming_a_path_without_its_markup_characters_still_names_the_file() 
     );
 }
 
+const F001_WITH_HISTORY: &str = "# F-001. Анализ несоответствий\n\n\
+                                 REQ-001. Отчёт сохраняется в docs/mismatches.\n\n\
+                                 ## История\n\n\
+                                 | Дата | Событие |\n\
+                                 |---|---|\n\
+                                 | 11.11.2026 | Заявка создана |\n";
+const F002_WITH_LINKS: &str = "# F-002. Сводка и обсуждение\n\n\
+                               - **Источник:** [бриф](../originals/2026-11-11-brief.pdf), п. 2.2\n\
+                               - **Связано:** F-001 — см. [общие требования](../project.md)\n\n\
+                               ## История\n\n\
+                               | Дата | Событие |\n\
+                               |---|---|\n\
+                               | 11.11.2026 | Заявка создана |\n";
+const QUOTES_LINK_TEXTS: &str = "Источник: бриф, п. 2.2 Связано: F-001 — см. общие требования";
+const HISTORY_THEN_LINKED_HEADER: &str = "| 11.11.2026 | Заявка создана |=== файл: docs/client/F-002.md ===# F-002. Сводка и обсуждение - Источник: бриф, п. 2.2 - Связано: F-001 — см. общие требования";
+
+fn client_docs_with_links(root: &std::path::Path) {
+    write(root, "docs/client/F-001.md", F001_WITH_HISTORY);
+    write(root, "docs/client/F-002.md", F002_WITH_LINKS);
+}
+
+/// One client-to-glossary item citing `cited` on the client's package, as the notebook quotes it.
+fn client_item_citing(cited: &'static str) -> Scripted {
+    Scripted::new(vec![
+        text(
+            "1. **Требование без реализации**: сводка заявлена в брифе [1].\n",
+            vec![(1, CLIENT, cited)],
+        ),
+        clean(),
+        clean(),
+    ])
+}
+
+#[test]
+fn quote_running_through_markdown_links_is_placed_by_their_texts() {
+    let (_project, root) = project();
+    client_docs_with_links(&root);
+    let provider = client_item_citing(QUOTES_LINK_TEXTS);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 0)[0].places,
+        vec![place(
+            Layer::Client,
+            CLIENT,
+            "docs/client/F-002.md",
+            (3, 4),
+            QUOTES_LINK_TEXTS
+        )]
+    );
+}
+
+#[test]
+fn quote_whose_named_file_part_crosses_markdown_links_is_placed_in_that_file() {
+    let (_project, root) = project();
+    client_docs_with_links(&root);
+    let provider = client_item_citing(HISTORY_THEN_LINKED_HEADER);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 0)[0].places,
+        vec![place(
+            Layer::Client,
+            CLIENT,
+            "docs/client/F-002.md",
+            (1, 4),
+            HISTORY_THEN_LINKED_HEADER
+        )]
+    );
+}
+
 const PDF_PAGE_TOO_LARGE: &str = "=== файл: docs/client/originals/brief.pdf, стр. 99999999999 ===Отчёт о несоответствиях пишется на русском";
 
 #[test]
