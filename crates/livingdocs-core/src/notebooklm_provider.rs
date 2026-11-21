@@ -352,9 +352,20 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
 
     /// The question goes over stdin, so one starting with `-` is not taken for an option.
     /// Without `--new` the notebook's server-side conversation simply continues.
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
+    /// Each of `sources` becomes its own `-s`; with none the CLI searches the whole notebook.
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError> {
+        let mut args = vec!["ask", "--prompt-file", "-", "-n", &notebook.0];
+        for source in sources {
+            args.extend(["-s", source.0.as_str()]);
+        }
+        args.push("--json");
         let asked: Asked = self.call(
-            &["ask", "--prompt-file", "-", "-n", &notebook.0, "--json"],
+            &args,
             Some(question),
             Some(ProviderError::NotebookNotFound(notebook.clone())),
         )?;

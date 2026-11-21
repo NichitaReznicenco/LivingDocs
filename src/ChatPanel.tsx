@@ -1,31 +1,44 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 
-import { ChatAnswer, Citation, DocumentView, Settings, askNotebook, errorMessage, isCommandError, openCitation } from "./api";
-import { DocumentModal, KIND_NAMES, Opened } from "./DocumentModal";
+import {
+  ChatAnswer,
+  Citation,
+  PackageKind,
+  PairReport,
+  Place,
+  SavedReport,
+  Settings,
+  analysisState,
+  analyzeProject,
+  askNotebook,
+  errorMessage,
+  isCommandError,
+  latestReport,
+  openCitation,
+} from "./api";
+import { DocumentModal, Opened } from "./DocumentModal";
+import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
+  | { state: "reported"; saved: SavedReport }
   | { state: "failed"; message: string; notSynced: boolean };
 
-type Turn = { id: number; question: string; askedOf: string } & ({ state: "pending" } | Outcome);
+/** `wait` is what the reply says while it is pending. */
+type Turn = { id: number; question: string; askedOf: string; wait: string } & ({ state: "pending" } | Outcome);
 
 const PROVIDER_NAMES: Record<Settings["provider"], string> = {
   fake: "Фейковый",
   notebooklm: "Gemini Notebook",
 };
 
-/** Questions with a short label for the history and the full wording the notebook needs to compare both sides. */
-const PREPARED_QUESTIONS: ReadonlyArray<{ label: string; question: string }> = [
-  {
-    label: "Где документация расходится с кодом?",
-    question:
-      "Сравни утверждения документации (README, глоссарий, ADR, тикеты, журнал) с пакетами кода «Код: …». " +
-      "Для каждого расхождения процитируй и документ, и код и скажи, что из них устарело. " +
-      "Если расхождений нет, так и скажи.",
-  },
-];
-
-const CODE_PACKAGE_PREFIX = "Код: ";
+const ANALYSIS_LABEL = "Найти несоответствия";
+const ANALYSIS_COST_ID = "analysis-cost";
+const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
+const ANALYSIS_POLL_MS = 1000;
+const SHORT_SHA_CHARS = 7;
+/** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
+const MINUTE_PRECISION_CHARS = 16;
 
 /** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
 function askedOf(root: string, provider: Settings["provider"] | null): string {
@@ -33,37 +46,40 @@ function askedOf(root: string, provider: Settings["provider"] | null): string {
   return provider === null ? folder : `${folder} · ${PROVIDER_NAMES[provider]}`;
 }
 
-function citationKind(citation: Citation): DocumentView["kind"] | null {
-  if (citation.package === null) return null;
-  return citation.package.startsWith(CODE_PACKAGE_PREFIX) ? "code" : "docs";
-}
+/** The sides of a comparison, in the order its line names them. */
+const COMPARED_KINDS: readonly PackageKind[] = ["client", "docs", "code"];
 
 const INLINE_MARKUP = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[\d+(?:\s*[,–-]\s*\d+)*\])/;
 const HEADING_MARK = /^#{1,6}\s+/gm;
 
-/** "[1, 3-5]" → [1, 3, 4, 5] */
-function footnoteNumbers(reference: string): number[] {
+/**
+ * "[1, 3-5]" → [1, 3, 4, 5], none past `last`: the answer is the notebook's text, so a range in it is cut to the
+ * citations it really has.
+ */
+function footnoteNumbers(reference: string, last: number): number[] {
   return reference
     .slice(1, -1)
     .split(",")
     .flatMap((part) => {
       const [from, to] = part.split(/[–-]/).map((n) => Number(n.trim()));
+      if (from > last) return [];
       if (to === undefined || to < from) return [from];
-      return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+      const end = Math.min(to, last);
+      return Array.from({ length: end - from + 1 }, (_, i) => from + i);
     });
 }
 
 type OpenCitation = (citation: Citation) => void;
 
 function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitation }) {
-  const kind = citationKind(citation);
+  const kind = citation.kind;
   if (kind === null) return <span className="footnote footnote--outside">[{citation.number}]</span>;
   return (
     <button
       type="button"
       className={`footnote footnote--${kind}`}
       aria-label={`Сноска ${citation.number}: ${KIND_NAMES[kind]}`}
-      title={`${citation.package} — открыть`}
+      title={`${citedSource(citation)} — открыть`}
       onClick={() => onOpen(citation)}
     >
       [{citation.number}]
@@ -77,14 +93,16 @@ function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitati
  */
 function NotebookText({ text, citations = [], onOpen }: { text: string; citations?: Citation[]; onOpen?: OpenCitation }) {
   const parts = text.replace(HEADING_MARK, "").split(INLINE_MARKUP);
+  const last = Math.max(0, ...citations.map((citation) => citation.number));
   return (
     <>
       {parts.map((part, index): ReactNode => {
         if (index % 2 === 0) return part;
         if (part.startsWith("**")) return <strong key={index}>{part.slice(2, -2)}</strong>;
         if (part.startsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
-        const cited = footnoteNumbers(part).map((number) => citations.find((c) => c.number === number));
-        if (onOpen === undefined || cited.some((citation) => citation === undefined)) return part;
+        if (onOpen === undefined) return part;
+        const cited = footnoteNumbers(part, last).map((number) => citations.find((c) => c.number === number));
+        if (cited.length === 0 || cited.some((citation) => citation === undefined)) return part;
         return (
           <span key={index} className="footnotes">
             {cited.map((citation) => (
@@ -97,11 +115,18 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
   );
 }
 
+/** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
+function citedSource(citation: Citation): string | null {
+  if (citation.page === null) return citation.package;
+  const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
+  return `${fileName}, стр. ${citation.page.page}`;
+}
+
 /** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
 function citationLabel(citation: Citation): string {
   if (citation.package === null) return `[${citation.number}] источник вне проекта`;
   return [
-    `[${citation.number}] ${citation.package}`,
+    `[${citation.number}] ${citedSource(citation)}`,
     citation.commit === null ? "коммит неизвестен" : `коммит ${citation.commit}`,
     citation.built_at,
   ]
@@ -109,17 +134,16 @@ function citationLabel(citation: Citation): string {
     .join(" · ");
 }
 
-/** "Сверка: документация [1][3] ↔ код [2]" — only when the answer leans on both sides. */
+/** "Сверка: документация [1][3] ↔ код [2]" — only when the answer leans on at least two sides. */
 function comparisonLine(citations: Citation[]): string | null {
-  const numbers = (kind: DocumentView["kind"]) =>
-    [...new Set(citations.filter((c) => citationKind(c) === kind).map((c) => c.number))]
+  const numbers = (kind: PackageKind) =>
+    [...new Set(citations.filter((c) => c.kind === kind).map((c) => c.number))]
       .sort((a, b) => a - b)
       .map((n) => `[${n}]`)
       .join("");
-  const docs = numbers("docs");
-  const code = numbers("code");
-  if (docs === "" || code === "") return null;
-  return `Сверка: ${KIND_NAMES.docs} ${docs} ↔ ${KIND_NAMES.code} ${code}`;
+  const sides = COMPARED_KINDS.map((kind) => [kind, numbers(kind)] as const).filter(([, cited]) => cited !== "");
+  if (sides.length < 2) return null;
+  return `Сверка: ${sides.map(([kind, cited]) => `${KIND_NAMES[kind]} ${cited}`).join(" ↔ ")}`;
 }
 
 function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitation }) {
@@ -133,7 +157,7 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
-            const kind = citationKind(citation);
+            const kind = citation.kind;
             return (
               <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
                 {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
@@ -156,7 +180,101 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
   );
 }
 
-function TurnView({ turn, onOpen }: { turn: Turn; onOpen: OpenCitation }) {
+type OpenSource = (pkg: string, cited: string) => void;
+
+/** `path:from-to`, or `path, стр. N` in a PDF. */
+function placeLabel(place: Place): string {
+  if (place.page !== undefined) return `${place.path}, стр. ${place.page}`;
+  return `${place.path}:${place.line_from}-${place.line_to}`;
+}
+
+function pairLayers(pair: PairReport): string {
+  return `${LAYER_NAMES[pair.left]} ↔ ${LAYER_NAMES[pair.right]}`;
+}
+
+function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
+  const layers = pairLayers(pair);
+  return (
+    <section aria-label={layers} className="report-pair">
+      <h3>{layers}</h3>
+      {pair.state === "no_mismatches" && <p className="report-note">несоответствий нет</p>}
+      {pair.state === "not_checked" && <p className="report-note">не проверена: {LAYER_MISSING[pair.missing]}</p>}
+      {pair.state === "package_failed" && (
+        <p className="report-note">
+          не проверена: пакет «{pair.package}» не собран — {pair.reason}
+        </p>
+      )}
+      {pair.state === "checked" && (
+        <ol className="report-items">
+          {pair.items.map((item) => (
+            <li key={item.number} className="report-item">
+              <p className="report-item-head">
+                <span className={`mismatch-kind mismatch-kind--${item.kind ?? "unknown"}`}>
+                  {item.kind === null ? UNKNOWN_MISMATCH_KIND : MISMATCH_KIND_NAMES[item.kind]}
+                </span>
+                <span className="report-layers">{layers}</span>
+              </p>
+              <p className="report-text">
+                <NotebookText text={item.text} />
+              </p>
+              {item.places.length === 0 ? (
+                <p className="report-note">без точных строк</p>
+              ) : (
+                <p className="report-places">
+                  {item.places.map((place) => (
+                    <button
+                      key={placeLabel(place)}
+                      type="button"
+                      className={`report-place report-place--${place.layer}`}
+                      title={`${LAYER_NAMES[place.layer]} — открыть`}
+                      onClick={() => onOpen(place.package, place.cited_text)}
+                    >
+                      {placeLabel(place)}
+                    </button>
+                  ))}
+                </p>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+/**
+ * The mismatch report as a card of the chat: when and on which commit it ran, the file it is saved in, then every
+ * pair of layers.
+ */
+function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource }) {
+  const report = saved.report;
+  const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}`;
+  const started = report.started_at.slice(0, MINUTE_PRECISION_CHARS).replace("T", " ");
+  return (
+    <section aria-label="Отчёт о несоответствиях" className="report">
+      <p className="report-head">
+        Отчёт о несоответствиях · {started} · {commit} · <code>{saved.path}</code>
+      </p>
+      {report.warnings && report.warnings.length > 0 && (
+        <section aria-label="Предупреждения синхронизации" className="report-pair">
+          <h3>Предупреждения синхронизации</h3>
+          <ul className="report-warnings">
+            {report.warnings.map((warning) => (
+              <li key={`${warning.package}: ${warning.text}`} className="report-note">
+                «{warning.package}»: {warning.text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {report.pairs.map((pair) => (
+        <PairView key={pairLayers(pair)} pair={pair} onOpen={onOpen} />
+      ))}
+    </section>
+  );
+}
+
+function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCitation; onOpenSource: OpenSource }) {
   return (
     <li className="chat-turn">
       <div className="chat-mine">
@@ -166,10 +284,11 @@ function TurnView({ turn, onOpen }: { turn: Turn; onOpen: OpenCitation }) {
       <div className="chat-reply">
         {turn.state === "pending" && (
           <p role="status" className="chat-wait">
-            Блокнот думает…
+            {turn.wait}
           </p>
         )}
         {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} />}
+        {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
             <p role="status" className="chat-hint">
@@ -185,28 +304,102 @@ function TurnView({ turn, onOpen }: { turn: Turn; onOpen: OpenCitation }) {
   );
 }
 
+type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
+
 /**
- * Questions to the project's notebook; the history lives only as long as the window.
- * `blocked` holds asking while the provider choice is still being saved.
+ * A running analysis: its step as the app words it, null until the first poll answers, and whether it was found
+ * running rather than started here.
+ */
+type RunningAnalysis = { step: string | null; resumed: boolean };
+
+/**
+ * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window, while
+ * the latest saved report and a running analysis are asked of the app on opening the project.
+ * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
+ * the analysis, which syncs the project first.
  */
 export function ChatPanel({
   root,
   provider,
   blocked = false,
+  syncing = false,
+  consentMissing = false,
 }: {
   root: string;
   provider: Settings["provider"] | null;
   blocked?: boolean;
+  syncing?: boolean;
+  consentMissing?: boolean;
 }) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [latest, setLatest] = useState<Latest>({ state: "none" });
+  const [running, setRunning] = useState<RunningAnalysis | null>(null);
   const lastId = useRef(0);
   const lastOpen = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const waiting = turns.some((turn) => turn.state === "pending");
   const project = root.trim();
+  const shownProject = useRef(project);
+  shownProject.current = project;
+  const analyzing = running !== null;
+  const resumed = running?.resumed ?? false;
   const canAsk = !waiting && !blocked && project !== "";
+  const canAnalyze = canAsk && !analyzing && !syncing && !consentMissing;
+
+  function showLatest(requested: string) {
+    latestReport(requested)
+      .then((saved) => {
+        if (shownProject.current === requested) setLatest(saved === null ? { state: "none" } : { state: "shown", saved });
+      })
+      .catch((failure) => {
+        if (shownProject.current === requested) setLatest({ state: "failed", message: errorMessage(failure) });
+      });
+  }
+
+  useEffect(() => {
+    setLatest({ state: "none" });
+    if (project === "") return;
+    let cancelled = false;
+    showLatest(project);
+    analysisState(project)
+      .then((found) => {
+        if (!cancelled && found !== null) setRunning({ step: found.step, resumed: true });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [project]);
+
+  useEffect(() => {
+    if (!analyzing || project === "") return;
+    let cancelled = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function pollStep() {
+      analysisState(project)
+        .then((found) => {
+          if (cancelled) return;
+          if (found !== null) {
+            setRunning((current) => current && { ...current, step: found.step });
+          } else if (resumed) {
+            setRunning(null);
+            showLatest(project);
+            return;
+          }
+          poll = setTimeout(pollStep, ANALYSIS_POLL_MS);
+        })
+        .catch(() => {
+          if (!cancelled) poll = setTimeout(pollStep, ANALYSIS_POLL_MS);
+        });
+    }
+    pollStep();
+    return () => {
+      cancelled = true;
+      clearTimeout(poll);
+    };
+  }, [analyzing, resumed, project]);
 
   useEffect(() => {
     const history = scroller.current;
@@ -217,13 +410,12 @@ export function ChatPanel({
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
 
-  /** `shown` goes to the history, `asked` to the notebook. */
-  async function send(shown: string, asked: string) {
-    if (!canAsk) return;
+  /** Adds a pending turn and settles it with what `run` brings. */
+  async function start(shown: string, wait: string, run: () => Promise<Outcome>) {
     const id = ++lastId.current;
-    setTurns((current) => [...current, { id, question: shown, askedOf: askedOf(project, provider), state: "pending" }]);
+    setTurns((current) => [...current, { id, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" }]);
     try {
-      settle(id, { state: "answered", answer: await askNotebook(project, asked) });
+      settle(id, await run());
     } catch (failure) {
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
@@ -234,19 +426,36 @@ export function ChatPanel({
     const asked = question.trim();
     if (asked === "" || !canAsk) return;
     setQuestion("");
-    await send(asked, asked);
+    await start(asked, "Блокнот думает…", async () => ({ state: "answered", answer: await askNotebook(project, asked) }));
   }
 
-  async function openCited(citation: Citation) {
-    if (citation.package === null) return;
-    const id = ++lastOpen.current;
-    setOpened({ state: "loading", title: citation.package, cited: citation.cited_text });
+  async function analyze() {
+    if (!canAnalyze) return;
+    setRunning({ step: null, resumed: false });
     try {
-      const view = await openCitation(project, citation.package, citation.cited_text);
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited: citation.cited_text });
-    } catch (failure) {
-      if (id === lastOpen.current) setOpened({ state: "failed", title: citation.package, message: errorMessage(failure) });
+      await start(ANALYSIS_LABEL, "Идёт анализ…", async () => {
+        const saved = await analyzeProject(project);
+        setLatest({ state: "none" });
+        return { state: "reported", saved };
+      });
+    } finally {
+      setRunning(null);
     }
+  }
+
+  async function openSource(pkg: string, cited: string) {
+    const id = ++lastOpen.current;
+    setOpened({ state: "loading", title: pkg, cited });
+    try {
+      const view = await openCitation(project, pkg, cited);
+      if (id === lastOpen.current) setOpened({ state: "shown", view, cited });
+    } catch (failure) {
+      if (id === lastOpen.current) setOpened({ state: "failed", title: pkg, message: errorMessage(failure) });
+    }
+  }
+
+  function openCited(citation: Citation) {
+    if (citation.package !== null) void openSource(citation.package, citation.cited_text);
   }
 
   function closeDocument() {
@@ -258,31 +467,57 @@ export function ChatPanel({
     <section aria-label="Чат с блокнотом" className="chat">
       <h2>Чат с блокнотом</h2>
       <div className="chat-scroll" ref={scroller}>
-        {turns.length === 0 ? (
-          <p className="chat-empty">
-            Спросите о проекте — блокнот знает и документацию, и код проекта, ответит со сносками на них и покажет, где
-            они расходятся.
+        {latest.state === "failed" && (
+          <p role="alert" className="error">
+            {latest.message}
           </p>
+        )}
+        {latest.state === "shown" && (
+          <div className="chat-latest">
+            <p className="chat-asked-of">Последний отчёт</p>
+            <ReportCard saved={latest.saved} onOpen={(pkg, cited) => void openSource(pkg, cited)} />
+          </div>
+        )}
+        {turns.length === 0 ? (
+          latest.state === "none" && (
+          <p className="chat-empty">
+            Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
+            {ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
+            соберёт отчёт с точными строками.
+          </p>
+          )
         ) : (
           <ol className="chat-history">
             {turns.map((turn) => (
-              <TurnView key={turn.id} turn={turn} onOpen={openCited} />
+              <TurnView key={turn.id} turn={turn} onOpen={openCited} onOpenSource={(pkg, cited) => void openSource(pkg, cited)} />
             ))}
           </ol>
         )}
       </div>
       <div className="chat-prepared">
-        {PREPARED_QUESTIONS.map((prepared) => (
+        {running ? (
+          <p role="status" className="analysis-step">
+            {running.step === null ? "Анализ…" : `Анализ: ${running.step}`}
+          </p>
+        ) : (
           <button
-            key={prepared.label}
             type="button"
             className="chat-prepared-button"
-            disabled={!canAsk}
-            onClick={() => void send(prepared.label, prepared.question)}
+            disabled={!canAnalyze}
+            aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+            onClick={() => void analyze()}
           >
-            {prepared.label}
+            {ANALYSIS_LABEL}
           </button>
-        ))}
+        )}
+        <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
+          3 вопроса блокноту
+        </p>
+        {consentMissing && (
+          <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
+            Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
+          </p>
+        )}
       </div>
       <form className="chat-form" onSubmit={handleSubmit}>
         <label htmlFor="chat-question" className="visually-hidden">

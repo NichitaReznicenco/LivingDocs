@@ -81,8 +81,13 @@ impl NotebookProvider for WithMedia<'_> {
         self.fake.delete_source(notebook, source)
     }
 
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
-        self.fake.ask(notebook, question)
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError> {
+        self.fake.ask(notebook, question, sources)
     }
 
     fn media(&self) -> Option<&dyn MediaGenerator> {

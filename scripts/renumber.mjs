@@ -45,6 +45,39 @@ export function planRenumber({ names, width }) {
   return renames;
 }
 
+const compareCreated = (a, b) => (a === b ? 0 : a < b ? -1 : 1);
+
+/**
+ * Oldest first, then by name, but never before the placeholders named in `Blocked by`:
+ * tickets sliced together share one commit time. A cycle falls back to the plain order.
+ */
+export function creationOrder(placeholders) {
+  const byAge = [...placeholders].sort((a, b) => compareCreated(a.created, b.created) || a.name.localeCompare(b.name));
+  const pending = new Set(byAge.map(({ name }) => name));
+  const order = [];
+  while (pending.size > 0) {
+    const waiting = byAge.filter(({ name }) => pending.has(name));
+    const next = waiting.find(({ blockedBy }) => blockedBy.every((blocker) => !pending.has(blocker))) ?? waiting[0];
+    order.push(next.name);
+    pending.delete(next.name);
+  }
+  return order;
+}
+
+const BLOCKED_BY_LINE = /^\**Blocked by:\**(.*)$/m;
+
+/** Placeholders named in a ticket's `Blocked by:` line; numbered tickets there need no waiting. */
+export function blockersIn(text, width) {
+  const line = BLOCKED_BY_LINE.exec(text)?.[1] ?? "";
+  const placeholderName = new RegExp(`(?<![\\w-])${placeholderOf(width)}-[a-z0-9][a-z0-9-]*\\.md`, "g");
+  return line.match(placeholderName) ?? [];
+}
+
+/** The ticket's own `# NNN:` heading carries its number as well. */
+export function numberHeading(text, width, number) {
+  return text.replace(new RegExp(`^# ${placeholderOf(width)}(?=:)`, "m"), `# ${pad(number, width)}`);
+}
+
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Rewrites whole file names only: a longer name that merely starts the same way stays. */
@@ -111,13 +144,17 @@ function addedAt(path) {
   }
 }
 
-/** Numbered files first, then placeholders in the order they were created on the branch. */
+/** Numbered files first, then placeholders in creation order, blockers before the tickets they block. */
 function inCreationOrder(dir, names, width) {
   const placeholders = names.filter((name) => parse(name, width)?.placeholder);
   const others = names.filter((name) => !placeholders.includes(name));
-  const created = new Map(placeholders.map((name) => [name, addedAt(join(dir, name))]));
-  placeholders.sort((a, b) => created.get(a) - created.get(b) || a.localeCompare(b));
-  return [...others, ...placeholders];
+  const ordered = creationOrder(
+    placeholders.map((name) => {
+      const path = join(dir, name);
+      return { name, created: addedAt(path), blockedBy: blockersIn(readFileSync(path, "utf8"), width) };
+    }),
+  );
+  return [...others, ...ordered];
 }
 
 function check(allowPlaceholders) {
@@ -132,7 +169,9 @@ function renumber() {
   for (const folder of FOLDERS) {
     const planned = planRenumber({ ...folder, names: inCreationOrder(folder.dir, filesIn(folder.dir), folder.width) });
     for (const [from, to] of planned) {
-      renameSync(join(folder.dir, from), join(folder.dir, to));
+      const target = join(folder.dir, to);
+      renameSync(join(folder.dir, from), target);
+      writeFileSync(target, numberHeading(readFileSync(target, "utf8"), folder.width, parse(to, folder.width).number));
       renames.set(from, to);
       console.log(`${folder.dir}: ${from} → ${to}`);
     }

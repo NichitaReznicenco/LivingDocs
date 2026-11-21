@@ -1,9 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatAnswer, CommandError } from "./api";
+import type { ChatAnswer, CommandError, MismatchReport, SavedReport } from "./api";
 import { ChatPanel } from "./ChatPanel";
 
 type AskHandler = (question: string) => ChatAnswer | Promise<ChatAnswer>;
@@ -13,6 +13,7 @@ function mockAsk(onAsk: AskHandler) {
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "ask") return onAsk((args as { question: string }).question);
+    if (cmd === "latest_report" || cmd === "analysis_state") return null;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -24,9 +25,11 @@ const decision: ChatAnswer = {
     {
       number: 1,
       package: "Архитектурные решения",
+      kind: "docs",
       commit: "abc1234",
       built_at: "2026-11-09 10:00 +02:00",
       cited_text: "Ядро на Rust, блокнот через notebooklm-py.",
+      page: null,
     },
   ],
 };
@@ -115,7 +118,7 @@ describe("ChatPanel", () => {
   it("labels a citation of a source outside the project", async () => {
     mockAsk(() => ({
       answer: "Так решил автор [1].",
-      citations: [{ number: 1, package: null, commit: null, built_at: null, cited_text: "Заметка пользователя." }],
+      citations: [{ number: 1, package: null, kind: null, commit: null, built_at: null, cited_text: "Заметка пользователя.", page: null }],
     }));
     const user = renderPanel();
 
@@ -146,9 +149,11 @@ describe("ChatPanel", () => {
         {
           number: 1,
           package: "Архитектурные решения",
+          kind: "docs",
           commit: "abc1234",
           built_at: "2026-11-09 10:00 +02:00",
           cited_text: "# Ядро на Rust, блокнот через `notebooklm-py`",
+          page: null,
         },
       ],
     }));
@@ -172,7 +177,7 @@ describe("ChatPanel", () => {
     expect(askButton()).toBeDisabled();
     await user.type(questionBox(), "   ");
     expect(askButton()).toBeDisabled();
-    expect(calls).toEqual([]);
+    expect(calls.filter((call) => call.cmd === "ask")).toEqual([]);
   });
 
   it("invites a first question while the chat is empty, and drops the invitation once asked", async () => {
@@ -194,25 +199,67 @@ const comparison: ChatAnswer = {
     {
       number: 1,
       package: "Глоссарий домена",
+      kind: "docs",
       commit: "abc1234",
       built_at: "2026-11-10 10:00 +02:00",
       cited_text: "Манифест — запись о последней синхронизации.",
+      page: null,
     },
     {
       number: 2,
       package: "Код: crates/livingdocs-core",
+      kind: "code",
       commit: "abc1234",
       built_at: "2026-11-10 10:00 +02:00",
       cited_text: "pub commit: Option<String>,",
+      page: null,
     },
   ],
 };
 
-function mockCommands(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
+const threeSides: ChatAnswer = {
+  answer: "Заказчик требует разрешения [1], архитектура его описывает [2], код проверяет [3].",
+  citations: [
+    {
+      number: 1,
+      package: "Документация заказчика",
+      kind: "client",
+      commit: "abc1234",
+      built_at: "2026-11-16 10:00 +02:00",
+      cited_text: "NFR-003 Документы уходят в блокнот только с разрешения.",
+      page: null,
+    },
+    {
+      number: 2,
+      package: "Описание проекта",
+      kind: "docs",
+      commit: "abc1234",
+      built_at: "2026-11-16 10:00 +02:00",
+      cited_text: "Разрешение хранится в .livingdocs.json.",
+      page: null,
+    },
+    {
+      number: 3,
+      package: "Код: crates/livingdocs-core",
+      kind: "code",
+      commit: "abc1234",
+      built_at: "2026-11-16 10:00 +02:00",
+      cited_text: "pub fn read_consent(",
+      page: null,
+    },
+  ],
+};
+
+type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
+
+/** Opening a project asks for its latest report and a running analysis: none, unless a test says otherwise. */
+const NOTHING_SAVED_OR_RUNNING: Handlers = { latest_report: () => null, analysis_state: () => null };
+
+function mockCommands(handlers: Handlers) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
-    const handler = handlers[cmd];
+    const handler = { ...NOTHING_SAVED_OR_RUNNING, ...handlers }[cmd];
     if (!handler) throw new Error(`unexpected command ${cmd}`);
     return handler(args as Record<string, unknown>);
   });
@@ -231,12 +278,135 @@ describe("ChatPanel footnotes", () => {
     expect(screen.getByText("Сверка: документация [1] ↔ код [2]")).toBeInTheDocument();
   });
 
+  it("cuts a footnote range at the last citation the answer has", async () => {
+    mockCommands({ ask: () => ({ ...comparison, answer: "Манифест хранит хеш [1-4000000000]." }) });
+    const user = renderPanel();
+
+    await ask(user, "Где расходится?");
+
+    const footnotes = await screen.findAllByRole("button", { name: /^Сноска \d+:/ });
+    expect(footnotes.map((footnote) => footnote.textContent)).toEqual(["[1]", "[2]"]);
+  });
+
+  it("marks a footnote on the client's documentation as a third kind and compares all three sides", async () => {
+    mockCommands({ ask: () => threeSides });
+    const user = renderPanel();
+
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    const footnote = (await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0];
+    expect(footnote).toHaveClass("footnote--client");
+    expect(screen.getAllByRole("button", { name: "Сноска 2: документация" })).not.toHaveLength(0);
+    expect(screen.getAllByRole("button", { name: "Сноска 3: код" })).not.toHaveLength(0);
+    expect(
+      screen.getByText("Сверка: документация заказчика [1] ↔ документация [2] ↔ код [3]"),
+    ).toBeInTheDocument();
+    const cited = screen.getByRole("button", { name: /^\[1\] Документация заказчика/ }).closest("li")!;
+    expect(cited).toHaveClass("citation--client");
+    expect(within(cited).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+  });
+
+  it("compares the client's documentation with code when the answer leans on just these two", async () => {
+    mockCommands({ ask: () => ({ ...threeSides, citations: [threeSides.citations[0], threeSides.citations[2]] }) });
+    const user = renderPanel();
+
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    expect(await screen.findByText("Сверка: документация заказчика [1] ↔ код [3]")).toBeInTheDocument();
+  });
+
+  it("compares nothing when the answer leans on the client's documentation alone", async () => {
+    mockCommands({ ask: () => ({ ...threeSides, citations: [threeSides.citations[0]] }) });
+    const user = renderPanel();
+
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" });
+    expect(screen.queryByText(/^Сверка:/)).not.toBeInTheDocument();
+  });
+
+  it("opens the client's document with the requirement marked", async () => {
+    const calls = mockCommands({
+      ask: () => threeSides,
+      open_citation: () => ({
+        path: "docs/client/project.md",
+        kind: "client",
+        page: null,
+        before: "# Общие требования\n\n- **",
+        marked: "NFR-003** Документы уходят в блокнот только с разрешения",
+        after: ".\n",
+      }),
+    });
+    const user = renderPanel();
+    await ask(user, "Что заказчик требует о конфиденциальности?");
+
+    await user.click((await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: "docs/client/project.md" });
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: {
+        root: "D:\\LivingDocs",
+        package: "Документация заказчика",
+        citedText: "NFR-003 Документы уходят в блокнот только с разрешения.",
+      },
+    });
+    expect(dialog.querySelector("mark")).toHaveTextContent("NFR-003** Документы уходят в блокнот только с разрешения");
+    expect(within(dialog).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+  });
+
+  it("signs a citation of a client PDF with its file and page and opens that page with the quote marked", async () => {
+    const brief = "docs/client/originals/2026-11-11-brief.pdf";
+    const calls = mockCommands({
+      ask: () => ({
+        answer: "Отчёт пишется на русском [1].",
+        citations: [
+          {
+            number: 1,
+            package: "Документация заказчика",
+            kind: "client",
+            commit: "abc1234",
+            built_at: "2026-11-16 10:00 +02:00",
+            cited_text: "Отчёт о несоответствиях пишется на",
+            page: { path: brief, page: 2 },
+          },
+        ],
+      }),
+      open_citation: () => ({
+        path: brief,
+        kind: "client",
+        page: 2,
+        before: "Вторая страница брифа.\n\n",
+        marked: "Отчёт о несоответствиях пишется на\nрусском",
+        after: ".",
+      }),
+    });
+    const user = renderPanel();
+    await ask(user, "На каком языке отчёт?");
+
+    const footnote = (await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0];
+    expect(footnote).toHaveAttribute("title", "2026-11-11-brief.pdf, стр. 2 — открыть");
+    expect(
+      screen.getByRole("button", { name: "[1] 2026-11-11-brief.pdf, стр. 2 · коммит abc1234 · 2026-11-16 10:00 +02:00" }),
+    ).toBeInTheDocument();
+    await user.click(footnote);
+
+    const dialog = await screen.findByRole("dialog", { name: `${brief}, стр. 2` });
+    expect(within(dialog).getByText(`${brief}, стр. 2`)).toBeInTheDocument();
+    expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт о несоответствиях пишется на русском");
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: "D:\\LivingDocs", package: "Документация заказчика", citedText: "Отчёт о несоответствиях пишется на" },
+    });
+  });
+
   it("opens the cited file in a dialog with the citation marked, and closes it", async () => {
     const calls = mockCommands({
       ask: () => comparison,
       open_citation: () => ({
         path: "crates/livingdocs-core/src/manifest.rs",
         kind: "code",
+        page: null,
         before: "pub struct PackageEntry {\n    ",
         marked: "pub commit: Option<String>",
         after: ",\n}\n",
@@ -262,7 +432,7 @@ describe("ChatPanel footnotes", () => {
   it("says when the cited fragment is no longer in the file", async () => {
     mockCommands({
       ask: () => comparison,
-      open_citation: () => ({ path: "CONTEXT.md", kind: "docs", before: "# Новый глоссарий\n", marked: null, after: "" }),
+      open_citation: () => ({ path: "CONTEXT.md", kind: "docs", page: null, before: "# Новый глоссарий\n", marked: null, after: "" }),
     });
     const user = renderPanel();
     await ask(user, "Где расходится?");
@@ -273,17 +443,334 @@ describe("ChatPanel footnotes", () => {
     expect(dialog).toHaveTextContent("Файл изменился после синхронизации — фрагмент не найден");
     expect(dialog).toHaveTextContent("Манифест — запись о последней синхронизации.");
   });
+});
 
-  it("asks the prepared comparison question and keeps it short in the history", async () => {
-    const calls = mockCommands({ ask: () => ({ answer: "Расхождений нет.", citations: [] }) });
+const report: MismatchReport = {
+  started_at: "2026-11-16T18:34:00+02:00",
+  commit: "7f1da4bc0ffee",
+  pairs: [
+    {
+      left: "client",
+      right: "tech_docs",
+      state: "checked",
+      items: [
+        {
+          number: 1,
+          kind: "unimplemented",
+          text: "**Требование без реализации**: отчёт должен сохраняться в проекте [1].",
+          places: [
+            {
+              layer: "client",
+              package: "Документация заказчика",
+              path: "docs/client/F-001.md",
+              line_from: 3,
+              line_to: 4,
+              cited_text: "REQ-001. Отчёт сохраняется в docs/mismatches.",
+            },
+          ],
+        },
+        { number: 2, kind: null, text: "Странность без сносок.", places: [] },
+      ],
+    },
+    { left: "client", right: "code", state: "no_mismatches" },
+    { left: "tech_docs", right: "code", state: "not_checked", missing: "code" },
+  ],
+};
+
+const saved: SavedReport = { path: "docs/mismatches/2026-11-16-1834.md", report };
+
+const analyzeButton = () => screen.getByRole("button", { name: "Найти несоответствия" });
+const noAnalyzeButton = () => screen.queryByRole("button", { name: "Найти несоответствия" });
+const card = () => screen.findByRole("region", { name: "Отчёт о несоответствиях" });
+
+describe("ChatPanel mismatch analysis", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("offers the analysis in place of the prepared question and says what it costs", () => {
+    mockCommands({});
+    renderPanel();
+
+    expect(analyzeButton()).toBeEnabled();
+    expect(analyzeButton()).toHaveAccessibleDescription("3 вопроса блокноту");
+    expect(screen.queryByRole("button", { name: "Где документация расходится с кодом?" })).not.toBeInTheDocument();
+  });
+
+  it("shows the analysis under way, then the report card in the chat with the path of its file", async () => {
+    let finish: (value: SavedReport) => void = () => {};
+    const calls = mockCommands({ analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)) });
     const user = renderPanel();
 
-    await user.click(screen.getByRole("button", { name: "Где документация расходится с кодом?" }));
+    await user.click(analyzeButton());
 
-    expect(await screen.findByText("Расхождений нет.")).toBeInTheDocument();
-    const asked = calls.find((call) => call.cmd === "ask")?.args as { question: string };
-    expect(asked.question).toMatch(/^Сравни утверждения документации/);
-    expect(asked.question).toMatch(/процитируй и документ, и код/);
-    expect(screen.getByText("Где документация расходится с кодом?", { selector: ".chat-question" })).toBeInTheDocument();
+    expect(await screen.findByText("Идёт анализ…")).toBeInTheDocument();
+    expect(screen.getByText("Анализ…")).toBeInTheDocument();
+    expect(noAnalyzeButton()).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "analyze", args: { root: "D:\\LivingDocs" } });
+    finish(saved);
+
+    const shown = await card();
+    expect(shown).toHaveTextContent("2026-11-16 18:34");
+    expect(shown).toHaveTextContent("коммит 7f1da4b");
+    expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
+    expect(screen.queryByText("Анализ…")).not.toBeInTheDocument();
+    const clientDocs = within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" });
+    const [first, second] = within(clientDocs).getAllByRole("listitem");
+    expect(within(first).getByText("Требование без реализации", { selector: ".mismatch-kind" })).toBeInTheDocument();
+    expect(first).toHaveTextContent("Требование без реализации: отчёт должен сохраняться в проекте [1].");
+    expect(within(first).getByRole("button", { name: "docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(within(second).getByText("не определён", { selector: ".mismatch-kind" })).toBeInTheDocument();
+    expect(second).toHaveTextContent("без точных строк");
+    expect(within(shown).getByRole("region", { name: "документация заказчика ↔ код" })).toHaveTextContent(
+      "несоответствий нет",
+    );
+    expect(within(shown).getByRole("region", { name: "техническая документация ↔ код" })).toHaveTextContent(
+      "не проверена: нет кода",
+    );
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("opens a place of an item with its quote marked", async () => {
+    const calls = mockCommands({
+      analyze: () => saved,
+      open_citation: () => ({
+        path: "docs/client/F-001.md",
+        kind: "client",
+        page: null,
+        before: "# F-001\n\nREQ-001. ",
+        marked: "Отчёт сохраняется в docs/mismatches.",
+        after: "\n",
+      }),
+    });
+    const user = renderPanel();
+    await user.click(analyzeButton());
+
+    await user.click(within(await card()).getByRole("button", { name: "docs/client/F-001.md:3-4" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "docs/client/F-001.md" });
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: {
+        root: "D:\\LivingDocs",
+        package: "Документация заказчика",
+        citedText: "REQ-001. Отчёт сохраняется в docs/mismatches.",
+      },
+    });
+    expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт сохраняется в docs/mismatches.");
+  });
+
+  it("labels a place in a client PDF with its file and page", async () => {
+    const onPdf: SavedReport = {
+      ...saved,
+      report: {
+        ...report,
+        pairs: [
+          {
+            left: "client",
+            right: "tech_docs",
+            state: "checked",
+            items: [
+              {
+                number: 1,
+                kind: "unimplemented",
+                text: "Язык отчёта задан в брифе [1].",
+                places: [
+                  {
+                    layer: "client",
+                    package: "Документация заказчика",
+                    path: "docs/client/originals/2026-11-11-brief.pdf",
+                    line_from: 3,
+                    line_to: 4,
+                    page: 2,
+                    cited_text: "Отчёт о несоответствиях пишется на русском",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    mockCommands({ analyze: () => onPdf });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    expect(
+      within(await card()).getByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the step the analysis stopped at and why, and no card", async () => {
+    const failure: CommandError = {
+      kind: "provider",
+      message:
+        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
+    };
+    mockCommands({
+      analyze: () => {
+        throw failure;
+      },
+    });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
+    expect(screen.queryByRole("region", { name: "Отчёт о несоответствиях" })).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("shows the step of the analysis in words in place of the button as it moves on", async () => {
+    vi.useFakeTimers();
+    let step: string | null = null;
+    let finish: (value: SavedReport) => void = () => {};
+    mockCommands({
+      analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
+      analysis_state: () => (step === null ? null : { step }),
+    });
+    render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
+    await act(async () => {});
+
+    step = "синхронизация";
+    fireEvent.click(analyzeButton());
+    await act(async () => {});
+    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
+
+    for (const next of ["вопрос 2 из 3: документация заказчика ↔ код", "точные строки", "запись отчёта"]) {
+      step = next;
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(screen.getByText(`Анализ: ${next}`)).toBeInTheDocument();
+      expect(noAnalyzeButton()).not.toBeInTheDocument();
+    }
+
+    step = null;
+    await act(async () => finish(saved));
+    expect(screen.getByRole("region", { name: "Отчёт о несоответствиях" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Анализ: /)).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("names the package that did not build in its pairs and the files the sync left out", async () => {
+    const withFailures: SavedReport = {
+      ...saved,
+      report: {
+        ...report,
+        pairs: [
+          {
+            left: "client",
+            right: "tech_docs",
+            state: "package_failed",
+            layer: "client",
+            package: "Документация заказчика",
+            reason: "docs/client/F-002.md не в кодировке UTF-8",
+          },
+        ],
+        warnings: [
+          {
+            package: "Документация заказчика",
+            text: "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
+          },
+        ],
+      },
+    };
+    mockCommands({ analyze: () => withFailures });
+    const user = renderPanel();
+
+    await user.click(analyzeButton());
+
+    const shown = await card();
+    expect(within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" })).toHaveTextContent(
+      "не проверена: пакет «Документация заказчика» не собран — docs/client/F-002.md не в кодировке UTF-8",
+    );
+    expect(within(shown).getByRole("region", { name: "Предупреждения синхронизации" })).toHaveTextContent(
+      "«Документация заказчика»: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
+    );
+  });
+
+  it("drops the earlier report once a new analysis brings its own", async () => {
+    const fresh: SavedReport = { ...saved, path: "docs/mismatches/2026-11-21-0117.md" };
+    mockCommands({ latest_report: () => saved, analyze: () => fresh });
+    const user = renderPanel();
+    await card();
+
+    await user.click(analyzeButton());
+
+    expect(await screen.findByText("docs/mismatches/2026-11-21-0117.md")).toBeInTheDocument();
+    expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("region", { name: "Отчёт о несоответствиях" })).toHaveLength(1);
+  });
+
+  it("shows the latest report of the project on opening it, with the path of its file", async () => {
+    const calls = mockCommands({ latest_report: () => saved });
+    renderPanel();
+
+    const shown = await card();
+
+    expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
+    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "latest_report", args: { root: "D:\\LivingDocs" } });
+    expect(calls.filter((call) => call.cmd === "analyze")).toEqual([]);
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("says which report file could not be read", async () => {
+    const failure: CommandError = {
+      kind: "internal",
+      message: "Отчёт docs/mismatches/2026-11-16-1834.json не прочитан: EOF while parsing an object at line 1 column 1",
+    };
+    mockCommands({
+      latest_report: () => {
+        throw failure;
+      },
+    });
+    renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
+  });
+
+  it("finds an analysis still running after a reload, shows its step, then its report once it ends", async () => {
+    vi.useFakeTimers();
+    let running = true;
+    mockCommands({
+      analysis_state: () => (running ? { step: "вопрос 2 из 3: документация заказчика ↔ код" } : null),
+      latest_report: () => (running ? null : saved),
+    });
+    render(<ChatPanel root={"D:\\LivingDocs"} provider="fake" />);
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(screen.getByText("Анализ: вопрос 2 из 3: документация заказчика ↔ код")).toBeInTheDocument();
+    expect(noAnalyzeButton()).not.toBeInTheDocument();
+
+    running = false;
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(screen.getByRole("region", { name: "Отчёт о несоответствиях" })).toHaveTextContent(
+      "docs/mismatches/2026-11-16-1834.md",
+    );
+    expect(screen.queryByText(/^Анализ: /)).not.toBeInTheDocument();
+    expect(analyzeButton()).toBeEnabled();
+  });
+
+  it("keeps the analysis off without consent and says why, and while a sync runs", () => {
+    mockCommands({});
+    const { rerender } = render(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" consentMissing />);
+
+    expect(analyzeButton()).toBeDisabled();
+    expect(analyzeButton()).toHaveAccessibleDescription(
+      "3 вопроса блокноту Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.",
+    );
+
+    rerender(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" syncing />);
+    expect(analyzeButton()).toBeDisabled();
   });
 });

@@ -5,11 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::scripted_cli::{ScriptedRunner, ok};
-use common::{built_at, commit_all, git, init_repo};
-use livingdocs_core::chat::{ChatAnswer, Citation, ask_project};
+use common::{built_at, commit_all, git, init_repo, pdf_fixture};
+use livingdocs_core::chat::{ChatAnswer, Citation, CitedPage, ask_project};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
 use livingdocs_core::notebooklm_provider::NotebookLmProvider;
+use livingdocs_core::package::PackageKind;
 use livingdocs_core::provider::{NotebookId, NotebookProvider, SourceId};
 use livingdocs_core::sync::{SyncError, sync_project};
 
@@ -265,4 +266,139 @@ fn citation_of_a_source_added_outside_sync_has_no_package() {
             (2, None, None, None),
         ]
     );
+    let kinds: Vec<Option<PackageKind>> = answer.citations.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, vec![Some(PackageKind::Docs), None]);
+}
+
+#[test]
+fn citation_of_a_client_document_is_of_the_client_kind() {
+    let provider = FakeProvider::new();
+    let (_project, root) = project_root();
+    fs::create_dir_all(root.join("docs/client")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("docs/client/project.md"),
+        "# Требования\n\nNFR-003: конфиденциальность — отправка только с разрешения.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/consent.ts"),
+        "export const uploadAllowed = false;\n",
+    )
+    .unwrap();
+    let (_app, store) = app_store();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let about_client = ask_project(
+        &root,
+        "Что заказчик требует о конфиденциальности?",
+        &provider,
+        &store,
+    )
+    .unwrap();
+    let about_code = ask_project(&root, "Где uploadAllowed?", &provider, &store).unwrap();
+
+    let cited: Vec<(Option<&str>, Option<PackageKind>)> = about_client
+        .citations
+        .iter()
+        .map(|c| (c.package.as_deref(), c.kind))
+        .collect();
+    assert_eq!(
+        cited,
+        vec![(Some("Документация заказчика"), Some(PackageKind::Client))]
+    );
+    let cited: Vec<(Option<&str>, Option<PackageKind>)> = about_code
+        .citations
+        .iter()
+        .map(|c| (c.package.as_deref(), c.kind))
+        .collect();
+    assert_eq!(cited, vec![(Some("Код: src"), Some(PackageKind::Code))]);
+}
+
+#[test]
+fn citation_of_a_client_pdf_names_its_file_and_page_and_one_of_markdown_none() {
+    let provider = FakeProvider::new();
+    let (_project, root) = project_root();
+    fs::create_dir_all(root.join("docs/client/originals")).unwrap();
+    fs::write(
+        root.join("docs/client/project.md"),
+        "# Требования\n\nNFR-003: конфиденциальность — отправка только с разрешения.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/client/originals/brief.pdf"),
+        pdf_fixture("cyrillic-two-pages.pdf"),
+    )
+    .unwrap();
+    let (_app, store) = app_store();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let about_pdf = ask_project(
+        &root,
+        "На каком языке пишется отчёт о несоответствиях?",
+        &provider,
+        &store,
+    )
+    .unwrap();
+    let about_markdown = ask_project(
+        &root,
+        "Что заказчик требует о конфиденциальности?",
+        &provider,
+        &store,
+    )
+    .unwrap();
+
+    let cited: Vec<(&str, Option<&CitedPage>)> = about_pdf
+        .citations
+        .iter()
+        .map(|c| (c.cited_text.as_str(), c.page.as_ref()))
+        .collect();
+    assert_eq!(
+        cited,
+        vec![(
+            "Отчёт о несоответствиях пишется на",
+            Some(&CitedPage {
+                path: "docs/client/originals/brief.pdf".into(),
+                page: 2,
+            })
+        )]
+    );
+    let pages: Vec<Option<&CitedPage>> = about_markdown
+        .citations
+        .iter()
+        .map(|c| c.page.as_ref())
+        .collect();
+    assert_eq!(pages, vec![None]);
+}
+
+#[test]
+fn citation_of_a_part_of_the_client_documentation_is_of_the_client_kind() {
+    let provider = FakeProvider::new();
+    let (_project, root) = project_root();
+    let (_app, store) = app_store();
+    let notebook = provider.create_notebook("LivingDocs").unwrap();
+    let source = provider
+        .add_source(
+            &notebook,
+            "Документация заказчика (часть 2 из 3)",
+            "NFR-003: отправка только с разрешения.",
+        )
+        .unwrap();
+    save_manifest(
+        &store,
+        &root,
+        &Manifest {
+            notebook: Some(notebook),
+            packages: BTreeMap::from([(
+                "Документация заказчика (часть 2 из 3)".to_string(),
+                entry(&source.0, "9c1e5d2", "2026-11-16 10:00 +02:00"),
+            )]),
+            last_sync: Some(LastSync { commit: None }),
+        },
+    );
+
+    let answer = ask_project(&root, "Отправка только с разрешения?", &provider, &store).unwrap();
+
+    let kinds: Vec<Option<PackageKind>> = answer.citations.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, vec![Some(PackageKind::Client)]);
 }

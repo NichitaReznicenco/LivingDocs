@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { findProblems, planRenumber, rewriteReferences } from "./renumber.mjs";
+import { blockersIn, creationOrder, findProblems, numberHeading, planRenumber, rewriteReferences } from "./renumber.mjs";
 
 const ISSUES = { width: 3 };
 const ADR = { width: 4 };
@@ -57,6 +57,87 @@ describe("rewriteReferences", () => {
     const text = "Blocked by: NNN-client-package-ui.md, XNNN-client-package.md";
 
     assert.equal(rewriteReferences(text, renames), text);
+  });
+});
+
+describe("creationOrder", () => {
+  test("placeholders created together are numbered blockers first", () => {
+    const order = creationOrder([
+      { name: "NNN-ask-limited-to-sources.md", created: 100, blockedBy: [] },
+      { name: "NNN-client-docs-package.md", created: 100, blockedBy: ["NNN-upload-consent.md"] },
+      { name: "NNN-mismatch-report-tracer.md", created: 100, blockedBy: ["NNN-client-docs-package.md", "NNN-ask-limited-to-sources.md"] },
+      { name: "NNN-upload-consent.md", created: 100, blockedBy: [] },
+    ]);
+
+    assert.deepEqual(order, [
+      "NNN-ask-limited-to-sources.md",
+      "NNN-upload-consent.md",
+      "NNN-client-docs-package.md",
+      "NNN-mismatch-report-tracer.md",
+    ]);
+  });
+
+  test("without blockers the older file comes first, and files git does not know yet come last", () => {
+    const order = creationOrder([
+      { name: "NNN-a.md", created: Number.POSITIVE_INFINITY, blockedBy: [] },
+      { name: "NNN-b.md", created: 200, blockedBy: [] },
+      { name: "NNN-c.md", created: 100, blockedBy: [] },
+    ]);
+
+    assert.deepEqual(order, ["NNN-c.md", "NNN-b.md", "NNN-a.md"]);
+  });
+
+  test("a blocker that is already numbered does not hold a file back", () => {
+    const order = creationOrder([
+      { name: "NNN-a.md", created: 100, blockedBy: ["017-chat-layout.md"] },
+      { name: "NNN-b.md", created: 200, blockedBy: [] },
+    ]);
+
+    assert.deepEqual(order, ["NNN-a.md", "NNN-b.md"]);
+  });
+
+  test("a cycle in Blocked by keeps every file", () => {
+    const order = creationOrder([
+      { name: "NNN-b.md", created: 100, blockedBy: ["NNN-a.md"] },
+      { name: "NNN-a.md", created: 100, blockedBy: ["NNN-b.md"] },
+    ]);
+
+    assert.deepEqual(order, ["NNN-a.md", "NNN-b.md"]);
+  });
+});
+
+describe("blockersIn", () => {
+  test("the Blocked by line names the placeholders a ticket waits for", () => {
+    const text = [
+      "# NNN: Трассер",
+      "",
+      "Status: todo",
+      "Blocked by: NNN-client-docs-package.md, NNN-ask-limited-to-sources.md, 017-chat-layout.md",
+      "Touches: core/analysis",
+      "",
+      "В теле упомянут NNN-other.md.",
+    ].join("\n");
+
+    assert.deepEqual(blockersIn(text, 3), ["NNN-client-docs-package.md", "NNN-ask-limited-to-sources.md"]);
+  });
+
+  test("a dash means nothing blocks the ticket", () => {
+    assert.deepEqual(blockersIn("Status: todo\nBlocked by: —\n", 3), []);
+  });
+});
+
+describe("numberHeading", () => {
+  test("the placeholder in the ticket's own heading gets its number", () => {
+    assert.equal(
+      numberHeading("# NNN: Отправка в блокнот\n\nВ теле NNN остаётся.\n", 3, 21),
+      "# 021: Отправка в блокнот\n\nВ теле NNN остаётся.\n",
+    );
+  });
+
+  test("a heading without the placeholder is left alone", () => {
+    const text = "# Отчёт о несоответствиях собирается из сносок\n";
+
+    assert.equal(numberHeading(text, 4, 5), text);
   });
 });
 

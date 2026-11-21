@@ -2,20 +2,24 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import {
   BackgroundSync,
+  ConsentState,
   PackageStatus,
   PackageSummary,
   Settings,
   SyncSummary,
   defaultProjectRoot,
   errorMessage,
+  getConsent,
   getSettings,
   isCommandError,
   lastBackgroundSync,
   notebookFreshness,
   saveSettings,
+  setConsent,
   syncProject,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
+import { KIND_NAMES } from "./kinds";
 import { MediaPanel } from "./MediaPanel";
 import { ProjectFiles } from "./ProjectFiles";
 
@@ -38,6 +42,12 @@ function statusText(report: PackageSummary): string {
 
 /** Statuses that carry a reason; the rest show up as notebook marks in the file list. */
 const NEEDS_ATTENTION: ReadonlySet<PackageStatus["status"]> = new Set(["removed", "skipped", "failed"]);
+
+/** What the summary says of a package: its reason when its status carries one, then a warning per file it left out. */
+function attentionNotes(report: PackageSummary): string[] {
+  const reason = NEEDS_ATTENTION.has(report.status) ? [statusText(report)] : [];
+  return [...reason, ...(report.warnings ?? []).map((warning) => `предупреждение: ${warning}`)];
+}
 
 const TALLY_LABELS: ReadonlyArray<[PackageStatus["status"], string]> = [
   ["added", "добавлено"],
@@ -85,6 +95,52 @@ function useStaleNotebook() {
   }, []);
 
   return { stale, problem, check };
+}
+
+const CONSENT_LABEL = "Разрешаю отправлять этот проект в Gemini Notebook";
+const NO_CONSENT_HINT = "Синхронизация недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+
+/**
+ * The project's upload consent, asked only for the real provider: the fake one sends nothing
+ * anywhere. `consent` is null until the answer for the folder now typed has come, so a sync never
+ * runs on another folder's consent. Only the latest request may update the result.
+ */
+function useConsent(root: string, provider: Settings["provider"] | null) {
+  const [answer, setAnswer] = useState<{ root: string; state: ConsentState } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const latest = useRef(0);
+  const needed = provider === "notebooklm";
+
+  useEffect(() => {
+    const id = ++latest.current;
+    setError(null);
+    if (!needed || root === "") return;
+    getConsent(root)
+      .then((state) => {
+        if (id === latest.current) setAnswer({ root, state });
+      })
+      .catch(() => {
+        if (id === latest.current) setAnswer(null);
+      });
+  }, [root, needed]);
+
+  async function change(allowed: boolean) {
+    const id = ++latest.current;
+    setError(null);
+    setSaving(true);
+    try {
+      const state = await setConsent(root, allowed);
+      if (id === latest.current) setAnswer({ root, state });
+    } catch (failure) {
+      if (id === latest.current) setError(errorMessage(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const consent = answer !== null && answer.root === root ? answer.state : null;
+  return { needed, consent, error, saving, change };
 }
 
 const BACKGROUND_POLL_MS = 5000;
@@ -253,6 +309,9 @@ export function SyncPanel() {
   const { stale, problem: freshnessProblem, check } = useStaleNotebook();
   const rootRef = useRef(root);
   rootRef.current = root;
+  const consent = useConsent(root.trim(), provider);
+  const noConsent = consent.needed && consent.consent?.allowed !== true;
+  const showNoConsentHint = consent.needed && consent.consent?.allowed === false && root.trim() !== "";
   const markShown = useBackgroundSync(root.trim(), (polledRoot, record) => {
     if (record.result === "synced") {
       setError(null);
@@ -287,7 +346,7 @@ export function SyncPanel() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (savingSettings) return;
+    if (savingSettings || noConsent) return;
     setBusy(true);
     setError(null);
     setSynced(null);
@@ -306,7 +365,7 @@ export function SyncPanel() {
 
   const shown = synced !== null && synced.root === root.trim() ? synced : null;
   const summary = shown?.summary ?? null;
-  const attention = summary?.packages.filter((report) => NEEDS_ATTENTION.has(report.status)) ?? [];
+  const attention = summary?.packages.filter((report) => attentionNotes(report).length > 0) ?? [];
   const manifestProblem =
     freshnessProblem !== null && freshnessProblem.root === root.trim() && freshnessProblem.message !== error
       ? freshnessProblem.message
@@ -326,10 +385,42 @@ export function SyncPanel() {
               placeholder="D:\\projects\\my-app"
               spellCheck={false}
             />
-            <button type="submit" disabled={busy || savingSettings || root.trim() === ""}>
+            <button
+              type="submit"
+              disabled={busy || savingSettings || noConsent || root.trim() === ""}
+              aria-describedby={showNoConsentHint ? "no-consent-hint" : undefined}
+            >
               {busy ? "Синхронизация…" : "Синхронизировать"}
             </button>
           </div>
+          {consent.needed && root.trim() !== "" && (
+            <div className="consent">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={consent.consent?.allowed === true}
+                  disabled={consent.consent === null || consent.saving || busy}
+                  onChange={(event) => void consent.change(event.currentTarget.checked)}
+                />
+                {CONSENT_LABEL}
+              </label>
+              {showNoConsentHint && (
+                <p id="no-consent-hint" className="hint">
+                  {NO_CONSENT_HINT}
+                </p>
+              )}
+              {consent.consent?.problem && (
+                <p role="alert" className="error">
+                  {consent.consent.problem}
+                </p>
+              )}
+              {consent.error && (
+                <p role="alert" className="error">
+                  {consent.error}
+                </p>
+              )}
+            </div>
+          )}
         </form>
 
         <ProviderSettings
@@ -365,7 +456,8 @@ export function SyncPanel() {
               <ul className="packages">
                 {attention.map((report) => (
                   <li key={report.name} className={`package package--${report.status}`}>
-                    {report.name} — {statusText(report)}
+                    <span className={`kind-badge kind-badge--${report.kind}`}>{KIND_NAMES[report.kind]}</span> {report.name} —{" "}
+                    {attentionNotes(report).join("; ")}
                   </li>
                 ))}
               </ul>
@@ -377,7 +469,7 @@ export function SyncPanel() {
       </aside>
 
       <main className="conversation">
-        <ChatPanel root={root} provider={provider} blocked={savingSettings} />
+        <ChatPanel root={root} provider={provider} blocked={savingSettings} syncing={busy} consentMissing={noConsent} />
       </main>
 
       <aside className="studio" aria-label="Студия">

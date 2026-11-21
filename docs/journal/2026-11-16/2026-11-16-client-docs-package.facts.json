@@ -1,0 +1,249 @@
+{
+  "project": "LivingDocs",
+  "since": "3a62251",
+  "refs": [
+    {
+      "text": "feat/mismatch-analysis",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "f142648",
+      "emoji": "✨",
+      "message": "[#client-docs-package] Send client docs and project description to the notebook",
+      "files": [
+        "CONTEXT.md",
+        "README.md",
+        "crates/livingdocs-core/src/chat.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/document.rs",
+        "crates/livingdocs-core/src/package.rs",
+        "crates/livingdocs-core/src/reconcile.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/chat.rs",
+        "crates/livingdocs-core/tests/composer.rs",
+        "crates/livingdocs-core/tests/open_document.rs",
+        "crates/livingdocs-core/tests/project_files.rs",
+        "crates/livingdocs-core/tests/sync.rs",
+        "docs/architecture.md",
+        "docs/how-it-works.md",
+        "docs/issues/NNN-client-docs-package.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/DocumentModal.tsx",
+        "src/ProjectFiles.test.tsx",
+        "src/ProjectFiles.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "f1bb720",
+      "emoji": "♻️",
+      "message": "[#client-docs-package] Gather kind labels and test helpers in one place",
+      "files": [
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/common/mod.rs",
+        "crates/livingdocs-core/tests/open_document.rs",
+        "crates/livingdocs-core/tests/sync.rs",
+        "src/ChatPanel.tsx",
+        "src/DocumentModal.tsx",
+        "src/ProjectFiles.tsx",
+        "src/SyncPanel.tsx",
+        "src/kinds.ts"
+      ]
+    },
+    {
+      "hash": "b0626e4",
+      "emoji": "📝",
+      "message": "[#client-docs-package] Mark the client docs ticket done",
+      "files": [
+        "docs/issues/NNN-client-docs-package.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "README.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/chat.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 53,
+      "deletions": 6
+    },
+    {
+      "path": "crates/livingdocs-core/src/document.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 20
+    },
+    {
+      "path": "crates/livingdocs-core/src/package.rs",
+      "change": "",
+      "additions": 37,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/reconcile.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 40,
+      "deletions": 16
+    },
+    {
+      "path": "crates/livingdocs-core/tests/chat.rs",
+      "change": "",
+      "additions": 80,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/mod.rs",
+      "change": "",
+      "additions": 7,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/composer.rs",
+      "change": "",
+      "additions": 207,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/open_document.rs",
+      "change": "",
+      "additions": 56,
+      "deletions": 13
+    },
+    {
+      "path": "crates/livingdocs-core/tests/project_files.rs",
+      "change": "",
+      "additions": 49,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/sync.rs",
+      "change": "",
+      "additions": 123,
+      "deletions": 1
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 5,
+      "deletions": 5
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 7,
+      "deletions": 3
+    },
+    {
+      "path": "docs/issues/NNN-client-docs-package.md",
+      "change": "",
+      "additions": 43,
+      "deletions": 9
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 4
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 6,
+      "deletions": 5
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 20,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 102,
+      "deletions": 2
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 13,
+      "deletions": 17
+    },
+    {
+      "path": "src/DocumentModal.tsx",
+      "change": "",
+      "additions": 1,
+      "deletions": 5
+    },
+    {
+      "path": "src/ProjectFiles.test.tsx",
+      "change": "",
+      "additions": 12,
+      "deletions": 4
+    },
+    {
+      "path": "src/ProjectFiles.tsx",
+      "change": "",
+      "additions": 5,
+      "deletions": 6
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 29,
+      "deletions": 13
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 3,
+      "deletions": 1
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 8,
+      "deletions": 4
+    },
+    {
+      "path": "src/kinds.ts",
+      "change": "",
+      "additions": 11,
+      "deletions": 0,
+      "added": true
+    }
+  ]
+}

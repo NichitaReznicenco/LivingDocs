@@ -1,0 +1,1090 @@
+mod common;
+
+use std::collections::{BTreeSet, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use common::{built_at, commit_all, git, init_repo, pdf_fixture, write};
+use livingdocs_core::analysis::{
+    AnalysisError, AnalysisStep, Item, Layer, MismatchKind, MismatchReport, PairState, Place,
+    SavedReport, SyncWarning, analyze_project,
+};
+use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::provider::{
+    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+};
+use livingdocs_core::report_files::latest_report;
+
+const CLIENT: &str = "Документация заказчика";
+const GLOSSARY: &str = "Глоссарий домена";
+const CODE: &str = "Код: src";
+const OUTSIDE: &str = "источник вне проекта";
+
+/// What the stub answers a question with: text and `(number, package title, cited text)`
+/// references, or a provider failure.
+enum Reply {
+    Text(&'static str, Vec<(u32, &'static str, &'static str)>),
+    Fail(ProviderError),
+}
+
+fn text(answer: &'static str, references: Vec<(u32, &'static str, &'static str)>) -> Reply {
+    Reply::Text(answer, references)
+}
+
+/// One question as the stub got it: the titles of the sources it was narrowed to, and how many
+/// notebook writes had happened by then.
+#[derive(Debug, Clone)]
+struct Asked {
+    question: String,
+    sources: BTreeSet<String>,
+    writes_before: usize,
+}
+
+/// The fake notebook, synced for real, answering questions with prepared replies in order.
+struct Scripted {
+    fake: FakeProvider,
+    replies: Mutex<VecDeque<Reply>>,
+    asked: Mutex<Vec<Asked>>,
+}
+
+impl Scripted {
+    fn new(replies: Vec<Reply>) -> Self {
+        Self {
+            fake: FakeProvider::new(),
+            replies: Mutex::new(replies.into()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<Asked> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn titles(&self, notebook: &NotebookId) -> Vec<SourceInfo> {
+        self.fake.list_sources(notebook).unwrap()
+    }
+}
+
+impl NotebookProvider for Scripted {
+    fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
+        self.fake.create_notebook(title)
+    }
+
+    fn add_source(
+        &self,
+        notebook: &NotebookId,
+        title: &str,
+        content: &str,
+    ) -> Result<SourceId, ProviderError> {
+        self.fake.add_source(notebook, title, content)
+    }
+
+    fn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError> {
+        self.fake.list_sources(notebook)
+    }
+
+    fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError> {
+        self.fake.delete_source(notebook, source)
+    }
+
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError> {
+        let known = self.titles(notebook);
+        self.asked.lock().unwrap().push(Asked {
+            question: question.to_string(),
+            sources: known
+                .iter()
+                .filter(|source| sources.contains(&source.id))
+                .map(|source| source.title.clone())
+                .collect(),
+            writes_before: self.fake.writes().len(),
+        });
+        let reply = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("asked more questions than replies were prepared");
+        let (answer, references) = match reply {
+            Reply::Fail(error) => return Err(error),
+            Reply::Text(answer, references) => (answer, references),
+        };
+        let source_of = |title: &str| {
+            known
+                .iter()
+                .find(|source| source.title == title)
+                .map(|source| source.id.clone())
+                .unwrap_or_else(|| SourceId(format!("{title}-id")))
+        };
+        Ok(Answer {
+            text: answer.to_string(),
+            references: references
+                .into_iter()
+                .map(|(number, title, cited)| Reference {
+                    number,
+                    source_id: source_of(title),
+                    cited_text: cited.to_string(),
+                })
+                .collect(),
+        })
+    }
+}
+
+fn project() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("LivingDocs");
+    fs::create_dir(&root).unwrap();
+    write(
+        &root,
+        "CONTEXT.md",
+        "# Глоссарий\n\nПакет — единица компоновки.\nОтчёт живёт только в окне.\n",
+    );
+    write(
+        &root,
+        "src/report.rs",
+        "pub fn show(report: &str) {\n    println!(\"{report}\");\n}\n",
+    );
+    write(
+        &root,
+        "docs/journal/2026-11-14/session.md",
+        "# Сессия\n\nОтчёт решили хранить в окне.\n",
+    );
+    (dir, root)
+}
+
+fn with_client_docs(root: &std::path::Path) {
+    write(
+        root,
+        "docs/client/F-001.md",
+        "# F-001: Анализ несоответствий\n\nREQ-001. Отчёт сохраняется в docs/mismatches.\nREQ-002. Отчёт показывает точные строки.\n",
+    );
+}
+
+fn store() -> (tempfile::TempDir, FileManifestStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(dir.path().join("manifests"));
+    (dir, store)
+}
+
+fn clean() -> Reply {
+    text("Несоответствий нет", vec![])
+}
+
+fn analyze(root: &std::path::Path, provider: &Scripted) -> Result<MismatchReport, AnalysisError> {
+    let (_app, store) = store();
+    analyze_project(root, provider, &store, built_at(), &mut |_| {}).map(|saved| saved.report)
+}
+
+/// Every step the callback got, with how many questions had been asked by then.
+fn analyze_noting_steps(
+    root: &std::path::Path,
+    provider: &Scripted,
+) -> (Result<SavedReport, AnalysisError>, Vec<(String, usize)>) {
+    let (_app, store) = store();
+    let mut steps = Vec::new();
+    let result = analyze_project(root, provider, &store, built_at(), &mut |step| {
+        steps.push((step.to_string(), provider.asked().len()))
+    });
+    (result, steps)
+}
+
+fn step(words: &str, asked_before: usize) -> (String, usize) {
+    (words.to_string(), asked_before)
+}
+
+fn titles(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn project_is_synced_before_the_first_question() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    analyze(&root, &provider).unwrap();
+
+    let asked = provider.asked();
+    let writes = provider.fake.writes().len();
+    assert!(writes > 0, "nothing was synced");
+    assert_eq!(
+        asked[0].writes_before, writes,
+        "a question came before the sync ended"
+    );
+}
+
+#[test]
+fn three_questions_go_in_order_each_with_only_the_sources_of_its_pair() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let sources: Vec<BTreeSet<String>> = provider.asked().into_iter().map(|a| a.sources).collect();
+    assert_eq!(
+        sources,
+        vec![
+            titles(&[CLIENT, GLOSSARY]),
+            titles(&[CLIENT, CODE]),
+            titles(&[GLOSSARY, CODE]),
+        ]
+    );
+    let pairs: Vec<(Layer, Layer)> = report.pairs.iter().map(|p| (p.left, p.right)).collect();
+    assert_eq!(
+        pairs,
+        vec![
+            (Layer::Client, Layer::TechDocs),
+            (Layer::Client, Layer::Code),
+            (Layer::TechDocs, Layer::Code),
+        ]
+    );
+}
+
+#[test]
+fn every_question_asks_for_a_numbered_list_and_the_exact_clean_answer() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    analyze(&root, &provider).unwrap();
+
+    for asked in provider.asked() {
+        assert!(
+            asked.question.contains("нумерованным списком"),
+            "{}",
+            asked.question
+        );
+        assert!(
+            asked.question.contains("«Несоответствий нет»"),
+            "{}",
+            asked.question
+        );
+        assert!(
+            asked.question.contains("ошибки в коде"),
+            "{}",
+            asked.question
+        );
+    }
+}
+
+#[test]
+fn pairs_without_client_docs_are_not_asked_and_marked_not_checked() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let sources: Vec<BTreeSet<String>> = provider.asked().into_iter().map(|a| a.sources).collect();
+    assert_eq!(sources, vec![titles(&[GLOSSARY, CODE])]);
+    let states: Vec<&PairState> = report.pairs.iter().map(|p| &p.state).collect();
+    assert_eq!(
+        states,
+        vec![
+            &PairState::NotChecked {
+                missing: Layer::Client
+            },
+            &PairState::NotChecked {
+                missing: Layer::Client
+            },
+            &PairState::NoMismatches,
+        ]
+    );
+}
+
+#[test]
+fn steps_reach_the_callback_in_order_each_before_it_runs() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    let (result, steps) = analyze_noting_steps(&root, &provider);
+
+    result.unwrap();
+    assert_eq!(
+        steps,
+        [
+            step("синхронизация", 0),
+            step(
+                "вопрос 1 из 3: документация заказчика ↔ техническая документация",
+                0
+            ),
+            step("вопрос 2 из 3: документация заказчика ↔ код", 1),
+            step("вопрос 3 из 3: техническая документация ↔ код", 2),
+            step("точные строки", 3),
+            step("запись отчёта", 3),
+        ]
+    );
+}
+
+#[test]
+fn questions_are_counted_among_the_pairs_really_asked() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean()]);
+
+    let (result, steps) = analyze_noting_steps(&root, &provider);
+
+    result.unwrap();
+    assert_eq!(
+        steps,
+        [
+            step("синхронизация", 0),
+            step("вопрос 1 из 1: техническая документация ↔ код", 0),
+            step("точные строки", 1),
+            step("запись отчёта", 1),
+        ]
+    );
+}
+
+#[test]
+fn failed_sync_names_the_sync_as_the_step_the_analysis_stopped_at() {
+    let (project, _root) = project();
+    let gone = project.path().join("нет такой папки");
+    let provider = Scripted::new(vec![]);
+
+    let error = analyze(&gone, &provider).unwrap_err();
+
+    assert_eq!(error.step, AnalysisStep::Syncing);
+    assert!(
+        error
+            .to_string()
+            .starts_with("Анализ остановился на шаге «синхронизация»: Папка проекта не найдена: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn provider_failure_on_the_second_question_fails_the_analysis_with_its_step_and_reason() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![clean(), Reply::Fail(ProviderError::RateLimited)]);
+
+    let error = analyze(&root, &provider).unwrap_err();
+
+    assert_eq!(
+        error.step,
+        AnalysisStep::Asking {
+            number: 2,
+            of: 3,
+            left: Layer::Client,
+            right: Layer::Code
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов"
+    );
+    assert_eq!(
+        provider.asked().len(),
+        2,
+        "the third question was still asked"
+    );
+}
+
+fn items(report: &MismatchReport, pair: usize) -> Vec<Item> {
+    match &report.pairs[pair].state {
+        PairState::Checked { items } => items.clone(),
+        other => panic!("pair {pair} has no items: {other:?}"),
+    }
+}
+
+fn place(layer: Layer, package: &str, path: &str, lines: (usize, usize), cited: &str) -> Place {
+    Place {
+        layer,
+        package: package.into(),
+        path: path.into(),
+        line_from: lines.0,
+        line_to: lines.1,
+        page: None,
+        cited_text: cited.into(),
+    }
+}
+
+const REQ_SAVED: &str = "Отчёт сохраняется в docs/mismatches.";
+const ONLY_IN_WINDOW: &str = "Отчёт живёт только в окне.";
+const BOTH_REQUIREMENTS: &str =
+    "REQ-001. Отчёт сохраняется в docs/mismatches. REQ-002. Отчёт показывает точные строки.";
+
+#[test]
+fn numbered_answer_becomes_items_with_exact_lines_of_both_sides() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![
+        text(
+            "Найдены несоответствия:\n\
+             1. **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий \
+             держит его только в окне [2].\n\
+             2. Документация и код говорят разное — заказчик просит точные строки [3].\n",
+            vec![
+                (1, CLIENT, REQ_SAVED),
+                (2, GLOSSARY, ONLY_IN_WINDOW),
+                (3, CLIENT, BOTH_REQUIREMENTS),
+            ],
+        ),
+        clean(),
+        clean(),
+    ]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 0);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0].number, 1);
+    assert_eq!(items[0].kind, Some(MismatchKind::Unimplemented));
+    assert_eq!(
+        items[0].text,
+        "**Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий держит \
+         его только в окне [2]."
+    );
+    assert_eq!(
+        items[0].places,
+        vec![
+            place(
+                Layer::Client,
+                CLIENT,
+                "docs/client/F-001.md",
+                (3, 3),
+                REQ_SAVED
+            ),
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW
+            ),
+        ]
+    );
+    assert_eq!(items[1].number, 2);
+    assert_eq!(items[1].kind, Some(MismatchKind::Contradiction));
+    assert_eq!(
+        items[1].places,
+        vec![place(
+            Layer::Client,
+            CLIENT,
+            "docs/client/F-001.md",
+            (3, 4),
+            BOTH_REQUIREMENTS
+        )]
+    );
+}
+
+#[test]
+fn items_numbered_in_bold_or_with_the_text_on_the_next_line_are_still_cut_apart() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "**1.** Требование без реализации: отчёт живёт только в окне [1].\n\
+         **2)** Реализация без требования: код печатает отчёт.\n\
+         3.\n\
+         Документация и код говорят разное: глоссарий и код [1].",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW)],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    let kinds: Vec<Option<MismatchKind>> = items.iter().map(|item| item.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Some(MismatchKind::Unimplemented),
+            Some(MismatchKind::Unrequested),
+            Some(MismatchKind::Contradiction),
+        ]
+    );
+    assert_eq!(
+        items[2].text,
+        "Документация и код говорят разное: глоссарий и код [1]."
+    );
+}
+
+#[test]
+fn label_outside_the_known_kinds_leaves_the_kind_undetermined() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Странность: код печатает отчёт [1].",
+        vec![(1, CODE, "println!(\"{report}\");")],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items[0].kind, None);
+    assert_eq!(
+        items[0].places,
+        vec![place(
+            Layer::Code,
+            CODE,
+            "src/report.rs",
+            (2, 2),
+            "println!(\"{report}\");"
+        )]
+    );
+}
+
+#[test]
+fn footnotes_that_cannot_be_tied_to_a_file_leave_the_item_without_exact_lines() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Реализация без требования: код печатает отчёт [1][2], как сказано выше [9].",
+        vec![
+            (1, OUTSIDE, "println!(\"{report}\");"),
+            (2, GLOSSARY, "Этой строки в файле нет."),
+        ],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, Some(MismatchKind::Unrequested));
+    assert_eq!(items[0].places, vec![]);
+}
+
+/// Well over what a small project's analysis takes; far below walking four billion numbers.
+const ANALYSIS_TAKES_LESS_THAN: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn footnote_range_reaching_far_past_the_references_does_not_stall_the_analysis() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Требование без реализации: отчёт живёт только в окне [1-4000000000].",
+        vec![(1, GLOSSARY, ONLY_IN_WINDOW)],
+    )]);
+    let (finished, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let report = analyze(&root, &provider);
+        let _ = finished.send(report.map(|report| items(&report, 2)[0].places.clone()));
+    });
+
+    let places = done
+        .recv_timeout(ANALYSIS_TAKES_LESS_THAN)
+        .expect("the analysis stalled on a footnote range from the answer")
+        .unwrap();
+
+    assert_eq!(
+        places,
+        vec![place(
+            Layer::TechDocs,
+            GLOSSARY,
+            "CONTEXT.md",
+            (4, 4),
+            ONLY_IN_WINDOW
+        )]
+    );
+}
+
+#[test]
+fn answer_without_a_list_is_one_item_with_all_its_footnotes() {
+    let (_project, root) = project();
+    let answer = "Глоссарий держит отчёт в окне [1], а код его просто печатает [2].";
+    let provider = Scripted::new(vec![text(
+        answer,
+        vec![
+            (1, GLOSSARY, ONLY_IN_WINDOW),
+            (2, CODE, "println!(\"{report}\");"),
+        ],
+    )]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let items = items(&report, 2);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].number, 1);
+    assert_eq!(items[0].kind, None);
+    assert_eq!(items[0].text, answer);
+    assert_eq!(
+        items[0].places,
+        vec![
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW
+            ),
+            place(
+                Layer::Code,
+                CODE,
+                "src/report.rs",
+                (2, 2),
+                "println!(\"{report}\");"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn clean_answer_with_punctuation_and_markup_is_a_pair_without_items() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text("**Несоответствий нет.**", vec![])]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(report.pairs[2].state, PairState::NoMismatches);
+}
+
+#[test]
+fn report_names_its_start_and_the_head_commit() {
+    let (_project, root) = project();
+    init_repo(&root);
+    commit_all(&root, "первый");
+    let provider = Scripted::new(vec![clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(report.started_at, "2026-11-08T03:46:00+02:00");
+    assert_eq!(report.commit, Some(git(&root, &["rev-parse", "HEAD"])));
+}
+
+const REPORT_MD: &str = "docs/mismatches/2026-11-08-0346.md";
+const REPORT_JSON: &str = "docs/mismatches/2026-11-08-0346.json";
+
+fn names_in(dir: &std::path::Path) -> BTreeSet<String> {
+    match fs::read_dir(dir) {
+        Err(_) => BTreeSet::new(),
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect(),
+    }
+}
+
+fn report_files(root: &std::path::Path) -> BTreeSet<String> {
+    names_in(&root.join("docs/mismatches"))
+}
+
+fn analyze_saving(root: &std::path::Path, provider: &Scripted) -> SavedReport {
+    let (_app, store) = store();
+    analyze_project(root, provider, &store, built_at(), &mut |_| {}).unwrap()
+}
+
+#[test]
+fn report_is_saved_as_markdown_for_people_and_json_for_the_window_named_by_its_start() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![
+        text(
+            "Найдены несоответствия:\n\
+             1. **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий \
+             держит его только в окне [2].\n\
+             2. Документация и код говорят разное — заказчик просит точные строки [3].\n",
+            vec![
+                (1, CLIENT, REQ_SAVED),
+                (2, GLOSSARY, ONLY_IN_WINDOW),
+                (3, CLIENT, BOTH_REQUIREMENTS),
+            ],
+        ),
+        clean(),
+        text("Расхождение в именах [1].", vec![(1, OUTSIDE, "имена")]),
+    ]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert_eq!(saved.path, REPORT_MD);
+    assert_eq!(
+        report_files(&root),
+        titles(&["2026-11-08-0346.json", "2026-11-08-0346.md"])
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(REPORT_MD)).unwrap(),
+        "# Отчёт о несоответствиях\n\
+         \n\
+         - Запуск: 2026-11-08 03:46 +02:00\n\
+         - Коммит: вне git\n\
+         \n\
+         ## Документация заказчика ↔ техническая документация\n\
+         \n\
+         ### 1. Требование без реализации\n\
+         \n\
+         Слои: документация заказчика ↔ техническая документация\n\
+         \n\
+         **Требование без реализации**: заказчик просит сохранять отчёт [1], а глоссарий держит \
+         его только в окне [2].\n\
+         \n\
+         Точные строки:\n\
+         - `docs/client/F-001.md:3-3` — документация заказчика\n\
+         - `CONTEXT.md:4-4` — техническая документация\n\
+         \n\
+         ### 2. Документация и код говорят разное\n\
+         \n\
+         Слои: документация заказчика ↔ техническая документация\n\
+         \n\
+         Документация и код говорят разное — заказчик просит точные строки [3].\n\
+         \n\
+         Точные строки:\n\
+         - `docs/client/F-001.md:3-4` — документация заказчика\n\
+         \n\
+         ## Документация заказчика ↔ код\n\
+         \n\
+         Несоответствий нет.\n\
+         \n\
+         ## Техническая документация ↔ код\n\
+         \n\
+         ### 1. Вид не определён\n\
+         \n\
+         Слои: техническая документация ↔ код\n\
+         \n\
+         Расхождение в именах [1].\n\
+         \n\
+         Без точных строк.\n"
+    );
+    let json: MismatchReport =
+        serde_json::from_str(&fs::read_to_string(root.join(REPORT_JSON)).unwrap()).unwrap();
+    assert_eq!(json, saved.report);
+}
+
+const IN_RUSSIAN: &str = "Отчёт о несоответствиях пишется на русском";
+
+#[test]
+fn footnote_on_a_client_pdf_gives_its_file_and_page_in_the_report_and_its_files() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let brief = root.join("docs/client/originals/brief.pdf");
+    fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    fs::write(&brief, pdf_fixture("cyrillic-two-pages.pdf")).unwrap();
+    let provider = Scripted::new(vec![
+        text(
+            "1. **Требование без реализации**: язык отчёта задан в брифе [1], а глоссарий держит \
+             отчёт только в окне [2].\n",
+            vec![(1, CLIENT, IN_RUSSIAN), (2, GLOSSARY, ONLY_IN_WINDOW)],
+        ),
+        clean(),
+        clean(),
+    ]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert_eq!(
+        items(&saved.report, 0)[0].places,
+        vec![
+            Place {
+                page: Some(2),
+                ..place(
+                    Layer::Client,
+                    CLIENT,
+                    "docs/client/originals/brief.pdf",
+                    (3, 4),
+                    IN_RUSSIAN
+                )
+            },
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW
+            ),
+        ]
+    );
+    let markdown = fs::read_to_string(root.join(REPORT_MD)).unwrap();
+    assert!(
+        markdown.contains(
+            "Точные строки:\n\
+             - `docs/client/originals/brief.pdf, стр. 2` — документация заказчика\n\
+             - `CONTEXT.md:4-4` — техническая документация\n"
+        ),
+        "{markdown}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(REPORT_JSON)).unwrap()).unwrap();
+    let places = &json["pairs"][0]["items"][0]["places"];
+    assert_eq!(places[0]["page"], 2);
+    assert!(places[1].get("page").is_none(), "{places}");
+}
+
+#[test]
+fn markdown_report_names_the_head_commit_and_the_pairs_not_checked() {
+    let (_project, root) = project();
+    init_repo(&root);
+    commit_all(&root, "первый");
+    let provider = Scripted::new(vec![clean()]);
+
+    analyze_saving(&root, &provider);
+
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        fs::read_to_string(root.join(REPORT_MD)).unwrap(),
+        format!(
+            "# Отчёт о несоответствиях\n\
+             \n\
+             - Запуск: 2026-11-08 03:46 +02:00\n\
+             - Коммит: {sha}\n\
+             \n\
+             ## Документация заказчика ↔ техническая документация\n\
+             \n\
+             Не проверена: нет документации заказчика.\n\
+             \n\
+             ## Документация заказчика ↔ код\n\
+             \n\
+             Не проверена: нет документации заказчика.\n\
+             \n\
+             ## Техническая документация ↔ код\n\
+             \n\
+             Несоответствий нет.\n"
+        )
+    );
+}
+
+#[test]
+fn second_report_started_in_the_same_minute_gets_a_suffix() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean(), clean()]);
+
+    analyze_saving(&root, &provider);
+    let second = analyze_saving(&root, &provider);
+
+    assert_eq!(second.path, "docs/mismatches/2026-11-08-0346-2.md");
+    assert_eq!(
+        report_files(&root),
+        titles(&[
+            "2026-11-08-0346-2.json",
+            "2026-11-08-0346-2.md",
+            "2026-11-08-0346.json",
+            "2026-11-08-0346.md",
+        ])
+    );
+}
+
+#[test]
+fn failed_analysis_leaves_no_new_file_and_earlier_reports_untouched() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(&root, "docs/mismatches/2026-11-01-1200.md", "прежний отчёт");
+    write(&root, "docs/mismatches/2026-11-01-1200.json", "{}");
+    let provider = Scripted::new(vec![clean(), Reply::Fail(ProviderError::RateLimited)]);
+
+    analyze(&root, &provider).unwrap_err();
+
+    assert_eq!(
+        report_files(&root),
+        titles(&["2026-11-01-1200.json", "2026-11-01-1200.md"])
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/mismatches/2026-11-01-1200.md")).unwrap(),
+        "прежний отчёт"
+    );
+}
+
+#[test]
+fn report_that_cannot_be_written_fails_at_the_writing_step_and_leaves_nothing() {
+    let (_project, root) = project();
+    write(&root, "docs/mismatches", "не папка");
+    let provider = Scripted::new(vec![clean()]);
+
+    let error = analyze(&root, &provider).unwrap_err();
+
+    assert_eq!(error.step, AnalysisStep::Writing);
+    assert!(
+        error
+            .to_string()
+            .starts_with("Анализ остановился на шаге «запись отчёта»: Отчёт не сохранён: "),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/mismatches")).unwrap(),
+        "не папка"
+    );
+    assert_eq!(
+        names_in(&root.join("docs")),
+        titles(&["journal", "mismatches"])
+    );
+}
+
+#[test]
+fn saved_reports_never_reach_the_notebook() {
+    let (_project, root) = project();
+    let (_app, store) = store();
+    let provider = Scripted::new(vec![clean(), clean()]);
+
+    analyze_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
+    let writes = provider.fake.writes().len();
+    analyze_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
+
+    assert!(root.join(REPORT_MD).is_file(), "no report was saved");
+    assert_eq!(
+        provider.fake.writes().len(),
+        writes,
+        "the second sync sent something: the first report reached a package"
+    );
+}
+
+#[test]
+fn project_without_reports_has_no_latest_one() {
+    let (_project, root) = project();
+
+    assert_eq!(latest_report(&root).unwrap(), None);
+}
+
+#[test]
+fn latest_report_is_the_newest_saved_with_its_suffix_counted_and_other_files_ignored() {
+    let (_project, root) = project();
+    write(
+        &root,
+        "docs/mismatches/2026-11-07-2359.json",
+        "{ прежний и битый",
+    );
+    let provider = Scripted::new(vec![clean(), clean()]);
+    analyze_saving(&root, &provider);
+    let second = analyze_saving(&root, &provider);
+    write(&root, "docs/mismatches/notes.json", "не отчёт");
+    write(&root, "docs/mismatches/2026-11-09-0000.json.tmp", "обрывок");
+
+    assert_eq!(latest_report(&root).unwrap(), Some(second));
+}
+
+#[test]
+fn corrupt_latest_report_is_an_error_naming_its_file() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean()]);
+    analyze_saving(&root, &provider);
+    write(&root, "docs/mismatches/2026-11-08-0346-2.json", "{ обрыв");
+
+    let error = latest_report(&root).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("Отчёт docs/mismatches/2026-11-08-0346-2.json не прочитан: "),
+        "{error}"
+    );
+}
+
+const BROKEN_CLIENT_DOC: &str = "docs/client/F-002.md";
+
+fn break_client_doc(root: &std::path::Path) {
+    let path = root.join(BROKEN_CLIENT_DOC);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, [0x23, 0x20, 0xff, 0xfe, 0x0a]).unwrap();
+}
+
+fn client_failed() -> PairState {
+    PairState::PackageFailed {
+        layer: Layer::Client,
+        package: CLIENT.to_string(),
+        reason: format!("{BROKEN_CLIENT_DOC} не в кодировке UTF-8"),
+    }
+}
+
+#[test]
+fn pairs_whose_package_did_not_build_are_not_asked_and_name_the_package_and_why() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    break_client_doc(&root);
+    let provider = Scripted::new(vec![clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let sources: Vec<BTreeSet<String>> = provider.asked().into_iter().map(|a| a.sources).collect();
+    assert_eq!(sources, vec![titles(&[GLOSSARY, CODE])]);
+    let states: Vec<&PairState> = report.pairs.iter().map(|p| &p.state).collect();
+    assert_eq!(
+        states,
+        vec![&client_failed(), &client_failed(), &PairState::NoMismatches]
+    );
+}
+
+#[test]
+fn package_that_stopped_building_is_not_asked_by_its_old_version_in_the_notebook() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let (_app, store) = store();
+    let provider = Scripted::new(vec![clean(), clean(), clean(), clean()]);
+    analyze_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
+    break_client_doc(&root);
+
+    let report = analyze_project(&root, &provider, &store, built_at(), &mut |_| {})
+        .unwrap()
+        .report;
+
+    let second: Vec<BTreeSet<String>> = provider.asked()[3..]
+        .iter()
+        .map(|a| a.sources.clone())
+        .collect();
+    assert_eq!(second, vec![titles(&[GLOSSARY, CODE])]);
+    assert_eq!(report.pairs[0].state, client_failed());
+    assert_eq!(report.pairs[1].state, client_failed());
+}
+
+const SCAN_WARNING: &str = "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен";
+
+fn with_client_scan_without_text(root: &std::path::Path) {
+    let scan = root.join("docs/client/originals/scan.pdf");
+    fs::create_dir_all(scan.parent().unwrap()).unwrap();
+    fs::write(&scan, pdf_fixture("no-text-layer.pdf")).unwrap();
+}
+
+#[test]
+fn report_names_the_files_its_sync_left_out() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    with_client_scan_without_text(&root);
+    let provider = Scripted::new(vec![clean(), clean(), clean()]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        report.warnings,
+        vec![SyncWarning {
+            package: CLIENT.to_string(),
+            text: SCAN_WARNING.to_string(),
+        }]
+    );
+}
+
+#[test]
+fn markdown_report_lists_the_sync_warnings_and_the_package_that_did_not_build() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    with_client_scan_without_text(&root);
+    fs::write(root.join("CONTEXT.md"), [0x23, 0x20, 0xff, 0xfe, 0x0a]).unwrap();
+    let provider = Scripted::new(vec![clean()]);
+
+    analyze_saving(&root, &provider);
+
+    assert_eq!(
+        fs::read_to_string(root.join(REPORT_MD)).unwrap(),
+        format!(
+            "# Отчёт о несоответствиях\n\
+             \n\
+             - Запуск: 2026-11-08 03:46 +02:00\n\
+             - Коммит: вне git\n\
+             \n\
+             ## Предупреждения синхронизации\n\
+             \n\
+             - «{CLIENT}»: {SCAN_WARNING}\n\
+             \n\
+             ## Документация заказчика ↔ техническая документация\n\
+             \n\
+             Не проверена: пакет «{GLOSSARY}» не собран — CONTEXT.md не в кодировке UTF-8.\n\
+             \n\
+             ## Документация заказчика ↔ код\n\
+             \n\
+             Несоответствий нет.\n\
+             \n\
+             ## Техническая документация ↔ код\n\
+             \n\
+             Не проверена: пакет «{GLOSSARY}» не собран — CONTEXT.md не в кодировке UTF-8.\n"
+        )
+    );
+}
+
+#[test]
+fn report_saved_before_sync_warnings_were_kept_is_still_the_latest() {
+    let (_project, root) = project();
+    write(
+        &root,
+        "docs/mismatches/2026-11-16-1834.json",
+        r#"{"started_at":"2026-11-16T18:34:00+02:00","commit":null,"pairs":[{"left":"tech_docs","right":"code","state":"no_mismatches"}]}"#,
+    );
+
+    let latest = latest_report(&root).unwrap().unwrap();
+
+    assert_eq!(latest.report.warnings, vec![]);
+    assert_eq!(latest.report.pairs[0].state, PairState::NoMismatches);
+}

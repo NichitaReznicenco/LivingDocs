@@ -53,9 +53,11 @@ impl<'a> Reconciler<'a> {
     }
 
     pub(crate) fn apply(&mut self, outcome: PackageOutcome) -> Result<PackageSummary, SyncError> {
+        let mut warnings = Vec::new();
         let (name, status) = match outcome {
             PackageOutcome::Ready(package) => {
                 let status = self.upload(&package)?;
+                warnings = package.warnings;
                 (package.name, status)
             }
             PackageOutcome::Skipped { name, reason } => {
@@ -69,7 +71,10 @@ impl<'a> Reconciler<'a> {
             PackageOutcome::Failed { name, reason } => (name, PackageStatus::Failed { reason }),
         };
         self.delete_orphans(&name)?;
-        Ok(PackageSummary { name, status })
+        Ok(PackageSummary {
+            warnings,
+            ..PackageSummary::new(name, status)
+        })
     }
 
     /// Removes every manifest package that is not among `current`.
@@ -88,7 +93,7 @@ impl<'a> Reconciler<'a> {
         for name in vanished {
             let status = self.remove(&name, VANISHED_REASON)?;
             self.delete_orphans(&name)?;
-            removed.push(PackageSummary { name, status });
+            removed.push(PackageSummary::new(name, status));
         }
         Ok(removed)
     }

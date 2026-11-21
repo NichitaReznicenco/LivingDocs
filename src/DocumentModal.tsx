@@ -1,17 +1,18 @@
 import { useEffect, useRef } from "react";
 
 import { DocumentView } from "./api";
-
-export const KIND_NAMES: Record<DocumentView["kind"], string> = {
-  docs: "документация",
-  code: "код",
-};
+import { KIND_NAMES } from "./kinds";
 
 /** What the dialog shows: the file once it is read, or why it could not be. `cited` is the citation it was opened from. */
 export type Opened =
   | { state: "loading"; title: string; cited: string | null }
   | { state: "shown"; view: DocumentView; cited: string | null }
   | { state: "failed"; title: string; message: string };
+
+/** The file's path, with the page when one page of a PDF is shown. */
+function viewTitle(view: DocumentView): string {
+  return view.page === null ? view.path : `${view.path}, стр. ${view.page}`;
+}
 
 /**
  * A project file over the window, the cited fragment marked and scrolled into view.
@@ -40,7 +41,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     mark.current?.scrollIntoView?.({ block: "center" });
   }, [opened]);
 
-  const title = opened.state === "shown" ? opened.view.path : opened.title;
+  const title = opened.state === "shown" ? viewTitle(opened.view) : opened.title;
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>

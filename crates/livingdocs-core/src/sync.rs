@@ -8,9 +8,12 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::composer::{BuildContext, DEFAULT_MAX_PACKAGE_BYTES, PackageOutcome, compose};
+use crate::composer::{
+    BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
+};
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
+use crate::package::PackageKind;
 use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId};
 use crate::reconcile::Reconciler;
 
@@ -67,8 +70,25 @@ pub fn sync_packages(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageSummary {
     pub name: String,
+    /// Absent in a background sync record written before kinds were reported.
+    #[serde(default)]
+    pub kind: PackageKind,
+    /// Files the package left out and why; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(flatten)]
     pub status: PackageStatus,
+}
+
+impl PackageSummary {
+    pub fn new(name: String, status: PackageStatus) -> Self {
+        Self {
+            kind: PackageKind::of(&name),
+            name,
+            warnings: Vec::new(),
+            status,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +111,10 @@ pub enum SyncError {
     MediaStore(std::io::Error),
     #[error("Файл не входит в блокнот: {0}")]
     NotInNotebook(String),
+    #[error("Отчёт не сохранён: {0}")]
+    ReportNotSaved(std::io::Error),
+    #[error("Отчёт {path} не прочитан: {reason}")]
+    ReportUnreadable { path: String, reason: String },
 }
 
 /// The notebook a finished sync left in the manifest; without one there is nothing to work from.
@@ -124,6 +148,7 @@ pub fn sync_project(
         project: &project,
         built_at,
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+        max_pdf_reading: DEFAULT_MAX_PDF_READING,
         commit_label: &commit_label,
     });
     let target = SyncTarget {
@@ -179,9 +204,21 @@ fn project_name(project_key: &Path, typed_root: &Path) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PackageFiles {
     pub name: String,
+    pub kind: PackageKind,
     pub files: Vec<String>,
     #[serde(flatten)]
     pub state: FilesState,
+}
+
+impl PackageFiles {
+    pub fn new(name: String, files: Vec<String>, state: FilesState) -> Self {
+        Self {
+            kind: PackageKind::of(&name),
+            name,
+            files,
+            state,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -214,26 +251,25 @@ pub fn project_files(
         project: &project,
         built_at: DateTime::UNIX_EPOCH.fixed_offset(),
         max_package_bytes: DEFAULT_MAX_PACKAGE_BYTES,
+        max_pdf_reading: DEFAULT_MAX_PDF_READING,
         commit_label: &no_commit,
     });
     Ok(outcomes
         .into_iter()
-        .map(|outcome| match outcome {
-            PackageOutcome::Ready(package) => PackageFiles {
-                state: notebook_state(&manifest, &package.name, &package.content_hash),
-                name: package.name,
-                files: package.document_files,
-            },
-            PackageOutcome::Skipped { name, reason } => PackageFiles {
-                name,
-                files: Vec::new(),
-                state: FilesState::Skipped { reason },
-            },
-            PackageOutcome::Failed { name, reason } => PackageFiles {
-                name,
-                files: Vec::new(),
-                state: FilesState::Failed { reason },
-            },
+        .map(|outcome| {
+            let (name, files, state) = match outcome {
+                PackageOutcome::Ready(package) => {
+                    let state = notebook_state(&manifest, &package.name, &package.content_hash);
+                    (package.name, package.document_files, state)
+                }
+                PackageOutcome::Skipped { name, reason } => {
+                    (name, Vec::new(), FilesState::Skipped { reason })
+                }
+                PackageOutcome::Failed { name, reason } => {
+                    (name, Vec::new(), FilesState::Failed { reason })
+                }
+            };
+            PackageFiles::new(name, files, state)
         })
         .collect())
 }

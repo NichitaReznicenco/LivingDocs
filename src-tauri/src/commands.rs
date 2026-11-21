@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
 use livingdocs_core::chat::{self, ChatAnswer};
+use livingdocs_core::consent;
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
@@ -14,6 +16,7 @@ use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::provider::{MediaKind, NotebookProvider};
+use livingdocs_core::report_files;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageFiles, PackageStatus, SyncError, SyncSummary,
 };
@@ -29,7 +32,8 @@ const MANIFEST_DIR: &str = "manifests";
 const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
-const SYNC_BUSY: &str = "Синхронизация уже идёт в фоне — дождитесь её итога";
+const NO_CONSENT: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
+const SYNC_BUSY: &str = "Синхронизация или анализ уже идут — дождитесь итога";
 
 #[derive(Clone, Copy)]
 enum LockWait {
@@ -59,6 +63,37 @@ pub struct AppState {
     /// each spends the provider's media quota for minutes; it outlives a window reload, so the
     /// window asks here.
     generating: Mutex<Option<PathBuf>>,
+    /// The analysis running now, if one runs; it outlives a window reload, so the window asks here.
+    analysis: Mutex<Option<RunningAnalysis>>,
+}
+
+/// The project an analysis runs for and the step it is at, in words.
+struct RunningAnalysis {
+    project: PathBuf,
+    step: String,
+}
+
+/// Tells the running analysis's step and clears it when the analysis ends, however it ends.
+struct AnalysisMark<'a>(&'a Mutex<Option<RunningAnalysis>>);
+
+impl AnalysisMark<'_> {
+    fn step(&self, step: &AnalysisStep) {
+        if let Some(running) = lock(self.0).as_mut() {
+            running.step = step.to_string();
+        }
+    }
+}
+
+impl Drop for AnalysisMark<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+/// The step a running analysis is at, in words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnalysisProgress {
+    step: String,
 }
 
 /// Clears the running generation when it ends, however it ends.
@@ -104,6 +139,14 @@ pub struct MediaState {
     generating: Option<MediaKind>,
 }
 
+/// Whether the project lets its files go to the real notebook; `problem` tells why a consent file
+/// that is there could not be read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConsentState {
+    allowed: bool,
+    problem: Option<String>,
+}
+
 impl AppState {
     pub fn new(data_dir: &Path) -> Self {
         let settings_store = SettingsStore::new(data_dir.join(SETTINGS_FILE));
@@ -117,6 +160,7 @@ impl AppState {
             settings: Mutex::new(settings),
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
             generating: Mutex::new(None),
+            analysis: Mutex::new(None),
         }
     }
 
@@ -161,12 +205,59 @@ impl AppState {
         self.sync_holding_lock(root)
     }
 
+    /// A consent file that cannot be read counts as a refusal, with the reason to show.
+    pub fn consent(&self, root: &Path) -> ConsentState {
+        match consent::read(root) {
+            Ok(allowed) => ConsentState {
+                allowed,
+                problem: None,
+            },
+            Err(error) => ConsentState {
+                allowed: false,
+                problem: Some(format!("{error} — отправка не разрешена")),
+            },
+        }
+    }
+
+    /// Never creates the folder: a mistyped path must not leave a consent file behind.
+    pub fn set_consent(&self, root: &Path, allowed: bool) -> Result<ConsentState, CommandError> {
+        if !root.is_dir() {
+            return Err(SyncError::RootNotFound(root.to_path_buf()).into());
+        }
+        consent::write(root, allowed).map_err(|error| {
+            CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
+        })?;
+        Ok(self.consent(root))
+    }
+
+    /// The one gate every sync with the real provider passes — the window, the `Stop` hook — and
+    /// it stands before the provider is asked for anything, so nothing leaves without consent.
+    /// `provider` is the very choice the sync runs with, never a second reading of the settings.
+    /// The fake provider sends nothing anywhere. A folder that is not there has no consent to
+    /// read, so the gate refuses it itself rather than let it through.
+    fn require_consent(&self, root: &Path, provider: ProviderChoice) -> Result<(), CommandError> {
+        if provider != ProviderChoice::NotebookLm {
+            return Ok(());
+        }
+        if !root.is_dir() {
+            return Err(SyncError::RootNotFound(root.to_path_buf()).into());
+        }
+        let consent = self.consent(root);
+        if consent.allowed {
+            return Ok(());
+        }
+        Err(CommandError {
+            kind: ErrorKind::NoConsent,
+            message: consent.problem.unwrap_or_else(|| NO_CONSENT.to_string()),
+        })
+    }
+
     fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         let built_at = chrono::Local::now().fixed_offset();
-        self.with_provider(|provider, manifests, _| {
-            core_sync::sync_project(root, provider, manifests, built_at)
+        self.with_provider(|provider, manifests, choice| {
+            self.require_consent(root, choice)?;
+            core_sync::sync_project(root, provider, manifests, built_at).map_err(CommandError::from)
         })
-        .map_err(CommandError::from)
     }
 
     /// One sync at a time across processes; the OS drops the lock with the file, even if its
@@ -245,6 +336,45 @@ impl AppState {
 
     fn background_store(&self) -> BackgroundStore {
         BackgroundStore::new(self.background_root.join(self.settings().provider.key()))
+    }
+
+    /// Holds the sync lock from its sync to the last answer, so the notebook cannot change
+    /// between its questions: the window is refused at once, the `Stop` hook waits. The consent
+    /// gate stands before anything is sent, as for any sync. Its step is kept for
+    /// `analysis_state` until it ends.
+    fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
+        let _lock = self.lock_sync(LockWait::Refuse)?;
+        let started_at = chrono::Local::now().fixed_offset();
+        self.with_provider(|provider, manifests, choice| {
+            self.require_consent(root, choice)?;
+            let mark = self.start_analysis(core_sync::project_key(root)?);
+            analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
+                mark.step(step)
+            })
+            .map_err(CommandError::from)
+        })
+    }
+
+    /// Only one can run, since it holds the sync lock all along.
+    fn start_analysis(&self, key: PathBuf) -> AnalysisMark<'_> {
+        *lock(&self.analysis) = Some(RunningAnalysis {
+            project: key,
+            step: AnalysisStep::Syncing.to_string(),
+        });
+        AnalysisMark(&self.analysis)
+    }
+
+    fn analysis_state(&self, root: &Path) -> Option<AnalysisProgress> {
+        let key = core_sync::project_key(root).ok()?;
+        let running = lock(&self.analysis);
+        let running = running.as_ref()?;
+        (running.project == key).then(|| AnalysisProgress {
+            step: running.step.clone(),
+        })
+    }
+
+    fn latest_report(&self, root: &Path) -> Result<Option<SavedReport>, CommandError> {
+        report_files::latest_report(root).map_err(CommandError::from)
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
@@ -420,6 +550,7 @@ pub enum ErrorKind {
     Manifest,
     NotSynced,
     Busy,
+    NoConsent,
     Internal,
 }
 
@@ -436,11 +567,25 @@ impl From<SyncError> for CommandError {
             SyncError::Provider(_) => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
-            SyncError::MediaStore(_) | SyncError::NotInNotebook(_) => ErrorKind::Internal,
+            SyncError::MediaStore(_)
+            | SyncError::NotInNotebook(_)
+            | SyncError::ReportNotSaved(_)
+            | SyncError::ReportUnreadable { .. } => ErrorKind::Internal,
         };
         Self {
             kind,
             message: error.to_string(),
+        }
+    }
+}
+
+/// Of the kind of its cause, worded with the step it stopped at.
+impl From<AnalysisError> for CommandError {
+    fn from(failure: AnalysisError) -> Self {
+        let message = failure.to_string();
+        Self {
+            message,
+            ..failure.error.into()
         }
     }
 }
@@ -486,6 +631,41 @@ pub async fn sync(
 ) -> Result<SyncSummary, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.sync(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn analyze(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<SavedReport, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.analyze(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The step of the analysis running for this project, if one runs: it outlives a window reload.
+#[tauri::command]
+pub async fn analysis_state(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<AnalysisProgress>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.analysis_state(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// The newest report saved in the project, for the window to show on opening it.
+#[tauri::command]
+pub async fn latest_report(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<SavedReport>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.latest_report(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -557,6 +737,29 @@ pub async fn last_background_sync(
     tauri::async_runtime::spawn_blocking(move || state.last_background_sync(Path::new(&root)))
         .await
         .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub async fn get_consent(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConsentState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.consent(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub async fn set_consent(
+    root: String,
+    allowed: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConsentState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.set_consent(Path::new(&root), allowed))
+        .await
+        .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
@@ -663,6 +866,7 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
+        state.set_consent(&root, true).unwrap();
         state
             .set_settings(Settings {
                 provider: ProviderChoice::NotebookLm,
@@ -706,9 +910,11 @@ mod tests {
             json!([{
                 "number": 1,
                 "package": "Глоссарий домена",
+                "kind": "docs",
                 "commit": "вне git",
                 "built_at": null,
-                "cited_text": "Пакет — единица компоновки."
+                "cited_text": "Пакет — единица компоновки.",
+                "page": null
             }])
         );
     }
@@ -1060,7 +1266,7 @@ mod tests {
         assert_eq!(
             glossary,
             Some(
-                json!({ "name": "Глоссарий домена", "files": ["CONTEXT.md"], "state": "in_notebook" })
+                json!({ "name": "Глоссарий домена", "kind": "docs", "files": ["CONTEXT.md"], "state": "in_notebook" })
             )
         );
 
@@ -1081,6 +1287,303 @@ mod tests {
             provider: ProviderChoice::NotebookLm,
             notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
         }
+    }
+
+    const NO_CONSENT_SHOWN: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
+
+    #[test]
+    fn real_provider_without_consent_refuses_before_looking_for_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn analysis_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let error = state.analyze(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn analysis_reaches_the_window_as_a_report_of_three_pairs() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().join("LivingDocs");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("CONTEXT.md"),
+            "# Глоссарий\n\nОписание проекта: глоссарий, спеки и тикеты.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("main.rs"),
+            "// пакеты кода проекта\nfn main() {}\n",
+        )
+        .unwrap();
+        let state = AppState::new(data.path());
+
+        assert_eq!(
+            serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
+            json!(null)
+        );
+
+        let saved = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
+
+        let path = saved["path"].as_str().unwrap();
+        assert!(
+            path.starts_with("docs/mismatches/") && path.ends_with(".md"),
+            "{path}"
+        );
+        assert!(root.join(path).is_file(), "{path} is not in the project");
+        assert!(root.join(path.replace(".md", ".json")).is_file());
+        assert_eq!(
+            serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
+            saved,
+            "the window would not see the same report on opening the project"
+        );
+        let mut report = saved["report"].clone();
+        let started_at = report["started_at"].take();
+        assert!(started_at.is_string(), "{started_at}");
+        assert_eq!(
+            report,
+            json!({
+                "started_at": null,
+                "commit": null,
+                "pairs": [
+                    {"left": "client", "right": "tech_docs", "state": "not_checked", "missing": "client"},
+                    {"left": "client", "right": "code", "state": "not_checked", "missing": "client"},
+                    {
+                        "left": "tech_docs",
+                        "right": "code",
+                        "state": "checked",
+                        "items": [{
+                            "number": 1,
+                            "kind": null,
+                            "text": "Фейковый блокнот: ответ найден в «Глоссарий домена» [1], «Код: корень» [2].",
+                            "places": [
+                                {
+                                    "layer": "tech_docs",
+                                    "package": "Глоссарий домена",
+                                    "path": "CONTEXT.md",
+                                    "line_from": 3,
+                                    "line_to": 3,
+                                    "cited_text": "Описание проекта: глоссарий, спеки и тикеты."
+                                },
+                                {
+                                    "layer": "code",
+                                    "package": "Код: корень",
+                                    "path": "main.rs",
+                                    "line_from": 1,
+                                    "line_to": 1,
+                                    "cited_text": "// пакеты кода проекта"
+                                }
+                            ]
+                        }]
+                    }
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn analysis_step_is_told_for_its_project_while_it_runs_and_forgotten_after() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let shown = |root: &Path| serde_json::to_value(state.analysis_state(root)).unwrap();
+        assert_eq!(shown(&root), json!(null));
+
+        let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
+        assert_eq!(shown(&root), json!({ "step": "синхронизация" }));
+        mark.step(&AnalysisStep::Asking {
+            number: 2,
+            of: 3,
+            left: analysis::Layer::Client,
+            right: analysis::Layer::Code,
+        });
+
+        assert_eq!(
+            shown(&root),
+            json!({ "step": "вопрос 2 из 3: документация заказчика ↔ код" })
+        );
+        assert_eq!(shown(&other), json!(null));
+        drop(mark);
+        assert_eq!(shown(&root), json!(null));
+    }
+
+    #[test]
+    fn corrupt_latest_report_reaches_the_window_naming_its_file() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs/mismatches")).unwrap();
+        fs::write(root.join("docs/mismatches/2026-11-16-1200.json"), "{ обрыв").unwrap();
+        let state = AppState::new(data.path());
+
+        let error = state.latest_report(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error
+                .message
+                .starts_with("Отчёт docs/mismatches/2026-11-16-1200.json не прочитан: "),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn failed_analysis_keeps_the_kind_of_its_cause_and_names_its_step() {
+        let error = CommandError::from(AnalysisError {
+            step: AnalysisStep::Asking {
+                number: 1,
+                of: 1,
+                left: analysis::Layer::TechDocs,
+                right: analysis::Layer::Code,
+            },
+            error: SyncError::NotSynced,
+        });
+
+        assert_eq!(error.kind, ErrorKind::NotSynced);
+        assert_eq!(
+            error.message,
+            "Анализ остановился на шаге «вопрос 1 из 1: техническая документация ↔ код»: Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
+        );
+    }
+
+    #[test]
+    fn real_provider_with_consent_goes_on_to_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Provider);
+    }
+
+    #[test]
+    fn withdrawn_consent_refuses_the_next_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.set_consent(&root, false).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+    }
+
+    #[test]
+    fn fake_provider_syncs_without_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let summary = state.sync(&root).unwrap();
+
+        assert_eq!(summary.project, "LivingDocs");
+        assert!(!root.join(".livingdocs.json").exists());
+    }
+
+    #[test]
+    fn background_sync_without_consent_exits_1_and_records_why() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let run = state.sync_in_background(&root);
+
+        assert_eq!(run.exit.code(), 1);
+        assert_eq!(run.report, NO_CONSENT_SHOWN);
+        let record = state
+            .last_background_sync(&root)
+            .expect("a record for the window");
+        assert_eq!(
+            serde_json::to_value(&record.outcome).unwrap(),
+            json!({ "result": "failed", "error": { "kind": "no_consent", "message": NO_CONSENT_SHOWN } })
+        );
+    }
+
+    #[test]
+    fn consent_is_kept_in_the_project_and_read_back() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        assert_eq!(
+            serde_json::to_value(state.consent(&root)).unwrap(),
+            json!({ "allowed": false, "problem": null })
+        );
+
+        let allowed = state.set_consent(&root, true).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&allowed).unwrap(),
+            json!({ "allowed": true, "problem": null })
+        );
+        assert_eq!(state.consent(&root), allowed);
+        assert!(root.join(".livingdocs.json").is_file());
+
+        let withdrawn = state.set_consent(&root, false).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&withdrawn).unwrap(),
+            json!({ "allowed": false, "problem": null })
+        );
+        assert!(root.join(".livingdocs.json").is_file());
+    }
+
+    #[test]
+    fn unreadable_consent_file_is_a_refusal_that_names_the_file() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let consent = state.consent(&root);
+        let error = state.sync(&root).unwrap_err();
+
+        assert!(!consent.allowed);
+        let problem = consent.problem.expect("a problem to show");
+        assert!(problem.contains(".livingdocs.json"), "{problem}");
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert!(
+            error.message.contains(".livingdocs.json"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn consent_for_a_missing_folder_is_not_found_and_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let gone = data.path().join("nowhere");
+
+        let error = state.set_consent(&gone, true).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::RootNotFound);
+        assert!(!gone.exists());
     }
 
     #[test]
@@ -1112,12 +1615,12 @@ mod tests {
         let state = AppState::new(data.path());
         let summary = SyncSummary {
             project: "LivingDocs".into(),
-            packages: vec![PackageSummary {
-                name: "Глоссарий домена".into(),
-                status: PackageStatus::Failed {
+            packages: vec![PackageSummary::new(
+                "Глоссарий домена".into(),
+                PackageStatus::Failed {
                     reason: "CONTEXT.md не в кодировке UTF-8".into(),
                 },
-            }],
+            )],
         };
 
         let run = state.finish_background(&root, Ok(summary));
@@ -1132,6 +1635,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
 
         let run = state.sync_in_background(&root);
 
@@ -1217,9 +1721,31 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(
             outcome.expect("the window sync waited for the lock instead of refusing"),
-            Err(CommandError::busy(
-                "Синхронизация уже идёт в фоне — дождитесь её итога"
-            ))
+            Err(CommandError::busy(BUSY_SHOWN))
+        );
+    }
+
+    const BUSY_SHOWN: &str = "Синхронизация или анализ уже идут — дождитесь итога";
+
+    #[test]
+    fn analysis_is_refused_at_once_while_another_process_holds_the_sync_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || finished.send(state.analyze(&root).map(|_| ())).unwrap())
+        };
+
+        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        drop(held);
+        worker.join().unwrap();
+        assert_eq!(
+            outcome.expect("the analysis waited for the lock instead of refusing"),
+            Err(CommandError::busy(BUSY_SHOWN))
         );
     }
 

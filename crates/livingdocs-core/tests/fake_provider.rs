@@ -158,7 +158,9 @@ fn ask_cites_the_line_of_the_source_that_mentions_the_question() {
     let provider = FakeProvider::new();
     let (notebook, _, decisions) = notebook_with_glossary_and_decisions(&provider);
 
-    let answer = provider.ask(&notebook, "Почему ядро на Rust?").unwrap();
+    let answer = provider
+        .ask(&notebook, "Почему ядро на Rust?", &[])
+        .unwrap();
 
     assert_eq!(
         answer,
@@ -182,6 +184,7 @@ fn ask_puts_the_source_matching_more_question_words_first() {
         .ask(
             &notebook,
             "Что такое манифест последней синхронизации и ядро?",
+            &[],
         )
         .unwrap();
 
@@ -198,11 +201,74 @@ fn ask_puts_the_source_matching_more_question_words_first() {
 }
 
 #[test]
+fn ask_limited_to_sources_cites_none_outside_the_list() {
+    let provider = FakeProvider::new();
+    let (notebook, glossary, decisions) = notebook_with_glossary_and_decisions(&provider);
+
+    let answer = provider
+        .ask(
+            &notebook,
+            "Что такое манифест последней синхронизации и ядро?",
+            std::slice::from_ref(&decisions),
+        )
+        .unwrap();
+
+    assert_eq!(
+        answer,
+        Answer {
+            text: "Фейковый блокнот: ответ найден в «Архитектурные решения» [1].".into(),
+            references: vec![Reference {
+                number: 1,
+                source_id: decisions,
+                cited_text: "Ядро на Rust, блокнот через notebooklm-py.".into(),
+            }],
+        }
+    );
+    assert_ne!(glossary, answer.references[0].source_id);
+}
+
+#[test]
+fn ask_limited_to_sources_that_do_not_mention_the_question_has_no_references() {
+    let provider = FakeProvider::new();
+    let (notebook, glossary, _) = notebook_with_glossary_and_decisions(&provider);
+
+    let answer = provider
+        .ask(&notebook, "Почему ядро на Rust?", &[glossary])
+        .unwrap();
+
+    assert_eq!(
+        answer,
+        Answer {
+            text: "В источниках проекта нет ответа на этот вопрос.".into(),
+            references: vec![],
+        }
+    );
+}
+
+#[test]
+fn ask_limited_to_a_source_the_notebook_lacks_has_no_references() {
+    let provider = FakeProvider::new();
+    let (notebook, _, _) = notebook_with_glossary_and_decisions(&provider);
+
+    let answer = provider
+        .ask(
+            &notebook,
+            "Почему ядро на Rust?",
+            &[SourceId("fake-source-404".into())],
+        )
+        .unwrap();
+
+    assert_eq!(answer.references, vec![]);
+}
+
+#[test]
 fn ask_without_matching_sources_has_no_references() {
     let provider = FakeProvider::new();
     let (notebook, _, _) = notebook_with_glossary_and_decisions(&provider);
 
-    let answer = provider.ask(&notebook, "Какая погода в Кишинёве?").unwrap();
+    let answer = provider
+        .ask(&notebook, "Какая погода в Кишинёве?", &[])
+        .unwrap();
 
     assert_eq!(
         answer,
@@ -219,7 +285,7 @@ fn ask_in_an_unknown_notebook_reports_it_not_found() {
     let missing = NotebookId("fake-notebook-404".into());
 
     assert_eq!(
-        provider.ask(&missing, "Почему ядро на Rust?"),
+        provider.ask(&missing, "Почему ядро на Rust?", &[]),
         Err(ProviderError::NotebookNotFound(missing))
     );
 }
@@ -239,7 +305,9 @@ fn ask_cites_at_most_three_sources() {
             .unwrap();
     }
 
-    let answer = provider.ask(&notebook, "Что хранит манифест?").unwrap();
+    let answer = provider
+        .ask(&notebook, "Что хранит манифест?", &[])
+        .unwrap();
 
     let numbers: Vec<u32> = answer.references.iter().map(|r| r.number).collect();
     assert_eq!(numbers, vec![1, 2, 3]);

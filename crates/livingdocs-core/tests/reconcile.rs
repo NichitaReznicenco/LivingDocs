@@ -100,6 +100,7 @@ fn built(name: &str, body: &str, commit: &str, built_at: &str) -> PackageOutcome
         content_hash: content_hash(body),
         commit: commit.into(),
         built_at: built_at.into(),
+        warnings: vec![],
     })
 }
 
@@ -610,8 +611,13 @@ impl NotebookProvider for FlakyProvider<'_> {
         self.write(|| self.inner.delete_source(notebook, source))
     }
 
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
-        self.inner.ask(notebook, question)
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError> {
+        self.inner.ask(notebook, question, sources)
     }
 }
 

@@ -1,0 +1,169 @@
+{
+  "project": "LivingDocs",
+  "since": "4c2d360",
+  "refs": [
+    {
+      "text": "feat/mismatch-analysis",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "76c0bd9",
+      "emoji": "✨",
+      "message": "[#mismatch-report-files-and-progress] Save mismatch reports in the project and show the analysis step",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/report_files.rs",
+        "crates/livingdocs-core/src/store_file.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/analysis.rs",
+        "docs/architecture.md",
+        "docs/how-it-works.md",
+        "docs/issues/NNN-mismatch-report-files-and-progress.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/SyncPanel.test.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "b02cd98",
+      "emoji": "♻️",
+      "message": "[#mismatch-report-files-and-progress] Tidy the analysis step and report files after review",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/src/report_files.rs",
+        "src-tauri/src/commands.rs",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx"
+      ]
+    },
+    {
+      "hash": "42b18f3",
+      "emoji": "📝",
+      "message": "[#mismatch-report-files-and-progress] Mark the report files and progress ticket done",
+      "files": [
+        "docs/issues/NNN-mismatch-report-files-and-progress.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/analysis.rs",
+      "change": "",
+      "additions": 184,
+      "deletions": 30
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/report_files.rs",
+      "change": "",
+      "additions": 208,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/store_file.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/analysis.rs",
+      "change": "",
+      "additions": 347,
+      "deletions": 6
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 2
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 6,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/NNN-mismatch-report-files-and-progress.md",
+      "change": "",
+      "additions": 52,
+      "deletions": 9
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 2
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 189,
+      "deletions": 8
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 17,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 121,
+      "deletions": 14
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 120,
+      "deletions": 21
+    },
+    {
+      "path": "src/SyncPanel.test.tsx",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 19,
+      "deletions": 3
+    }
+  ]
+}

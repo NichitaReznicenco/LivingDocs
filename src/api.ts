@@ -10,10 +10,14 @@ export type PackageStatus =
 
 export type Freshness = { state: "untracked" | "never_synced" | "up_to_date" | "stale" };
 
-export type PackageSummary = { name: string } & PackageStatus;
+/** Whose word a package is: the project's own documentation, the client's documents, or code. */
+export type PackageKind = "docs" | "client" | "code";
+
+/** `warnings` name the files the package left out, such as a PDF without text; absent when there are none. */
+export type PackageSummary = { name: string; kind: PackageKind; warnings?: string[] } & PackageStatus;
 
 /** A package as the notebook would get it: the files it is built from and how it compares with the notebook. */
-export type PackageFiles = { name: string; files: string[] } & (
+export type PackageFiles = { name: string; kind: PackageKind; files: string[] } & (
   | { state: "in_notebook" | "changed" | "not_in_notebook" }
   | { state: "skipped" | "failed"; reason: string }
 );
@@ -28,13 +32,21 @@ export type Settings = {
   notebooklm_path: string | null;
 };
 
-/** `package`, `commit` and `built_at` are null for a source the manifest does not know. */
+/** The PDF and its 1-based page a citation quotes. */
+export type CitedPage = { path: string; page: number };
+
+/**
+ * `package`, `kind`, `commit` and `built_at` are null for a source the manifest does not know;
+ * `page` is set only when the quote is found on a page of a client PDF.
+ */
 export type Citation = {
   number: number;
   package: string | null;
+  kind: PackageKind | null;
   commit: string | null;
   built_at: string | null;
   cited_text: string;
+  page: CitedPage | null;
 };
 
 export type ChatAnswer = {
@@ -45,11 +57,70 @@ export type ChatAnswer = {
 /** A project file as the notebook got it, split around the marked fragment; `marked` is null when nothing is marked. */
 export type DocumentView = {
   path: string;
-  kind: "docs" | "code";
+  kind: PackageKind;
+  /** The PDF page shown alone; null for other files and for a whole PDF shown page by page. */
+  page: number | null;
   before: string;
   marked: string | null;
   after: string;
 };
+
+/** One of the three parts of a project the analysis compares; the journal is none of them. */
+export type Layer = "client" | "tech_docs" | "code";
+
+export type MismatchKind = "contradiction" | "unimplemented" | "unrequested" | "out_of_scope";
+
+/** Exact lines of one side of a mismatch, 1-based and inclusive; `package` and `cited_text` reopen it marked. */
+export type Place = {
+  layer: Layer;
+  package: string;
+  path: string;
+  line_from: number;
+  line_to: number;
+  /** The page of a PDF, whose lines are counted within it; absent for other files. */
+  page?: number;
+  cited_text: string;
+};
+
+/** One mismatch as the notebook worded it; `kind` is null when its label is not a known kind. */
+export type MismatchItem = { number: number; kind: MismatchKind | null; text: string; places: Place[] };
+
+export type PairReport = { left: Layer; right: Layer } & (
+  | { state: "checked"; items: MismatchItem[] }
+  | { state: "no_mismatches" }
+  | { state: "not_checked"; missing: Layer }
+  | { state: "package_failed"; layer: Layer; package: string; reason: string }
+);
+
+/** A file a package of the analysis's own sync left out. */
+export type SyncWarning = { package: string; text: string };
+
+/**
+ * `started_at` is RFC 3339; `commit` is the full HEAD sha, null outside git; `warnings` is absent in reports saved
+ * before it was kept and when the sync left nothing out.
+ */
+export type MismatchReport = { started_at: string; commit: string | null; pairs: PairReport[]; warnings?: SyncWarning[] };
+
+/** A report as saved in the project: `path` is its Markdown file, relative to the project. */
+export type SavedReport = { path: string; report: MismatchReport };
+
+/** The step a running analysis is at, in words. */
+export type AnalysisProgress = { step: string };
+
+/** Syncs the project, asks the notebook one question per pair of layers, saves the report and returns it. */
+export function analyzeProject(root: string): Promise<SavedReport> {
+  return invoke<SavedReport>("analyze", { root });
+}
+
+/** The step of the analysis running for this project, if one runs; it outlives a window reload. */
+export function analysisState(root: string): Promise<AnalysisProgress | null> {
+  return invoke<AnalysisProgress | null>("analysis_state", { root });
+}
+
+/** The newest report saved in the project, if any. */
+export function latestReport(root: string): Promise<SavedReport | null> {
+  return invoke<SavedReport | null>("latest_report", { root });
+}
 
 export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
@@ -89,9 +160,20 @@ export type BackgroundSync = { root: string; finished_at: string } & (
 );
 
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "internal";
+  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "no_consent" | "internal";
   message: string;
 };
+
+/** Whether the project lets its files go to the real notebook; `problem` tells why its consent file could not be read. */
+export type ConsentState = { allowed: boolean; problem: string | null };
+
+export function getConsent(root: string): Promise<ConsentState> {
+  return invoke<ConsentState>("get_consent", { root });
+}
+
+export function setConsent(root: string, allowed: boolean): Promise<ConsentState> {
+  return invoke<ConsentState>("set_consent", { root, allowed });
+}
 
 export function defaultProjectRoot(): Promise<string | null> {
   return invoke<string | null>("default_project_root");

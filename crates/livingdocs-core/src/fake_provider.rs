@@ -183,14 +183,20 @@ impl NotebookProvider for FakeProvider {
     }
 
     /// Cites, per source, the line sharing the most words with the question; sources with
-    /// more shared words come first.
-    fn ask(&self, notebook: &NotebookId, question: &str) -> Result<Answer, ProviderError> {
+    /// more shared words come first. A non-empty `sources` leaves only the listed ones in play.
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<Answer, ProviderError> {
         let mut state = self.lock();
         let notebook = state.notebook_mut(notebook)?;
         let words = question_words(question);
         let mut hits: Vec<(usize, &Source, &str)> = notebook
             .sources
             .iter()
+            .filter(|source| sources.is_empty() || sources.contains(&source.info.id))
             .filter_map(|source| {
                 best_line(&source.content, &words).map(|(score, line)| (score, source, line))
             })

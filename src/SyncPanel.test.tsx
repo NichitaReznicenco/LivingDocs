@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BackgroundSync, CommandError, Freshness, Settings, SyncSummary } from "./api";
+import type { BackgroundSync, CommandError, ConsentState, Freshness, Settings, SyncSummary } from "./api";
 import { SyncPanel } from "./SyncPanel";
 
 type SyncHandler = (root: string) => SyncSummary | Promise<SyncSummary>;
@@ -21,6 +21,7 @@ function mockBackend(
   settings: Settings | Promise<Settings> = fakeSettings,
   onSaveSettings: () => null | Promise<null> = () => null,
   onBackground: BackgroundHandler = () => null,
+  consent: ConsentState | Promise<ConsentState> = { allowed: false, problem: null },
 ) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
@@ -31,10 +32,13 @@ function mockBackend(
     if (cmd === "sync") return onSync((args as { root: string }).root);
     if (cmd === "notebook_freshness") return onFreshness((args as { root: string }).root);
     if (cmd === "last_background_sync") return onBackground((args as { root: string }).root);
+    if (cmd === "get_consent") return consent;
+    if (cmd === "set_consent") return { allowed: (args as { allowed: boolean }).allowed, problem: null };
     if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
     if (cmd === "media_supported") return true;
     if (cmd === "media_state") return { infographic: null, podcast: null, video: null, generating: null };
     if (cmd === "project_files") return [];
+    if (cmd === "latest_report" || cmd === "analysis_state") return null;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -76,7 +80,7 @@ describe("SyncPanel", () => {
   });
 
   it("asks for the project's files again once a sync finishes", async () => {
-    const calls = mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "s2" }]));
+    const calls = mockBackend(() => summary([{ name: "Глоссарий домена", kind: "docs", status: "added", source_id: "s2" }]));
     await renderWithDefaultRoot();
     await waitFor(() => expect(calls.filter((call) => call.cmd === "project_files").length).toBeGreaterThan(0));
     const before = calls.filter((call) => call.cmd === "project_files").length;
@@ -89,7 +93,7 @@ describe("SyncPanel", () => {
 
   it("syncs the default project root and counts the glossary as added", async () => {
     const calls = mockBackend(() =>
-      summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]),
+      summary([{ name: "Глоссарий домена", kind: "docs", status: "added", source_id: "fake-source-2" }]),
     );
 
     await syncWithDefaultRoot();
@@ -103,11 +107,11 @@ describe("SyncPanel", () => {
   it("counts changed and unchanged packages", async () => {
     mockBackend(() =>
       summary([
-        { name: "Обзор проекта", status: "unchanged", source_id: "s1" },
-        { name: "Глоссарий домена", status: "unchanged", source_id: "s2" },
-        { name: "Архитектурные решения", status: "replaced", source_id: "s9" },
-        { name: "История разработки 2026-11", status: "unchanged", source_id: "s4" },
-        { name: "Спеки и тикеты", status: "unchanged", source_id: "s5" },
+        { name: "Обзор проекта", kind: "docs", status: "unchanged", source_id: "s1" },
+        { name: "Глоссарий домена", kind: "docs", status: "unchanged", source_id: "s2" },
+        { name: "Архитектурные решения", kind: "docs", status: "replaced", source_id: "s9" },
+        { name: "История разработки 2026-11", kind: "docs", status: "unchanged", source_id: "s4" },
+        { name: "Спеки и тикеты", kind: "docs", status: "unchanged", source_id: "s5" },
       ]),
     );
 
@@ -121,8 +125,8 @@ describe("SyncPanel", () => {
   it("shows a removed package with its reason", async () => {
     mockBackend(() =>
       summary([
-        { name: "Глоссарий домена", status: "unchanged", source_id: "s2" },
-        { name: "Спеки и тикеты", status: "removed", reason: "пакета больше нет" },
+        { name: "Глоссарий домена", kind: "docs", status: "unchanged", source_id: "s2" },
+        { name: "Спеки и тикеты", kind: "docs", status: "removed", reason: "пакета больше нет" },
       ]),
     );
 
@@ -133,16 +137,55 @@ describe("SyncPanel", () => {
   });
 
   it("shows a skipped package with its reason", async () => {
-    mockBackend(() => summary([{ name: "Глоссарий домена", status: "skipped", reason: "нет CONTEXT.md" }]));
+    mockBackend(() => summary([{ name: "Глоссарий домена", kind: "docs", status: "skipped", reason: "нет CONTEXT.md" }]));
 
     await syncWithDefaultRoot();
 
     expect(await screen.findByRole("listitem")).toHaveTextContent("Глоссарий домена — пропущен: нет CONTEXT.md");
   });
 
+  it("shows the kind of a package it reports", async () => {
+    mockBackend(() =>
+      summary([
+        { name: "Документация заказчика", kind: "client", status: "skipped", reason: "нет docs/client" },
+        { name: "Код: src", kind: "code", status: "failed", reason: "не удалось прочитать" },
+      ]),
+    );
+
+    await syncWithDefaultRoot();
+
+    const [client, code] = await screen.findAllByRole("listitem");
+    expect(client).toHaveTextContent("Документация заказчика — пропущен: нет docs/client");
+    expect(within(client).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+    expect(within(code).getByText("код")).toHaveClass("kind-badge--code");
+  });
+
+  it("warns of a file a synced package left out, naming it", async () => {
+    mockBackend(() =>
+      summary([
+        {
+          name: "Документация заказчика",
+          kind: "client",
+          status: "unchanged",
+          source_id: "s-1",
+          warnings: ["docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен"],
+        },
+        { name: "Глоссарий домена", kind: "docs", status: "unchanged", source_id: "s-2" },
+      ]),
+    );
+
+    await syncWithDefaultRoot();
+
+    const [client] = await screen.findAllByRole("listitem");
+    expect(client).toHaveTextContent(
+      "Документация заказчика — предупреждение: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("shows a failed package with its reason", async () => {
     mockBackend(() =>
-      summary([{ name: "Глоссарий домена", status: "failed", reason: "CONTEXT.md не в кодировке UTF-8" }]),
+      summary([{ name: "Глоссарий домена", kind: "docs", status: "failed", reason: "CONTEXT.md не в кодировке UTF-8" }]),
     );
 
     await syncWithDefaultRoot();
@@ -171,6 +214,7 @@ describe("SyncPanel", () => {
     await syncWithDefaultRoot();
 
     expect(screen.getByRole("button", { name: "Синхронизация…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Найти несоответствия" })).toBeDisabled();
     finish(summary([]));
     await waitFor(() => expect(syncButton()).toBeEnabled());
   });
@@ -302,7 +346,7 @@ describe("SyncPanel", () => {
   });
 
   it("hides the summary while another folder is typed and shows it again for the synced one", async () => {
-    mockBackend(() => summary([{ name: "Глоссарий домена", status: "added", source_id: "fake-source-2" }]));
+    mockBackend(() => summary([{ name: "Глоссарий домена", kind: "docs", status: "added", source_id: "fake-source-2" }]));
     const user = await syncWithDefaultRoot();
     const report = () => screen.queryByRole("region", { name: "Итог синхронизации" });
     await waitFor(() => expect(report()).toBeInTheDocument());
@@ -312,6 +356,93 @@ describe("SyncPanel", () => {
 
     await user.type(screen.getByLabelText("Папка проекта"), "{Backspace>4/}");
     expect(report()).toBeInTheDocument();
+  });
+
+  describe("upload consent", () => {
+    const realSettings: Settings = { provider: "notebooklm", notebooklm_path: null };
+    const consentLabel = "Разрешаю отправлять этот проект в Gemini Notebook";
+    const consentBox = () => screen.findByRole("checkbox", { name: consentLabel });
+    const consentCalls = (calls: Array<{ cmd: string; args: unknown }>, cmd: string) =>
+      calls.filter((call) => call.cmd === cmd).map((call) => call.args);
+
+    function mockRealProvider(consent: ConsentState) {
+      return mockBackend(() => summary([]), "D:\\LivingDocs", upToDate, realSettings, () => null, () => null, consent);
+    }
+
+    it("neither shows the box nor asks about consent with the fake provider", async () => {
+      const calls = mockBackend(() => summary([]));
+      await renderWithDefaultRoot();
+      await screen.findByLabelText("Провайдер");
+
+      expect(screen.queryByRole("checkbox", { name: consentLabel })).not.toBeInTheDocument();
+      expect(syncButton()).toBeEnabled();
+      expect(consentCalls(calls, "get_consent")).toEqual([]);
+    });
+
+    it("keeps the sync button off without consent and says why", async () => {
+      const calls = mockRealProvider({ allowed: false, problem: null });
+      await renderWithDefaultRoot();
+
+      expect(await consentBox()).not.toBeChecked();
+      expect(syncButton()).toBeDisabled();
+      expect(syncButton()).toHaveAccessibleDescription(
+        "Синхронизация недоступна: отправка в Gemini Notebook не разрешена для этого проекта.",
+      );
+      expect(consentCalls(calls, "get_consent")).toContainEqual({ root: "D:\\LivingDocs" });
+    });
+
+    it("keeps the analysis off without consent and frees it once consent is there", async () => {
+      const analyze = () => screen.getByRole("button", { name: "Найти несоответствия" });
+      mockRealProvider({ allowed: false, problem: null });
+      const user = await renderWithDefaultRoot();
+
+      await consentBox();
+      expect(analyze()).toBeDisabled();
+
+      await user.click(await consentBox());
+      await waitFor(() => expect(analyze()).toBeEnabled());
+    });
+
+    it("lets the project sync once consent is there", async () => {
+      mockRealProvider({ allowed: true, problem: null });
+      await renderWithDefaultRoot();
+
+      expect(await consentBox()).toBeChecked();
+      await waitFor(() => expect(syncButton()).toBeEnabled());
+      expect(syncButton()).not.toHaveAccessibleDescription();
+    });
+
+    it("saves the consent when the box is ticked and frees the sync button", async () => {
+      const calls = mockRealProvider({ allowed: false, problem: null });
+      const user = await renderWithDefaultRoot();
+
+      await user.click(await consentBox());
+
+      await waitFor(() => expect(syncButton()).toBeEnabled());
+      expect(await consentBox()).toBeChecked();
+      expect(consentCalls(calls, "set_consent")).toEqual([{ root: "D:\\LivingDocs", allowed: true }]);
+    });
+
+    it("saves a refusal when the box is cleared and turns the sync button off", async () => {
+      const calls = mockRealProvider({ allowed: true, problem: null });
+      const user = await renderWithDefaultRoot();
+      await waitFor(async () => expect(await consentBox()).toBeChecked());
+
+      await user.click(await consentBox());
+
+      await waitFor(() => expect(syncButton()).toBeDisabled());
+      expect(consentCalls(calls, "set_consent")).toEqual([{ root: "D:\\LivingDocs", allowed: false }]);
+    });
+
+    it("shows why a consent file could not be read", async () => {
+      const problem = "Файл .livingdocs.json не читается: expected value at line 1 — отправка не разрешена";
+      mockRealProvider({ allowed: false, problem });
+      await renderWithDefaultRoot();
+
+      expect(await screen.findByText(problem)).toBeInTheDocument();
+      expect(await consentBox()).not.toBeChecked();
+      expect(syncButton()).toBeDisabled();
+    });
   });
 
   describe("background sync", () => {
@@ -347,7 +478,7 @@ describe("SyncPanel", () => {
         root: "D:\\LivingDocs",
         finished_at: secondsFromNow(1),
         result: "synced",
-        summary: summary([{ name: "Архитектурные решения", status: "replaced", source_id: "s9" }]),
+        summary: summary([{ name: "Архитектурные решения", kind: "docs", status: "replaced", source_id: "s9" }]),
       }));
 
       expect(await screen.findByText(/Фоновая синхронизация в \d{2}:\d{2}/)).toBeInTheDocument();
@@ -432,6 +563,8 @@ describe("SyncPanel", () => {
         upToDate,
         fakeSettings,
         () => new Promise<null>((resolve) => (finishSaving = resolve)),
+        () => null,
+        { allowed: true, problem: null },
       );
       const user = await renderWithDefaultRoot();
       await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");

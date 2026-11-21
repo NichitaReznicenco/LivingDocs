@@ -1,0 +1,80 @@
+{
+  "project": "LivingDocs",
+  "since": "3b88ead",
+  "refs": [
+    {
+      "text": "feat/mismatch-analysis",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "c76d9d5",
+      "emoji": "🔧",
+      "message": "[#mismatch-analysis-live-check] Let LivingDocs send itself to the notebook",
+      "files": [
+        ".livingdocs.json"
+      ]
+    },
+    {
+      "hash": "34232ca",
+      "emoji": "📝",
+      "message": "[#mismatch-analysis-live-check] Record the live check of the mismatch analysis",
+      "files": [
+        "docs/issues/NNN-mismatch-analysis-live-check.md",
+        "docs/specs/mismatch-analysis.md"
+      ]
+    },
+    {
+      "hash": "3fc8242",
+      "emoji": "📝",
+      "message": "[#analysis-label-and-places] Triage the mismatch analysis defects from the live check",
+      "files": [
+        "docs/issues/NNN-analysis-label-and-places.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": ".livingdocs.json",
+      "change": "",
+      "additions": 3,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/NNN-analysis-label-and-places.md",
+      "change": "",
+      "additions": 63,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/NNN-mismatch-analysis-live-check.md",
+      "change": "",
+      "additions": 7,
+      "deletions": 7
+    },
+    {
+      "path": "docs/specs/mismatch-analysis.md",
+      "change": "",
+      "additions": 8,
+      "deletions": 2
+    },
+    {
+      "path": "docs/mismatches/2026-11-21-0117.json",
+      "change": "",
+      "added": true,
+      "additions": 275,
+      "deletions": 0
+    },
+    {
+      "path": "docs/mismatches/2026-11-21-0117.md",
+      "change": "",
+      "added": true,
+      "additions": 114,
+      "deletions": 0
+    }
+  ]
+}

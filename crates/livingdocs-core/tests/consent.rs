@@ -1,0 +1,206 @@
+use std::fs;
+use std::path::PathBuf;
+
+use livingdocs_core::consent;
+
+fn project() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("LivingDocs");
+    fs::create_dir_all(&root).unwrap();
+    (dir, root)
+}
+
+fn consent_json(root: &std::path::Path) -> serde_json::Value {
+    let text = fs::read_to_string(root.join(".livingdocs.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn project_without_the_file_has_not_allowed_the_upload() {
+    let (_dir, root) = project();
+
+    assert!(!consent::read(&root).unwrap());
+}
+
+#[test]
+fn file_without_the_mark_has_not_allowed_the_upload() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{}").unwrap();
+
+    assert!(!consent::read(&root).unwrap());
+}
+
+#[test]
+fn allowing_writes_the_mark_into_the_project() {
+    let (_dir, root) = project();
+
+    consent::write(&root, true).unwrap();
+
+    assert_eq!(
+        consent_json(&root),
+        serde_json::json!({ "notebook_upload": true })
+    );
+    assert!(consent::read(&root).unwrap());
+}
+
+#[test]
+fn withdrawing_keeps_the_file_with_a_refusal() {
+    let (_dir, root) = project();
+    consent::write(&root, true).unwrap();
+
+    consent::write(&root, false).unwrap();
+
+    assert_eq!(
+        consent_json(&root),
+        serde_json::json!({ "notebook_upload": false })
+    );
+    assert!(!consent::read(&root).unwrap());
+}
+
+#[test]
+fn other_keys_of_the_file_survive_a_change() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "notebook_upload": false, "language": "ru" }"#,
+    )
+    .unwrap();
+
+    consent::write(&root, true).unwrap();
+
+    assert_eq!(
+        consent_json(&root),
+        serde_json::json!({ "notebook_upload": true, "language": "ru" })
+    );
+}
+
+#[test]
+fn damaged_file_is_an_error_that_names_it() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+
+    let error = consent::read(&root).unwrap_err();
+
+    assert!(
+        error.to_string().contains(".livingdocs.json"),
+        "error does not name the file: {error}"
+    );
+}
+
+#[test]
+fn mark_that_is_not_yes_or_no_is_an_error_that_names_the_file() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "notebook_upload": "yes" }"#,
+    )
+    .unwrap();
+
+    let error = consent::read(&root).unwrap_err();
+
+    assert!(
+        error.to_string().contains(".livingdocs.json"),
+        "error does not name the file: {error}"
+    );
+}
+
+#[test]
+fn allowing_replaces_a_damaged_file() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+
+    consent::write(&root, true).unwrap();
+
+    assert!(consent::read(&root).unwrap());
+}
+
+#[test]
+fn mark_written_twice_is_an_error_instead_of_the_last_one_winning() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "notebook_upload": false, "notebook_upload": true }"#,
+    )
+    .unwrap();
+
+    let error = consent::read(&root).unwrap_err();
+
+    assert!(
+        error.to_string().contains(".livingdocs.json"),
+        "error does not name the file: {error}"
+    );
+}
+
+#[test]
+fn file_too_large_to_be_a_consent_is_an_error() {
+    let (_dir, root) = project();
+    let padding = "x".repeat(70 * 1024);
+    fs::write(
+        root.join(".livingdocs.json"),
+        format!(r#"{{ "notebook_upload": true, "padding": "{padding}" }}"#),
+    )
+    .unwrap();
+
+    assert!(consent::read(&root).is_err());
+}
+
+#[test]
+fn file_saved_with_a_byte_order_mark_is_read() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join(".livingdocs.json"),
+        "\u{feff}{ \"notebook_upload\": true }",
+    )
+    .unwrap();
+
+    assert!(consent::read(&root).unwrap());
+}
+
+#[test]
+fn something_that_is_not_a_file_is_an_error_and_is_left_alone() {
+    let (_dir, root) = project();
+    fs::create_dir(root.join(".livingdocs.json")).unwrap();
+
+    assert!(consent::read(&root).is_err());
+    assert!(consent::write(&root, true).is_err());
+    assert!(root.join(".livingdocs.json").is_dir());
+    assert!(!root.join(".livingdocs.json.tmp").exists());
+}
+
+fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, link);
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+}
+
+/// Skipped where the OS does not let this user make links (Windows without developer mode).
+#[test]
+fn link_planted_where_the_temp_file_goes_is_not_written_through() {
+    let (dir, root) = project();
+    let victim = dir.path().join("victim.txt");
+    fs::write(&victim, "untouched").unwrap();
+    if symlink_file(&victim, &root.join(".livingdocs.json.tmp")).is_err() {
+        eprintln!("skipped: links are not permitted here");
+        return;
+    }
+
+    consent::write(&root, true).unwrap();
+
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
+    assert!(consent::read(&root).unwrap());
+}
+
+/// Skipped where the OS does not let this user make links (Windows without developer mode).
+#[test]
+fn consent_behind_a_link_is_an_error() {
+    let (dir, root) = project();
+    let elsewhere = dir.path().join("elsewhere.json");
+    fs::write(&elsewhere, r#"{ "notebook_upload": true }"#).unwrap();
+    if symlink_file(&elsewhere, &root.join(".livingdocs.json")).is_err() {
+        eprintln!("skipped: links are not permitted here");
+        return;
+    }
+
+    assert!(consent::read(&root).is_err());
+}
