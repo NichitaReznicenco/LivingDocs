@@ -1,6 +1,6 @@
 # Анализ несоответствий: отчёт с точными строками по документации заказчика, технической документации и коду
 
-Status: sliced — 022-upload-consent.md, 023-client-docs-package.md, 021-ask-limited-to-sources.md, 024-mismatch-report-tracer.md, 025-client-pdf.md, 026-mismatch-report-files-and-progress.md, 027-mismatch-analysis-live-check.md
+Status: sliced — 022-upload-consent.md, 023-client-docs-package.md, 021-ask-limited-to-sources.md, 024-mismatch-report-tracer.md, 025-client-pdf.md, 026-mismatch-report-files-and-progress.md, 027-mismatch-analysis-live-check.md, 029-pdf-reader-followups.md, 030-analysis-label-and-places.md
 Triage: ready-for-agent
 Client: F-001 — REQ-001, REQ-002, REQ-003, ACC-01; связанные NFR-002, NFR-003, NFR-004, NFR-005, NFR-006, NFR-007, OUT-01, OUT-04
 ADR: ../adr/0005-mismatch-report-from-citations.md
