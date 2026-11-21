@@ -1,0 +1,188 @@
+{
+  "project": "LivingDocs",
+  "since": "c28721a",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "643449d",
+      "emoji": "📝",
+      "message": "[#triage-report-findings] Triage the review findings on the saved mismatch reports",
+      "files": [
+        ".out-of-scope/report-item-markup.md",
+        "docs/issues/032-analysis-state-per-project.md",
+        "docs/issues/033-quote-across-markdown-links.md",
+        "docs/issues/034-report-commit-uncommitted-edits.md",
+        "docs/issues/035-report-footnote-markers.md",
+        "docs/issues/036-report-places-grouped-by-layer.md"
+      ]
+    },
+    {
+      "hash": "74360f6",
+      "emoji": "🔀",
+      "message": "Merge pull request #18 from NichitaReznicenco/docs/triage-report-findings",
+      "files": []
+    },
+    {
+      "hash": "f5cf9d4",
+      "emoji": "📝",
+      "message": "[#quote-across-markdown-links] Claim the quote across markdown links ticket",
+      "files": [
+        "docs/issues/033-quote-across-markdown-links.md"
+      ]
+    },
+    {
+      "hash": "aca3b6f",
+      "emoji": "🐛",
+      "message": "[#quote-across-markdown-links] Find quotes that run across Markdown links",
+      "files": [
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/document.rs",
+        "crates/livingdocs-core/tests/analysis.rs",
+        "crates/livingdocs-core/tests/open_document.rs",
+        "docs/how-it-works.md",
+        "docs/issues/033-quote-across-markdown-links.md"
+      ]
+    },
+    {
+      "hash": "298a6af",
+      "emoji": "♻️",
+      "message": "[#quote-across-markdown-links] Take the link address from a regex group",
+      "files": [
+        "crates/livingdocs-core/src/document.rs"
+      ]
+    },
+    {
+      "hash": "58bc96f",
+      "emoji": "📝",
+      "message": "[#quote-across-markdown-links] Close the quote across markdown links ticket",
+      "files": [
+        "docs/issues/033-quote-across-markdown-links.md"
+      ]
+    },
+    {
+      "hash": "469e12e",
+      "emoji": "🔀",
+      "message": "Merge pull request #19 from NichitaReznicenco/fix/quote-across-markdown-links",
+      "files": []
+    },
+    {
+      "hash": "f3898f3",
+      "emoji": "🔀",
+      "message": "Merge pull request #20 from NichitaReznicenco/fix/quote-across-markdown-links",
+      "files": []
+    },
+    {
+      "hash": "5f41acb",
+      "emoji": "🔀",
+      "message": "Merge pull request #21 from NichitaReznicenco/docs/triage-report-findings",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": ".out-of-scope/report-item-markup.md",
+      "change": "",
+      "additions": 15,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/document.rs",
+      "change": "",
+      "additions": 93,
+      "deletions": 20
+    },
+    {
+      "path": "crates/livingdocs-core/tests/analysis.rs",
+      "change": "",
+      "additions": 73,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/open_document.rs",
+      "change": "",
+      "additions": 65,
+      "deletions": 0
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/032-analysis-state-per-project.md",
+      "change": "",
+      "additions": 11,
+      "deletions": 0
+    },
+    {
+      "path": "docs/issues/033-quote-across-markdown-links.md",
+      "change": "",
+      "additions": 73,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/034-report-commit-uncommitted-edits.md",
+      "change": "",
+      "additions": 54,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/035-report-footnote-markers.md",
+      "change": "",
+      "additions": 50,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/036-report-places-grouped-by-layer.md",
+      "change": "",
+      "additions": 48,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/mismatches/2026-11-21-0117.json",
+      "change": "",
+      "added": true,
+      "additions": 275,
+      "deletions": 0
+    },
+    {
+      "path": "docs/mismatches/2026-11-21-0117.md",
+      "change": "",
+      "added": true,
+      "additions": 114,
+      "deletions": 0
+    },
+    {
+      "path": "docs/mismatches/2026-11-21-1106.json",
+      "change": "",
+      "added": true,
+      "additions": 291,
+      "deletions": 0
+    },
+    {
+      "path": "docs/mismatches/2026-11-21-1106.md",
+      "change": "",
+      "added": true,
+      "additions": 116,
+      "deletions": 0
+    }
+  ]
+}
