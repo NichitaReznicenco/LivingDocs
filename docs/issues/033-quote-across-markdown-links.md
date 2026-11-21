@@ -1,6 +1,7 @@
 # 033: Места цитат — ссылка Markdown не мешает найти цитату в её файле
 
-Status: todo
+Status: in progress
+Claimed by: fix/quote-across-markdown-links
 Spec: ../specs/mismatch-analysis.md
 Blocked by: —
 Touches: core/document
@@ -46,6 +47,23 @@ Triage: ready-for-agent
 
 - Другая разметка, которая пропадает при отрисовке: ссылки вида `[текст][id]`, HTML-теги.
 - Выбор между одинаковыми кусками в нескольких файлах (общая таблица «История»): после исправления кусок из названного разделителем файла длиннее и ищется первым.
+
+## План
+- **Base:** `docs/triage-report-findings`, `643449d` (тикет ещё не в `main`); ветка `fix/quote-across-markdown-links` в worktree `D:\LivingDocs-033`. После слияния триажа — rebase на `origin/main`. Тяжёлые прогоны — через очередь машины.
+- **Seams:** `analyze_project` со скриптованным провайдером (`crates/livingdocs-core/tests/analysis.rs`), `open_citation` (`crates/livingdocs-core/tests/open_document.rs`).
+- **Правило:** файл Markdown — по расширению `.md`, как у компоновщика. В его тексте адрес ссылки и картинки — от `](` до закрывающей `)` в той же строке — не даёт букв и цифр для сравнения. Найденный фрагмент, который режет ссылку (начинается или кончается внутри её текста), расширяется до всей ссылки `[текст](адрес)`; границы `Found` остаются байтами исходного файла. PDF-страницы и файлы кода сравниваются как сейчас.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 0 | Захват тикета: `Status: in progress`, `Claimed by`, draft PR | этот тикет | `git push -u`, draft PR по ссылке |
+| 1 | Тест: пункт пары «заказчик ↔ техническая документация» цитирует строку заявки со ссылкой её текстом («Источник: бриф, п. 2.2») → место в этой заявке с её строкой | `crates/livingdocs-core/tests/analysis.rs` | `cargo test -p livingdocs-core --test analysis link` → FAIL: `places` `[]` вместо места в заявке |
+| 2 | Тест: цитата «конец таблицы «История» F-001 + разделитель F-002 + шапка F-002 со ссылками» → место в F-002, а не в F-001 | `crates/livingdocs-core/tests/analysis.rs` | `… --test analysis link` → FAIL: путь `docs/client/F-001.md` вместо `docs/client/F-002.md` |
+| 3 | Тест: `open_citation` с цитатой, проходящей через ссылку, отмечает фрагмент вместе с `[бриф](…)`; цитата, кончающаяся текстом ссылки, отмечена вместе с её адресом | `crates/livingdocs-core/tests/open_document.rs` | `cargo test -p livingdocs-core --test open_document link` → FAIL: `marked` `None` |
+| 4 | Тест-страж: цитата строки кода с `[{text}]({url})` находится, как сейчас (зелёный до и после: правило не трогает код) | `crates/livingdocs-core/tests/open_document.rs` | `… --test open_document link` → PASS |
+| 5 | Адреса ссылок Markdown вне сравнения, расширение фрагмента до целой ссылки; `is_markdown` рядом с `is_pdf` | `crates/livingdocs-core/src/document.rs`, `crates/livingdocs-core/src/composer.rs` | `… --test analysis link`, `… --test open_document` → PASS |
+| 6 | Описание поиска цитаты: адрес ссылки Markdown не сравнивается | `docs/how-it-works.md` | — |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` → 0 failures (критерий тикета; команды Tauri и типы IPC не меняются, `npm test` не нужен).
 
 ## Comments
 
