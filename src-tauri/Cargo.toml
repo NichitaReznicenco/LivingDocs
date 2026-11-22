@@ -3,6 +3,8 @@ name = "livingdocs"
 description = "LivingDocs desktop app"
 version.workspace = true
 edition.workspace = true
+# Two binaries: `livingdocs` (the window) and the console twin `livingdocs-cli`.
+default-run = "livingdocs"
 
 [lib]
 # The `_lib` suffix avoids a lib/bin name clash on Windows (cargo#8519).

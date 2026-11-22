@@ -5,7 +5,7 @@
 ```powershell
 npm install
 npm run tauri dev          # окно с горячей перезагрузкой UI
-cargo build -p livingdocs  # exe для хука Stop: target\debug\livingdocs.exe
+cargo build -p livingdocs  # exe для хука Stop: target\debug\livingdocs.exe; рядом консольный livingdocs-cli.exe
 ```
 
 Холодная сборка свежего checkout занимает около 10 минут. На машине с 6 ГБ памяти собирайте и тестируйте с `-j 2`.

@@ -13,9 +13,22 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    launch(cli::parse(&command_line()))
+}
+
+/// Entry of the console binary `livingdocs-cli`: shells wait for it, so `sync` prints its
+/// outcome and exit code where it was typed; it never opens the window.
+pub fn run_without_window() {
+    launch(cli::parse_without_window(&command_line()))
+}
+
+fn command_line() -> Vec<std::ffi::OsString> {
+    std::env::args_os().skip(1).collect()
+}
+
+fn launch(launch: Launch) {
     let context = || tauri::generate_context!();
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match cli::parse(&args) {
+    match launch {
         Launch::Window => {
             let context = context();
             read_pdfs_in_child(app_data_dir(&context.config().identifier).as_deref());

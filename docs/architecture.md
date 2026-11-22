@@ -71,7 +71,8 @@ trait MediaGenerator {
 | Файл | Отвечает за |
 |---|---|
 | `lib.rs` | Запуск: окно или `sync` без окна; регистрация команд |
-| `cli.rs` | Разбор аргументов: `sync <папка>`, иначе окно |
+| `cli.rs` | Разбор аргументов: `sync <папка>`, `pdf-pages`, иначе окно; у консольного бинаря вместо окна — подсказка |
+| `main.rs`, `bin/livingdocs-cli.rs` | Два exe над одной `livingdocs_lib`: `livingdocs.exe` — в release GUI-подсистема, без консоли; `livingdocs-cli.exe` — console-подсистема, оболочка ждёт его и получает вывод и код выхода, окна он не открывает |
 | `commands.rs` | `AppState` и команды: `sync`, `ask`, `analyze`, `analysis_state`, `latest_report`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent` |
 | `settings.rs` | `settings.json`: провайдер и путь к `notebooklm.exe` |
 | `background.rs` | Итог фоновой синхронизации на диске, коды выхода |
