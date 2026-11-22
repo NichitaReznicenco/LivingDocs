@@ -129,6 +129,53 @@ fn citation_starting_and_ending_in_markdown_link_texts_marks_the_links_whole() {
     assert_eq!(view.after, "\n");
 }
 
+const BADGE: &str = "[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/o/r/actions/workflows/ci.yml)";
+
+fn project_with_badge() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = project();
+    write(
+        &root,
+        "docs/client/F-002.md",
+        &format!(
+            "# F-002. Сводка\n\nСтатус сборки: {BADGE} — сборка проходит на каждом пулл-реквесте.\n"
+        ),
+    );
+    (dir, root)
+}
+
+#[test]
+fn citation_starting_in_a_badge_caption_marks_the_badge_whole() {
+    let (_dir, root) = project_with_badge();
+
+    let view = open_citation(
+        &root,
+        "Документация заказчика",
+        "CI — сборка проходит на каждом пулл-реквесте",
+    )
+    .unwrap();
+
+    assert_eq!(view.path, "docs/client/F-002.md");
+    assert_eq!(view.before, "# F-002. Сводка\n\nСтатус сборки: ");
+    assert_eq!(
+        view.marked.as_deref(),
+        Some(format!("{BADGE} — сборка проходит на каждом пулл-реквесте").as_str())
+    );
+    assert_eq!(view.after, ".\n");
+}
+
+#[test]
+fn citation_ending_in_a_badge_caption_marks_the_badge_whole() {
+    let (_dir, root) = project_with_badge();
+
+    let view = open_citation(&root, "Документация заказчика", "Статус сборки: CI").unwrap();
+
+    assert_eq!(view.path, "docs/client/F-002.md");
+    assert_eq!(
+        view.marked.as_deref(),
+        Some(format!("Статус сборки: {BADGE}").as_str())
+    );
+}
+
 #[test]
 fn citation_quoting_a_link_with_its_address_is_found_as_before() {
     let (_dir, root) = project();

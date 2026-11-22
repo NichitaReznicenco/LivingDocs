@@ -202,15 +202,19 @@ struct Piece {
     markdown: bool,
 }
 
-/// An inline link or image of a Markdown text, `[text](address)` or `![caption](address)`, on
-/// one line.
-static MARKDOWN_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!?\[[^\]\n]*\](\([^)\n]*\))").expect("valid link pattern"));
+/// An inline link or image of a Markdown text on one line: a badge, `[![caption](image)](address)`,
+/// tried first so that its outer link is not cut after the image, then `[text](address)` or
+/// `![caption](address)`.
+static MARKDOWN_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[!\[[^\]\n]*\](\([^)\n]*\))\](\([^)\n]*\))|!?\[[^\]\n]*\](\([^)\n]*\))")
+        .expect("valid link pattern")
+});
 
-/// Byte ranges of a Markdown link in its text: the whole link, and its address in parentheses.
+/// Byte ranges of a Markdown link in its text: the whole link, and its addresses in parentheses,
+/// in order; a badge has two.
 struct Link {
     whole: Range<usize>,
-    address: Range<usize>,
+    addresses: Vec<Range<usize>>,
 }
 
 fn markdown_links(text: &str) -> Vec<Link> {
@@ -218,7 +222,12 @@ fn markdown_links(text: &str) -> Vec<Link> {
         .captures_iter(text)
         .map(|link| Link {
             whole: link.get(0).expect("a match has its whole").range(),
-            address: link.get(1).expect("a link has its address").range(),
+            addresses: link
+                .iter()
+                .skip(1)
+                .flatten()
+                .map(|address| address.range())
+                .collect(),
         })
         .collect()
 }
@@ -337,7 +346,10 @@ fn locate(piece: &Piece, cited: &str) -> Option<(usize, usize)> {
     }
     let links = markdown_links(&piece.text);
     let (start, end) = found.or_else(|| {
-        let addresses: Vec<Range<usize>> = links.iter().map(|link| link.address.clone()).collect();
+        let addresses: Vec<Range<usize>> = links
+            .iter()
+            .flat_map(|link| link.addresses.iter().cloned())
+            .collect();
         let (haystack, spans) = letters_and_digits_outside(&piece.text, &addresses);
         matched(&haystack, &spans, cited)
     })?;

@@ -1788,6 +1788,32 @@ fn quote_whose_named_file_part_crosses_markdown_links_is_placed_in_that_file() {
     );
 }
 
+const F002_WITH_BADGE: &str = "# F-002. Сводка\n\n\
+                               Статус сборки: [![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/o/r/actions/workflows/ci.yml) — сборка проходит на каждом пулл-реквесте.\n";
+const QUOTES_AROUND_BADGE: &str = "Статус сборки: CI — сборка проходит на каждом пулл-реквесте.";
+
+#[test]
+fn quote_running_through_a_badge_link_is_placed_by_its_caption() {
+    let (_project, root) = project();
+    write(&root, "docs/client/F-001.md", F001_WITH_HISTORY);
+    write(&root, "docs/client/F-002.md", F002_WITH_BADGE);
+    let provider = client_item_citing(QUOTES_AROUND_BADGE);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 0)[0].places,
+        vec![place(
+            Layer::Client,
+            CLIENT,
+            "docs/client/F-002.md",
+            (3, 3),
+            QUOTES_AROUND_BADGE,
+            &[1]
+        )]
+    );
+}
+
 const PDF_PAGE_TOO_LARGE: &str = "=== файл: docs/client/originals/brief.pdf, стр. 99999999999 ===Отчёт о несоответствиях пишется на русском";
 
 #[test]
