@@ -1,0 +1,474 @@
+{
+  "project": "LivingDocs",
+  "since": "b065768",
+  "refs": [
+    {
+      "text": "docs/notebook-account-live-check",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "755a037",
+      "emoji": "📝",
+      "message": "[#badge-link-in-quote] Journal the badge link in quote session",
+      "files": [
+        "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.html",
+        "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.html",
+        "docs/journal/2026-11-09/2026-11-09-ci-github-actions.html",
+        "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.html",
+        "docs/journal/2026-11-09/2026-11-09-doc-packages.html",
+        "docs/journal/2026-11-09/2026-11-09-infographic-button.html",
+        "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.html",
+        "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.html",
+        "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.html",
+        "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.html",
+        "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.html",
+        "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.html",
+        "docs/journal/2026-11-10/2026-11-10-video-overview.html",
+        "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.html",
+        "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.html",
+        "docs/journal/2026-11-13/2026-11-13-flow-artifacts-into-repo.html",
+        "docs/journal/2026-11-16/2026-11-16-client-docs-package.html",
+        "docs/journal/2026-11-16/2026-11-16-mismatch-report-files-and-progress.html",
+        "docs/journal/2026-11-16/2026-11-16-mismatch-report-tracer.html",
+        "docs/journal/2026-11-17/2026-11-17-client-pdf.html",
+        "docs/journal/2026-11-17/2026-11-17-pdf-reader-followups.html",
+        "docs/journal/2026-11-17/2026-11-17-pdf-reader-isolation.html",
+        "docs/journal/2026-11-21/2026-11-21-mismatch-analysis-live-check.html",
+        "docs/journal/2026-11-21/2026-11-21-pr11-review-and-quote-separators.html",
+        "docs/journal/2026-11-21/2026-11-21-quote-across-markdown-links.html",
+        "docs/journal/2026-11-21/2026-11-21-report-commit-uncommitted-edits.html",
+        "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.facts.json",
+        "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.html",
+        "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.json",
+        "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.md",
+        "docs/journal/2026-11-22/2026-11-22-report-footnote-markers.html",
+        "docs/journal/2026-11-22/2026-11-22-report-places-grouped-by-layer.html"
+      ]
+    },
+    {
+      "hash": "7c9db1c",
+      "emoji": "🔀",
+      "message": "Merge pull request #32 from NichitaReznicenco/docs/journal-badge-link-in-quote",
+      "files": []
+    },
+    {
+      "hash": "ece6acb",
+      "emoji": "✨",
+      "message": "[#notebook-account] Tie the project notebook to its Google account",
+      "files": [
+        "CONTEXT.md",
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/src/chat.rs",
+        "crates/livingdocs-core/src/manifest.rs",
+        "crates/livingdocs-core/src/media.rs",
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/provider.rs",
+        "crates/livingdocs-core/src/reconcile.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/chat.rs",
+        "crates/livingdocs-core/tests/common/mod.rs",
+        "crates/livingdocs-core/tests/common/signed_in.rs",
+        "crates/livingdocs-core/tests/fake_provider.rs",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/28-auth-check.json",
+        "crates/livingdocs-core/tests/fixtures/notebooklm/29-auth-check-no-account.json",
+        "crates/livingdocs-core/tests/manifest.rs",
+        "crates/livingdocs-core/tests/media.rs",
+        "crates/livingdocs-core/tests/notebooklm_provider.rs",
+        "crates/livingdocs-core/tests/reconcile.rs",
+        "docs/adr/0002-app-side-manifest-reconciled-with-notebook.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs"
+      ]
+    },
+    {
+      "hash": "d0aa4ea",
+      "emoji": "♻️",
+      "message": "[#notebook-account] Trim the signed-in email once, in the provider",
+      "files": [
+        "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "crates/livingdocs-core/src/reconcile.rs",
+        "crates/livingdocs-core/src/sync.rs"
+      ]
+    },
+    {
+      "hash": "5fd67c3",
+      "emoji": "📝",
+      "message": "[#notebook-account] Close the notebook account ticket",
+      "files": [
+        "docs/issues/012-notebook-account.md"
+      ]
+    },
+    {
+      "hash": "7b3d6cf",
+      "emoji": "🔀",
+      "message": "Merge pull request #33 from NichitaReznicenco/feat/notebook-account",
+      "files": []
+    },
+    {
+      "hash": "4b25719",
+      "emoji": "📝",
+      "message": "[#notebook-account] Record the live account check of ticket 012",
+      "files": [
+        "docs/issues/012-notebook-account.md"
+      ]
+    },
+    {
+      "hash": "8ca9d1b",
+      "emoji": "📝",
+      "message": "[#foreign-notebook-account-hint] Triage the foreign notebook account bug",
+      "files": [
+        "docs/issues/012-notebook-account.md",
+        "docs/issues/038-foreign-notebook-account-hint.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/analysis.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/src/chat.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/manifest.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/media.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/notebooklm_provider.rs",
+      "change": "",
+      "additions": 22,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/provider.rs",
+      "change": "",
+      "additions": 15,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/reconcile.rs",
+      "change": "",
+      "additions": 21,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 63,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/tests/chat.rs",
+      "change": "",
+      "additions": 83,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/mod.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/signed_in.rs",
+      "change": "",
+      "additions": 87,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fake_provider.rs",
+      "change": "",
+      "additions": 7,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/28-auth-check.json",
+      "change": "",
+      "additions": 21,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/notebooklm/29-auth-check-no-account.json",
+      "change": "",
+      "additions": 13,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/manifest.rs",
+      "change": "",
+      "additions": 23,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/media.rs",
+      "change": "",
+      "additions": 51,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/notebooklm_provider.rs",
+      "change": "",
+      "additions": 64,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/reconcile.rs",
+      "change": "",
+      "additions": 199,
+      "deletions": 1
+    },
+    {
+      "path": "docs/adr/0002-app-side-manifest-reconciled-with-notebook.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/012-notebook-account.md",
+      "change": "",
+      "additions": 75,
+      "deletions": 7
+    },
+    {
+      "path": "docs/issues/038-foreign-notebook-account-hint.md",
+      "change": "",
+      "additions": 79,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-first-sync-tracer.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-08/2026-11-08-hash-manifest-freshness.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-ci-github-actions.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-demo-script-defense-polish.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-doc-packages.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-button.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-infographic-survives-restart.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebook-chat-citations.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-notebooklm-provider.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-stop-hook-sync.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-09/2026-11-09-window-without-silent-failures.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-podcast-chat-layout.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-10/2026-11-10-video-overview.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-client-requests-flow-setup.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-11/2026-11-11-redact-short-passwords.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-13/2026-11-13-flow-artifacts-into-repo.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-16/2026-11-16-client-docs-package.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-16/2026-11-16-mismatch-report-files-and-progress.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-16/2026-11-16-mismatch-report-tracer.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-17/2026-11-17-client-pdf.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-17/2026-11-17-pdf-reader-followups.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-17/2026-11-17-pdf-reader-isolation.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-21/2026-11-21-mismatch-analysis-live-check.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-21/2026-11-21-pr11-review-and-quote-separators.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-21/2026-11-21-quote-across-markdown-links.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-21/2026-11-21-report-commit-uncommitted-edits.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.facts.json",
+      "change": "",
+      "additions": 58,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.html",
+      "change": "",
+      "additions": 611,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.json",
+      "change": "",
+      "additions": 140,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-22/2026-11-22-badge-link-in-quote.md",
+      "change": "",
+      "additions": 179,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/journal/2026-11-22/2026-11-22-report-footnote-markers.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/journal/2026-11-22/2026-11-22-report-places-grouped-by-layer.html",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 3,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 82,
+      "deletions": 17
+    }
+  ]
+}
