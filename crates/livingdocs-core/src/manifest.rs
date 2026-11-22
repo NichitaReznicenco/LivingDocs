@@ -14,6 +14,9 @@ use crate::store_file::{project_key_name, write_json_atomically};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub notebook: Option<NotebookId>,
+    /// The Google account sync last worked under; `None` in manifests written before it was
+    /// recorded and for a provider without accounts.
+    pub account: Option<String>,
     /// Package name → what is in the notebook for it.
     pub packages: BTreeMap<String, PackageEntry>,
     pub last_sync: Option<LastSync>,

@@ -15,7 +15,7 @@ use crate::composer::{
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
 use crate::package::PackageKind;
-use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId};
+use crate::provider::{Account, NotebookId, NotebookProvider, ProviderError, SourceId};
 use crate::reconcile::Reconciler;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +108,16 @@ pub enum SyncError {
     Manifest(#[from] ManifestError),
     #[error("Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»")]
     NotSynced,
+    #[error(
+        "Блокнот проекта создан под аккаунтом {recorded}, а вход в Gemini Notebook выполнен \
+         под {current}. Войдите под {recorded}: `notebooklm login --browser chrome`"
+    )]
+    OtherAccount { recorded: String, current: String },
+    #[error(
+        "Блокнот проекта не найден, а аккаунт Gemini Notebook определить не удалось — \
+         проверьте вход: `notebooklm login --browser chrome`"
+    )]
+    AccountUnknown,
     #[error("Файл медиа не сохранён: {0}")]
     MediaStore(std::io::Error),
     #[error("Файл не входит в блокнот: {0}")]
@@ -118,6 +128,20 @@ pub enum SyncError {
     ReportUnreadable { path: String, reason: String },
 }
 
+const OTHER_ACCOUNT_WITHOUT_EMAILS: &str = "Блокнот проекта создан под другим Google-аккаунтом, \
+                                            чем текущий вход в Gemini Notebook. Подробности — в окне LivingDocs";
+
+impl SyncError {
+    /// The message for output the app does not keep to itself (the `Stop` hook's stderr lands in
+    /// the Claude Code transcript); `None` when the message holds no personal data.
+    pub fn without_personal_data(&self) -> Option<&'static str> {
+        match self {
+            SyncError::OtherAccount { .. } => Some(OTHER_ACCOUNT_WITHOUT_EMAILS),
+            _ => None,
+        }
+    }
+}
+
 /// The notebook a finished sync left in the manifest; without one there is nothing to work from.
 pub(crate) fn synced_notebook(manifest: &Manifest) -> Result<&NotebookId, SyncError> {
     match &manifest.notebook {
@@ -126,10 +150,45 @@ pub(crate) fn synced_notebook(manifest: &Manifest) -> Result<&NotebookId, SyncEr
     }
 }
 
-/// A notebook the provider no longer knows (the fake one after a restart) needs a new sync.
-pub(crate) fn lost_notebook_is_not_synced(error: ProviderError) -> SyncError {
+/// Whether a notebook the provider cannot find is truly gone, or only out of sight of the account
+/// signed in now; an account that cannot be told is never taken for the recorded one.
+pub(crate) fn lost_notebook_account(
+    recorded: Option<&str>,
+    current: &Account,
+) -> Result<(), SyncError> {
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    match current {
+        Account::NotSupported => Ok(()),
+        Account::Unknown => Err(SyncError::AccountUnknown),
+        Account::Known(current) if same_account(recorded, current) => Ok(()),
+        Account::Known(current) => Err(SyncError::OtherAccount {
+            recorded: recorded.to_string(),
+            current: current.trim().to_string(),
+        }),
+    }
+}
+
+/// Google treats addresses case-insensitively; the CLI may pad them.
+fn same_account(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
+/// A notebook the provider no longer knows (the fake one after a restart) needs a new sync,
+/// unless it may only be in another account; the account is asked for only then.
+pub(crate) fn lost_notebook(
+    error: ProviderError,
+    manifest: &Manifest,
+    provider: &dyn NotebookProvider,
+) -> SyncError {
     match error {
-        ProviderError::NotebookNotFound(_) => SyncError::NotSynced,
+        ProviderError::NotebookNotFound(_) => {
+            match lost_notebook_account(manifest.account.as_deref(), &provider.account()) {
+                Ok(()) => SyncError::NotSynced,
+                Err(error) => error,
+            }
+        }
         other => other.into(),
     }
 }

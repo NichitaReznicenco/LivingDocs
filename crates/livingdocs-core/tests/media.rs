@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use common::built_at;
+use common::signed_in::SignedIn;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{MediaStore, project_media};
@@ -489,4 +490,54 @@ fn image_that_cannot_be_put_in_place_leaves_no_partial_file() {
         "{result:?}"
     );
     assert!(!kept.with_extension("png.part").exists());
+}
+
+#[test]
+fn media_of_a_notebook_lost_under_another_account_names_both_accounts() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    synced(
+        &root,
+        &SignedIn::as_email("owner@example.com", &FakeProvider::new()),
+        &app,
+    );
+    let restarted = FakeProvider::new();
+    let colleague = SignedIn::as_email("colleague@example.com", &restarted);
+
+    let result = project_media(
+        &root,
+        MediaKind::Infographic,
+        &colleague,
+        &app.manifests,
+        &app.media,
+    );
+
+    assert!(
+        matches!(&result, Err(SyncError::OtherAccount { recorded, current })
+            if recorded == "owner@example.com" && current == "colleague@example.com"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn media_of_a_notebook_lost_under_the_same_account_asks_to_sync_again() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    synced(
+        &root,
+        &SignedIn::as_email("owner@example.com", &FakeProvider::new()),
+        &app,
+    );
+    let restarted = FakeProvider::new();
+    let owner = SignedIn::as_email("owner@example.com", &restarted);
+
+    let result = project_media(
+        &root,
+        MediaKind::Infographic,
+        &owner,
+        &app.manifests,
+        &app.media,
+    );
+
+    assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
 }

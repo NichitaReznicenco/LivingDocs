@@ -10,6 +10,7 @@ use livingdocs_core::provider::{NotebookId, SourceId};
 fn synced_manifest() -> Manifest {
     Manifest {
         notebook: Some(NotebookId("fake-notebook-1".into())),
+        account: Some("owner@example.com".into()),
         packages: BTreeMap::from([(
             "Глоссарий домена".to_string(),
             PackageEntry {
@@ -113,4 +114,26 @@ fn corrupt_manifest_is_an_error_naming_the_file() {
             .starts_with(&format!("манифест {} повреждён: ", file.display())),
         "{error}"
     );
+}
+
+#[test]
+fn manifest_written_before_accounts_were_recorded_reads_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(dir.path());
+    let key = Path::new("D:\\LivingDocs");
+    store.save(key, &Manifest::default()).unwrap();
+    let file = dir.path().join(&file_names(dir.path())[0]);
+    fs::write(
+        &file,
+        r#"{"notebook":"fake-notebook-1","packages":{},"last_sync":null}"#,
+    )
+    .unwrap();
+
+    let manifest = store.load(key).unwrap();
+
+    assert_eq!(
+        manifest.notebook,
+        Some(NotebookId("fake-notebook-1".into()))
+    );
+    assert_eq!(manifest.account, None);
 }

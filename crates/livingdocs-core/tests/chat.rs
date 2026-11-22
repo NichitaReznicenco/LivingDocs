@@ -5,13 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::scripted_cli::{ScriptedRunner, ok};
+use common::signed_in::SignedIn;
 use common::{built_at, commit_all, git, init_repo, pdf_fixture};
 use livingdocs_core::chat::{ChatAnswer, Citation, CitedPage, ask_project};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
 use livingdocs_core::notebooklm_provider::NotebookLmProvider;
 use livingdocs_core::package::PackageKind;
-use livingdocs_core::provider::{NotebookId, NotebookProvider, SourceId};
+use livingdocs_core::provider::{Account, NotebookId, NotebookProvider, SourceId};
 use livingdocs_core::sync::{SyncError, sync_project};
 
 const GLOSSARY_SOURCE: &str = "2737cbdc-8fdc-465a-8f01-b5b63585e7a9";
@@ -83,6 +84,7 @@ fn citations_of_a_sample_answer_name_the_package_commit_and_build_date() {
         &root,
         &Manifest {
             notebook: Some(NotebookId("25a31d2e-134e-4403-a2df-b511450d4ee7".into())),
+            account: None,
             packages: BTreeMap::from([
                 (
                     "Глоссарий домена".to_string(),
@@ -168,6 +170,7 @@ fn notebook_the_provider_no_longer_has_asks_to_sync_again() {
         &root,
         &Manifest {
             notebook: Some(NotebookId("fake-notebook-1".into())),
+            account: None,
             packages: BTreeMap::from([(
                 "Глоссарий домена".to_string(),
                 entry("fake-source-2", "9c1e5d2", "2026-11-09 10:00 +02:00"),
@@ -389,6 +392,7 @@ fn citation_of_a_part_of_the_client_documentation_is_of_the_client_kind() {
         &root,
         &Manifest {
             notebook: Some(notebook),
+            account: None,
             packages: BTreeMap::from([(
                 "Документация заказчика (часть 2 из 3)".to_string(),
                 entry(&source.0, "9c1e5d2", "2026-11-16 10:00 +02:00"),
@@ -401,4 +405,82 @@ fn citation_of_a_part_of_the_client_documentation_is_of_the_client_kind() {
 
     let kinds: Vec<Option<PackageKind>> = answer.citations.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, vec![Some(PackageKind::Client)]);
+}
+
+const OWNER: &str = "owner@example.com";
+const COLLEAGUE: &str = "colleague@example.com";
+
+/// A project synced under `account` into a notebook the provider asked next no longer finds.
+fn synced_under(
+    account: Option<&str>,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    tempfile::TempDir,
+    FileManifestStore,
+) {
+    let (project, root) = project_root();
+    let (app, store) = app_store();
+    save_manifest(
+        &store,
+        &root,
+        &Manifest {
+            notebook: Some(NotebookId("fake-notebook-1".into())),
+            account: account.map(str::to_string),
+            packages: BTreeMap::from([(
+                "Глоссарий домена".to_string(),
+                entry("fake-source-2", "9c1e5d2", "2026-11-09 10:00 +02:00"),
+            )]),
+            last_sync: None,
+        },
+    );
+    (project, root, app, store)
+}
+
+#[test]
+fn notebook_lost_under_another_account_names_both_instead_of_asking_to_sync() {
+    let (_project, root, _app, store) = synced_under(Some(OWNER));
+    let restarted = FakeProvider::new();
+    let colleague = SignedIn::as_email(COLLEAGUE, &restarted);
+
+    let error = ask_project(&root, "Почему ядро на Rust?", &colleague, &store).unwrap_err();
+
+    assert!(
+        matches!(&error, SyncError::OtherAccount { recorded, current }
+            if recorded == OWNER && current == COLLEAGUE),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn notebook_lost_under_the_same_account_asks_to_sync_again() {
+    let (_project, root, _app, store) = synced_under(Some(OWNER));
+    let restarted = FakeProvider::new();
+    let owner = SignedIn::as_email(OWNER, &restarted);
+
+    let error = ask_project(&root, "Почему ядро на Rust?", &owner, &store).unwrap_err();
+
+    assert!(matches!(error, SyncError::NotSynced), "{error:?}");
+}
+
+#[test]
+fn notebook_lost_with_the_account_unknown_asks_to_check_the_login() {
+    let (_project, root, _app, store) = synced_under(Some(OWNER));
+    let restarted = FakeProvider::new();
+    let unknown = SignedIn::with(Account::Unknown, &restarted);
+
+    let error = ask_project(&root, "Почему ядро на Rust?", &unknown, &store).unwrap_err();
+
+    assert!(matches!(error, SyncError::AccountUnknown), "{error:?}");
+}
+
+#[test]
+fn answered_question_never_asks_for_the_account() {
+    let provider = FakeProvider::new();
+    let (_project, root, _app, store, _commit) = synced_project_with_decision(&provider);
+    let owner = SignedIn::as_email(OWNER, &provider);
+
+    ask_project(&root, "Почему ядро на Rust?", &owner, &store).unwrap();
+
+    assert_eq!(owner.account_checks(), 0);
 }

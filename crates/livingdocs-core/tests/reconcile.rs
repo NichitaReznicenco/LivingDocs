@@ -1,13 +1,16 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::signed_in::SignedIn;
 use livingdocs_core::composer::PackageOutcome;
 use livingdocs_core::fake_provider::{FakeProvider, WriteOp};
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::{Package, content_hash};
 use livingdocs_core::provider::{
-    Answer, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+    Account, Answer, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
 use livingdocs_core::sync::{PackageStatus, SyncError, SyncSummary, SyncTarget, sync_packages};
 
@@ -677,4 +680,199 @@ fn interrupted_sync_is_completed_by_the_next_one() {
         bench.sync(&provider, changed_set()).unwrap();
         assert_eq!(writes_after(&provider, before), vec![], "fail_at={fail_at}");
     }
+}
+
+const OWNER: &str = "owner@example.com";
+const COLLEAGUE: &str = "colleague@example.com";
+
+impl Bench {
+    fn recorded_account(&self) -> Option<String> {
+        self.store().load(Path::new(PROJECT_KEY)).unwrap().account
+    }
+
+    fn manifest_bytes(&self) -> Vec<u8> {
+        let files: Vec<PathBuf> = fs::read_dir(&self.manifests)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        fs::read(&files[0]).unwrap()
+    }
+
+    /// A first sync by the owner, whose notebook the next provider no longer finds.
+    fn synced_by_owner(&self) {
+        self.sync(&SignedIn::as_email(OWNER, &FakeProvider::new()), abc())
+            .unwrap();
+    }
+}
+
+fn all_added(summary: &SyncSummary) -> bool {
+    summary
+        .packages
+        .iter()
+        .all(|p| matches!(p.status, PackageStatus::Added { .. }))
+}
+
+#[test]
+fn sync_records_the_account_it_works_under_asking_for_it_once() {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    let owner = SignedIn::as_email(OWNER, &provider);
+
+    bench.sync(&owner, abc()).unwrap();
+
+    assert_eq!(bench.recorded_account().as_deref(), Some(OWNER));
+    assert_eq!(owner.account_checks(), 1);
+}
+
+#[test]
+fn lost_notebook_under_another_account_stops_the_sync_naming_both() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let manifest_before = bench.manifest_bytes();
+    let other_account = FakeProvider::new();
+
+    let error = bench
+        .sync(&SignedIn::as_email(COLLEAGUE, &other_account), abc())
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, SyncError::OtherAccount { recorded, current }
+            if recorded == OWNER && current == COLLEAGUE),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Блокнот проекта создан под аккаунтом owner@example.com, а вход в Gemini Notebook \
+         выполнен под colleague@example.com. Войдите под owner@example.com: \
+         `notebooklm login --browser chrome`"
+    );
+    assert_eq!(other_account.writes(), vec![]);
+    assert_eq!(bench.manifest_bytes(), manifest_before);
+}
+
+#[test]
+fn lost_notebook_under_the_same_account_is_recreated_whatever_the_case_and_spaces() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let forgetful = FakeProvider::new();
+
+    let summary = bench
+        .sync(
+            &SignedIn::as_email(" Owner@Example.COM ", &forgetful),
+            abc(),
+        )
+        .unwrap();
+
+    assert!(all_added(&summary), "{summary:?}");
+    assert_eq!(sorted_titles(&forgetful), vec!["A", "B", "C"]);
+}
+
+#[test]
+fn manifest_written_without_an_account_syncs_as_before_and_gets_one() {
+    let bench = Bench::new();
+    bench.sync(&FakeProvider::new(), abc()).unwrap();
+    assert_eq!(bench.recorded_account(), None);
+    let forgetful = FakeProvider::new();
+
+    let summary = bench
+        .sync(&SignedIn::as_email(COLLEAGUE, &forgetful), abc())
+        .unwrap();
+
+    assert!(all_added(&summary), "{summary:?}");
+    assert_eq!(bench.recorded_account().as_deref(), Some(COLLEAGUE));
+}
+
+#[test]
+fn lost_notebook_with_the_account_unknown_stops_the_sync() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let manifest_before = bench.manifest_bytes();
+    let forgetful = FakeProvider::new();
+
+    let error = bench
+        .sync(&SignedIn::with(Account::Unknown, &forgetful), abc())
+        .unwrap_err();
+
+    assert!(matches!(error, SyncError::AccountUnknown), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "Блокнот проекта не найден, а аккаунт Gemini Notebook определить не удалось — \
+         проверьте вход: `notebooklm login --browser chrome`"
+    );
+    assert_eq!(forgetful.writes(), vec![]);
+    assert_eq!(bench.manifest_bytes(), manifest_before);
+}
+
+#[test]
+fn unknown_account_without_one_recorded_recreates_the_lost_notebook() {
+    let bench = Bench::new();
+    bench.sync(&FakeProvider::new(), abc()).unwrap();
+    let forgetful = FakeProvider::new();
+
+    let summary = bench
+        .sync(&SignedIn::with(Account::Unknown, &forgetful), abc())
+        .unwrap();
+
+    assert!(all_added(&summary), "{summary:?}");
+    assert_eq!(bench.recorded_account(), None);
+}
+
+#[test]
+fn provider_without_accounts_recreates_the_lost_notebook_and_keeps_the_recorded_one() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let forgetful = FakeProvider::new();
+
+    let summary = bench.sync(&forgetful, abc()).unwrap();
+
+    assert!(all_added(&summary), "{summary:?}");
+    assert_eq!(bench.recorded_account().as_deref(), Some(OWNER));
+}
+
+#[test]
+fn notebook_another_account_can_still_see_keeps_its_owner_recorded() {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    bench
+        .sync(&SignedIn::as_email(OWNER, &provider), abc())
+        .unwrap();
+
+    bench
+        .sync(&SignedIn::as_email(COLLEAGUE, &provider), abc())
+        .unwrap();
+
+    assert_eq!(bench.recorded_account().as_deref(), Some(OWNER));
+}
+
+#[test]
+fn sync_of_a_found_notebook_with_its_account_recorded_never_asks_for_the_account() {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    bench
+        .sync(&SignedIn::as_email(OWNER, &provider), abc())
+        .unwrap();
+    let owner = SignedIn::as_email(OWNER, &provider);
+
+    bench.sync(&owner, changed_set()).unwrap();
+
+    assert_eq!(owner.account_checks(), 0);
+}
+
+#[test]
+fn account_learned_for_an_old_manifest_is_kept_even_if_the_sync_fails_before_any_write() {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    bench.sync(&provider, abc()).unwrap();
+    let offline = FlakyProvider {
+        inner: &provider,
+        fail_at: 1,
+        writes: AtomicUsize::new(0),
+    };
+
+    bench
+        .sync(&SignedIn::as_email(OWNER, &offline), changed_set())
+        .unwrap_err();
+
+    assert_eq!(bench.recorded_account().as_deref(), Some(OWNER));
 }

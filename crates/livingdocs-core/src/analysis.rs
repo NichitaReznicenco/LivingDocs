@@ -17,8 +17,8 @@ use crate::package::{HISTORY_NAME, PackageKind};
 use crate::provider::{Answer, NotebookId, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{
-    PackageStatus, SyncError, SyncSummary, lost_notebook_is_not_synced, project_key,
-    sync_project_noting_edits, synced_notebook,
+    PackageStatus, SyncError, SyncSummary, lost_notebook, project_key, sync_project_noting_edits,
+    synced_notebook,
 };
 
 /// One of the three parts of a project compared with each other; the journal is none of them.
@@ -465,7 +465,7 @@ fn ask_pairs(
                 });
                 let answer = provider
                     .ask(notebook, &pair.question(), &sources)
-                    .map_err(|error| progress.fail(lost_notebook_is_not_synced(error)))?;
+                    .map_err(|error| progress.fail(lost_notebook(error, manifest, provider)))?;
                 Ok(answer)
             }
         };
