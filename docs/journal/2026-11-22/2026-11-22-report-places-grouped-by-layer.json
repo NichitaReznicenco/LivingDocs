@@ -1,0 +1,141 @@
+{
+  "title": "Отчёт о несоответствиях: места пункта по слоям пары",
+  "date": "2026-11-22",
+  "slug": "report-places-grouped-by-layer",
+  "accent": { "light": "#2f5f73", "dark": "#7fb8cc" },
+  "refs": [
+    { "text": "Тикет 036", "status": "ok", "label": "done — 9d7388d" },
+    { "text": "PR #29", "status": "ok", "label": "слит в main — d3eb512" }
+  ],
+  "metrics": [
+    { "label": "cargo test --workspace", "value": "339 / 339", "note": "0 failed, -j 1" },
+    { "label": "Новые тесты", "value": "+1", "note": "analysis 52 → 53" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Точные строки пункта идут сначала по левому слою пары, затем по правому; внутри слоя — в порядке сносок.",
+      "Окно и Markdown-отчёт показывают места в этом порядке: порядок задаётся там, где места собираются.",
+      "Отчёт, сохранённый раньше, показывается в сохранённом порядке — при загрузке места не пересортировываются.",
+      "`livingdocs.exe` в `D:\\LivingDocs` пересобран с `main` @ `d3eb512` — Stop-хук синхронизирует новой сборкой."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "cargo test -p livingdocs-core --test analysis places_of_an_item_go_left_layer_first", "note": "пункт со сносками вперемешку: код, глоссарий, код, глоссарий" }
+    ],
+    "steps": [
+      "Запустить анализ несоответствий в окне.",
+      "В пункте, где блокнот ссылается на обе стороны вперемешку, блок «Точные строки» перечисляет сначала все места левого слоя пары (например, документации заказчика), затем все места правого."
+    ],
+    "behavior": [
+      { "where": "Точные строки пункта", "before": "в порядке сносок: заказчик, заказчик, техдокументация, техдокументация, заказчик", "after": "сначала все места левого слоя, затем правого; внутри слоя — по сноскам" },
+      { "where": "Сохранённый ранее отчёт", "before": "в сохранённом порядке", "after": "без изменений — в сохранённом порядке" }
+    ],
+    "limits": [
+      "Повторяющиеся места не сливаются и не удаляются; внутри слоя нет сортировки по пути или строкам — вне рамок тикета."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "code", "kind": "changed", "what": "`places()` в `analysis.rs`", "before": "места в порядке сносок пункта", "after": "стабильная сортировка по ключу «не левый слой пары»" },
+      { "scope": "code", "kind": "changed", "what": "`report_on()`", "before": "не знал слоёв пары", "after": "получает `pair.left` и передаёт его в `places()`" },
+      { "scope": "code", "kind": "new", "what": "Тест `places_of_an_item_go_left_layer_first_each_in_footnote_order`", "after": "места пункта и блок «Точные строки» Markdown-отчёта" },
+      { "scope": "arch", "kind": "changed", "what": "Spec `mismatch-analysis.md`, «Точные строки»", "before": "порядок мест не задан", "after": "левый слой, затем правый; внутри слоя — по сноскам; сохранённый отчёт — как сохранён" }
+    ],
+    "overview": [
+      "`analyze_project` собирает `PairReport` для каждой пары `PAIRS`; для отвеченной пары `report_on` режет ответ на пункты, а `places` превращает сноски пункта в места. Теперь `report_on` получает левый слой пары и передаёт его в `places`, которая после сбора и склейки мест сортирует их одним вызовом `sort_by_key`.",
+      "Сортировка стабильная, а ключ булев: `false` (левый слой) раньше `true`, равные ключи сохраняют исходный порядок — порядок сносок. Отдельный индекс сноски не нужен.",
+      "Окно получает `Item.places` через IPC-снимок, Markdown-отчёт пишется из той же структуры — обе стороны следуют порядку без правок в `report_files` и во фронте. Загрузка сохранённого JSON ничего не пересобирает."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "places",
+        "where": "crates/livingdocs-core/src/analysis.rs",
+        "signature": "fn places(text: &str, references: &[Reference], left: Layer, manifest: &Manifest, catalog: &Catalog) -> Vec<Place>",
+        "text": [
+          "Идёт по сноскам пункта в порядке появления, превращает каждую в место и склеивает сноски на одни и те же строки в одно место. В конце места стабильно сортируются по ключу `place.layer != left`.",
+          "Левый слой берётся из пары явно, а не из порядка вариантов `Layer`: во всех трёх `PAIRS` левый слой и так стоит раньше в enum, но эта связь неявная и сломалась бы молча при перестановке вариантов."
+        ],
+        "code": "    for number in footnotes(text, last) {\n        for reference in references.iter().filter(|r| r.number == number) {\n            let Some(place) = place(reference, manifest, catalog) else {\n                continue;\n            };\n            let at = |p: &Place| (p.path.clone(), p.page, p.line_from, p.line_to);\n            match places.iter_mut().find(|p| at(p) == at(&place)) {\n                Some(known) if known.footnotes.contains(&number) => {}\n                Some(known) => known.footnotes.push(number),\n                None => places.push(place),\n            }\n        }\n    }\n    places.sort_by_key(|place| place.layer != left);\n    places",
+        "lang": "rust"
+      },
+      {
+        "kind": "test",
+        "name": "places_of_an_item_go_left_layer_first_each_in_footnote_order",
+        "where": "crates/livingdocs-core/tests/analysis.rs",
+        "signature": "fn places_of_an_item_go_left_layer_first_each_in_footnote_order()",
+        "text": [
+          "Пара «техническая документация ↔ код», сноски: код [1], глоссарий [2], код [3], глоссарий [4]. Ожидание: глоссарий [2], глоссарий [4], код [1], код [3] — и в `Item.places`, и в блоке «Точные строки» Markdown-отчёта.",
+          "Внутри каждого слоя порядок сносок обратен порядку строк (глоссарий 4 → 3, код 2 → 1), поэтому сортировка по строкам или по пути тест не пройдёт."
+        ]
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/analysis.rs", "change": "`report_on` и `places` получают левый слой пары; места сортируются по слоям" },
+      { "path": "crates/livingdocs-core/tests/analysis.rs", "change": "тест порядка мест по слоям и в Markdown-отчёте" },
+      { "path": "docs/issues/036-report-places-grouped-by-layer.md", "change": "раздел «План», `Status: done`, критерии отмечены" },
+      { "path": "docs/specs/mismatch-analysis.md", "change": "порядок мест пункта в «Точных строках»" }
+    ],
+    "decisions": [
+      {
+        "title": "Сортировать при сборке мест, а не при выводе",
+        "why": "окно и Markdown-отчёт получают одну упорядоченную структуру; сохранённые отчёты остаются как были",
+        "rejected": "сортировка в `report_files` и во фронте — два места с одной логикой, и старый отчёт в окне пересортировывался бы"
+      },
+      {
+        "title": "Ключ — левый слой пары, а не `Ord` для `Layer`",
+        "why": "порядок задаёт пара вопроса, а не объявление enum",
+        "rejected": "`derive(Ord)` на `Layer` — совпадает с `PAIRS` случайно и ломается молча при перестановке вариантов"
+      }
+    ],
+    "misses": [
+      {
+        "title": "Clippy снят при нехватке памяти",
+        "symptom": "Background command \"Run clippy with warnings as errors\" was stopped because the system is running low on memory",
+        "cause": "фоновая задача на машине с 6 ГБ, сессия простаивала — Claude Code снимает такие задачи при нехватке RAM",
+        "fix": "закрыт `vctip`, clippy запущен в переднем плане с `-j 1` — exit 0 за 2 мин",
+        "lesson": "clippy, который очередь не принимает, запускать в переднем плане: такую задачу при простое не снимают"
+      },
+      {
+        "title": "Живые отчёты в фактах журнала",
+        "symptom": "Файлы (8, +878 −9) … docs/mismatches/2026-11-21-1106.json +291 −0 · новый",
+        "cause": "`init` журнала добавляет неотслеживаемые файлы, а в `D:\\LivingDocs\\docs\\mismatches\\` лежат некоммитящиеся отчёты прошлых сессий",
+        "fix": "временная строка `docs/mismatches/` в `.git/info/exclude` на время `init`, затем убрана — 4 файла, +82 −9",
+        "lesson": "`init` журнала после слияния запускать из чистого worktree или исключать `docs/mismatches/`"
+      }
+    ],
+    "gates": [
+      { "name": "cargo test -p livingdocs-core --test analysis (новый тест)", "result": "FAILED: места в порядке сносок", "status": "info", "scope": "RED" },
+      { "name": "cargo test -p livingdocs-core --test analysis", "result": "53 / 53", "status": "ok", "scope": "GREEN" },
+      { "name": "cargo fmt --all -- --check", "result": "чисто", "status": "ok" },
+      { "name": "cargo clippy --workspace --all-targets -j 1 -- -D warnings", "result": "0 предупреждений", "status": "ok" },
+      { "name": "cargo test --workspace -j 1", "result": "339 / 339", "status": "ok", "scope": "527 с, через очередь" },
+      { "name": "cargo build -p livingdocs -j 1", "result": "exit 0", "status": "ok", "scope": "main @ d3eb512" }
+    ],
+    "gatesNote": "Ревью не проводилось: правка на три строки закрыта регрессионным тестом с доказанным RED. IPC и фронт не менялись — `npm test` не запускался.",
+    "log": [
+      { "phase": "План", "text": "Тир S; worktree `D:\\LivingDocs-036` от `main` @ `82e7b89`; «План» в тикете, шов — `analyze_project` со скриптованным провайдером." },
+      { "phase": "RED", "text": "Тест со сносками вперемешку упал: места шли код, глоссарий, код, глоссарий." },
+      { "phase": "GREEN", "text": "`places` сортирует по левому слою пары; `analysis` 53/53; фраза о порядке в spec." },
+      { "phase": "Проверки", "text": "Clippy в фоне снят при нехватке памяти; после закрытия `vctip` — в переднем плане, затем полный прогон 339/339." },
+      { "phase": "Коммиты", "text": "✨ `9d7388d` и 📝 закрытие тикета `1cfff80`; ветка запушена, PR #29 слит в `main`." },
+      { "phase": "После слияния", "text": "`main` подтянут до `d3eb512`, `livingdocs.exe` пересобран, worktree `D:\\LivingDocs-036` убран; локальная ветка оставлена." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Тикет 037", "text": "Ссылка-значок в цитате — в `todo`." },
+      { "title": "Локальная ветка `feat/report-places-by-layer`", "text": "Слита в `main` через PR #29, не удалена — удаляется по явной просьбе." }
+    ],
+    "closes": [
+      { "title": "PR ветки `feat/report-footnote-markers`", "date": "2026-11-22" },
+      { "title": "Тикеты 036–037", "date": "2026-11-22" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/036-report-places-grouped-by-layer.md" },
+      { "label": "Spec", "text": "docs/specs/mismatch-analysis.md" },
+      { "label": "ADR", "text": "docs/adr/0005-mismatch-report-from-citations.md" }
+    ]
+  }
+}
