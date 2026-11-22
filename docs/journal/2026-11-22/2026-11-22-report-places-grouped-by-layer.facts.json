@@ -1,0 +1,64 @@
+{
+  "project": "LivingDocs",
+  "since": "82e7b89",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "9d7388d",
+      "emoji": "✨",
+      "message": "[#report-places-grouped-by-layer] Group an item's places by the pair's layers",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/tests/analysis.rs",
+        "docs/issues/036-report-places-grouped-by-layer.md",
+        "docs/specs/mismatch-analysis.md"
+      ]
+    },
+    {
+      "hash": "1cfff80",
+      "emoji": "📝",
+      "message": "[#report-places-grouped-by-layer] Close the report places grouped by layer ticket",
+      "files": [
+        "docs/issues/036-report-places-grouped-by-layer.md"
+      ]
+    },
+    {
+      "hash": "d3eb512",
+      "emoji": "🔀",
+      "message": "Merge pull request #29 from NichitaReznicenco/feat/report-places-by-layer",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/analysis.rs",
+      "change": "",
+      "additions": 7,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/tests/analysis.rs",
+      "change": "",
+      "additions": 55,
+      "deletions": 0
+    },
+    {
+      "path": "docs/issues/036-report-places-grouped-by-layer.md",
+      "change": "",
+      "additions": 19,
+      "deletions": 4
+    },
+    {
+      "path": "docs/specs/mismatch-analysis.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    }
+  ]
+}
