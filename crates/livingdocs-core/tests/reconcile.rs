@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::denying::Denying;
 use common::signed_in::SignedIn;
 use livingdocs_core::composer::PackageOutcome;
 use livingdocs_core::fake_provider::{FakeProvider, WriteOp};
@@ -828,6 +829,154 @@ fn provider_without_accounts_recreates_the_lost_notebook_and_keeps_the_recorded_
 
     assert!(all_added(&summary), "{summary:?}");
     assert_eq!(bench.recorded_account().as_deref(), Some(OWNER));
+}
+
+/// A refused notebook still exists: the sync must stop before it forgets it or makes another.
+fn sync_refused_with_nothing_changed(
+    bench: &Bench,
+    provider: &dyn NotebookProvider,
+    behind: &FakeProvider,
+) -> SyncError {
+    let manifest_before = bench.manifest_bytes();
+
+    let error = bench.sync(provider, abc()).unwrap_err();
+
+    assert_eq!(behind.writes(), vec![]);
+    assert_eq!(bench.manifest_bytes(), manifest_before);
+    error
+}
+
+#[test]
+fn denied_notebook_under_another_account_stops_the_sync_naming_both() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+
+    let error = sync_refused_with_nothing_changed(
+        &bench,
+        &SignedIn::as_email(COLLEAGUE, &denying),
+        &behind,
+    );
+
+    assert!(
+        matches!(&error, SyncError::OtherAccount { recorded, current }
+            if recorded == OWNER && current == COLLEAGUE),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn denied_notebook_with_the_account_unknown_stops_the_sync() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+
+    let error = sync_refused_with_nothing_changed(
+        &bench,
+        &SignedIn::with(Account::Unknown, &denying),
+        &behind,
+    );
+
+    assert!(matches!(error, SyncError::AccountUnknown), "{error:?}");
+}
+
+#[test]
+fn denied_notebook_under_the_same_account_is_never_recreated() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+    let owner = SignedIn::as_email(" Owner@Example.COM ", &denying);
+
+    let error = sync_refused_with_nothing_changed(&bench, &owner, &behind);
+
+    assert!(
+        matches!(error, SyncError::NotebookAccessDenied),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Нет доступа к блокноту проекта под текущим аккаунтом Gemini Notebook: доступ мог быть \
+         отозван, или блокнот принадлежит другому аккаунту. Проверьте доступ к блокноту на \
+         notebooklm.google.com"
+    );
+    assert_eq!(owner.account_checks(), 1);
+}
+
+#[test]
+fn denied_notebook_without_a_recorded_account_is_never_recreated() {
+    let bench = Bench::new();
+    bench.sync(&FakeProvider::new(), abc()).unwrap();
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+
+    let error = sync_refused_with_nothing_changed(
+        &bench,
+        &SignedIn::as_email(COLLEAGUE, &denying),
+        &behind,
+    );
+
+    assert!(
+        matches!(error, SyncError::NotebookAccessDenied),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn denied_notebook_of_a_provider_without_accounts_is_never_recreated() {
+    let bench = Bench::new();
+    bench.synced_by_owner();
+    let behind = FakeProvider::new();
+
+    let error = sync_refused_with_nothing_changed(&bench, &Denying::new(&behind), &behind);
+
+    assert!(
+        matches!(error, SyncError::NotebookAccessDenied),
+        "{error:?}"
+    );
+}
+
+/// The owner's notebook, then a sync with a changed package by `account` through a provider
+/// that lists the notebook but refuses to write to it.
+fn write_refused_to(account: &str) -> SyncError {
+    let bench = Bench::new();
+    let provider = FakeProvider::new();
+    bench
+        .sync(&SignedIn::as_email(OWNER, &provider), abc())
+        .unwrap();
+    let before = provider.writes().len();
+    let viewer = Denying::read_only(&provider);
+
+    let error = bench
+        .sync(&SignedIn::as_email(account, &viewer), changed_set())
+        .unwrap_err();
+
+    assert_eq!(writes_after(&provider, before), vec![]);
+    only_notebook(&provider);
+    error
+}
+
+#[test]
+fn notebook_shared_for_viewing_with_another_account_names_both_on_the_first_write() {
+    let error = write_refused_to(COLLEAGUE);
+
+    assert!(
+        matches!(&error, SyncError::OtherAccount { recorded, current }
+            if recorded == OWNER && current == COLLEAGUE),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn write_refused_under_the_same_account_says_access_is_denied() {
+    let error = write_refused_to(OWNER);
+
+    assert!(
+        matches!(error, SyncError::NotebookAccessDenied),
+        "{error:?}"
+    );
 }
 
 #[test]

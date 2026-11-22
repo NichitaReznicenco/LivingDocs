@@ -624,9 +624,10 @@ impl From<SyncError> for CommandError {
     fn from(error: SyncError) -> Self {
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
-            SyncError::Provider(_) | SyncError::OtherAccount { .. } | SyncError::AccountUnknown => {
-                ErrorKind::Provider
-            }
+            SyncError::Provider(_)
+            | SyncError::OtherAccount { .. }
+            | SyncError::AccountUnknown
+            | SyncError::NotebookAccessDenied => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
             SyncError::MediaStore(_)
@@ -1818,6 +1819,19 @@ mod tests {
         let error = CommandError::from(SyncError::AccountUnknown);
 
         assert_eq!(error.kind, ErrorKind::Provider);
+    }
+
+    #[test]
+    fn notebook_access_denied_reaches_the_window_as_a_provider_error_with_nothing_to_redact() {
+        let error = CommandError::from(SyncError::NotebookAccessDenied);
+
+        assert_eq!(error.kind, ErrorKind::Provider);
+        assert!(
+            error.message.starts_with("Нет доступа к блокноту проекта"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.redacted, None);
     }
 
     #[test]

@@ -19,6 +19,9 @@ const SOURCE_READY_TIMEOUT_SECS: u32 = 300;
 /// notebooklm-py 0.8.6 reports a missing notebook as `NOTEBOOKLM_ERROR` with this phrase.
 const SERVER_NOT_FOUND: &str = "rejected this request (not found)";
 
+/// notebooklm-py 0.8.6 reports a notebook of another Google account (`rpc_code=7`) this way.
+const SERVER_PERMISSION_DENIED: &str = "rejected this request (permission denied)";
+
 const EXCERPT_CHARS: usize = 300;
 
 /// `artifact wait` budget; the prototype's infographic took 130 s.
@@ -193,16 +196,21 @@ fn not_ready(title: &str, error: ProviderError) -> ProviderError {
 }
 
 /// Maps the CLI error envelope `{error: true, code, message}` onto the provider's errors.
+/// A refused notebook is told apart only where "not found" already means the notebook.
 fn classify(reply: &serde_json::Value, missing: Option<ProviderError>) -> ProviderError {
     let code = reply["code"].as_str().unwrap_or_default();
     let message = reply["message"].as_str().unwrap_or(code).to_string();
-    let is_missing =
-        code == "NOT_FOUND" || (code == "NOTEBOOKLM_ERROR" && message.contains(SERVER_NOT_FOUND));
+    let server_says = |phrase| code == "NOTEBOOKLM_ERROR" && message.contains(phrase);
+    let is_missing = code == "NOT_FOUND" || server_says(SERVER_NOT_FOUND);
+    let is_denied = server_says(SERVER_PERMISSION_DENIED);
     match missing {
         _ if code.starts_with("AUTH_") => ProviderError::AuthRequired,
         _ if code == "NETWORK_ERROR" => ProviderError::Network(message),
         _ if code == "RATE_LIMITED" => ProviderError::RateLimited,
         Some(missing) if is_missing => missing,
+        Some(ProviderError::NotebookNotFound(notebook)) if is_denied => {
+            ProviderError::NotebookAccessDenied(notebook)
+        }
         _ => ProviderError::Failed(message),
     }
 }

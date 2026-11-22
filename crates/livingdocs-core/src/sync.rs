@@ -118,6 +118,12 @@ pub enum SyncError {
          проверьте вход: `notebooklm login --browser chrome`"
     )]
     AccountUnknown,
+    #[error(
+        "Нет доступа к блокноту проекта под текущим аккаунтом Gemini Notebook: доступ мог быть \
+         отозван, или блокнот принадлежит другому аккаунту. Проверьте доступ к блокноту на \
+         notebooklm.google.com"
+    )]
+    NotebookAccessDenied,
     #[error("Файл медиа не сохранён: {0}")]
     MediaStore(std::io::Error),
     #[error("Файл не входит в блокнот: {0}")]
@@ -175,6 +181,15 @@ fn same_account(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
+/// A refused notebook still exists, so it is never taken for lost: the accounts are compared as
+/// for a lost one, and where they do not explain the refusal it is reported as it is.
+pub(crate) fn denied_notebook(recorded: Option<&str>, current: &Account) -> SyncError {
+    match lost_notebook_account(recorded, current) {
+        Ok(()) => SyncError::NotebookAccessDenied,
+        Err(error) => error,
+    }
+}
+
 /// A notebook the provider no longer knows (the fake one after a restart) needs a new sync,
 /// unless it may only be in another account; the account is asked for only then.
 pub(crate) fn lost_notebook(
@@ -182,13 +197,15 @@ pub(crate) fn lost_notebook(
     manifest: &Manifest,
     provider: &dyn NotebookProvider,
 ) -> SyncError {
+    let recorded = manifest.account.as_deref();
     match error {
         ProviderError::NotebookNotFound(_) => {
-            match lost_notebook_account(manifest.account.as_deref(), &provider.account()) {
+            match lost_notebook_account(recorded, &provider.account()) {
                 Ok(()) => SyncError::NotSynced,
                 Err(error) => error,
             }
         }
+        ProviderError::NotebookAccessDenied(_) => denied_notebook(recorded, &provider.account()),
         other => other.into(),
     }
 }

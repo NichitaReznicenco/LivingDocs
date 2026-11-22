@@ -222,6 +222,58 @@ fn other_server_errors_do_not_count_as_a_lost_notebook() {
     );
 }
 
+const PERMISSION_DENIED: &str = "30-list-permission-denied";
+
+/// Live sample: a notebook of another Google account is refused, not reported missing.
+#[test]
+fn listing_a_notebook_of_another_account_reports_access_denied() {
+    assert_eq!(
+        listing_fails_with(exit(1, PERMISSION_DENIED)),
+        ProviderError::NotebookAccessDenied(notebook())
+    );
+}
+
+#[test]
+fn adding_a_source_to_a_denied_notebook_reports_access_denied() {
+    let runner = ScriptedRunner::replying([exit(1, PERMISSION_DENIED)]);
+
+    assert_eq!(
+        NotebookLmProvider::new(&runner).add_source(&notebook(), "Тикеты", "текст"),
+        Err(ProviderError::NotebookAccessDenied(notebook()))
+    );
+}
+
+#[test]
+fn asking_a_denied_notebook_reports_access_denied() {
+    let runner = ScriptedRunner::replying([exit(1, PERMISSION_DENIED)]);
+
+    assert_eq!(
+        NotebookLmProvider::new(&runner).ask(&notebook(), "Почему ядро на Rust?", &[]),
+        Err(ProviderError::NotebookAccessDenied(notebook()))
+    );
+}
+
+#[test]
+fn infographic_of_a_denied_notebook_reports_access_denied() {
+    let (result, _) = infographic_with([exit(1, PERMISSION_DENIED)]);
+
+    assert_eq!(result, Err(ProviderError::NotebookAccessDenied(notebook())));
+}
+
+/// Sources stay out of scope: only a notebook call turns the refusal into its own error.
+#[test]
+fn deleting_a_source_of_a_denied_notebook_stays_a_plain_failure() {
+    let runner = ScriptedRunner::replying([exit(1, PERMISSION_DENIED)]);
+    let source = SourceId("00000000".into());
+
+    let result = NotebookLmProvider::new(&runner).delete_source(&notebook(), &source);
+
+    assert!(
+        matches!(&result, Err(ProviderError::Failed(message)) if message.contains("permission denied")),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn deleting_a_missing_source_reports_it_not_found() {
     let runner = ScriptedRunner::replying([exit(1, "16-delete-missing-source")]);

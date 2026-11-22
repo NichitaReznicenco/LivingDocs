@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use common::built_at;
+use common::denying::Denying;
 use common::signed_in::SignedIn;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
@@ -515,6 +516,47 @@ fn media_of_a_notebook_lost_under_another_account_names_both_accounts() {
     assert!(
         matches!(&result, Err(SyncError::OtherAccount { recorded, current })
             if recorded == "owner@example.com" && current == "colleague@example.com"),
+        "{result:?}"
+    );
+}
+
+fn infographic_of_a_denied_notebook(account: &str) -> Result<PathBuf, SyncError> {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    synced(
+        &root,
+        &SignedIn::as_email("owner@example.com", &FakeProvider::new()),
+        &app,
+    );
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+
+    project_media(
+        &root,
+        MediaKind::Infographic,
+        &SignedIn::as_email(account, &denying),
+        &app.manifests,
+        &app.media,
+    )
+}
+
+#[test]
+fn media_of_a_notebook_denied_under_another_account_names_both_accounts() {
+    let result = infographic_of_a_denied_notebook("colleague@example.com");
+
+    assert!(
+        matches!(&result, Err(SyncError::OtherAccount { recorded, current })
+            if recorded == "owner@example.com" && current == "colleague@example.com"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn media_of_a_notebook_denied_under_the_same_account_says_so_instead_of_asking_to_sync() {
+    let result = infographic_of_a_denied_notebook("owner@example.com");
+
+    assert!(
+        matches!(result, Err(SyncError::NotebookAccessDenied)),
         "{result:?}"
     );
 }

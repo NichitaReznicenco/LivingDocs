@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod denying;
 pub mod hostile_pdf;
 pub mod scripted_cli;
 pub mod signed_in;

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::denying::Denying;
 use common::scripted_cli::{ScriptedRunner, ok};
 use common::signed_in::SignedIn;
 use common::{built_at, commit_all, git, init_repo, pdf_fixture};
@@ -472,6 +473,37 @@ fn notebook_lost_with_the_account_unknown_asks_to_check_the_login() {
     let error = ask_project(&root, "Почему ядро на Rust?", &unknown, &store).unwrap_err();
 
     assert!(matches!(error, SyncError::AccountUnknown), "{error:?}");
+}
+
+#[test]
+fn notebook_denied_under_another_account_names_both() {
+    let (_project, root, _app, store) = synced_under(Some(OWNER));
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+    let colleague = SignedIn::as_email(COLLEAGUE, &denying);
+
+    let error = ask_project(&root, "Почему ядро на Rust?", &colleague, &store).unwrap_err();
+
+    assert!(
+        matches!(&error, SyncError::OtherAccount { recorded, current }
+            if recorded == OWNER && current == COLLEAGUE),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn notebook_denied_under_the_same_account_says_so_instead_of_asking_to_sync() {
+    let (_project, root, _app, store) = synced_under(Some(OWNER));
+    let behind = FakeProvider::new();
+    let denying = Denying::new(&behind);
+    let owner = SignedIn::as_email(OWNER, &denying);
+
+    let error = ask_project(&root, "Почему ядро на Rust?", &owner, &store).unwrap_err();
+
+    assert!(
+        matches!(error, SyncError::NotebookAccessDenied),
+        "{error:?}"
+    );
 }
 
 #[test]
