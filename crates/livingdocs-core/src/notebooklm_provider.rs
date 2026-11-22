@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::provider::{
-    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
-    SourceId, SourceInfo,
+    Account, Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
+    Reference, SourceId, SourceInfo,
 };
 
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
@@ -265,6 +265,16 @@ struct Asked {
 }
 
 #[derive(Deserialize)]
+struct AuthChecked {
+    account: Option<SignedIn>,
+}
+
+#[derive(Deserialize)]
+struct SignedIn {
+    email: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct AskedReference {
     citation_number: u32,
     source_id: String,
@@ -385,6 +395,16 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
 
     fn media(&self) -> Option<&dyn MediaGenerator> {
         Some(self)
+    }
+
+    /// Read from the saved login, without a network call; any failure leaves it unknown.
+    fn account(&self) -> Account {
+        self.call::<AuthChecked>(&["auth", "check", "--json"], None, None)
+            .ok()
+            .and_then(|checked| checked.account?.email)
+            .map(|email| email.trim().to_string())
+            .filter(|email| !email.is_empty())
+            .map_or(Account::Unknown, Account::Known)
     }
 }
 

@@ -2,7 +2,8 @@ use std::fs;
 
 use livingdocs_core::fake_provider::{FakeNotebook, FakeProvider, WriteOp};
 use livingdocs_core::provider::{
-    Answer, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+    Account, Answer, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
+    SourceInfo,
 };
 
 #[test]
@@ -369,4 +370,9 @@ fn infographic_of_an_unknown_notebook_is_not_found_and_writes_nothing() {
 
     assert_eq!(result, Err(ProviderError::NotebookNotFound(unknown)));
     assert!(!destination.exists());
+}
+
+#[test]
+fn fake_provider_has_no_account_to_report() {
+    assert_eq!(FakeProvider::new().account(), Account::NotSupported);
 }

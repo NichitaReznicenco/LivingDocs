@@ -9,8 +9,10 @@ use std::path::Path;
 use crate::composer::PackageOutcome;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
 use crate::package::Package;
-use crate::provider::{NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
-use crate::sync::{PackageStatus, PackageSummary, SyncError, SyncTarget, VANISHED_REASON};
+use crate::provider::{Account, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
+use crate::sync::{
+    PackageStatus, PackageSummary, SyncError, SyncTarget, VANISHED_REASON, lost_notebook_account,
+};
 
 pub(crate) struct Reconciler<'a> {
     key: &'a Path,
@@ -23,25 +25,40 @@ pub(crate) struct Reconciler<'a> {
 
 impl<'a> Reconciler<'a> {
     /// A notebook the manifest points to but the provider no longer has is forgotten together
-    /// with the whole manifest, so the sync starts over in a fresh one.
+    /// with the whole manifest but its account, so the sync starts over in a fresh one; unless
+    /// the notebook may only be in another account, which stops the sync with nothing changed.
+    /// The account is asked for at most once, and only when it is needed: to compare with a lost
+    /// notebook, or to be recorded where none is yet; once recorded it is never replaced.
     pub(crate) fn open_or_reset(
         target: &'a SyncTarget,
         provider: &'a dyn NotebookProvider,
         store: &'a FileManifestStore,
     ) -> Result<Self, SyncError> {
         let mut manifest = store.load(target.key)?;
+        let mut account = None;
         let live = match &manifest.notebook {
             None => Vec::new(),
             Some(notebook) => match provider.list_sources(notebook) {
                 Ok(live) => live,
                 Err(ProviderError::NotebookNotFound(_)) => {
-                    manifest = Manifest::default();
+                    let current = account.insert(provider.account());
+                    lost_notebook_account(manifest.account.as_deref(), current)?;
+                    manifest = Manifest {
+                        account: manifest.account.take(),
+                        ..Manifest::default()
+                    };
                     store.save(target.key, &manifest)?;
                     Vec::new()
                 }
                 Err(error) => return Err(error.into()),
             },
         };
+        if manifest.account.is_none()
+            && let Account::Known(email) = account.unwrap_or_else(|| provider.account())
+        {
+            manifest.account = Some(email);
+            store.save(target.key, &manifest)?;
+        }
         Ok(Self {
             key: target.key,
             project: target.project,

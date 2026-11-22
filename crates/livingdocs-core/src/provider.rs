@@ -135,6 +135,17 @@ pub trait MediaGenerator {
     ) -> Result<(), ProviderError>;
 }
 
+/// The Google account a provider works under; it tells a lost notebook from one left in another
+/// account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Account {
+    /// The provider has no accounts (the fake one): there is nothing to compare.
+    NotSupported,
+    /// The provider has accounts but could not tell which one is signed in.
+    Unknown,
+    Known(String),
+}
+
 /// Blocking by design: real providers shell out to `notebooklm` and wait for it.
 pub trait NotebookProvider: Send + Sync {
     fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError>;
@@ -161,5 +172,9 @@ pub trait NotebookProvider: Send + Sync {
     /// `None` for a provider that cannot generate media.
     fn media(&self) -> Option<&dyn MediaGenerator> {
         None
+    }
+
+    fn account(&self) -> Account {
+        Account::NotSupported
     }
 }

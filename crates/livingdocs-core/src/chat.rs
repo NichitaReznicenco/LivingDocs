@@ -8,7 +8,7 @@ use crate::document::Catalog;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::PackageKind;
 use crate::provider::{NotebookProvider, Reference};
-use crate::sync::{SyncError, lost_notebook_is_not_synced, project_key, synced_notebook};
+use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChatAnswer {
@@ -48,7 +48,7 @@ pub fn ask_project(
     let notebook = synced_notebook(&manifest)?;
     let answer = provider
         .ask(notebook, question, &[])
-        .map_err(lost_notebook_is_not_synced)?;
+        .map_err(|error| lost_notebook(error, &manifest, provider))?;
     let citations = answer
         .references
         .into_iter()

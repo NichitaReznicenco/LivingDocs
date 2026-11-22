@@ -274,10 +274,10 @@ impl AppState {
         if consent.allowed {
             return Ok(());
         }
-        Err(CommandError {
-            kind: ErrorKind::NoConsent,
-            message: consent.problem.unwrap_or_else(|| NO_CONSENT.to_string()),
-        })
+        Err(CommandError::new(
+            ErrorKind::NoConsent,
+            consent.problem.unwrap_or_else(|| NO_CONSENT.to_string()),
+        ))
     }
 
     fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
@@ -339,7 +339,10 @@ impl AppState {
     ) -> BackgroundRun {
         let (exit, mut report) = match &result {
             Ok(summary) => background_report(summary),
-            Err(error) => (HeadlessExit::NotSynced, error.message.clone()),
+            Err(error) => (
+                HeadlessExit::NotSynced,
+                error.shareable_message().to_string(),
+            ),
         };
         if let Ok(key) = core_sync::project_key(root) {
             let record = BackgroundRecord {
@@ -611,13 +614,19 @@ pub enum ErrorKind {
 pub struct CommandError {
     kind: ErrorKind,
     message: String,
+    /// Stands in for `message` where personal data must not go (the hook's stderr); neither sent
+    /// to the window nor saved.
+    #[serde(skip)]
+    redacted: Option<String>,
 }
 
 impl From<SyncError> for CommandError {
     fn from(error: SyncError) -> Self {
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
-            SyncError::Provider(_) => ErrorKind::Provider,
+            SyncError::Provider(_) | SyncError::OtherAccount { .. } | SyncError::AccountUnknown => {
+                ErrorKind::Provider
+            }
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
             SyncError::MediaStore(_)
@@ -628,6 +637,7 @@ impl From<SyncError> for CommandError {
         Self {
             kind,
             message: error.to_string(),
+            redacted: error.without_personal_data().map(str::to_string),
         }
     }
 }
@@ -644,25 +654,29 @@ impl From<AnalysisError> for CommandError {
 }
 
 impl CommandError {
-    fn internal(error: impl std::fmt::Display) -> Self {
+    fn new(kind: ErrorKind, message: String) -> Self {
         Self {
-            kind: ErrorKind::Internal,
-            message: format!("Внутренняя ошибка: {error}"),
+            kind,
+            message,
+            redacted: None,
         }
+    }
+
+    fn internal(error: impl std::fmt::Display) -> Self {
+        Self::new(ErrorKind::Internal, format!("Внутренняя ошибка: {error}"))
     }
 
     fn provider(message: &str) -> Self {
-        Self {
-            kind: ErrorKind::Provider,
-            message: message.to_string(),
-        }
+        Self::new(ErrorKind::Provider, message.to_string())
     }
 
     fn busy(message: &str) -> Self {
-        Self {
-            kind: ErrorKind::Busy,
-            message: message.to_string(),
-        }
+        Self::new(ErrorKind::Busy, message.to_string())
+    }
+
+    /// The message as output the app does not keep to itself may carry it.
+    fn shareable_message(&self) -> &str {
+        self.redacted.as_deref().unwrap_or(&self.message)
     }
 }
 
@@ -1777,6 +1791,57 @@ mod tests {
 
         assert_eq!(run.exit.code(), 3);
         assert_eq!(run.report, "Проект LivingDocs: пакетов 1, с ошибкой 1");
+    }
+
+    fn notebook_in_another_account() -> SyncError {
+        SyncError::OtherAccount {
+            recorded: "owner@example.com".into(),
+            current: "colleague@example.com".into(),
+        }
+    }
+
+    #[test]
+    fn notebook_in_another_account_reaches_the_window_as_a_provider_error_naming_both() {
+        let error = CommandError::from(notebook_in_another_account());
+
+        assert_eq!(error.kind, ErrorKind::Provider);
+        assert!(
+            error.message.contains("owner@example.com")
+                && error.message.contains("colleague@example.com"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn unknown_account_reaches_the_window_as_a_provider_error() {
+        let error = CommandError::from(SyncError::AccountUnknown);
+
+        assert_eq!(error.kind, ErrorKind::Provider);
+    }
+
+    #[test]
+    fn background_sync_stopped_by_another_account_keeps_the_emails_out_of_its_report() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let error = CommandError::from(notebook_in_another_account());
+
+        let run = state.finish_background(&root, Err(error.clone()));
+
+        assert_eq!(run.exit.code(), 1);
+        assert_eq!(
+            run.report,
+            "Блокнот проекта создан под другим Google-аккаунтом, чем текущий вход в Gemini \
+             Notebook. Подробности — в окне LivingDocs"
+        );
+        let record = state
+            .last_background_sync(&root)
+            .expect("a record for the window");
+        let BackgroundOutcome::Failed { error: recorded } = record.outcome else {
+            panic!("expected a failed record, got {:?}", record.outcome);
+        };
+        assert_eq!(recorded.message, error.message);
     }
 
     #[test]

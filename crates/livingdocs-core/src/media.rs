@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use crate::manifest::FileManifestStore;
 use crate::provider::{MediaKind, NotebookProvider, ProviderError};
 use crate::store_file::project_key_name;
-use crate::sync::{SyncError, lost_notebook_is_not_synced, project_key, synced_notebook};
+use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
 const PARTIAL_SUFFIX: &str = ".part";
 
@@ -71,7 +71,7 @@ pub fn project_media(
     let partial = path.with_file_name(format!("{}{PARTIAL_SUFFIX}", kept_file_name(kind)));
     let kept = generator
         .generate(kind, notebook, &partial)
-        .map_err(lost_notebook_is_not_synced)
+        .map_err(|error| lost_notebook(error, &manifest, provider))
         .and_then(|()| fs::rename(&partial, &path).map_err(SyncError::MediaStore));
     if kept.is_err() {
         let _ = fs::remove_file(&partial);

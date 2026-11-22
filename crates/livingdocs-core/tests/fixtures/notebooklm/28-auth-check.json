@@ -1,0 +1,21 @@
+{
+  "status": "ok",
+  "account": {
+    "email": "owner@example.com",
+    "authuser": 0
+  },
+  "profile": null,
+  "storage_path": "C:\\Users\\dev\\.notebooklm\\profiles\\default\\storage_state.json",
+  "master_token": {
+    "present": false,
+    "path": "C:\\Users\\dev\\.notebooklm\\profiles\\default\\master_token.json",
+    "account": null
+  },
+  "checks": {
+    "storage_exists": true,
+    "json_valid": true,
+    "cookies_present": true,
+    "sid_cookie": true,
+    "token_fetch": null
+  }
+}

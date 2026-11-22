@@ -2,6 +2,7 @@
 
 pub mod hostile_pdf;
 pub mod scripted_cli;
+pub mod signed_in;
 
 use std::path::Path;
 use std::process::Command;

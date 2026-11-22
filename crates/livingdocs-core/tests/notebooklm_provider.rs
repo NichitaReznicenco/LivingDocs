@@ -7,7 +7,7 @@ use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
 };
 use livingdocs_core::provider::{
-    MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+    Account, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
 };
 
 #[test]
@@ -746,4 +746,67 @@ fn video_not_ready_in_time_says_how_long_it_waited() {
         "Gemini Notebook не успел сгенерировать видео за 30 минут. Попробуйте позже"
     );
     assert_eq!(calls.len(), 2, "nothing is downloaded");
+}
+
+fn account_after(reply: CliOutput) -> Account {
+    let runner = ScriptedRunner::replying([reply]);
+    NotebookLmProvider::new(&runner).account()
+}
+
+#[test]
+fn account_is_the_email_auth_check_reports_without_going_online() {
+    let runner = ScriptedRunner::replying([ok("28-auth-check")]);
+
+    let account = NotebookLmProvider::new(&runner).account();
+
+    assert_eq!(account, Account::Known("owner@example.com".into()));
+    assert_eq!(
+        runner.calls(),
+        vec![Call {
+            args: args(&["auth", "check", "--json"]),
+            stdin: None
+        }]
+    );
+}
+
+#[test]
+fn login_without_an_account_leaves_the_account_unknown() {
+    assert_eq!(
+        account_after(ok("29-auth-check-no-account")),
+        Account::Unknown
+    );
+}
+
+#[test]
+fn failed_auth_check_leaves_the_account_unknown() {
+    assert_eq!(account_after(exit(1, "00-auth-required")), Account::Unknown);
+}
+
+#[test]
+fn unreadable_auth_check_leaves_the_account_unknown() {
+    let crash = CliOutput {
+        exit_code: Some(2),
+        stdout: String::new(),
+        stderr: "Traceback (most recent call last)".into(),
+    };
+
+    assert_eq!(account_after(crash), Account::Unknown);
+}
+
+struct MissingCli;
+
+impl CliRunner for MissingCli {
+    fn run(&self, _: &[&str], _: Option<&str>) -> Result<CliOutput, ProviderError> {
+        Err(ProviderError::NotInstalled {
+            program: "notebooklm".into(),
+        })
+    }
+}
+
+#[test]
+fn account_of_a_missing_cli_is_unknown() {
+    assert_eq!(
+        NotebookLmProvider::new(MissingCli).account(),
+        Account::Unknown
+    );
 }
