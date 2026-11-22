@@ -1,0 +1,205 @@
+{
+  "title": "Блокнот привязан к Google-аккаунту (тикет 012) и живая проверка",
+  "date": "2026-11-22",
+  "slug": "notebook-account",
+  "foreign": ["755a037", "7c9db1c"],
+  "refs": [
+    { "text": "PR #33", "status": "ok", "label": "слит" },
+    { "text": "docs/notebook-account-live-check", "status": "warn", "label": "запушена, PR не открыт" },
+    { "text": "тикет 038", "status": "info", "label": "ready-for-agent" }
+  ],
+  "metrics": [
+    { "label": "Живая проверка", "value": "4 / 5", "note": "не прошла подсказка с обоими аккаунтами" },
+    { "label": "Блокноты аккаунта B", "value": "9 → 9", "note": "второй «LivingDocs» не создан" },
+    { "label": "Сборка livingdocs.exe", "value": "118 с", "note": "cargo build -p livingdocs, exit 0" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Манифест проекта запоминает Google-аккаунт, под которым синхронизация создала блокнот; старый манифест получает аккаунт при первой успешной синхронизации.",
+      "Блокнот не найден под другим аккаунтом — синхронизация, чат и медиа останавливаются с ошибкой, манифест не сбрасывается, второй блокнот не создаётся.",
+      "Email не попадает в вывод `sync` хука `Stop`: там текст без адресов, полный — только в окне.",
+      "Живая проверка под вторым аккаунтом: fail-closed работает, но подсказка с обоими аккаунтами не появляется — сервер отвечает на чужой блокнот «permission denied», а не «not found».",
+      "Баг заведён тикетом 038 с настоящим ответом CLI как фикстурой; разбор проверки записан в Comments тикета 012."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "D:/LivingDocs/target/debug/livingdocs.exe sync D:/LivingDocs", "note": "под владельцем блокнота — итог по пакетам и код 0; в манифесте появляется `account`" },
+      { "cmd": "notebooklm auth check --json", "note": "`account.email` — аккаунт, с которым сверяется манифест" },
+      { "cmd": "notebooklm login --browser chrome --fresh", "note": "сменить аккаунт для проверки; перед этим скопировать `~/.notebooklm/profiles/default`" }
+    ],
+    "behavior": [
+      { "where": "Синхронизация, блокнот не найден, аккаунт другой", "before": "манифест сбрасывался, создавался второй блокнот", "after": "ошибка с обоими аккаунтами, ничего не меняется" },
+      { "where": "Синхронизация, блокнот не найден, аккаунт не определён", "before": "манифест сбрасывался", "after": "ошибка «аккаунт определить не удалось», ничего не меняется" },
+      { "where": "Чат и медиа, блокнот не найден под чужим аккаунтом", "before": "«сначала синхронизируйте»", "after": "та же подсказка про аккаунт" },
+      { "where": "Блокнот чужого аккаунта в живую (permission denied)", "before": "«Блокнот недоступен: …permission denied…»", "after": "без изменений — тикет 038" }
+    ],
+    "limits": [
+      "Перейти на другой аккаунт для того же проекта можно, только вернув прежний вход или удалив манифест проекта в `manifests/`.",
+      "Приложение работает с профилем CLI `default`; выбор профиля и общий доступ к блокноту — вне рамок."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "`Account` и `NotebookProvider::account()`", "before": "провайдер не знал, под каким аккаунтом работает", "after": "`NotSupported` (фейк, по умолчанию), `Unknown`, `Known(email)`" },
+      { "scope": "arch", "kind": "changed", "what": "`Manifest.account`", "before": "манифест хранил блокнот и пакеты", "after": "плюс аккаунт; старый манифест читается как `None`" },
+      { "scope": "arch", "kind": "new", "what": "`SyncError::OtherAccount`, `SyncError::AccountUnknown`", "before": "пропавший блокнот всегда означал сброс", "after": "сброс только под тем же аккаунтом или без записанного" },
+      { "scope": "arch", "kind": "changed", "what": "ADR-0002, `CONTEXT.md`, `docs/user-guide.md`", "before": "манифест без аккаунта", "after": "аккаунт в манифесте, ограничение и строки ошибок" },
+      { "scope": "code", "kind": "changed", "what": "`Reconciler::open_or_reset`", "before": "`NotebookNotFound` → сброс манифеста", "after": "сверка аккаунта до сброса; аккаунт спрашивается не больше раза и записывается, только если его нет" },
+      { "scope": "code", "kind": "refactor", "what": "`lost_notebook` вместо `lost_notebook_is_not_synced`", "before": "чат, медиа и анализ сразу отвечали `NotSynced`", "after": "сначала сверка аккаунта" },
+      { "scope": "code", "kind": "new", "what": "`CommandError.redacted` и `SyncError::without_personal_data`", "before": "stderr хука печатал полный текст ошибки", "after": "текст без email; IPC не менялся" },
+      { "scope": "code", "kind": "new", "what": "Обёртка `SignedIn` над `FakeProvider` в тестах, фикстуры `28-auth-check.json`, `29-auth-check-no-account.json`", "before": "—", "after": "аккаунт в тестах ядра без изменения фейка" }
+    ],
+    "overview": [
+      "Аккаунт читается из сохранённого входа `notebooklm auth check --json` без сети; любая ошибка CLI или пустой `account` дают `Account::Unknown`. Email обрезается один раз — в провайдере.",
+      "Сверка — одна функция `lost_notebook_account(recorded, current)`: без записанного аккаунта или у фейка — `Ok`, неизвестный при записанном — `AccountUnknown`, другой — `OtherAccount`. Синхронизация зовёт её в `Reconciler::open_or_reset` только на `NotebookNotFound`; чат, медиа и анализ — через `lost_notebook`.",
+      "Срабатывание держится на том, что провайдер переводит ответ CLI в `NotebookNotFound`. `classify()` знает только `NOT_FOUND` и фразу `rejected this request (not found)`; чужой блокнот в живую отвечает `permission denied` (`rpc_code=7`) и уходит в `ProviderError::Failed` — сверка не запускается, но и сброса нет."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "lost_notebook_account",
+        "where": "crates/livingdocs-core/src/sync.rs",
+        "signature": "pub(crate) fn lost_notebook_account(recorded: Option<&str>, current: &Account) -> Result<(), SyncError>",
+        "text": [
+          "Решает, пропал ли блокнот на самом деле или он в другом аккаунте. Неизвестный аккаунт никогда не принимается за записанный (fail-closed); манифест без аккаунта ведёт себя как до тикета.",
+          "Сравнение — `same_account`: без регистра и пробелов по краям."
+        ],
+        "code": "let Some(recorded) = recorded else {\n    return Ok(());\n};\nmatch current {\n    Account::NotSupported => Ok(()),\n    Account::Unknown => Err(SyncError::AccountUnknown),\n    Account::Known(current) if same_account(recorded, current) => Ok(()),\n    Account::Known(current) => Err(SyncError::OtherAccount {\n        recorded: recorded.to_string(),\n        current: current.clone(),\n    }),\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "Reconciler::open_or_reset",
+        "where": "crates/livingdocs-core/src/reconcile.rs",
+        "signature": "pub(crate) fn open_or_reset(target: &'a SyncTarget, provider: &'a dyn NotebookProvider, store: &'a FileManifestStore) -> Result<Self, SyncError>",
+        "text": [
+          "Аккаунт кешируется в `Option` и спрашивается не больше раза: при `NotebookNotFound` для сверки и в конце — чтобы записать, если в манифесте его ещё нет. При сбросе манифеста аккаунт переносится в новый (`manifest.account.take()`).",
+          "Записанный аккаунт не перезаписывается (находка 1 ревью); `auth check` не вызывается, когда аккаунт уже есть (находка 3)."
+        ],
+        "code": "Err(ProviderError::NotebookNotFound(_)) => {\n    let current = account.insert(provider.account());\n    lost_notebook_account(manifest.account.as_deref(), current)?;\n    manifest = Manifest {\n        account: manifest.account.take(),\n        ..Manifest::default()\n    };\n    store.save(target.key, &manifest)?;\n    // …\n}\n// …\nif manifest.account.is_none()\n    && let Account::Known(email) = account.unwrap_or_else(|| provider.account())\n{\n    manifest.account = Some(email);\n    store.save(target.key, &manifest)?;\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "NotebookLmProvider::account",
+        "where": "crates/livingdocs-core/src/notebooklm_provider.rs",
+        "signature": "fn account(&self) -> Account",
+        "text": [
+          "Читает `account.email` из `auth check --json` — команда локальная, без сети. Любой сбой — `Unknown`, а не ошибка: решение, что с ним делать, остаётся сверке."
+        ],
+        "code": "self.call::<AuthChecked>(&[\"auth\", \"check\", \"--json\"], None, None)\n    .ok()\n    .and_then(|checked| checked.account?.email)\n    .map(|email| email.trim().to_string())\n    .filter(|email| !email.is_empty())\n    .map_or(Account::Unknown, Account::Known)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "SyncError::without_personal_data",
+        "where": "crates/livingdocs-core/src/sync.rs",
+        "signature": "pub fn without_personal_data(&self) -> Option<&'static str>",
+        "text": [
+          "Stderr хука `Stop` попадает в транскрипт Claude Code, поэтому `finish_background` печатает этот текст вместо полного. В запись для окна идёт полный текст с обоими аккаунтами; поле `CommandError.redacted` помечено `#[serde(skip)]`, IPC не меняется."
+        ],
+        "code": "match self {\n    SyncError::OtherAccount { .. } => Some(OTHER_ACCOUNT_WITHOUT_EMAILS),\n    _ => None,\n}",
+        "lang": "rust"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Сверка аккаунта при пропавшем блокноте",
+        "mermaid": "stateDiagram-v2\n  [*] --> ListSources\n  ListSources --> Ok: источники получены\n  ListSources --> NotFound: not found\n  ListSources --> Failed: permission denied (чужой аккаунт в живую)\n  NotFound --> Reset: аккаунт тот же / не записан / фейк\n  NotFound --> OtherAccount: аккаунт другой\n  NotFound --> AccountUnknown: аккаунт не определён\n  Reset --> [*]: новый блокнот\n  OtherAccount --> [*]: ничего не меняется\n  AccountUnknown --> [*]: ничего не меняется\n  Failed --> [*]: сырая ошибка CLI, ничего не меняется (тикет 038)\n  Ok --> [*]",
+        "note": "Ветка Failed — находка живой проверки: fail-closed держится, подсказки нет."
+      },
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  P[provider / notebooklm_provider]:::touched --> R[reconcile]:::touched\n  M[manifest]:::touched --> R\n  R --> S[sync]:::touched\n  S --> C[chat]:::touched\n  S --> MD[media]:::touched\n  S --> A[analysis]:::touched\n  S --> T[tauri commands]:::touched\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/provider.rs", "change": "`Account` и `NotebookProvider::account()` с реализацией по умолчанию `NotSupported`" },
+      { "path": "crates/livingdocs-core/src/notebooklm_provider.rs", "change": "`account()` через `auth check --json`, обрезка email" },
+      { "path": "crates/livingdocs-core/src/manifest.rs", "change": "поле `account: Option<String>`" },
+      { "path": "crates/livingdocs-core/src/reconcile.rs", "change": "сверка аккаунта в `open_or_reset`, запись аккаунта только при его отсутствии" },
+      { "path": "crates/livingdocs-core/src/sync.rs", "change": "`OtherAccount`, `AccountUnknown`, `lost_notebook_account`, `lost_notebook`, `without_personal_data`" },
+      { "path": "crates/livingdocs-core/src/chat.rs", "change": "`lost_notebook` вместо `lost_notebook_is_not_synced`" },
+      { "path": "crates/livingdocs-core/src/media.rs", "change": "`lost_notebook` вместо `lost_notebook_is_not_synced`" },
+      { "path": "crates/livingdocs-core/src/analysis.rs", "change": "`lost_notebook` вместо `lost_notebook_is_not_synced`" },
+      { "path": "src-tauri/src/commands.rs", "change": "новые ошибки → `ErrorKind::Provider`, поле `redacted` для stderr фоновой синхронизации" },
+      { "path": "crates/livingdocs-core/tests/common/signed_in.rs", "change": "обёртка `SignedIn` над `FakeProvider` с заданным аккаунтом" },
+      { "path": "crates/livingdocs-core/tests/common/mod.rs", "change": "подключение `signed_in`" },
+      { "path": "crates/livingdocs-core/tests/reconcile.rs", "change": "сценарии сверки: запись аккаунта, чужой, тот же с регистром, без аккаунта, неизвестный, фейк" },
+      { "path": "crates/livingdocs-core/tests/chat.rs", "change": "чужой аккаунт → `OtherAccount` вместо `NotSynced`" },
+      { "path": "crates/livingdocs-core/tests/media.rs", "change": "то же для медиа" },
+      { "path": "crates/livingdocs-core/tests/manifest.rs", "change": "старый манифест читается без аккаунта" },
+      { "path": "crates/livingdocs-core/tests/notebooklm_provider.rs", "change": "`account()`: известный, `null`, сбой CLI" },
+      { "path": "crates/livingdocs-core/tests/fake_provider.rs", "change": "фейк — `NotSupported`" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/28-auth-check.json", "change": "ответ `auth check --json` с аккаунтом" },
+      { "path": "crates/livingdocs-core/tests/fixtures/notebooklm/29-auth-check-no-account.json", "change": "ответ без аккаунта" },
+      { "path": "CONTEXT.md", "change": "«Манифест» дополнен аккаунтом" },
+      { "path": "docs/adr/0002-app-side-manifest-reconciled-with-notebook.md", "change": "последствия: аккаунт в манифесте" },
+      { "path": "docs/user-guide.md", "change": "строки ошибок про аккаунт и ограничение смены аккаунта" },
+      { "path": "docs/issues/012-notebook-account.md", "change": "решения допроса, план, закрытие, разбор живой проверки" },
+      { "path": "docs/issues/038-foreign-notebook-account-hint.md", "change": "баг-тикет с брифом и фикстурой" }
+    ],
+    "decisions": [
+      { "title": "Неизвестный аккаунт — ошибка, а не «тот же»", "why": "ложный сброс манифеста создаёт второй блокнот, а ошибку можно снять входом", "rejected": "считать `Unknown` совпадением и сбрасывать манифест, как до тикета" },
+      { "title": "Записанный аккаунт не перезаписывается", "tag": "ревью, находка 1", "why": "иначе синхронизация под другим аккаунтом с найденным блокнотом (общий доступ) переписала бы владельца", "rejected": "обновлять аккаунт при каждой синхронизации" },
+      { "title": "`auth check` — лениво", "tag": "ревью, находка 3", "why": "лишний вызов CLI на каждой синхронизации хука `Stop`", "rejected": "спрашивать аккаунт в начале каждого прохода" },
+      { "title": "Email — только в окне", "why": "stderr хука `Stop` попадает в транскрипт Claude Code", "rejected": "одинаковый текст ошибки везде" },
+      { "title": "«permission denied» — отдельный вариант ошибки, без сброса", "tag": "тикет 038", "why": "блокнот существует; сброс под тем же аккаунтом создал бы дубль", "rejected": "считать «permission denied» тем же, что «not found»" },
+      { "title": "Смена аккаунта для проверки — `--fresh` и копия профиля", "why": "без `--fresh` CLI берёт `authuser 0`; выход из Google отозвал бы cookies сохранённого входа", "rejected": "«добавить аккаунт» в окне входа или выйти из Google" }
+    ],
+    "misses": [
+      {
+        "title": "Подсказка 012 не появляется в живую",
+        "symptom": "Блокнот недоступен: Error: The server rejected this request (permission denied). If you have multiple Google accounts signed in, this is commonly an account-routing mismatch…",
+        "cause": "чужой блокнот сервер отклоняет как `permission denied` (`rpc_code=7`); `classify()` переводит в `NotebookNotFound` только `not found`, а тесты моделировали чужой аккаунт ответом «not found»",
+        "fix": "тикет 038; ответ CLI сохранён фикстурой в тикете",
+        "lesson": "ответ внешнего сервиса на граничный случай фиксировать в живую до того, как писать по нему фикстуру"
+      },
+      {
+        "title": "Аккаунт не записывался после пересборки",
+        "symptom": "Блокнот недоступен: вход в Gemini Notebook истёк или не выполнен.",
+        "cause": "вход CLI истёк; аккаунт пишется только после успешного `list_sources`",
+        "fix": "`notebooklm login --browser chrome`, затем синхронизация — аккаунт записан"
+      },
+      {
+        "title": "Удаление веток на origin отклонено",
+        "symptom": "Permission for this action was denied by the Claude Code auto mode classifier.",
+        "cause": "массовый `git push origin --delete` 17 влитых веток",
+        "fix": "удалены только локальные ветки через `git branch -d`; команда для origin передана пользователю"
+      }
+    ],
+    "gates": [
+      { "name": "cargo build -p livingdocs", "result": "exit 0, 118 с", "status": "ok", "scope": "main @ 7b3d6cf" },
+      { "name": "Живая синхронизация под A", "result": "пакетов 12, ошибок 0; аккаунт записан", "status": "ok" },
+      { "name": "Под B: манифест", "result": "SHA-256 до и после совпадает", "status": "ok" },
+      { "name": "Под B: второй блокнот", "result": "не создан, 9 → 9", "status": "ok" },
+      { "name": "Под B: ошибка с обоими аккаунтами", "result": "сырой «permission denied», exit 1", "status": "fail", "scope": "тикет 038" },
+      { "name": "Возврат на A", "result": "синхронизация проходит, аккаунт прежний", "status": "ok" }
+    ],
+    "gatesNote": "Автотесты, clippy и fmt прогонялись в сессии реализации до слияния PR #33 и здесь не перезапускались.",
+    "log": [
+      { "phase": "Реализация", "text": "Допрос, план и TDD по тикету 012 в worktree `D:\\LivingDocs-012`, ревью `/code-review medium`, находки 1, 3, 4 исправлены, PR #33 слит." },
+      { "phase": "Уборка", "text": "`git pull`, сняты worktree 012 и 037, удалены пять влитых локальных веток, пересобран `livingdocs.exe` для хука `Stop`." },
+      { "phase": "Живая проверка", "text": "Вход A восстановлен, аккаунт записан в манифест; бэкап профиля CLI; вход B через `--fresh`; синхронизация под B упала с сырым «permission denied»; вход A восстановлен из бэкапа." },
+      { "phase": "Разбор", "text": "Причина найдена в `classify()`; разбор и ответ CLI записаны в Comments тикета 012." },
+      { "phase": "Триаж", "text": "Тикет 038 — bug, `ready-for-agent`; решение мейнтейнера: под тем же аккаунтом — понятная ошибка «нет доступа»." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Тикет 038", "text": "Подсказка про аккаунт на «permission denied»; после — повторная живая проверка под вторым аккаунтом." },
+      { "title": "PR docs/notebook-account-live-check", "text": "Ветка с разбором проверки, тикетом 038 и этим журналом запушена, PR не открыт; после слияния `D:\\LivingDocs` вернуть на `main`." },
+      { "title": "Влитые ветки на origin", "text": "17 веток влиты в `origin/main`, не удалены — удаление отклонено классификатором." },
+      { "title": "Следующие тикеты", "text": "038 и 016 — `ready-for-agent`; 019 — `needs-triage`." }
+    ],
+    "closes": [
+      { "title": "Не тот Google-аккаунт", "date": "2026-11-09" }
+    ],
+    "links": [
+      { "label": "Тикет 012", "text": "docs/issues/012-notebook-account.md" },
+      { "label": "Тикет 038", "text": "docs/issues/038-foreign-notebook-account-hint.md" },
+      { "label": "ADR", "text": "docs/adr/0002-app-side-manifest-reconciled-with-notebook.md" }
+    ]
+  }
+}
