@@ -52,6 +52,8 @@ pub struct Reference {
 pub enum ProviderError {
     #[error("блокнот {0} не найден")]
     NotebookNotFound(NotebookId),
+    #[error("нет доступа к блокноту {0}")]
+    NotebookAccessDenied(NotebookId),
     #[error("источник {source_id} не найден в блокноте {notebook}")]
     SourceNotFound {
         notebook: NotebookId,

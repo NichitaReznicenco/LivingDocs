@@ -11,7 +11,8 @@ use crate::manifest::{FileManifestStore, LastSync, Manifest, PackageEntry};
 use crate::package::Package;
 use crate::provider::{Account, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo};
 use crate::sync::{
-    PackageStatus, PackageSummary, SyncError, SyncTarget, VANISHED_REASON, lost_notebook_account,
+    PackageStatus, PackageSummary, SyncError, SyncTarget, VANISHED_REASON, denied_notebook,
+    lost_notebook_account,
 };
 
 pub(crate) struct Reconciler<'a> {
@@ -27,6 +28,7 @@ impl<'a> Reconciler<'a> {
     /// A notebook the manifest points to but the provider no longer has is forgotten together
     /// with the whole manifest but its account, so the sync starts over in a fresh one; unless
     /// the notebook may only be in another account, which stops the sync with nothing changed.
+    /// A notebook the provider refuses still exists and always stops the sync with nothing changed.
     /// The account is asked for at most once, and only when it is needed: to compare with a lost
     /// notebook, or to be recorded where none is yet; once recorded it is never replaced.
     pub(crate) fn open_or_reset(
@@ -49,6 +51,12 @@ impl<'a> Reconciler<'a> {
                     };
                     store.save(target.key, &manifest)?;
                     Vec::new()
+                }
+                Err(ProviderError::NotebookAccessDenied(_)) => {
+                    return Err(denied_notebook(
+                        manifest.account.as_deref(),
+                        &provider.account(),
+                    ));
                 }
                 Err(error) => return Err(error.into()),
             },
@@ -147,11 +155,22 @@ impl<'a> Reconciler<'a> {
         })
     }
 
+    /// A notebook that lists its sources may still refuse writes, as one shared for viewing does.
+    fn refused(&self, error: ProviderError) -> SyncError {
+        match error {
+            ProviderError::NotebookAccessDenied(_) => {
+                denied_notebook(self.manifest.account.as_deref(), &self.provider.account())
+            }
+            other => other.into(),
+        }
+    }
+
     fn add(&mut self, package: &Package) -> Result<SourceId, SyncError> {
         let notebook = self.notebook()?;
         let source_id = self
             .provider
-            .add_source(&notebook, &package.name, &package.text)?;
+            .add_source(&notebook, &package.name, &package.text)
+            .map_err(|error| self.refused(error))?;
         self.live.push(SourceInfo {
             id: source_id.clone(),
             title: package.name.clone(),
