@@ -933,6 +933,61 @@ fn place_cited_by_two_footnotes_is_one_place_with_both_numbers() {
     );
 }
 
+const SHOWS: &str = "pub fn show(report: &str) {";
+const PACKAGE_IS_A_UNIT: &str = "Пакет — единица компоновки.";
+
+#[test]
+fn places_of_an_item_go_left_layer_first_each_in_footnote_order() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![text(
+        "1. Слои говорят разное: код печатает отчёт [1], глоссарий держит его в окне [2], \
+         код его показывает [3], а глоссарий зовёт пакетом [4].",
+        vec![
+            (1, CODE, PRINTS),
+            (2, GLOSSARY, ONLY_IN_WINDOW),
+            (3, CODE, SHOWS),
+            (4, GLOSSARY, PACKAGE_IS_A_UNIT),
+        ],
+    )]);
+
+    let saved = analyze_saving(&root, &provider);
+
+    assert_eq!(
+        items(&saved.report, 2)[0].places,
+        vec![
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (4, 4),
+                ONLY_IN_WINDOW,
+                &[2]
+            ),
+            place(
+                Layer::TechDocs,
+                GLOSSARY,
+                "CONTEXT.md",
+                (3, 3),
+                PACKAGE_IS_A_UNIT,
+                &[4]
+            ),
+            place(Layer::Code, CODE, "src/report.rs", (2, 2), PRINTS, &[1]),
+            place(Layer::Code, CODE, "src/report.rs", (1, 1), SHOWS, &[3]),
+        ]
+    );
+    let markdown = fs::read_to_string(root.join(REPORT_MD)).unwrap();
+    assert!(
+        markdown.contains(
+            "Точные строки:\n\
+             - [2] `CONTEXT.md:4-4` — техническая документация\n\
+             - [4] `CONTEXT.md:3-3` — техническая документация\n\
+             - [1] `src/report.rs:2-2` — код\n\
+             - [3] `src/report.rs:1-1` — код\n"
+        ),
+        "{markdown}"
+    );
+}
+
 #[test]
 fn clean_answer_with_punctuation_and_markup_is_a_pair_without_items() {
     let (_project, root) = project();

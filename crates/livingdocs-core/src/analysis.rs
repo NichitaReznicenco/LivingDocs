@@ -400,7 +400,7 @@ pub fn analyze_project(
             right: pair.right,
             state: match answer {
                 Err(unasked) => unasked,
-                Ok(answer) => report_on(answer, &manifest, &catalog),
+                Ok(answer) => report_on(answer, pair.left, &manifest, &catalog),
             },
         })
         .collect();
@@ -528,7 +528,7 @@ fn synced(
     })
 }
 
-fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairState {
+fn report_on(answer: Answer, left: Layer, manifest: &Manifest, catalog: &Catalog) -> PairState {
     if is_clean(&answer.text) {
         return PairState::NoMismatches;
     }
@@ -537,7 +537,7 @@ fn report_on(answer: Answer, manifest: &Manifest, catalog: &Catalog) -> PairStat
         .map(|(number, text)| Item {
             number,
             kind: MismatchKind::of_item(&text),
-            places: places(&text, &answer.references, manifest, catalog),
+            places: places(&text, &answer.references, left, manifest, catalog),
             text,
         })
         .collect();
@@ -683,10 +683,12 @@ fn footnote_range(part: &str, last: u32) -> Option<RangeInclusive<u32>> {
 
 /// The exact lines of every footnote of `text` that leads to a project file still holding its
 /// quote, each with the footnotes that led to it; a footnote on the journal, on a source outside
-/// the project or on a changed file is no place.
+/// the project or on a changed file is no place. Places of the pair's `left` layer come first,
+/// then the right one's, each in order of the footnotes.
 fn places(
     text: &str,
     references: &[Reference],
+    left: Layer,
     manifest: &Manifest,
     catalog: &Catalog,
 ) -> Vec<Place> {
@@ -705,6 +707,7 @@ fn places(
             }
         }
     }
+    places.sort_by_key(|place| place.layer != left);
     places
 }
 
