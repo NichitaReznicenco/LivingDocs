@@ -402,7 +402,8 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
         self.call::<AuthChecked>(&["auth", "check", "--json"], None, None)
             .ok()
             .and_then(|checked| checked.account?.email)
-            .filter(|email| !email.trim().is_empty())
+            .map(|email| email.trim().to_string())
+            .filter(|email| !email.is_empty())
             .map_or(Account::Unknown, Account::Known)
     }
 }

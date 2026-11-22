@@ -165,12 +165,12 @@ pub(crate) fn lost_notebook_account(
         Account::Known(current) if same_account(recorded, current) => Ok(()),
         Account::Known(current) => Err(SyncError::OtherAccount {
             recorded: recorded.to_string(),
-            current: current.trim().to_string(),
+            current: current.clone(),
         }),
     }
 }
 
-/// Google treats addresses case-insensitively; the CLI may pad them.
+/// Google treats addresses case-insensitively; spaces at the edges are never part of one.
 fn same_account(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
 }

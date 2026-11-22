@@ -56,7 +56,7 @@ impl<'a> Reconciler<'a> {
         if manifest.account.is_none()
             && let Account::Known(email) = account.unwrap_or_else(|| provider.account())
         {
-            manifest.account = Some(email.trim().to_string());
+            manifest.account = Some(email);
             store.save(target.key, &manifest)?;
         }
         Ok(Self {
