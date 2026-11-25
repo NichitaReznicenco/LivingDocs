@@ -2,9 +2,9 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
 import {
-  InfographicImage,
   MediaKind,
   MediaFile,
+  MediaState,
   Settings,
   errorMessage,
   generateInfographic,
@@ -25,15 +25,39 @@ type Run =
 /** The latest media of one kind with the folder and provider it belongs to; a failed run later does not take it away. */
 type Kept<T> = { root: string; provider: Settings["provider"]; project: string; item: T };
 
+/** What generating each kind hands back, as the media state reports it once kept. */
+type MediaItem = { [K in MediaKind]: NonNullable<MediaState[K]> };
+
+type KeptMedia = { [K in MediaKind]: Kept<MediaItem[K]> | null };
+
+type KindInfo<K extends MediaKind> = {
+  button: string;
+  running: string;
+  usually: string;
+  generate: (root: string) => Promise<MediaItem[K]>;
+};
+
 const SECOND_MS = 1000;
+const SECONDS_PER_MINUTE = 60;
 const RESUMED_POLL_MS = 3000;
 const RFC3339_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
-const KINDS: Record<MediaKind, { button: string; running: string; usually: string }> = {
-  infographic: { button: "Инфографика", running: "Инфографика генерируется", usually: "обычно 2–3 минуты" },
-  podcast: { button: "Подкаст", running: "Подкаст генерируется", usually: "обычно 10–30 минут" },
-  video: { button: "Видео", running: "Видео генерируется", usually: "обычно 5–15 минут" },
+const KINDS: { [K in MediaKind]: KindInfo<K> } = {
+  infographic: {
+    button: "Инфографика",
+    running: "Инфографика генерируется",
+    usually: "обычно 2–3 минуты",
+    generate: generateInfographic,
+  },
+  podcast: { button: "Подкаст", running: "Подкаст генерируется", usually: "обычно 10–30 минут", generate: generatePodcast },
+  video: { button: "Видео", running: "Видео генерируется", usually: "обычно 5–15 минут", generate: generateVideo },
 };
+
+const NOTHING_KEPT: KeptMedia = { infographic: null, podcast: null, video: null };
+
+function withKept<K extends MediaKind>(all: KeptMedia, kind: K, one: Kept<MediaItem[K]> | null): KeptMedia {
+  return { ...all, [kind]: one };
+}
 
 /** "09.11.2026 22:41", read off the backend's local time as written, whatever the window's time zone. */
 function formatMadeAt(madeAt: string): string {
@@ -45,8 +69,8 @@ function formatMadeAt(madeAt: string): string {
 
 /** "1:05" */
 function formatElapsed(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  const minutes = Math.floor(seconds / SECONDS_PER_MINUTE);
+  return `${minutes}:${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}`;
 }
 
 /** The kept file through the asset protocol; `made_at` keeps a regenerated file from being served from cache. */
@@ -117,9 +141,7 @@ export function MediaPanel({
 }) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
-  const [image, setImage] = useState<Kept<InfographicImage> | null>(null);
-  const [podcast, setPodcast] = useState<Kept<MediaFile> | null>(null);
-  const [video, setVideo] = useState<Kept<MediaFile> | null>(null);
+  const [kept, setKept] = useState<KeptMedia>(NOTHING_KEPT);
   const runsStarted = useRef(0);
   const target = useRef({ root: "", provider });
   const generating = run.state === "generating";
@@ -147,9 +169,11 @@ export function MediaPanel({
       mediaState(requestedRoot)
         .then((state) => {
           if (stale()) return;
-          setImage(owned(state.infographic));
-          setPodcast(owned(state.podcast));
-          setVideo(owned(state.video));
+          setKept({
+            infographic: owned(state.infographic),
+            podcast: owned(state.podcast),
+            video: owned(state.video),
+          });
           const running = state.generating;
           resuming = running !== null;
           if (running !== null) {
@@ -173,7 +197,7 @@ export function MediaPanel({
 
   if (!supported) return null;
 
-  async function generate(kind: MediaKind) {
+  async function generate<K extends MediaKind>(kind: K) {
     if (blocked || provider === null) return;
     const requested = requestedRoot;
     const madeWith = provider;
@@ -182,16 +206,8 @@ export function MediaPanel({
     runsStarted.current += 1;
     setRun({ state: "generating", kind });
     try {
-      if (kind === "infographic") {
-        const item = await generateInfographic(requested);
-        if (stillShown()) setImage({ ...owner, item });
-      } else if (kind === "podcast") {
-        const item = await generatePodcast(requested);
-        if (stillShown()) setPodcast({ ...owner, item });
-      } else {
-        const item = await generateVideo(requested);
-        if (stillShown()) setVideo({ ...owner, item });
-      }
+      const item = await KINDS[kind].generate(requested);
+      if (stillShown()) setKept((current) => withKept(current, kind, { ...owner, item }));
       setRun({ state: "idle" });
     } catch (failure) {
       setRun({ state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
@@ -200,9 +216,9 @@ export function MediaPanel({
 
   const belongsHere = <T,>(kept: Kept<T> | null) =>
     kept !== null && kept.root === requestedRoot && kept.provider === provider ? kept : null;
-  const shownImage = belongsHere(image);
-  const shownPodcast = belongsHere(podcast);
-  const shownVideo = belongsHere(video);
+  const shownImage = belongsHere(kept.infographic);
+  const shownPodcast = belongsHere(kept.podcast);
+  const shownVideo = belongsHere(kept.video);
 
   return (
     <section aria-label="Медиа" className="media">
@@ -244,7 +260,9 @@ export function MediaPanel({
           <img
             src={shownImage.item.data_url}
             alt={`Инфографика проекта ${shownImage.project}`}
-            onError={() => setImage((current) => (current === shownImage ? null : current))}
+            onError={() =>
+              setKept((current) => (current.infographic === shownImage ? withKept(current, "infographic", null) : current))
+            }
           />
           <figcaption>
             <SavedAs path={shownImage.item.path} /> · <span>сделана {formatMadeAt(shownImage.item.made_at)}</span>
