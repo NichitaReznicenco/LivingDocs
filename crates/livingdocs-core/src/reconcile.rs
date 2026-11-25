@@ -85,7 +85,7 @@ impl<'a> Reconciler<'a> {
                 warnings = package.warnings;
                 (package.name, status)
             }
-            PackageOutcome::Skipped { name, reason } => {
+            PackageOutcome::Skipped { name, reason, .. } => {
                 let status = if self.manifest.packages.contains_key(&name) {
                     self.remove(&name, &reason)?
                 } else {
@@ -93,7 +93,7 @@ impl<'a> Reconciler<'a> {
                 };
                 (name, status)
             }
-            PackageOutcome::Failed { name, reason } => (name, PackageStatus::Failed { reason }),
+            PackageOutcome::Failed { name, reason, .. } => (name, PackageStatus::Failed { reason }),
         };
         self.delete_orphans(&name)?;
         Ok(PackageSummary {

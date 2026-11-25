@@ -583,3 +583,89 @@ fn media_of_a_notebook_lost_under_the_same_account_asks_to_sync_again() {
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
 }
+
+/// Gives up waiting for the notebook, as `artifact wait` does after its timeout.
+struct TimesOut;
+
+impl MediaGenerator for TimesOut {
+    fn generate(
+        &self,
+        kind: MediaKind,
+        _notebook: &NotebookId,
+        _destination: &Path,
+    ) -> Result<(), ProviderError> {
+        Err(ProviderError::MediaTimedOut { kind, minutes: 30 })
+    }
+}
+
+/// Fails every generation with the same error.
+struct Refusing(fn() -> ProviderError);
+
+impl MediaGenerator for Refusing {
+    fn generate(
+        &self,
+        _kind: MediaKind,
+        _notebook: &NotebookId,
+        _destination: &Path,
+    ) -> Result<(), ProviderError> {
+        Err((self.0)())
+    }
+}
+
+/// What the window is told when a synced project's media of `kind` fails in `media`.
+fn generation_failure(kind: MediaKind, media: &(dyn MediaGenerator + Sync)) -> String {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    synced(&root, &fake, &app);
+    let provider = WithMedia {
+        fake: &fake,
+        media: Some(media),
+    };
+
+    project_media(&root, kind, &provider, &app.manifests, &app.media)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn not_generated_in_time_names_the_wait_and_not_an_unavailable_notebook() {
+    for (kind, expected) in [
+        (
+            MediaKind::Infographic,
+            "Gemini Notebook не успел сгенерировать инфографику за 30 минут. Попробуйте позже",
+        ),
+        (
+            MediaKind::Podcast,
+            "Gemini Notebook не успел сгенерировать подкаст за 30 минут. Попробуйте позже",
+        ),
+        (
+            MediaKind::Video,
+            "Gemini Notebook не успел сгенерировать видео за 30 минут. Попробуйте позже",
+        ),
+    ] {
+        assert_eq!(generation_failure(kind, &TimesOut), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn not_generated_for_the_rate_limit_says_so_and_not_an_unavailable_notebook() {
+    let media = Refusing(|| ProviderError::RateLimited);
+
+    assert_eq!(
+        generation_failure(MediaKind::Podcast, &media),
+        "Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов"
+    );
+}
+
+#[test]
+fn not_generated_without_login_is_still_an_unavailable_notebook() {
+    let media = Refusing(|| ProviderError::AuthRequired);
+
+    let message = generation_failure(MediaKind::Video, &media);
+
+    assert!(
+        message.starts_with("Блокнот недоступен: вход в Gemini Notebook истёк"),
+        "{message}"
+    );
+}

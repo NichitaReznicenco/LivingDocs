@@ -24,7 +24,7 @@
       "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws://localhost:1420; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' asset: http://asset.localhost",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/media/**"]
+        "scope": ["$APPDATA/media/**/podcast.m4a", "$APPDATA/media/**/video.mp4"]
       }
     }
   },

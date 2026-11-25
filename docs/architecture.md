@@ -116,5 +116,5 @@ trait MediaGenerator {
 ## Безопасность
 
 - Секреты вырезаются до отправки в блокнот (`secrets.rs`). Пакет строится только из файлов allowlist, а файлы-ссылки (symlink) отвергаются.
-- Asset protocol открыт только на `$APPDATA/media/**`. CSP разрешает `img-src data:` и `media-src asset:`, внешних источников нет.
+- Asset protocol открыт только на готовые подкаст и видео: `$APPDATA/media/**/podcast.m4a` и `$APPDATA/media/**/video.mp4`. Инфографика приходит `data:` URL, недокачанные `*.part` окну не видны. CSP разрешает `img-src data:` и `media-src asset:`, внешних источников нет.
 - Текст ответа блокнота рендерится React-элементами (жирный, код, заголовки), без `innerHTML`: ответ не может внедрить разметку.

@@ -71,7 +71,12 @@ pub fn project_media(
     let partial = path.with_file_name(format!("{}{PARTIAL_SUFFIX}", kept_file_name(kind)));
     let kept = generator
         .generate(kind, notebook, &partial)
-        .map_err(|error| lost_notebook(error, &manifest, provider))
+        .map_err(|error| match error {
+            ProviderError::MediaTimedOut { .. } | ProviderError::RateLimited => {
+                SyncError::NotGenerated(error)
+            }
+            other => lost_notebook(other, &manifest, provider),
+        })
         .and_then(|()| fs::rename(&partial, &path).map_err(SyncError::MediaStore));
     if kept.is_err() {
         let _ = fs::remove_file(&partial);

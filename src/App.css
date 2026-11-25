@@ -216,6 +216,7 @@ body {
   border-left-width: 3px;
   border-radius: 6px;
   background: var(--card);
+  overflow-wrap: anywhere;
 }
 
 .stale {
@@ -254,64 +255,6 @@ body {
   color: var(--muted);
   font-size: 13px;
   overflow-wrap: anywhere;
-}
-
-.file-packages {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.file-package {
-  margin-bottom: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-left-width: 3px;
-  border-radius: 6px;
-  background: var(--bg);
-}
-
-.file-package--in_notebook {
-  border-left-color: var(--ok);
-}
-
-.file-package--changed,
-.file-package--skipped {
-  border-left-color: var(--warn);
-}
-
-.file-package--failed {
-  border-left-color: var(--bad);
-}
-
-.file-package-head {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 2px 8px;
-}
-
-.file-package-name {
-  font-weight: 600;
-}
-
-.file-package-state {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.file-list {
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-  font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 12px;
-}
-
-.file-list li {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat {
@@ -928,9 +871,15 @@ body {
   white-space: nowrap;
 }
 
-.tree-open:hover {
+button.tree-open:hover {
   color: var(--accent);
   text-decoration: underline;
+}
+
+.tree-file--skipped .tree-open,
+.tree-file--failed .tree-open {
+  color: var(--muted);
+  cursor: default;
 }
 
 .tree-state {
@@ -940,8 +889,13 @@ body {
   color: var(--muted);
 }
 
-.tree-file--changed .tree-state {
+.tree-file--changed .tree-state,
+.tree-file--skipped .tree-state {
   color: var(--warn);
+}
+
+.tree-file--failed .tree-state {
+  color: var(--bad);
 }
 
 .tree-file--not_in_notebook .tree-open {

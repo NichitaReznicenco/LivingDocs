@@ -96,6 +96,7 @@ fn skipped(name: &str, reason: &str) -> PackageOutcome {
     PackageOutcome::Skipped {
         name: name.into(),
         reason: reason.into(),
+        files: Vec::new(),
     }
 }
 
@@ -430,10 +431,11 @@ fn client_folder_with_only_a_pdf_without_text_skips_the_package_naming_the_file(
 
     assert_eq!(
         outcome(&outcomes, "Документация заказчика"),
-        &skipped(
-            "Документация заказчика",
-            "docs/client/scan.pdf — нет текстового слоя, файл пропущен"
-        )
+        &PackageOutcome::Skipped {
+            name: "Документация заказчика".into(),
+            reason: "docs/client/scan.pdf — нет текстового слоя, файл пропущен".into(),
+            files: vec!["docs/client/scan.pdf".into()],
+        }
     );
 }
 
@@ -577,7 +579,62 @@ fn non_utf8_context_file_fails_glossary_with_reason() {
         &PackageOutcome::Failed {
             name: "Глоссарий домена".into(),
             reason: "CONTEXT.md не в кодировке UTF-8".into(),
+            files: vec!["CONTEXT.md".into()],
         }
+    );
+}
+
+fn left_out_files<'a>(outcomes: &'a [PackageOutcome], name: &str) -> Vec<&'a str> {
+    let files = match outcome(outcomes, name) {
+        PackageOutcome::Skipped { files, .. } | PackageOutcome::Failed { files, .. } => files,
+        other => panic!("expected {name:?} left out, got {other:?}"),
+    };
+    let mut files: Vec<&str> = files.iter().map(String::as_str).collect();
+    files.sort_unstable();
+    files
+}
+
+#[test]
+fn decision_that_is_not_utf8_fails_the_package_with_all_its_files() {
+    let project = Project::new();
+    project
+        .repo_file("docs/adr/0001-rust-core.md", "# Ядро на Rust\n")
+        .repo_file("docs/adr/0002-bad.md", [0xCF, 0xE0, 0xEA, 0xE5, 0xF2]);
+
+    let outcomes = project.compose();
+
+    assert!(
+        matches!(
+            outcome(&outcomes, "Архитектурные решения"),
+            PackageOutcome::Failed { .. }
+        ),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        left_out_files(&outcomes, "Архитектурные решения"),
+        vec!["docs/adr/0001-rust-core.md", "docs/adr/0002-bad.md"]
+    );
+}
+
+#[test]
+fn client_folder_of_refused_pdfs_skips_the_package_with_those_pdfs() {
+    let project = Project::new();
+    project
+        .repo_file("docs/client/brief.pdf", "%PDF-1.7 не PDF")
+        .repo_file("docs/client/originals/scan.pdf", "%PDF-1.7 тоже не PDF");
+
+    let outcomes = project.compose();
+
+    assert!(
+        matches!(
+            outcome(&outcomes, "Документация заказчика"),
+            PackageOutcome::Skipped { .. }
+        ),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        left_out_files(&outcomes, "Документация заказчика"),
+        vec!["docs/client/brief.pdf", "docs/client/originals/scan.pdf"]
     );
 }
 

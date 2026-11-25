@@ -70,6 +70,44 @@ describe("ProjectFiles", () => {
     expect(screen.getByText("Обзор проекта — пропущен: нет README.md")).toBeInTheDocument();
   });
 
+  it("shows the files of a failed or skipped package in the tree, marked, beside its reason", async () => {
+    mockFiles(() => [
+      {
+        name: "Архитектурные решения",
+        kind: "docs",
+        files: ["docs/adr/0002-bad.md"],
+        state: "failed",
+        reason: "docs/adr/0002-bad.md не в кодировке UTF-8",
+      },
+      {
+        name: "Документация заказчика",
+        kind: "client",
+        files: ["docs/client/brief.pdf"],
+        state: "skipped",
+        reason: "docs/client/brief.pdf — не читается как PDF, файл пропущен",
+      },
+      { name: "Обзор проекта", kind: "docs", files: [], state: "skipped", reason: "нет README.md" },
+      { name: "Глоссарий домена", kind: "docs", files: ["CONTEXT.md"], state: "in_notebook" },
+    ]);
+    render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+
+    const failed = await fileItem("docs/adr/0002-bad.md");
+    expect(within(failed).getByText("ошибка")).toBeInTheDocument();
+    expect(within(failed).getByText("0002-bad.md")).toBeInTheDocument();
+    expect(within(failed).queryByRole("button")).not.toBeInTheDocument();
+    const skipped = await fileItem("docs/client/brief.pdf");
+    expect(within(skipped).getByText("пропущен")).toBeInTheDocument();
+    expect(within(skipped).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(await fileItem("CONTEXT.md")).getByRole("button")).toBeInTheDocument();
+    expect(screen.getAllByRole("treeitem").map((item) => item.getAttribute("aria-label")).sort()).toEqual([
+      "CONTEXT.md",
+      "docs/adr/0002-bad.md",
+      "docs/client/brief.pdf",
+    ]);
+    expect(screen.getByText("Архитектурные решения — ошибка: docs/adr/0002-bad.md не в кодировке UTF-8")).toBeInTheDocument();
+    expect(screen.getByText("Обзор проекта — пропущен: нет README.md")).toBeInTheDocument();
+  });
+
   it("opens a file of the tree in the document dialog", async () => {
     const calls = mockFiles(
       () => listed,

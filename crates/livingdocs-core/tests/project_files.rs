@@ -142,6 +142,28 @@ fn missing_client_folder_is_listed_skipped_with_the_client_kind() {
 }
 
 #[test]
+fn package_that_fails_on_a_file_is_listed_with_its_files() {
+    let (_project, root) = project();
+    let (_store, store) = store();
+    fs::write(root.join("CONTEXT.md"), [0xCF, 0xE0, 0xEA, 0xE5, 0xF2]).unwrap();
+
+    let listed = project_files(&root, &store).unwrap();
+
+    let glossary = package(&listed, "Глоссарий домена");
+    assert_eq!(glossary.files, vec!["CONTEXT.md"]);
+    assert_eq!(
+        glossary.state,
+        FilesState::Failed {
+            reason: "CONTEXT.md не в кодировке UTF-8".into()
+        }
+    );
+    assert!(
+        package(&listed, "Обзор проекта").files.is_empty(),
+        "nothing to list when README.md is missing"
+    );
+}
+
+#[test]
 fn missing_folder_is_not_found() {
     let (project, _root) = project();
     let (_store, store) = store();

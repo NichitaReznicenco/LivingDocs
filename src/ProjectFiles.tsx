@@ -8,9 +8,9 @@ import { KIND_MARKS } from "./kinds";
 const TYPING_PAUSE_MS = 250;
 
 
-type Listed = Extract<PackageFiles, { state: "in_notebook" | "changed" | "not_in_notebook" }>;
+type FileState = PackageFiles["state"];
 
-function stateText(state: Listed["state"]): string {
+function stateText(state: FileState): string {
   switch (state) {
     case "in_notebook":
       return "в блокноте";
@@ -18,19 +18,25 @@ function stateText(state: Listed["state"]): string {
       return "изменён — синхронизируйте";
     case "not_in_notebook":
       return "не в блокноте";
+    case "skipped":
+      return "пропущен";
+    case "failed":
+      return "ошибка";
   }
 }
 
-type FileLeaf = { path: string; name: string; packageName: string; kind: PackageKind; state: Listed["state"] };
+/** A package that did not reach the notebook: its files are listed but cannot be opened from the catalog. */
+const leftOut = (state: FileState) => state === "skipped" || state === "failed";
+
+type FileLeaf ={ path: string; name: string; packageName: string; kind: PackageKind; state: FileState };
 type Folder = { name: string; folders: Map<string, Folder>; files: FileLeaf[] };
 
 const newFolder = (name: string): Folder => ({ name, folders: new Map(), files: [] });
 
-/** The repository's folder tree, built from the files each package is made of. */
+/** The repository's folder tree, built from the files each package is made of, left-out ones included. */
 function buildTree(packages: PackageFiles[]): Folder {
   const root = newFolder("");
   for (const item of packages) {
-    if (item.state === "skipped" || item.state === "failed") continue;
     for (const path of item.files) {
       const parts = path.split("/");
       let folder = root;
@@ -65,9 +71,15 @@ function FolderView({ folder, onOpen }: { folder: Folder; onOpen: (path: string)
       ))}
       {files.map((file) => (
         <li key={file.path} role="treeitem" aria-label={file.path} className={`tree-file tree-file--${file.state}`}>
-          <button type="button" className="tree-open" title={`${file.path} — пакет «${file.packageName}»`} onClick={() => onOpen(file.path)}>
-            <span className="tree-name">{file.name}</span>
-          </button>
+          {leftOut(file.state) ? (
+            <span className="tree-open" title={`${file.path} — пакет «${file.packageName}» не попал в блокнот`}>
+              <span className="tree-name">{file.name}</span>
+            </span>
+          ) : (
+            <button type="button" className="tree-open" title={`${file.path} — пакет «${file.packageName}»`} onClick={() => onOpen(file.path)}>
+              <span className="tree-name">{file.name}</span>
+            </button>
+          )}
           <span className={`kind-badge kind-badge--${file.kind}`}>{KIND_MARKS[file.kind]}</span>
           <span className="tree-state">{stateText(file.state)}</span>
         </li>
