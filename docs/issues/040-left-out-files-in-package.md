@@ -1,6 +1,6 @@
 # 040: Пропущенные файлы внутри собранного пакета — предупреждение и место в дереве
 
-Status: todo
+Status: done — исправление в том же коммите, что и тикет
 Spec: —
 Blocked by: —
 Touches: core/composer, core/package, core/sync, ui/ProjectFiles
@@ -40,13 +40,13 @@ Triage: ready-for-agent
 
 ### Критерии приёмки
 
-- [ ] Модуль кода с файлом не в UTF-8 и одним нормальным файлом → пакет кода собран из нормального, в итоге синхронизации предупреждение «<путь> — не в кодировке UTF-8, файл пропущен» (тест компоновщика или `sync`).
-- [ ] Ссылка (symlink) среди файлов кода → предупреждение с «ссылка, не читается» (тест там, где символические ссылки уже проверяются).
-- [ ] Модуль кода из одного файла не в UTF-8 → пропущенный пакет `Код: <модуль>` с этим файлом в `files` и причиной из предупреждения.
-- [ ] `docs/client` с одним `.md` и одним PDF без текста → пакет заказчика собран, `project_files` отдаёт PDF как пропущенный файл; окно показывает его в дереве с «пропущен» и без кнопки (тест `ProjectFiles`).
-- [ ] Пакет заказчика из одних отклонённых PDF — в дереве так же, как после 019 («пропущен»).
-- [ ] `content_hash` пакета кода с пропущенным файлом равен хешу того же пакета без этого файла на диске.
-- [ ] Строка в таблице сообщений `docs/user-guide.md` про пропущенный файл кода.
+- [x] Модуль кода с файлом не в UTF-8 и одним нормальным файлом → пакет кода собран из нормального, в итоге синхронизации предупреждение «<путь> — не в кодировке UTF-8, файл пропущен» (тест компоновщика или `sync`).
+- [x] Ссылка (symlink) среди файлов кода → предупреждение с «ссылка, не читается» (тест там, где символические ссылки уже проверяются).
+- [x] Модуль кода из одного файла не в UTF-8 → пропущенный пакет `Код: <модуль>` с этим файлом в `files` и причиной из предупреждения.
+- [x] `docs/client` с одним `.md` и одним PDF без текста → пакет заказчика собран, `project_files` отдаёт PDF как пропущенный файл; окно показывает его в дереве с «пропущен» и без кнопки (тест `ProjectFiles`).
+- [x] Пакет заказчика из одних отклонённых PDF — в дереве так же, как после 019 («пропущен»).
+- [x] `content_hash` пакета кода с пропущенным файлом равен хешу того же пакета без этого файла на диске.
+- [x] Строка в таблице сообщений `docs/user-guide.md` про пропущенный файл кода.
 
 ### Вне рамок
 
@@ -55,6 +55,38 @@ Triage: ready-for-agent
 - Отметка «ошибка» у здоровых файлов упавшего пакета (решено в 019: отметка — по пакету).
 - Открытие пропущенного файла в диалоге документа.
 
+## План
+
+- **Base:** `main` @ `5ea0619`; ветка `feat/left-out-files-in-package`, worktree `D:\LivingDocs-040`.
+- **Seams:** `composer::compose` (через `Project` в `tests/composer.rs`), `sync::sync_project` (`tests/code_packages.rs`), `project_files::project_files` (`tests/project_files.rs`), компонент `ProjectFiles` с IPC на `mockIPC` (`src/ProjectFiles.test.tsx`).
+- **Решения плана:**
+  - Обходчик кода (`code_files`) сейчас сам выбрасывает ссылки (`follow_links(false)` + `is_file()`), до `read_document` они не доходят. Чтобы ссылка стала пропущенным файлом, обходчик отдаёт ссылки с расширением кода в список модуля, не заходя в них; читать их по-прежнему отказывается `read_document` (`stays_inside`).
+  - Прочие ошибки чтения файла кода (нет доступа и т. п.) — тоже пропущенный файл: «<путь> — не удалось прочитать: <ошибка>, файл пропущен». Тестом не покрыто: на Windows такую ошибку в tempdir не воспроизвести надёжно.
+  - `Package.left_out` и `PackageFiles.left_out` — пути пропущенных файлов; в IPC поле `left_out` отсутствует, когда пусто (`src/api.ts`: `left_out?: string[]`), поэтому старые фикстуры окна не меняются.
+  - `DocumentProblem::Unreadable(String)` делится на `NotUtf8` и `Unreadable(io::Error)`: причины без пути нужны для текста предупреждения; тексты сбоев документации не меняются.
+  - `sync::project_files` из брифа живёт в `project_files.rs`.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Префакторинг: пустое поле `left_out` у `Package` и `PackageFiles`, `left_out?` в `api.ts`, `DocumentProblem::NotUtf8` | `core/src/package.rs`, `core/src/composer.rs`, `core/src/project_files.rs`, `core/src/document.rs`, литералы `Package` в `core/tests/{composer,sync,reconcile}.rs`, `src/api.ts` | `cargo check --workspace --tests` → OK; `cargo test -p livingdocs-core --test composer` → PASS |
+| 2 | Тесты: `code_file_not_in_utf8_is_left_out_of_its_module_with_a_warning` (собран из `src/good.ts`, `warnings` = [«src/bad.ts — не в кодировке UTF-8, файл пропущен»], `left_out` = [`src/bad.ts`]); `code_module_of_only_unreadable_files_is_skipped_with_them` (`Skipped { "Код: src", reason, files: [src/bad.ts] }`); `linked_code_file_is_left_out_with_a_warning` (рядом с `linked_catalog_files…`, SKIPPED без прав на ссылки) | `core/tests/composer.rs` | `cargo test -p livingdocs-core --test composer code_` → FAIL: `warnings` `[]` ≠ ожидаемому; `no package "Код: src"`; `linked` — `[]` ≠ «… ссылка, не читается, файл пропущен» |
+| 3 | Тест: `code_file_not_in_utf8_is_named_by_a_warning_in_the_sync_summary` — у `Код: src` в `SyncSummary` предупреждение | `core/tests/code_packages.rs` | `cargo test -p livingdocs-core --test code_packages` → FAIL: `warnings` `[]` |
+| 4 | Реализация: `code()` копит документы, предупреждения и `left_out`; все пропущены → `Skipped`; исчезнувший файл — без следа; обходчик отдаёт ссылки | `core/src/composer.rs`, `core/src/code_files.rs` | шаги 2–3 → PASS; `--test composer`, `--test code_packages` целиком → PASS |
+| 5 | Страховочный тест: `left_out_code_file_does_not_change_the_package_hash` — хеш пакета с пропущенным файлом = хеш без файла на диске | `core/tests/composer.rs` | PASS сразу (охраняет инвариант, а не новое поведение) |
+| 6 | Тесты: в `client_pdf_without_a_text_layer_is_left_out_with_a_warning_naming_it` — `left_out` = три отклонённых PDF; `refused_client_pdf_beside_a_readable_document_is_listed_left_out` в `project_files` | `core/tests/composer.rs`, `core/tests/project_files.rs` | `--test composer client_pdf_without`, `--test project_files` → FAIL: `left_out` `[]` |
+| 7 | Реализация: `client()` кладёт отклонённые PDF в `left_out` первой части; `project_files` переносит `left_out` собранного пакета | `core/src/composer.rs`, `core/src/project_files.rs` | шаг 6 → PASS |
+| 8 | Тест окна: `shows a file left out of a built package in its folder, marked and without a button` | `src/ProjectFiles.test.tsx` | `npx vitest run src/ProjectFiles.test.tsx` → FAIL: `Unable to find role="treeitem" name "docs/client/scan.pdf"` |
+| 9 | Реализация: `buildTree` кладёт `left_out` в дерево с состоянием «пропущен», подсказка «не вошёл в пакет» | `src/ProjectFiles.tsx` | шаг 8 → PASS |
+| 10 | Документация: строка в таблице сообщений и отметка «пропущен» у файла собранного пакета | `docs/user-guide.md` | `node scripts/renumber.mjs --check` → OK |
+
+Пакет заказчика из одних отклонённых PDF (критерий 5) уже покрыт `client_folder_of_refused_pdfs_skips_the_package_with_those_pdfs` и тестом окна `shows the files of a failed or skipped package…` — они должны остаться зелёными.
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace -j 1` (очередь) → 0 failures; `npx tsc --noEmit`; `npm test` → 0 failures (IPC-тип изменился — integration на тикете).
+
 ## Comments
 
 **Триаж 2026-11-25.** Оба поведения подтверждены по коду: `code()` в компоновщике пропускает файл через `read_document(...).ok()?` без следа; тесты компоновщика (`client_pdf_without_a_text_layer_is_left_out_with_a_warning_naming_it`) показывают, что у собранного пакета заказчика отклонённый PDF есть только в `warnings`, а у пакета из одних отклонённых PDF (019) — в `files`. Решения мейнтейнера: один тикет вместо двух (один механизм — пропущенный файл внутри пакета); файл кода не в UTF-8 — пропуск с предупреждением, а не сбой модуля и не перекодировка; отклонённый PDF — всегда в дереве с «пропущен»; термин «Пропущенный файл» — в `CONTEXT.md`. `.out-of-scope/` похожих отказов не содержит.
+
+**Ревью 2026-11-26** (`/code-review medium`). Исправлено в этом же изменении: ссылка на папку или висячая ссылка с именем файла кода не считается пропущенным файлом (`linked_folder_named_like_a_code_file_is_no_left_out_file`); в `docs/user-guide.md` — «например» в списке причин и строка про ссылку. Оставлено (Minor): причина пропущенного пакета и предупреждения не ограничены по длине — так же было у PDF заказчика; подсказка в дереве не называет причину (нужно новое поле IPC); у пакета из частей подсказка называет первую часть. Ссылки внутри репо (общий `tsconfig.json`) предупреждают на каждой синхронизации — так задумано: они и раньше не попадали в блокнот, только молча. Вне тикета: итог фоновой синхронизации (`background_report`, хук `Stop`) не называет предупреждений пакетов — ни PDF, ни файлов кода; кандидат в отдельный тикет.
+
+**Безопасность 2026-11-26** (автоматическое security-ревью коммита). Фикс ревью выше классифицировал ссылку через `is_file()` её цели: на Windows ссылка из чужого репозитория на `\host\share\x.ts` открыла бы SMB-соединение и отдала NTLM-хеш пользователя — на каждой синхронизации хука `Stop`. Исправлено до пуша в том же коммите: тип ссылки читается из неё самой (`FileTypeExt::is_symlink_file`), цели никто не касается (`dangling_code_file_link_is_left_out_without_resolving_its_target`); вне Windows тип не узнать без цели, поэтому там любая ссылка с именем файла кода — пропущенный файл.

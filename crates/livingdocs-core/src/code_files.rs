@@ -2,9 +2,11 @@
 //!
 //! The walk honours `.gitignore` without running git, never follows links, and keeps only
 //! source files from an extension allowlist; lock files, test fixtures and the top-level
-//! `docs` folder stay out.
+//! `docs` folder stay out. A link to a file, named like a source file, is listed unread, so
+//! its package can name it as left out; its target is never touched, not even to be classified.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 use ignore::WalkBuilder;
@@ -67,7 +69,11 @@ fn code_files(repo: &Path) -> Vec<String> {
     walker
         .take(MAX_WALKED_ENTRIES)
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_some_and(|kind| kind.is_file() || is_file_link(&kind))
+        })
         .filter_map(|entry| {
             let relative = entry.path().strip_prefix(repo).ok()?;
             let relative = relative
@@ -78,6 +84,20 @@ fn code_files(repo: &Path) -> Vec<String> {
             is_code(&relative).then_some(relative)
         })
         .collect()
+}
+
+/// A link to a file, told by the link's own kind and never by its target: a target on another
+/// machine would be contacted, with the user's Windows credentials, just to be classified.
+#[cfg(windows)]
+fn is_file_link(kind: &fs::FileType) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    kind.is_symlink_file()
+}
+
+/// Elsewhere a link does not tell its kind without its target, so every link counts.
+#[cfg(not(windows))]
+fn is_file_link(kind: &fs::FileType) -> bool {
+    kind.is_symlink()
 }
 
 fn is_code(relative: &str) -> bool {

@@ -105,6 +105,7 @@ fn built(name: &str, body: &str, commit: &str, built_at: &str) -> PackageOutcome
         commit: commit.into(),
         built_at: built_at.into(),
         warnings: vec![],
+        left_out: vec![],
     })
 }
 

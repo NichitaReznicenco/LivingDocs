@@ -18,6 +18,9 @@ pub struct PackageFiles {
     pub name: String,
     pub kind: PackageKind,
     pub files: Vec<String>,
+    /// Files of a built package that did not go into it; absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     #[serde(flatten)]
     pub state: PackageStanding,
 }
@@ -28,6 +31,7 @@ impl PackageFiles {
             kind: PackageKind::of(&name),
             name,
             files,
+            left_out: Vec::new(),
             state,
         }
     }
@@ -69,23 +73,31 @@ pub fn project_files(
     Ok(outcomes
         .into_iter()
         .map(|outcome| {
-            let (name, files, state) = match outcome {
+            let (name, files, left_out, state) = match outcome {
                 PackageOutcome::Ready(package) => {
                     let state = notebook_state(&manifest, &package.name, &package.content_hash);
-                    (package.name, package.document_files, state)
+                    (
+                        package.name,
+                        package.document_files,
+                        package.left_out,
+                        state,
+                    )
                 }
                 PackageOutcome::Skipped {
                     name,
                     reason,
                     files,
-                } => (name, files, PackageStanding::Skipped { reason }),
+                } => (name, files, Vec::new(), PackageStanding::Skipped { reason }),
                 PackageOutcome::Failed {
                     name,
                     reason,
                     files,
-                } => (name, files, PackageStanding::Failed { reason }),
+                } => (name, files, Vec::new(), PackageStanding::Failed { reason }),
             };
-            PackageFiles::new(name, files, state)
+            PackageFiles {
+                left_out,
+                ..PackageFiles::new(name, files, state)
+            }
         })
         .collect())
 }

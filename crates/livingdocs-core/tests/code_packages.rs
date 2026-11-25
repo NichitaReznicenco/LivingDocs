@@ -180,6 +180,33 @@ fn secrets_are_cut_out_of_code() {
 }
 
 #[test]
+fn code_file_not_in_utf8_is_named_by_a_warning_in_the_sync_summary() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join("src/legacy.ts"),
+        [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2],
+    )
+    .unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(store_dir.path().join("manifests"));
+    let provider = FakeProvider::new();
+
+    let summary = sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let ui = summary
+        .packages
+        .iter()
+        .find(|package| package.name == "Код: src")
+        .unwrap_or_else(|| panic!("no Код: src in {summary:?}"));
+    assert_eq!(
+        ui.warnings,
+        vec!["src/legacy.ts — не в кодировке UTF-8, файл пропущен".to_string()]
+    );
+    let sources = sources(&provider);
+    assert!(source(&sources, "Код: src").contains("=== файл: src/app.ts ==="));
+}
+
+#[test]
 fn a_project_without_code_gets_no_code_packages() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Docs");

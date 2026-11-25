@@ -126,6 +126,29 @@ fn client_documents_and_project_description_are_listed_with_their_kind() {
 }
 
 #[test]
+fn refused_client_pdf_beside_a_readable_document_is_listed_left_out() {
+    let (_project, root) = project();
+    let (_store, store) = store();
+    fs::create_dir_all(root.join("docs/client")).unwrap();
+    fs::write(root.join("docs/client/project.md"), "# Требования\n").unwrap();
+    fs::write(root.join("docs/client/scan.pdf"), "%PDF-1.7 не PDF").unwrap();
+
+    let listed = project_files(&root, &store).unwrap();
+
+    let client = package(&listed, "Документация заказчика");
+    assert_eq!(client.files, vec!["docs/client/project.md"]);
+    assert_eq!(client.left_out, vec!["docs/client/scan.pdf"]);
+    assert_eq!(client.state, PackageStanding::NotInNotebook);
+    let json = serde_json::to_value(client).unwrap();
+    assert_eq!(
+        json["left_out"],
+        serde_json::json!(["docs/client/scan.pdf"])
+    );
+    let glossary = serde_json::to_value(package(&listed, "Глоссарий домена")).unwrap();
+    assert!(glossary.get("left_out").is_none(), "{glossary}");
+}
+
+#[test]
 fn missing_client_folder_is_listed_skipped_with_the_client_kind() {
     let (_project, root) = project();
     let (_store, store) = store();

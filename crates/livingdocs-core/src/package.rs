@@ -65,6 +65,8 @@ pub struct Package {
     pub built_at: String,
     /// Files left out of the package and why, told in the sync summary; on the first part only.
     pub warnings: Vec<String>,
+    /// The left-out files the warnings name, by path; on the first part only.
+    pub left_out: Vec<String>,
 }
 
 /// Renders the front-matter header followed by the body verbatim.
