@@ -1,9 +1,9 @@
 # 039: Запахи кода из ревью веток 015 и 017
 
-Status: in progress
+Status: done
 Spec: —
 Blocked by: 019-review-followups-015-017.md
-Touches: core/sync, core/provider, ui/MediaPanel
+Touches: core/sync, core/project_files, core/provider, tauri/commands, ui/MediaPanel
 Type: AFK
 Triage: ready-for-agent
 
@@ -39,10 +39,10 @@ Triage: ready-for-agent
 
 ### Критерии приёмки
 
-- [ ] `cargo test --workspace -j 1`, `npm test`, `npx tsc --noEmit`, `cargo clippy --workspace --all-targets -- -D warnings` — зелёные без правки ожидаемых значений в тестах (поведение не меняется).
-- [ ] В панели медиа нет сравнения `kind === "…"` для выбора команды генерации.
-- [ ] Модуль шва провайдера не содержит русского текста склонения.
-- [ ] Коммиты — ♻️, по одному на пункт или один общий; без изменений поведения.
+- [x] `cargo test --workspace -j 1`, `npm test`, `npx tsc --noEmit`, `cargo clippy --workspace --all-targets -- -D warnings` — зелёные без правки ожидаемых значений в тестах (поведение не меняется).
+- [x] В панели медиа нет сравнения `kind === "…"` для выбора команды генерации.
+- [x] Модуль шва провайдера не содержит русского текста склонения.
+- [x] Коммиты — ♻️, по одному на пункт или один общий; без изменений поведения.
 
 ### Вне рамок
 
