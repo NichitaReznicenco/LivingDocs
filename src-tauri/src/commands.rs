@@ -16,11 +16,10 @@ use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
+use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{MediaKind, NotebookProvider};
 use livingdocs_core::report_files;
-use livingdocs_core::sync::{
-    self as core_sync, Freshness, PackageFiles, PackageStatus, SyncError, SyncSummary,
-};
+use livingdocs_core::sync::{self as core_sync, Freshness, PackageStatus, SyncError, SyncSummary};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -543,7 +542,7 @@ impl AppState {
     /// Marked against the current provider's manifest, like the freshness check.
     fn project_files(&self, root: &Path) -> Result<Vec<PackageFiles>, SyncError> {
         let manifests = self.manifests_for(self.settings().provider);
-        core_sync::project_files(root, &manifests)
+        core_project_files::project_files(root, &manifests)
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {

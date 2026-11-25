@@ -7,7 +7,8 @@ use common::built_at;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::PackageKind;
-use livingdocs_core::sync::{PackageStanding, PackageFiles, SyncError, project_files, sync_project};
+use livingdocs_core::project_files::{PackageFiles, PackageStanding, project_files};
+use livingdocs_core::sync::{SyncError, sync_project};
 
 const GLOSSARY: &str = "# LivingDocs\n\nПакет — единица компоновки.\n";
 

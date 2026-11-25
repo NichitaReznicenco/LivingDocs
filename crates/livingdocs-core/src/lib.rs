@@ -13,6 +13,7 @@ pub mod package;
 pub mod pdf;
 mod pdf_child;
 mod pdf_refusals;
+pub mod project_files;
 pub mod provider;
 mod reconcile;
 pub mod report_files;
