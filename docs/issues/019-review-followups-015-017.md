@@ -1,11 +1,12 @@
 # 019: Хвосты ревью веток 015 и 017 — ошибки медиа, файлы пакетов, scope протокола asset
 
-Status: todo
+Status: in progress
 Spec: —
 Blocked by: 017-chat-layout.md
-Touches: core/sync, tauri/commands, tauri/config, ui/MediaPanel, ui/ProjectFiles
+Touches: core/composer, core/sync, core/media, tauri/commands, tauri/config, ui/MediaPanel, ui/ProjectFiles
 Type: AFK
 Triage: ready-for-agent
+Claimed by: fix/review-followups-015-017
 
 **Откуда:** `/review ed556a0` (оси Standards и Spec, 2026-11-10). До слияния исправлены: чужой список файлов при смене папки или провайдера, строка про перезагрузку окна в `user-guide.md`, `MediaKind::ALL` в рецепте `development.md`. Остальное разобрано на триаже 2026-11-25 (см. Comments): поведение и безопасность — здесь, запахи кода — в `039-review-cleanups-015-017.md`.
 
@@ -54,6 +55,28 @@ Triage: ready-for-agent
 - Таймаут инфографики (решено на триаже: общий `MediaTimedOut` для всех видов — так задумано).
 - Запахи кода из исходного списка — тикет `039-review-cleanups-015-017.md`.
 - Слово «Студия» — внесено в `CONTEXT.md` на триаже.
+
+## План
+- **Base:** `fix/review-followups-015-017` от `main` @ `507400b`, worktree `D:\LivingDocs-019`
+- **Уточнение к брифу (2026-11-25, при чтении кода):** «Файлы проекта» с 2026-11-10 стали деревом папок. Причины пропуска и сбоя выводятся списком `.files-left`, у которого `overflow-wrap: anywhere` уже есть; `.file-package*` в `App.css` нигде не используется. Поэтому п. 3 брифа сводится к удалению мёртвого CSS и живой проверке на 480 px. В п. 2 брифа «так же, как у готового пакета» значит: в дереве, с отметкой «ошибка» или «пропущен» вместо «в блокноте»; строка с причиной под деревом остаётся. `buildTree` сейчас пропускает такие пакеты целиком.
+- **Seams:** `media::project_media` (core, `tests/media.rs`); `CommandError::from(SyncError)` (unit в `src-tauri`); `composer::compose` и `sync::project_files` (`tests/composer.rs`, `tests/project_files.rs`); компонент `ProjectFiles` (`src/ProjectFiles.test.tsx`); живое окно через CDP — 480 px и scope `asset`.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 0 | Каркас без поведения: `SyncError::NotGenerated(ProviderError)` с текстом `{0}`, в `CommandError::from` → `ErrorKind::Provider` (match исчерпывающий); поле `files: Vec<String>` у `PackageOutcome::Skipped` и `::Failed`, все конструкторы и тестовые хелперы — `Vec::new()` | `core/src/sync.rs`, `core/src/composer.rs`, `core/src/reconcile.rs`, `src-tauri/src/commands.rs`, `core/tests/composer.rs`, `core/tests/reconcile.rs` | `cargo check --workspace --tests` → OK |
+| 1 | Тесты медиа: генератор отвечает `MediaTimedOut { Podcast, 45 }` → текст ошибки ровно «Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже»; `RateLimited` → «Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов»; `AuthRequired` → начинается с «Блокнот недоступен: » | `core/tests/media.rs` | `cargo test -p livingdocs-core --test media not_generated` → FAIL: `left: "Блокнот недоступен: Gemini Notebook не успел…"` (тест про `AuthRequired` проходит сразу — держит неизменность) |
+| 2 | `project_media`: `MediaTimedOut` и `RateLimited` генератора → `SyncError::NotGenerated` до `lost_notebook` | `core/src/media.rs` | та же команда → PASS; `--test media` целиком → PASS |
+| 3 | Unit `CommandError::from(SyncError::NotGenerated(MediaTimedOut))` → `kind: provider`, текст без префикса. Проходит сразу (маппинг из шага 0), держит от регрессии | `src-tauri/src/commands.rs` (tests) | `cargo test -p livingdocs --lib not_generated` → PASS |
+| 4 | Тесты компоновщика: нечитаемый `CONTEXT.md` → `Failed` с `files: ["CONTEXT.md"]` (правка ожидания существующего теста); ADR-пакет с одним файлом не в UTF-8 → `Failed` со всеми файлами ADR; `docs/client` только с отказавшими PDF → `Skipped` с этими PDF; «нет docs/client» → `files` пуст. `project_files`: упавший пакет приходит со своими файлами | `core/tests/composer.rs`, `core/tests/project_files.rs` | `cargo test -p livingdocs-core --test composer --test project_files --no-fail-fast` → FAIL: `files: []` вместо списка |
+| 5 | Компоновщик заполняет `files` там, где файлы уже известны (`single_file`, `read_and_assemble`, `client`); `project_files` передаёт их в `PackageFiles` | `core/src/composer.rs`, `core/src/sync.rs` | та же команда → PASS; `--test reconcile --test sync` → PASS |
+| 6 | Тест окна: упавший пакет с файлом `docs/adr/0002-bad.md` → в дереве `treeitem` с этим путём и отметкой «ошибка»; пропущенный с файлом — «пропущен»; строка «… — ошибка: …» под деревом остаётся; пропуск без файлов в дерево не попадает | `src/ProjectFiles.test.tsx` | `npx vitest run src/ProjectFiles.test.tsx` → FAIL: `Unable to find role="treeitem"` с этим путём |
+| 7 | `buildTree` берёт файлы пакетов `skipped` и `failed`; `stateText` — «пропущен», «ошибка»; цвет `.tree-file--failed` и `--skipped`. Мёртвые `.file-package*` из `App.css` удалены | `src/ProjectFiles.tsx`, `src/App.css` | та же команда → PASS; `npx tsc --noEmit` → чисто |
+| 8 | Тексты ошибок таймаута и лимита в фикстурах `MediaPanel.test.tsx` — как их теперь шлёт бэкенд (без префикса) | `src/MediaPanel.test.tsx` | `npx vitest run src/MediaPanel.test.tsx` → PASS |
+| 9 | Scope `asset`: `["$APPDATA/media/**/podcast.m4a", "$APPDATA/media/**/video.mp4"]`; `docs/architecture.md` — новый scope | `src-tauri/tauri.conf.json`, `docs/architecture.md` | живая проверка, шаг 10 |
+| 10 | Живая проверка (`tauri dev` из worktree, CDP, фейковый провайдер; бэкап `%APPDATA%\dev.livingdocs.desktop` до и сверка после): ширина 480 px, проект с длинным именем файла не в UTF-8 → строка причины переносится, `scrollWidth` колонки «Проект» = `clientWidth`, файл виден в дереве с «ошибка»; подкаст и видео играют (`readyState`, `currentTime` растёт); `fetch` по `convertFileSrc` к `infographic.png` той же папки отклоняется | — | вручную через CDP |
+| 11 | Тикет: критерии, `Status: done` | этот тикет | — |
+
+**Итоговая проверка:** `commands.rs` затронут → integration: `cargo test --workspace -j 1` (через очередь) → 0 failures и `npm test` → 0 failures; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `npx tsc --noEmit` → чисто; шаг 10.
 
 ## Исходный список ревью
 
