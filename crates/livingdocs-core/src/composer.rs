@@ -41,10 +41,11 @@ pub struct BuildContext<'a> {
     pub commit_label: &'a dyn Fn(&[String]) -> String,
 }
 
+/// A catalog package as composed. A left-out one (`Skipped`, `Failed`) keeps in `files` the files
+/// it would be built from, where they were known when it was left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageOutcome {
     Ready(Package),
-    /// `files`: those the package would be built from, where known when it was left out.
     Skipped {
         name: String,
         reason: String,
@@ -282,27 +283,26 @@ fn client(
     let mut refused = Vec::new();
     let pdf_deadline = Instant::now() + ctx.max_pdf_reading;
     for path in &files {
-        let path = path.clone();
-        if !is_pdf(&path) {
-            match read_text(ctx.repo, &path) {
+        if !is_pdf(path) {
+            match read_text(ctx.repo, path) {
                 Ok(document) => documents.push(document),
                 Err(reason) => return vec![failed(CLIENT_PACKAGE_NAME, reason, files.clone())],
             }
             continue;
         }
-        match read_pdf(ctx.repo, &path, pdf_deadline) {
+        match read_pdf(ctx.repo, path, pdf_deadline) {
             Ok(pages) => {
                 if let Some(kept) = pdf_pages.as_deref_mut() {
                     kept.insert(path.clone(), pages.clone());
                 }
                 documents.push(Document {
-                    path,
+                    path: path.clone(),
                     body: Body::Pages(pages),
                 });
             }
             Err(problem) => {
                 warnings.push(format!("{path} — {problem}, файл пропущен"));
-                refused.push(path);
+                refused.push(path.clone());
             }
         }
     }
