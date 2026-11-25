@@ -104,6 +104,9 @@ pub enum SyncError {
     RootNotFound(PathBuf),
     #[error("Блокнот недоступен: {0}")]
     Provider(#[from] ProviderError),
+    /// The notebook answered but did not finish the media: its reason alone, without "недоступен".
+    #[error("{0}")]
+    NotGenerated(ProviderError),
     #[error("Ошибка манифеста: {0}")]
     Manifest(#[from] ManifestError),
     #[error("Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»")]
@@ -358,12 +361,16 @@ pub fn project_files(
                     let state = notebook_state(&manifest, &package.name, &package.content_hash);
                     (package.name, package.document_files, state)
                 }
-                PackageOutcome::Skipped { name, reason } => {
-                    (name, Vec::new(), FilesState::Skipped { reason })
-                }
-                PackageOutcome::Failed { name, reason } => {
-                    (name, Vec::new(), FilesState::Failed { reason })
-                }
+                PackageOutcome::Skipped {
+                    name,
+                    reason,
+                    files,
+                } => (name, files, FilesState::Skipped { reason }),
+                PackageOutcome::Failed {
+                    name,
+                    reason,
+                    files,
+                } => (name, files, FilesState::Failed { reason }),
             };
             PackageFiles::new(name, files, state)
         })

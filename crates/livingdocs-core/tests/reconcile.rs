@@ -112,6 +112,7 @@ fn skipped(name: &str, reason: &str) -> PackageOutcome {
     PackageOutcome::Skipped {
         name: name.into(),
         reason: reason.into(),
+        files: Vec::new(),
     }
 }
 
@@ -119,6 +120,7 @@ fn failed(name: &str, reason: &str) -> PackageOutcome {
     PackageOutcome::Failed {
         name: name.into(),
         reason: reason.into(),
+        files: Vec::new(),
     }
 }
 

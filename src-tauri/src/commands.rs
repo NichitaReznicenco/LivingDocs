@@ -625,6 +625,7 @@ impl From<SyncError> for CommandError {
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
             SyncError::Provider(_)
+            | SyncError::NotGenerated(_)
             | SyncError::OtherAccount { .. }
             | SyncError::AccountUnknown
             | SyncError::NotebookAccessDenied => ErrorKind::Provider,
@@ -2009,6 +2010,24 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
 
         assert!(AppState::new(data.path()).media_supported());
+    }
+
+    #[test]
+    fn media_not_generated_reaches_the_window_as_a_provider_error_without_unavailable() {
+        let error = CommandError::from(SyncError::NotGenerated(
+            livingdocs_core::provider::ProviderError::MediaTimedOut {
+                kind: MediaKind::Podcast,
+                minutes: 45,
+            },
+        ));
+
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({
+                "kind": "provider",
+                "message": "Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже"
+            })
+        );
     }
 
     #[test]

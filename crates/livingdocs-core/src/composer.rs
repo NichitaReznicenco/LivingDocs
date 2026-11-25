@@ -41,11 +41,21 @@ pub struct BuildContext<'a> {
     pub commit_label: &'a dyn Fn(&[String]) -> String,
 }
 
+/// A catalog package as composed. A left-out one (`Skipped`, `Failed`) keeps in `files` the files
+/// it would be built from, where they were known when it was left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageOutcome {
     Ready(Package),
-    Skipped { name: String, reason: String },
-    Failed { name: String, reason: String },
+    Skipped {
+        name: String,
+        reason: String,
+        files: Vec<String>,
+    },
+    Failed {
+        name: String,
+        reason: String,
+        files: Vec<String>,
+    },
 }
 
 impl PackageOutcome {
@@ -158,7 +168,9 @@ fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOu
         Err(DocumentProblem::Linked) => {
             return vec![skipped(package.name, &linked_reason(package.file))];
         }
-        Err(DocumentProblem::Unreadable(reason)) => return vec![failed(package.name, reason)],
+        Err(DocumentProblem::Unreadable(reason)) => {
+            return vec![failed(package.name, reason, vec![package.file.into()])];
+        }
     };
     let plan = PackagePlan {
         layout: Layout::Verbatim,
@@ -268,35 +280,41 @@ fn client(
     files.sort();
     let mut documents = Vec::with_capacity(files.len());
     let mut warnings = Vec::new();
+    let mut refused = Vec::new();
     let pdf_deadline = Instant::now() + ctx.max_pdf_reading;
-    for path in files {
-        if !is_pdf(&path) {
-            match read_text(ctx.repo, &path) {
+    for path in &files {
+        if !is_pdf(path) {
+            match read_text(ctx.repo, path) {
                 Ok(document) => documents.push(document),
-                Err(reason) => return vec![failed(CLIENT_PACKAGE_NAME, reason)],
+                Err(reason) => return vec![failed(CLIENT_PACKAGE_NAME, reason, files.clone())],
             }
             continue;
         }
-        match read_pdf(ctx.repo, &path, pdf_deadline) {
+        match read_pdf(ctx.repo, path, pdf_deadline) {
             Ok(pages) => {
                 if let Some(kept) = pdf_pages.as_deref_mut() {
                     kept.insert(path.clone(), pages.clone());
                 }
                 documents.push(Document {
-                    path,
+                    path: path.clone(),
                     body: Body::Pages(pages),
                 });
             }
-            Err(problem) => warnings.push(format!("{path} — {problem}, файл пропущен")),
+            Err(problem) => {
+                warnings.push(format!("{path} — {problem}, файл пропущен"));
+                refused.push(path.clone());
+            }
         }
     }
     if documents.is_empty() {
-        let reason = if warnings.is_empty() {
-            "нет .md и .pdf в docs/client".to_string()
-        } else {
-            warnings.join("; ")
-        };
-        return vec![skipped(CLIENT_PACKAGE_NAME, &reason)];
+        if warnings.is_empty() {
+            return vec![skipped(CLIENT_PACKAGE_NAME, "нет .md и .pdf в docs/client")];
+        }
+        return vec![PackageOutcome::Skipped {
+            name: CLIENT_PACKAGE_NAME.into(),
+            reason: warnings.join("; "),
+            files: refused,
+        }];
     }
     let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика (docs/client)");
     let mut outcomes = assemble(ctx, &plan, &documents);
@@ -418,7 +436,7 @@ fn read_and_assemble(
     for path in files {
         match read_text(ctx.repo, path) {
             Ok(document) => documents.push(document),
-            Err(reason) => return vec![failed(plan.name, reason)],
+            Err(reason) => return vec![failed(plan.name, reason, files.to_vec())],
         }
     }
     assemble(ctx, plan, &documents)
@@ -566,10 +584,11 @@ fn fitted(prefix: String, text: String, limit: usize) -> Vec<String> {
     chunks
 }
 
-fn failed(name: &str, reason: String) -> PackageOutcome {
+fn failed(name: &str, reason: String, files: Vec<String>) -> PackageOutcome {
     PackageOutcome::Failed {
         name: name.into(),
         reason,
+        files,
     }
 }
 
@@ -577,6 +596,7 @@ fn skipped(name: &str, reason: &str) -> PackageOutcome {
     PackageOutcome::Skipped {
         name: name.into(),
         reason: reason.into(),
+        files: Vec::new(),
     }
 }
 

@@ -58,7 +58,7 @@ const otherImage: InfographicImage = {
 
 const rateLimited: CommandError = {
   kind: "provider",
-  message: "Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
+  message: "Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
 };
 
 const generateButton = () => screen.findByRole("button", { name: "Инфографика" });
@@ -441,7 +441,7 @@ describe("MediaPanel", () => {
     it("explains a podcast that was not ready in time and lets the user try again", async () => {
       const timedOut: CommandError = {
         kind: "provider",
-        message: "Блокнот недоступен: Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже",
+        message: "Gemini Notebook не успел сгенерировать подкаст за 45 минут. Попробуйте позже",
       };
       mockMedia(() => image, { onPodcast: () => Promise.reject(timedOut) });
       const user = userEvent.setup();
@@ -546,7 +546,7 @@ describe("MediaPanel", () => {
     it("explains a video that was not ready in time and lets the user try again", async () => {
       const timedOut: CommandError = {
         kind: "provider",
-        message: "Блокнот недоступен: Gemini Notebook не успел сгенерировать видео за 30 минут. Попробуйте позже",
+        message: "Gemini Notebook не успел сгенерировать видео за 30 минут. Попробуйте позже",
       };
       mockMedia(() => image, { onVideo: () => Promise.reject(timedOut) });
       const user = userEvent.setup();
