@@ -306,11 +306,11 @@ pub struct PackageFiles {
     pub kind: PackageKind,
     pub files: Vec<String>,
     #[serde(flatten)]
-    pub state: FilesState,
+    pub state: PackageStanding,
 }
 
 impl PackageFiles {
-    pub fn new(name: String, files: Vec<String>, state: FilesState) -> Self {
+    pub fn new(name: String, files: Vec<String>, state: PackageStanding) -> Self {
         Self {
             kind: PackageKind::of(&name),
             name,
@@ -322,7 +322,7 @@ impl PackageFiles {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum FilesState {
+pub enum PackageStanding {
     InNotebook,
     /// In the notebook, but its files changed since: the next sync replaces it.
     Changed,
@@ -365,23 +365,23 @@ pub fn project_files(
                     name,
                     reason,
                     files,
-                } => (name, files, FilesState::Skipped { reason }),
+                } => (name, files, PackageStanding::Skipped { reason }),
                 PackageOutcome::Failed {
                     name,
                     reason,
                     files,
-                } => (name, files, FilesState::Failed { reason }),
+                } => (name, files, PackageStanding::Failed { reason }),
             };
             PackageFiles::new(name, files, state)
         })
         .collect())
 }
 
-fn notebook_state(manifest: &Manifest, name: &str, content_hash: &str) -> FilesState {
+fn notebook_state(manifest: &Manifest, name: &str, content_hash: &str) -> PackageStanding {
     match manifest.packages.get(name) {
-        _ if manifest.notebook.is_none() => FilesState::NotInNotebook,
-        None => FilesState::NotInNotebook,
-        Some(entry) if entry.content_hash == content_hash => FilesState::InNotebook,
-        Some(_) => FilesState::Changed,
+        _ if manifest.notebook.is_none() => PackageStanding::NotInNotebook,
+        None => PackageStanding::NotInNotebook,
+        Some(entry) if entry.content_hash == content_hash => PackageStanding::InNotebook,
+        Some(_) => PackageStanding::Changed,
     }
 }

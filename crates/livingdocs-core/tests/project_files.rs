@@ -7,7 +7,7 @@ use common::built_at;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::PackageKind;
-use livingdocs_core::sync::{FilesState, PackageFiles, SyncError, project_files, sync_project};
+use livingdocs_core::sync::{PackageStanding, PackageFiles, SyncError, project_files, sync_project};
 
 const GLOSSARY: &str = "# LivingDocs\n\nПакет — единица компоновки.\n";
 
@@ -60,14 +60,14 @@ fn before_any_sync_every_package_is_listed_with_its_files_and_not_in_the_noteboo
     );
     let glossary = package(&listed, "Глоссарий домена");
     assert_eq!(glossary.files, vec!["CONTEXT.md"]);
-    assert_eq!(glossary.state, FilesState::NotInNotebook);
+    assert_eq!(glossary.state, PackageStanding::NotInNotebook);
     assert_eq!(
         package(&listed, "Архитектурные решения").files,
         vec!["docs/adr/0001-rust-core.md"]
     );
     assert_eq!(
         package(&listed, "Обзор проекта").state,
-        FilesState::Skipped {
+        PackageStanding::Skipped {
             reason: "нет README.md".into()
         }
     );
@@ -88,11 +88,11 @@ fn synced_packages_are_in_the_notebook_and_an_edited_one_is_changed() {
 
     assert_eq!(
         package(&listed, "Архитектурные решения").state,
-        FilesState::InNotebook
+        PackageStanding::InNotebook
     );
     assert_eq!(
         package(&listed, "Глоссарий домена").state,
-        FilesState::Changed
+        PackageStanding::Changed
     );
 }
 
@@ -116,7 +116,7 @@ fn client_documents_and_project_description_are_listed_with_their_kind() {
         client.files,
         vec!["docs/client/features/F-001.md", "docs/client/project.md"]
     );
-    assert_eq!(client.state, FilesState::NotInNotebook);
+    assert_eq!(client.state, PackageStanding::NotInNotebook);
     let description = package(&listed, "Описание проекта");
     assert_eq!(description.kind, PackageKind::Docs);
     assert_eq!(description.files, vec!["docs/architecture.md"]);
@@ -135,7 +135,7 @@ fn missing_client_folder_is_listed_skipped_with_the_client_kind() {
     assert_eq!(client.kind, PackageKind::Client);
     assert_eq!(
         client.state,
-        FilesState::Skipped {
+        PackageStanding::Skipped {
             reason: "нет docs/client".into()
         }
     );
@@ -153,7 +153,7 @@ fn package_that_fails_on_a_file_is_listed_with_its_files() {
     assert_eq!(glossary.files, vec!["CONTEXT.md"]);
     assert_eq!(
         glossary.state,
-        FilesState::Failed {
+        PackageStanding::Failed {
             reason: "CONTEXT.md не в кодировке UTF-8".into()
         }
     );
