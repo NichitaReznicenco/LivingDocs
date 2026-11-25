@@ -1,0 +1,143 @@
+{
+  "title": "Запахи кода из ревью 015/017: таблица видов медиа, модули project_files и wording (тикет 039)",
+  "date": "2026-11-25",
+  "slug": "review-cleanups-015-017",
+  "refs": [
+    { "text": "PR #43", "status": "ok", "label": "тикет 039 слит" },
+    { "text": "issues/039-review-cleanups-015-017.md", "status": "ok", "label": "done" }
+  ],
+  "metrics": [
+    { "label": "Тесты Rust", "value": "397 → 398", "note": "cargo test --workspace -j 1, +1 характеризующий" },
+    { "label": "Тесты окна", "value": "117", "note": "vitest, без правок" },
+    { "label": "Коммиты", "value": "6", "note": "5 ♻️ + 1 📝" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Генерация медиа в панели идёт через таблицу `KINDS`: команда вида — строка таблицы, `tsc` не пропускает недостающую или чужую команду.",
+      "`FilesState` переименован в `PackageStanding`; JSON `state` для окна прежний.",
+      "Список пакетов для окна (`project_files`) вынесен из синхронизации в свой модуль `project_files.rs`.",
+      "Склонение «минуту/минуты/минут» и падеж вида медиа вынесены из шва провайдера в `wording.rs`; текст таймаута прежний и закреплён тестом.",
+      "Голое `60` в `formatElapsed` заменено на `SECONDS_PER_MINUTE`.",
+      "Ветка `refactor/review-cleanups-015-017` и worktree `D:\\LivingDocs-039` удалены после слияния."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "bash ~/.claude/scripts/test-slot.sh -- cargo test --workspace -j 1", "note": "398 тестов Rust" },
+      { "cmd": "npm test", "note": "117 тестов окна" },
+      { "cmd": "npx tsc --noEmit", "note": "проверяет полноту таблицы KINDS" }
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Модуль `project_files`", "before": "`project_files`, `PackageFiles`, `FilesState` в `sync.rs`", "after": "отдельный модуль — вид проекта для окна; `project_name` — `pub(crate)` в `sync`" },
+      { "scope": "arch", "kind": "new", "what": "Модуль `wording` (crate-private)", "before": "`minutes_ru` и `MediaKind::accusative` в `provider.rs`", "after": "`wording::minutes`, `wording::media_accusative`; шов провайдера без склонения" },
+      { "scope": "code", "kind": "refactor", "what": "`FilesState` → `PackageStanding`", "before": "имя про «состояние файлов»", "after": "имя про положение пакета относительно блокнота" },
+      { "scope": "code", "kind": "refactor", "what": "Таблица `KINDS` в `MediaPanel`", "before": "цепочка `if (kind === …)` и три `useState`", "after": "`generate` в строке таблицы, одна запись `kept` по видам" },
+      { "scope": "code", "kind": "refactor", "what": "`SECONDS_PER_MINUTE`", "before": "`seconds / 60`", "after": "именованная константа" },
+      { "scope": "code", "kind": "new", "what": "Тест `media_timeout_text_declines_the_minutes`", "before": "склонение покрыто только «45 минут» и «30 минут»", "after": "1, 3, 5, 11, 14, 21, 22, 112 минут" }
+    ],
+    "overview": [
+      "Тикет — чистый рефакторинг: страховка — существующие тесты на публичных швах (`tests/project_files.rs`, `tests/media.rs`, `commands::tests`, `MediaPanel.test.tsx`), их ожидаемые значения не менялись; в диффе тестов — только импорты и имя типа.",
+      "Тип результата генерации в панели выводится из `MediaState` из `api.ts` (`NonNullable<MediaState[K]>`), а таблица `KINDS` типизирована отображённым типом по виду, поэтому каждая строка связана со своим типом результата.",
+      "`PackageStanding` сериализуется через `#[serde(tag = \"state\")]` и `#[serde(flatten)]` в `PackageFiles`: JSON собирается из имён вариантов, имя типа в окно не попадает."
+    ],
+    "internals": [
+      {
+        "kind": "config",
+        "name": "KINDS",
+        "where": "src/MediaPanel.tsx",
+        "signature": "const KINDS: { [K in MediaKind]: KindInfo<K> }",
+        "text": [
+          "Строка таблицы — подписи и команда генерации вида. `KindInfo<K>.generate` возвращает `Promise<MediaItem[K]>`, где `MediaItem` выведен из `MediaState`: подстановка `generatePodcast` инфографике даёт TS2322, пропуск строки `video` — TS2741 (проверено временной поломкой).",
+          "`Record<MediaKind, …>` дал бы всем ключам один тип значения и пропустил бы чужую команду; отображённый тип связывает ключ со значением."
+        ],
+        "code": "type MediaItem = { [K in MediaKind]: NonNullable<MediaState[K]> };\n\ntype KeptMedia = { [K in MediaKind]: Kept<MediaItem[K]> | null };\n\ntype KindInfo<K extends MediaKind> = {\n  button: string;\n  running: string;\n  usually: string;\n  generate: (root: string) => Promise<MediaItem[K]>;\n};",
+        "lang": "ts"
+      },
+      {
+        "kind": "function",
+        "name": "withKept",
+        "where": "src/MediaPanel.tsx",
+        "signature": "function withKept<K extends MediaKind>(all: KeptMedia, kind: K, one: Kept<MediaItem[K]> | null): KeptMedia",
+        "text": [
+          "Заменяет одну запись вида в `kept`. Параметр объявлен как `Kept<MediaItem[K]>`, а не `KeptMedia[K]`: запись в индексный доступ с обобщённым `K` TypeScript проверяет пересечением всех вариантов (`Kept<InfographicImage> & Kept<MediaFile>`), и `generate` не компилировался."
+        ],
+        "code": "const item = await KINDS[kind].generate(requested);\nif (stillShown()) setKept((current) => withKept(current, kind, { ...owner, item }));",
+        "lang": "ts"
+      },
+      {
+        "kind": "function",
+        "name": "minutes",
+        "where": "crates/livingdocs-core/src/wording.rs",
+        "signature": "pub(crate) fn minutes(minutes: u32) -> String",
+        "text": [
+          "Склонение по последней цифре и двум последним: 11–14 — всегда «минут». До переноса ветки 1 / 2–4 / 11–14 не были покрыты; характеризующий тест написан и прошёл на старом `minutes_ru`, затем функция перенесена."
+        ],
+        "code": "let word = match (minutes % 10, minutes % 100) {\n    (_, 11..=14) => \"минут\",\n    (1, _) => \"минуту\",\n    (2..=4, _) => \"минуты\",\n    _ => \"минут\",\n};\nformat!(\"{minutes} {word}\")",
+        "lang": "rust"
+      },
+      {
+        "kind": "module",
+        "name": "project_files",
+        "where": "crates/livingdocs-core/src/project_files.rs",
+        "signature": "pub fn project_files(root: &Path, store: &FileManifestStore) -> Result<Vec<PackageFiles>, SyncError>",
+        "text": [
+          "Что ушло бы в блокнот, без git, провайдера и сети: пакеты компоновщика, каждый сверен с манифестом по хешу содержимого. Модулю нужны `project_key` и `project_name` из `sync`; второй стал `pub(crate)`."
+        ]
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/project_files.rs", "change": "`project_files`, `PackageFiles`, `PackageStanding`, `notebook_state` из `sync.rs`" },
+      { "path": "crates/livingdocs-core/src/sync.rs", "change": "без списка пакетов для окна; `project_name` — `pub(crate)`" },
+      { "path": "crates/livingdocs-core/src/wording.rs", "change": "`minutes` и `media_accusative`" },
+      { "path": "crates/livingdocs-core/src/provider.rs", "change": "текст `MediaTimedOut` зовёт `wording`; `minutes_ru` и `MediaKind::accusative` убраны" },
+      { "path": "crates/livingdocs-core/src/lib.rs", "change": "модули `project_files` и `wording`" },
+      { "path": "crates/livingdocs-core/tests/media.rs", "change": "характеризующий тест склонения минут" },
+      { "path": "crates/livingdocs-core/tests/project_files.rs", "change": "импорт из `project_files`, имя `PackageStanding`" },
+      { "path": "src-tauri/src/commands.rs", "change": "импорт `PackageFiles` и вызов из `project_files`" },
+      { "path": "src/MediaPanel.tsx", "change": "`SECONDS_PER_MINUTE`, `generate` в `KINDS`, одна запись `kept`, `withKept`" },
+      { "path": "docs/issues/039-review-cleanups-015-017.md", "change": "«План», статус done, критерии отмечены, `Touches` уточнён" }
+    ],
+    "decisions": [
+      { "title": "Имя `PackageStanding`", "why": "совпадает с doc-комментарием «where it stands» и соседним `PackageFiles`; не путается с `PackageStatus` итога синхронизации", "rejected": "`NotebookStanding` — плохо читается для Skipped/Failed, где пакет не собран; `PackagePlace` — звучит как путь" },
+      { "title": "`project_files` — в свой модуль", "why": "вид проекта для окна — отдельная от синхронизации ответственность; тесты уже в `tests/project_files.rs` по правилу «файл тестов на модуль»", "rejected": "оставить в `sync.rs` с обоснованием — меньше дифф, но модуль синхронизации остаётся смешанным" },
+      { "title": "Оба текста склонения — в `wording.rs`", "why": "критерий «шов провайдера без текста склонения» выполняется целиком: падеж вида — тоже склонение", "rejected": "`minutes_ru` в `media.rs` — шов `provider` стал бы зависеть от `media`, который уже зависит от `provider`" },
+      { "title": "Одна запись `kept` вместо трёх `useState`", "why": "сеттер берётся по виду из той же таблицы, без ветвления; React объединяет `setState` в промисе в один рендер, поведение `look()` прежнее", "rejected": "сеттеры в таблице внутри компонента — таблица пересоздаётся каждый рендер и не проверяется по типу вида" }
+    ],
+    "misses": [
+      { "title": "sed-вставка модуля в `lib.rs`", "symptom": "строки `mod pdf_child;` и `mod pdf_refusals;` задвоились", "cause": "однострочный sed с hold-буфером для вставки и дедупликации", "fix": "строки поправлены через Edit", "lesson": "вставку в список модулей делать Edit, а не sed" },
+      { "title": "Правки по файлу из основного checkout", "symptom": "File has not been read yet. Read it first before writing to it.", "cause": "`MediaPanel.tsx` прочитан в `D:\\LivingDocs`, правился в `D:\\LivingDocs-039`", "fix": "файл перечитан в worktree, правки повторены" }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace -j 1 (baseline)", "result": "397 / 397", "status": "ok", "scope": "main @ 6ec10be" },
+      { "name": "cargo test --workspace -j 1", "result": "398 / 398", "status": "ok", "scope": "#43" },
+      { "name": "npm test", "result": "117 / 117", "status": "ok", "scope": "#43" },
+      { "name": "npx tsc --noEmit", "result": "exit 0", "status": "ok", "scope": "#43" },
+      { "name": "cargo clippy --workspace --all-targets -- -D warnings", "result": "exit 0", "status": "ok", "scope": "#43" },
+      { "name": "cargo fmt --all -- --check", "result": "exit 0", "status": "ok", "scope": "#43" },
+      { "name": "node scripts/renumber.mjs --check", "result": "exit 0", "status": "ok", "scope": "#43" }
+    ],
+    "gatesNote": "Ревью не проводилось: рефакторинг без изменения поведения под неизменёнными тестами. Промежуточные коммиты по отдельности не прогонялись; после переноса `project_files` — только `cargo check`.",
+    "log": [
+      { "phase": "План", "text": "Worktree `D:\\LivingDocs-039`, «План» в тикете; три решения (имя типа, место `project_files`, место склонения) согласованы вопросом." },
+      { "phase": "Baseline", "text": "`cargo test --workspace -j 1` на `main` — 397 зелёных; код не трогался до конца прогона." },
+      { "phase": "Rust", "text": "Переименование, перенос `project_files`, характеризующий тест на старом коде, затем `wording.rs`." },
+      { "phase": "Окно", "text": "Константа, таблица `KINDS` с `generate`, одна запись `kept`; полноту таблицы доказала временная поломка под `tsc`." },
+      { "phase": "Коммиты", "text": "Шаги шли одним потоком; коммиты собраны из снимков `git stash create` после каждого шага; итоговое дерево совпало со снимком, который прошёл тесты." },
+      { "phase": "Завершение", "text": "PR #43 слит; ветка и worktree удалены; `livingdocs.exe` пересобирается для Stop-хука." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Тикет 040", "text": "Пропущенные файлы в пакете — `ready-for-agent`, AFK; 039 больше не пересекается с ним в `core/sync`." }
+    ],
+    "closes": [
+      { "title": "Тикет 039", "date": "2026-11-25" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/039-review-cleanups-015-017.md" },
+      { "label": "Следующий тикет", "text": "docs/issues/040-left-out-files-in-package.md" }
+    ]
+  }
+}
