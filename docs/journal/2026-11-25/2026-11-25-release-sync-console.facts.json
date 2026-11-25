@@ -1,0 +1,115 @@
+{
+  "project": "LivingDocs",
+  "since": "2ec4feb",
+  "refs": [
+    {
+      "text": "main",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "68f3796",
+      "emoji": "✨",
+      "message": "[#release-sync-console] Add livingdocs-cli console twin for sync from a shell",
+      "files": [
+        "README.md",
+        "docs/architecture.md",
+        "docs/development.md",
+        "docs/how-it-works.md",
+        "docs/issues/016-release-sync-console.md",
+        "docs/user-guide.md",
+        "src-tauri/Cargo.toml",
+        "src-tauri/src/bin/livingdocs-cli.rs",
+        "src-tauri/src/cli.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/tests/console_cli.rs"
+      ]
+    },
+    {
+      "hash": "d7195e7",
+      "emoji": "📝",
+      "message": "[#release-sync-console] Close the release sync console ticket",
+      "files": [
+        "docs/issues/016-release-sync-console.md"
+      ]
+    },
+    {
+      "hash": "63e17e5",
+      "emoji": "🔀",
+      "message": "Merge pull request #37 from NichitaReznicenco/feat/release-sync-console",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "README.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 1
+    },
+    {
+      "path": "docs/development.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/how-it-works.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/016-release-sync-console.md",
+      "change": "",
+      "additions": 24,
+      "deletions": 6
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 3
+    },
+    {
+      "path": "src-tauri/Cargo.toml",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/bin/livingdocs-cli.rs",
+      "change": "",
+      "additions": 7,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src-tauri/src/cli.rs",
+      "change": "",
+      "additions": 32,
+      "deletions": 2
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 15,
+      "deletions": 2
+    },
+    {
+      "path": "src-tauri/tests/console_cli.rs",
+      "change": "",
+      "additions": 73,
+      "deletions": 0,
+      "added": true
+    }
+  ]
+}

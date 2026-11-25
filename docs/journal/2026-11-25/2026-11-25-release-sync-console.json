@@ -1,0 +1,154 @@
+{
+  "title": "Консольный двойник livingdocs-cli для sync из оболочки (тикет 016)",
+  "date": "2026-11-25",
+  "slug": "release-sync-console",
+  "refs": [
+    { "text": "PR #37", "status": "ok", "label": "слит" },
+    { "text": "issues/016-release-sync-console.md", "status": "ok", "label": "done" },
+    { "text": "feat/release-sync-console", "status": "info", "label": "удалена локально и на origin" }
+  ],
+  "metrics": [
+    { "label": "Тесты", "value": "390 passed", "note": "cargo test --workspace -j 1, 2026-11-22" },
+    { "label": "Бинари", "value": "1 → 2", "note": "livingdocs.exe + livingdocs-cli.exe" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Рядом с оконным `livingdocs.exe` появился консольный `livingdocs-cli.exe`: `sync <папка>` печатает итог или ошибку в ту же консоль PowerShell и cmd и возвращает код выхода.",
+      "`livingdocs-cli.exe` никогда не открывает окно: без аргументов печатает подсказку и выходит с кодом `64`.",
+      "`livingdocs.exe` и хук `Stop` не менялись: двойной клик по-прежнему открывает только окно, без консоли.",
+      "Ручные проверки пройдены: cmd `sync D:\\LivingDocs` → `0`, `sync D:\\nowhere` → `1`; окно release-сборки открывается без консоли.",
+      "Тикет 016 закрыт, PR #37 слит, ветка `feat/release-sync-console` и worktree `D:\\LivingDocs-016` удалены."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "target\\release\\livingdocs-cli.exe sync D:\\LivingDocs; $LASTEXITCODE", "note": "PowerShell: итог по пакетам и `0`" },
+      { "cmd": "target\\release\\livingdocs-cli.exe sync D:\\nowhere & echo %ERRORLEVEL%", "note": "cmd: «Папка проекта не найдена» и `1`" }
+    ],
+    "steps": [
+      "Синхронизация из оболочки — через `livingdocs-cli.exe sync <папка проекта>`; оболочка ждёт завершения, вывод приходит до prompt'а.",
+      "Окно — как раньше, через `livingdocs.exe` или ярлык."
+    ],
+    "behavior": [
+      { "where": "release `livingdocs.exe sync` из PowerShell", "before": "prompt возвращается сразу, вывод и код выхода теряются", "after": "без изменений; для оболочки — `livingdocs-cli.exe`" },
+      { "where": "`livingdocs-cli.exe` без аргументов", "before": "бинаря не было", "after": "подсказка `использование: livingdocs-cli sync <папка проекта>`, код `64`" },
+      { "where": "подсказка `USAGE`", "before": "`livingdocs sync <папка проекта>`", "after": "`livingdocs-cli sync <папка проекта>`" }
+    ],
+    "limits": [
+      "Попадает ли `livingdocs-cli.exe` в установщик NSIS, не проверено: шаг 8 плана не выполнялся."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Бинарь `livingdocs-cli` в console-подсистеме", "before": "один GUI-бинарь `livingdocs`", "after": "два бинаря на одном `livingdocs_lib`, `default-run = \"livingdocs\"`" },
+      { "scope": "code", "kind": "refactor", "what": "`run()` → общий `launch(Launch)`", "before": "разбор аргументов внутри `run()`", "after": "`run()` и `run_without_window()` разбирают аргументы по-своему и зовут `launch`" },
+      { "scope": "code", "kind": "new", "what": "`cli::parse_without_window`", "after": "`Launch::Window` превращается в `Launch::Usage`" },
+      { "scope": "code", "kind": "new", "what": "Integration-тесты `tests/console_cli.rs`", "after": "код выхода, stderr и чтение PDF дочерним процессом консольного бинаря" },
+      { "scope": "arch", "kind": "changed", "what": "Документация запуска", "after": "README, development, how-it-works, user-guide называют `livingdocs-cli sync`" }
+    ],
+    "overview": [
+      "Windows выбирает подсистему exe при линковке: GUI-процесс оболочка не ждёт, console-процесс при запуске из «Пуска» показывает консоль. Один exe не закрывает оба случая, поэтому бинарей стало два, а логика осталась одна — в `livingdocs_lib`.",
+      "`livingdocs.exe` (`main.rs` с `windows_subsystem = \"windows\"`) зовёт `run()`, `livingdocs-cli.exe` (`src/bin/livingdocs-cli.rs` без атрибута) — `run_without_window()`. Обе точки собирают аргументы через `command_line()` и передают разобранный `Launch` в общий `launch`.",
+      "Режим `pdf-pages` работает и в консольном бинаре: `sync` из консоли читает PDF заказчика в дочернем процессе того же `livingdocs-cli.exe`, поэтому тест проверяет `ChildReader` на нём."
+    ],
+    "internals": [
+      {
+        "kind": "function", "name": "parse_without_window", "where": "src-tauri/src/cli.rs",
+        "signature": "pub fn parse_without_window(args: &[OsString]) -> Launch",
+        "text": ["Обёртка над `parse`: всё, что открыло бы окно (нет аргументов, `--help`), консольный бинарь превращает в подсказку. `sync` и `pdf-pages` разбираются так же, как у оконного бинаря, поэтому коды выхода совпадают."],
+        "code": "pub fn parse_without_window(args: &[OsString]) -> Launch {\n    match parse(args) {\n        Launch::Window => Launch::Usage,\n        launch => launch,\n    }\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "run_without_window", "where": "src-tauri/src/lib.rs",
+        "signature": "pub fn run_without_window()",
+        "text": ["Точка входа `livingdocs-cli`. `run()` и она отличаются только разбором аргументов; ветки `Window`, `Sync`, `PdfPages`, `Usage` живут в одном `launch`, так что поведение `sync` у двух бинарей не может разойтись."],
+        "code": "pub fn run() {\n    launch(cli::parse(&command_line()))\n}\n\npub fn run_without_window() {\n    launch(cli::parse_without_window(&command_line()))\n}\n\nfn command_line() -> Vec<std::ffi::OsString> {\n    std::env::args_os().skip(1).collect()\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "test", "name": "console_binary_answers_bad_sync_arguments_as_the_window_binary_does", "where": "src-tauri/tests/console_cli.rs",
+        "signature": "fn console_binary_answers_bad_sync_arguments_as_the_window_binary_does()",
+        "text": ["Запускает оба бинаря через `CARGO_BIN_EXE_*` с `sync` и `sync a b` и сравнивает код выхода и stderr побайтно. Так равенство с оконным бинарём держится тестом, а не ручной сверкой."],
+        "code": "for args in [&[\"sync\"][..], &[\"sync\", \"a\", \"b\"][..]] {\n    let console = run(CONSOLE_EXE, args);\n    let window = run(WINDOW_EXE, args);\n\n    assert_eq!(console.status.code(), Some(USAGE_EXIT), \"{args:?}\");\n    assert_eq!(console.status.code(), window.status.code(), \"{args:?}\");\n    assert_eq!(console.stderr, window.stderr, \"{args:?}\");\n}",
+        "lang": "rust"
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Два бинаря, одна логика",
+        "mermaid": "flowchart LR\n  GUI[\"livingdocs.exe\\nmain.rs, GUI\"] --> run[\"run()\"]\n  CLI[\"livingdocs-cli.exe\\nbin/livingdocs-cli.rs, console\"]:::touched --> rww[\"run_without_window()\"]:::touched\n  run --> parse[\"cli::parse\"]\n  rww --> pww[\"cli::parse_without_window\"]:::touched\n  pww --> parse\n  parse --> launch[\"launch(Launch)\"]:::touched\n  launch --> W[Window]\n  launch --> S[Sync]\n  launch --> P[PdfPages]\n  launch --> U[Usage]\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "src-tauri/src/bin/livingdocs-cli.rs", "change": "консольный бинарь, зовёт `run_without_window`" },
+      { "path": "src-tauri/src/lib.rs", "change": "`run_without_window`, `command_line`, общий `launch`" },
+      { "path": "src-tauri/src/cli.rs", "change": "`parse_without_window`, `USAGE` с `livingdocs-cli`, unit-тесты" },
+      { "path": "src-tauri/Cargo.toml", "change": "`default-run = \"livingdocs\"`" },
+      { "path": "src-tauri/tests/console_cli.rs", "change": "integration-тесты консольного бинаря" },
+      { "path": "README.md", "change": "команда `livingdocs-cli sync`" },
+      { "path": "docs/architecture.md", "change": "два бинаря на одном `livingdocs_lib`" },
+      { "path": "docs/development.md", "change": "какой exe для sync из оболочки" },
+      { "path": "docs/how-it-works.md", "change": "запуск синхронизации из оболочки" },
+      { "path": "docs/user-guide.md", "change": "`livingdocs-cli.exe sync` вместо `livingdocs.exe sync`" },
+      { "path": "docs/issues/016-release-sync-console.md", "change": "план, доказательства критериев, `Status: done`" }
+    ],
+    "decisions": [
+      {
+        "title": "Второй бинарь в console-подсистеме вместо переделки `livingdocs.exe`",
+        "why": "Оболочки в интерактиве не ждут GUI-процесс; отдельный console-бинарь даёт вывод до prompt'а и `$LASTEXITCODE`, а окно и хук `Stop` не трогаются.",
+        "rejected": "`AttachConsole(ATTACH_PARENT_PROCESS)` в GUI-exe — вывод после prompt'а, без кода выхода; console-подсистема с `FreeConsole` — мигание консоли при запуске из «Пуска» на Windows 10.",
+        "risk": "Не проверено, кладёт ли установщик NSIS `livingdocs-cli.exe` рядом с `livingdocs.exe`.",
+        "riskClosed": false
+      },
+      {
+        "title": "Хук `Stop` остаётся на `livingdocs.exe`",
+        "why": "С перехваченными pipe код выхода и stderr GUI-exe доходят до хука (`sync D:/nowhere` → `1`), консоль не создаётся.",
+        "rejected": "Переключить хук на `livingdocs-cli.exe` — без выгоды, с риском всплывающей консоли."
+      }
+    ],
+    "misses": [
+      {
+        "title": "Release-сборку снесло по памяти",
+        "symptom": "`cargo build --release -p livingdocs -j 1` прерван при линковке",
+        "cause": "LTO линкует два бинаря при ~6 ГБ RAM.",
+        "fix": "Повтор с закэшированными зависимостями — 264 с.",
+        "lesson": "Release-сборка двух бинарей — только `-j 1` и в тишине."
+      },
+      {
+        "title": "Первая проверка в cmd не дала результата",
+        "symptom": "вставленные команды склеились в одну строку",
+        "cause": "Несколько команд вставлены в cmd одним блоком.",
+        "fix": "Повтор по одной команде: `0` и `1`."
+      }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace -j 1", "result": "390 passed", "status": "ok", "scope": "68f3796" },
+      { "name": "PE-подсистема release", "result": "livingdocs.exe = 2 (GUI), livingdocs-cli.exe = 3 (console)", "status": "ok" },
+      { "name": "cmd sync, ручная", "result": "`0` / `1`", "status": "ok", "scope": "критерий 1" },
+      { "name": "окно без консоли, ручная", "result": "только окно", "status": "ok", "scope": "критерий 3" },
+      { "name": "установщик NSIS", "result": "не запускался", "status": "warn", "scope": "шаг 8" }
+    ],
+    "gatesNote": "Тесты и PE-заголовок — 2026-11-22 в worktree `D:\\LivingDocs-016`; ручные проверки — 2026-11-25.",
+    "log": [
+      { "phase": "Дизайн", "text": "Сравнены `AttachConsole`, console-подсистема с `FreeConsole` и второй бинарь; выбран второй бинарь." },
+      { "phase": "TDD", "text": "RED на `parse_without_window` (`left: Window, right: Usage`) и на integration-тестах (`Some(0)` вместо `Some(64)`), затем GREEN." },
+      { "phase": "Гейты", "text": "fmt, clippy, `cargo test --workspace -j 1` — 390 passed; коммит `68f3796`, draft PR #37." },
+      { "phase": "Release", "text": "Сборка `-j 1` со второй попытки; PE-подсистемы проверены, PowerShell-проверка `0`/`1`." },
+      { "phase": "Ручные проверки", "text": "Вход в NotebookLM восстановлен через `notebooklm.exe login --browser chrome`; cmd и окно проверил пользователь; коммит `d7195e7` закрыл тикет." },
+      { "phase": "Завершение", "text": "PR #37 слит (`63e17e5`), debug-`livingdocs.exe` для хука пересобран в 14:20, worktree и ветка удалены." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Установщик и `livingdocs-cli.exe`", "text": "`npm run tauri build -- --bundles nsis` не запускался: не проверено, что консольный бинарь попадает в папку установки." },
+      { "title": "Следующие тикеты", "text": "012 — `ready-for-agent`; 019 — `needs-triage`, нужен `/triage`." }
+    ],
+    "closes": [
+      { "title": "Консоль в release-сборке", "date": "2026-11-09" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/016-release-sync-console.md" }
+    ]
+  }
+}
