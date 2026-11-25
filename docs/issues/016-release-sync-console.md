@@ -1,6 +1,6 @@
 # 016: Вывод синхронизации без окна в release-сборке
 
-Status: todo
+Status: done
 Spec: —
 Blocked by: —
 Touches: tauri/main
@@ -13,9 +13,9 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] Release `sync` из PowerShell и cmd печатает итог или ошибку. — PowerShell, 2026-11-22: `livingdocs-cli.exe sync D:\LivingDocs` → «Проект LivingDocs: пакетов 12, с ошибкой 0», `sync D:\nowhere` → «Папка проекта не найдена: D:\nowhere» до prompt'а. Для сравнения GUI-`livingdocs.exe` отпускает prompt сразу, ошибка приходит позже. cmd не проверен.
+- [x] Release `sync` из PowerShell и cmd печатает итог или ошибку. — PowerShell, 2026-11-22: `livingdocs-cli.exe sync D:\LivingDocs` → «Проект LivingDocs: пакетов 12, с ошибкой 0», `sync D:\nowhere` → «Папка проекта не найдена: D:\nowhere» до prompt'а. Для сравнения GUI-`livingdocs.exe` отпускает prompt сразу, ошибка приходит позже. cmd, 2026-11-25 (проверил пользователь): `sync D:\LivingDocs` → `%ERRORLEVEL%` `0`, `sync D:\nowhere` → `1`; лишний аргумент → подсказка `использование: livingdocs-cli sync <папка проекта>` до prompt'а.
 - [x] Код выхода release `sync` совпадает с debug. — `livingdocs-cli.exe`: `0` и `1`, debug `livingdocs.exe sync D:\nowhere` → `1`, без аргументов `64`; тест `console_binary_answers_bad_sync_arguments_as_the_window_binary_does`.
-- [ ] Запуск без аргументов открывает только окно, без консоли. — PE-заголовок release-`livingdocs.exe`: подсистема 2 (GUI), `main.rs` не менялся; на окно глазами не смотрели.
+- [x] Запуск без аргументов открывает только окно, без консоли. — PE-заголовок release-`livingdocs.exe`: подсистема 2 (GUI), `main.rs` не менялся; двойной клик в Проводнике, 2026-11-25 (проверил пользователь): только окно, консоль не появилась.
 - [x] Хук `Stop` на release-сборке работает без всплывающих окон. — хук остаётся на `livingdocs.exe` в GUI-подсистеме: консоль не создаётся. С перехваченными pipe (Bash) `sync D:/nowhere` → `1`, ошибка в stderr.
 
 ## План
