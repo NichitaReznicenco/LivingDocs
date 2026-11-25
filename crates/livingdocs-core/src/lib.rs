@@ -20,3 +20,4 @@ pub mod report_files;
 pub mod secrets;
 pub mod store_file;
 pub mod sync;
+mod wording;

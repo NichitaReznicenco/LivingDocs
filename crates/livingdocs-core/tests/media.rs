@@ -649,6 +649,28 @@ fn not_generated_in_time_names_the_wait_and_not_an_unavailable_notebook() {
 }
 
 #[test]
+fn media_timeout_text_declines_the_minutes() {
+    for (minutes, expected) in [
+        (1, "за 1 минуту."),
+        (3, "за 3 минуты."),
+        (5, "за 5 минут."),
+        (11, "за 11 минут."),
+        (14, "за 14 минут."),
+        (21, "за 21 минуту."),
+        (22, "за 22 минуты."),
+        (112, "за 112 минут."),
+    ] {
+        let text = ProviderError::MediaTimedOut {
+            kind: MediaKind::Podcast,
+            minutes,
+        }
+        .to_string();
+
+        assert!(text.contains(expected), "{minutes}: {text}");
+    }
+}
+
+#[test]
 fn not_generated_for_the_rate_limit_says_so_and_not_an_unavailable_notebook() {
     let media = Refusing(|| ProviderError::RateLimited);
 
