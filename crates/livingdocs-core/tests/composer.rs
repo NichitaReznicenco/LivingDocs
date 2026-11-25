@@ -159,6 +159,7 @@ fn project_description_is_the_top_level_docs_without_nested_folders() {
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
             warnings: vec![],
+            left_out: vec![],
         }
     );
     let texts = ready_texts(&outcomes);
@@ -333,6 +334,14 @@ fn client_pdf_without_a_text_layer_is_left_out_with_a_warning_naming_it() {
             "docs/client/originals/broken.pdf — не читается как PDF, файл пропущен".to_string(),
             "docs/client/originals/huge.pdf — больше 20 МБ, файл пропущен".to_string(),
             "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен".to_string(),
+        ]
+    );
+    assert_eq!(
+        client.left_out,
+        vec![
+            "docs/client/originals/broken.pdf".to_string(),
+            "docs/client/originals/huge.pdf".to_string(),
+            "docs/client/originals/scan.pdf".to_string(),
         ]
     );
 }
@@ -512,6 +521,7 @@ fn project_overview_is_the_readme_verbatim_under_a_header() {
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
             warnings: vec![],
+            left_out: vec![],
         }
     );
 }
@@ -551,6 +561,7 @@ fn glossary_package_has_header_with_project_contents_commit_and_build_date() {
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
             warnings: vec![],
+            left_out: vec![],
         }
     );
     assert_eq!(asked_files.into_inner(), vec!["CONTEXT.md".to_string()]);
@@ -638,6 +649,58 @@ fn client_folder_of_refused_pdfs_skips_the_package_with_those_pdfs() {
     );
 }
 
+/// `Привет` in cp1251: text, but not UTF-8.
+const NOT_UTF8: [u8; 6] = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2];
+
+#[test]
+fn code_file_not_in_utf8_is_left_out_of_its_module_with_a_warning() {
+    let project = Project::new();
+    project
+        .repo_file("src/good.ts", "export const good = 1;\n")
+        .repo_file("src/bad.ts", NOT_UTF8);
+
+    let outcomes = project.compose();
+
+    let code = ready(&outcomes, "Код: src");
+    assert_eq!(code.document_files, vec!["src/good.ts".to_string()]);
+    assert_eq!(
+        code.warnings,
+        vec!["src/bad.ts — не в кодировке UTF-8, файл пропущен".to_string()]
+    );
+    assert_eq!(code.left_out, vec!["src/bad.ts".to_string()]);
+}
+
+#[test]
+fn code_module_of_only_unreadable_files_is_skipped_with_them() {
+    let project = Project::new();
+    project.repo_file("src/bad.ts", NOT_UTF8);
+
+    let outcomes = project.compose();
+
+    assert_eq!(
+        outcome(&outcomes, "Код: src"),
+        &PackageOutcome::Skipped {
+            name: "Код: src".into(),
+            reason: "src/bad.ts — не в кодировке UTF-8, файл пропущен".into(),
+            files: vec!["src/bad.ts".into()],
+        }
+    );
+}
+
+#[test]
+fn left_out_code_file_does_not_change_the_package_hash() {
+    let project = Project::new();
+    project
+        .repo_file("src/good.ts", "export const good = 1;\n")
+        .repo_file("src/bad.ts", NOT_UTF8);
+    let with_left_out = ready(&project.compose(), "Код: src").content_hash.clone();
+
+    fs::remove_file(project.repo.join("src/bad.ts")).unwrap();
+
+    let without = ready(&project.compose(), "Код: src").content_hash.clone();
+    assert_eq!(with_left_out, without);
+}
+
 #[test]
 fn decisions_are_one_package_newest_first_with_file_markers() {
     let project = Project::new();
@@ -682,6 +745,7 @@ fn decisions_are_one_package_newest_first_with_file_markers() {
             commit: "abc1234".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
             warnings: vec![],
+            left_out: vec![],
         }
     );
     assert!(asked.into_inner().contains(&decision_files));
@@ -761,6 +825,7 @@ fn journals_become_one_history_package_per_month_in_date_order() {
             commit: "abc1234 + незакоммиченные правки".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
             warnings: vec![],
+            left_out: vec![],
         }
     );
 }
@@ -807,6 +872,7 @@ fn specs_then_tickets_form_one_package() {
             commit: "abc1234 + незакоммиченные правки".into(),
             built_at: "2026-11-08 03:46 +02:00".into(),
             warnings: vec![],
+            left_out: vec![],
         }
     );
 }
@@ -1164,6 +1230,82 @@ fn linked_catalog_files_and_folders_are_not_followed_out_of_the_roots() {
             "docs/client — ссылка, не читается"
         )
     );
+}
+
+/// Only Windows links tell a folder link from a file link without their target.
+#[cfg(windows)]
+#[test]
+fn linked_folder_named_like_a_code_file_is_no_left_out_file() {
+    let project = Project::new();
+    let outside = project.repo.parent().unwrap().join("outside");
+    write_file(&outside, "shared/config.ts", "LEAK-LINKED-FOLDER");
+    project.repo_file("src/good.ts", "export const good = 1;\n");
+    if let Err(error) = link(
+        &outside.join("shared"),
+        &project.repo.join("src/shared.json"),
+    ) {
+        eprintln!("SKIPPED linked_folder_named_like_a_code_file_is_no_left_out_file: {error}");
+        return;
+    }
+
+    let outcomes = project.compose();
+
+    let code = ready(&outcomes, "Код: src");
+    assert_eq!(code.document_files, vec!["src/good.ts".to_string()]);
+    assert_eq!(code.warnings, Vec::<String>::new());
+    assert_eq!(code.left_out, Vec::<String>::new());
+}
+
+/// A link is told a file link by its own kind, never by touching its target: a target on
+/// another machine would be contacted, with the user's credentials, just to be classified.
+#[cfg(windows)]
+#[test]
+fn dangling_code_file_link_is_left_out_without_resolving_its_target() {
+    let project = Project::new();
+    project.repo_file("src/good.ts", "export const good = 1;\n");
+    let gone = project.repo.parent().unwrap().join("outside/gone.ts");
+    if let Err(error) = link(&gone, &project.repo.join("src/dangling.ts")) {
+        eprintln!(
+            "SKIPPED dangling_code_file_link_is_left_out_without_resolving_its_target: {error}"
+        );
+        return;
+    }
+
+    let outcomes = project.compose();
+
+    let code = ready(&outcomes, "Код: src");
+    assert_eq!(
+        code.warnings,
+        vec!["src/dangling.ts — ссылка, не читается, файл пропущен".to_string()]
+    );
+    assert_eq!(code.left_out, vec!["src/dangling.ts".to_string()]);
+}
+
+#[test]
+fn linked_code_file_is_left_out_with_a_warning() {
+    let project = Project::new();
+    let outside = project.repo.parent().unwrap().join("outside");
+    write_file(&outside, "leak.ts", "LEAK-LINKED-CODE");
+    project.repo_file("src/good.ts", "export const good = 1;\n");
+    if let Err(error) = link(
+        &outside.join("leak.ts"),
+        &project.repo.join("src/linked.ts"),
+    ) {
+        eprintln!("SKIPPED linked_code_file_is_left_out_with_a_warning: {error}");
+        return;
+    }
+
+    let outcomes = project.compose();
+
+    let texts = ready_texts(&outcomes);
+    assert!(!texts.contains("LEAK"), "{texts}");
+    let code = ready(&outcomes, "Код: src");
+    assert_eq!(code.document_files, vec!["src/good.ts".to_string()]);
+    assert_eq!(
+        code.warnings,
+        vec!["src/linked.ts — ссылка, не читается, файл пропущен".to_string()]
+    );
+    assert_eq!(code.left_out, vec!["src/linked.ts".to_string()]);
 }
 
 #[test]

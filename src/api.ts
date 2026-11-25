@@ -16,8 +16,11 @@ export type PackageKind = "docs" | "client" | "code";
 /** `warnings` name the files the package left out, such as a PDF without text; absent when there are none. */
 export type PackageSummary = { name: string; kind: PackageKind; warnings?: string[] } & PackageStatus;
 
-/** A package as the notebook would get it: the files it is built from and how it compares with the notebook. */
-export type PackageFiles = { name: string; kind: PackageKind; files: string[] } & (
+/**
+ * A package as the notebook would get it: the files it is built from and how it compares with the notebook.
+ * `left_out` names the files a built package went without, such as a PDF without text; absent when there are none.
+ */
+export type PackageFiles = { name: string; kind: PackageKind; files: string[]; left_out?: string[] } & (
   | { state: "in_notebook" | "changed" | "not_in_notebook" }
   | { state: "skipped" | "failed"; reason: string }
 );

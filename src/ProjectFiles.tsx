@@ -28,32 +28,46 @@ function stateText(state: FileState): string {
 /** A package that did not reach the notebook: its files are listed but cannot be opened from the catalog. */
 const leftOut = (state: FileState) => state === "skipped" || state === "failed";
 
-type FileLeaf ={ path: string; name: string; packageName: string; kind: PackageKind; state: FileState };
+/** `alone` marks a file left out of a package that went to the notebook without it. */
+type FileLeaf = { path: string; name: string; packageName: string; kind: PackageKind; state: FileState; alone: boolean };
 type Folder = { name: string; folders: Map<string, Folder>; files: FileLeaf[] };
 
 const newFolder = (name: string): Folder => ({ name, folders: new Map(), files: [] });
 
-/** The repository's folder tree, built from the files each package is made of, left-out ones included. */
+function addLeaf(root: Folder, path: string, leaf: Omit<FileLeaf, "path" | "name">) {
+  const parts = path.split("/");
+  let folder = root;
+  for (const part of parts.slice(0, -1)) {
+    let next = folder.folders.get(part);
+    if (!next) {
+      next = newFolder(part);
+      folder.folders.set(part, next);
+    }
+    folder = next;
+  }
+  if (!folder.files.some((file) => file.path === path)) {
+    folder.files.push({ path, name: parts[parts.length - 1], ...leaf });
+  }
+}
+
+/**
+ * The repository's folder tree, built from the files each package is made of, left-out ones included: those of a
+ * package that did not reach the notebook, and those a built package went without, both marked «пропущен».
+ */
 function buildTree(packages: PackageFiles[]): Folder {
   const root = newFolder("");
   for (const item of packages) {
-    for (const path of item.files) {
-      const parts = path.split("/");
-      let folder = root;
-      for (const part of parts.slice(0, -1)) {
-        let next = folder.folders.get(part);
-        if (!next) {
-          next = newFolder(part);
-          folder.folders.set(part, next);
-        }
-        folder = next;
-      }
-      if (!folder.files.some((file) => file.path === path)) {
-        folder.files.push({ path, name: parts[parts.length - 1], packageName: item.name, kind: item.kind, state: item.state });
-      }
-    }
+    const leaf = { packageName: item.name, kind: item.kind };
+    for (const path of item.files) addLeaf(root, path, { ...leaf, state: item.state, alone: false });
+    for (const path of item.left_out ?? []) addLeaf(root, path, { ...leaf, state: "skipped", alone: true });
   }
   return root;
+}
+
+function leftOutTitle(file: FileLeaf): string {
+  return file.alone
+    ? `${file.path} — файл не вошёл в пакет «${file.packageName}»`
+    : `${file.path} — пакет «${file.packageName}» не попал в блокнот`;
 }
 
 function FolderView({ folder, onOpen }: { folder: Folder; onOpen: (path: string) => void }) {
@@ -72,7 +86,7 @@ function FolderView({ folder, onOpen }: { folder: Folder; onOpen: (path: string)
       {files.map((file) => (
         <li key={file.path} role="treeitem" aria-label={file.path} className={`tree-file tree-file--${file.state}`}>
           {leftOut(file.state) ? (
-            <span className="tree-open" title={`${file.path} — пакет «${file.packageName}» не попал в блокнот`}>
+            <span className="tree-open" title={leftOutTitle(file)}>
               <span className="tree-name">{file.name}</span>
             </span>
           ) : (

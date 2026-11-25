@@ -108,6 +108,28 @@ describe("ProjectFiles", () => {
     expect(screen.getByText("Обзор проекта — пропущен: нет README.md")).toBeInTheDocument();
   });
 
+  it("shows a file left out of a built package in its folder, marked and without a button", async () => {
+    mockFiles(() => [
+      {
+        name: "Документация заказчика",
+        kind: "client",
+        files: ["docs/client/project.md"],
+        left_out: ["docs/client/scan.pdf"],
+        state: "in_notebook",
+      },
+    ]);
+    render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+
+    const scan = await fileItem("docs/client/scan.pdf");
+    expect(within(scan).getByText("пропущен")).toBeInTheDocument();
+    expect(within(scan).getByText("заказчик")).toBeInTheDocument();
+    expect(within(scan).queryByRole("button")).not.toBeInTheDocument();
+    const requirements = await fileItem("docs/client/project.md");
+    expect(within(requirements).getByText("в блокноте")).toBeInTheDocument();
+    expect(within(requirements).getByRole("button")).toBeInTheDocument();
+    expect(screen.queryByText(/Документация заказчика — пропущен/)).not.toBeInTheDocument();
+  });
+
   it("opens a file of the tree in the document dialog", async () => {
     const calls = mockFiles(
       () => listed,

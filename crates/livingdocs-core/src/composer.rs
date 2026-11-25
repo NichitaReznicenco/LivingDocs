@@ -132,31 +132,72 @@ fn compose_into(
     outcomes
 }
 
-/// One package per code module. A project without code gets none, not a skipped one; a file
-/// that vanished, is a link, is not UTF-8 or cannot be read is left out instead of failing
-/// the whole module.
+/// One package per code module. A project without code gets none, not a skipped one. A file
+/// that is a link, is not UTF-8 or cannot be read is left out with a warning instead of
+/// failing the whole module; a module of only such files is skipped with them. A file that
+/// vanished during the build leaves no trace.
 fn code(ctx: &BuildContext) -> Vec<PackageOutcome> {
     code_modules(ctx.repo)
         .into_iter()
-        .flat_map(|(module, files)| {
-            let documents: Vec<Document> = files
-                .into_iter()
-                .filter_map(|path| {
-                    let text = read_document(ctx.repo, &path).ok()?;
-                    Some(Document {
-                        path,
-                        body: Body::Text(text),
-                    })
-                })
-                .collect();
-            if documents.is_empty() {
-                return Vec::new();
-            }
-            let name = format!("{CODE_PACKAGE_PREFIX}{module}");
-            let contents = format!("код модуля {module}: исходники и тесты");
-            assemble(ctx, &PackagePlan::marked(&name, &contents), &documents)
-        })
+        .flat_map(|(module, files)| code_module(ctx, &module, files))
         .collect()
+}
+
+fn code_module(ctx: &BuildContext, module: &str, files: Vec<String>) -> Vec<PackageOutcome> {
+    let name = format!("{CODE_PACKAGE_PREFIX}{module}");
+    let mut documents = Vec::with_capacity(files.len());
+    let mut left_out = LeftOut::default();
+    for path in files {
+        match read_document(ctx.repo, &path) {
+            Ok(text) => documents.push(Document {
+                path,
+                body: Body::Text(text),
+            }),
+            Err(problem) => {
+                if let Some(warning) = problem.left_out_warning(&path) {
+                    left_out.push(path, warning);
+                }
+            }
+        }
+    }
+    if documents.is_empty() {
+        return left_out.into_skipped(&name).into_iter().collect();
+    }
+    let contents = format!("код модуля {module}: исходники и тесты");
+    let outcomes = assemble(ctx, &PackagePlan::marked(&name, &contents), &documents);
+    left_out.attach_to_first(outcomes)
+}
+
+/// The files a package goes without, by path, and the warning naming each.
+#[derive(Default)]
+struct LeftOut {
+    files: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl LeftOut {
+    fn push(&mut self, path: String, warning: String) {
+        self.files.push(path);
+        self.warnings.push(warning);
+    }
+
+    /// The package left out for want of any readable file, or none when nothing was left out.
+    fn into_skipped(self, name: &str) -> Option<PackageOutcome> {
+        (!self.files.is_empty()).then(|| PackageOutcome::Skipped {
+            name: name.into(),
+            reason: self.warnings.join("; "),
+            files: self.files,
+        })
+    }
+
+    /// The warnings and files go on the first part, as the sync summary tells them once.
+    fn attach_to_first(self, mut outcomes: Vec<PackageOutcome>) -> Vec<PackageOutcome> {
+        if let Some(PackageOutcome::Ready(first)) = outcomes.first_mut() {
+            first.warnings = self.warnings;
+            first.left_out = self.files;
+        }
+        outcomes
+    }
 }
 
 fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOutcome> {
@@ -168,7 +209,8 @@ fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOu
         Err(DocumentProblem::Linked) => {
             return vec![skipped(package.name, &linked_reason(package.file))];
         }
-        Err(DocumentProblem::Unreadable(reason)) => {
+        Err(problem) => {
+            let reason = problem.failure(package.file);
             return vec![failed(package.name, reason, vec![package.file.into()])];
         }
     };
@@ -265,7 +307,8 @@ fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
 
 /// Everything the client wrote under `docs/client`, subfolders included, in path order: the
 /// Markdown files and the PDFs no Markdown file of the same name stands beside. Styles and
-/// templates are not read; a PDF without text is left out with a warning naming it.
+/// templates are not read; a PDF without text is left out with a warning naming it, and a
+/// folder of only such PDFs skips the package with them.
 fn client(
     ctx: &BuildContext,
     mut pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
@@ -279,8 +322,7 @@ fn client(
     let mut files = client_tree(ctx.repo, CLIENT_DIR);
     files.sort();
     let mut documents = Vec::with_capacity(files.len());
-    let mut warnings = Vec::new();
-    let mut refused = Vec::new();
+    let mut left_out = LeftOut::default();
     let pdf_deadline = Instant::now() + ctx.max_pdf_reading;
     for path in &files {
         if !is_pdf(path) {
@@ -300,28 +342,19 @@ fn client(
                     body: Body::Pages(pages),
                 });
             }
-            Err(problem) => {
-                warnings.push(format!("{path} — {problem}, файл пропущен"));
-                refused.push(path.clone());
-            }
+            Err(problem) => left_out.push(path.clone(), left_out_warning(path, &problem)),
         }
     }
     if documents.is_empty() {
-        if warnings.is_empty() {
-            return vec![skipped(CLIENT_PACKAGE_NAME, "нет .md и .pdf в docs/client")];
-        }
-        return vec![PackageOutcome::Skipped {
-            name: CLIENT_PACKAGE_NAME.into(),
-            reason: warnings.join("; "),
-            files: refused,
-        }];
+        let empty = || skipped(CLIENT_PACKAGE_NAME, "нет .md и .pdf в docs/client");
+        return vec![
+            left_out
+                .into_skipped(CLIENT_PACKAGE_NAME)
+                .unwrap_or_else(empty),
+        ];
     }
     let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика (docs/client)");
-    let mut outcomes = assemble(ctx, &plan, &documents);
-    if let Some(PackageOutcome::Ready(first)) = outcomes.first_mut() {
-        first.warnings = warnings;
-    }
-    outcomes
+    left_out.attach_to_first(assemble(ctx, &plan, &documents))
 }
 
 /// The client's files directly in `dir` and in all its visible subfolders. Links are not
@@ -449,9 +482,7 @@ fn read_text(root: &Path, path: &str) -> Result<Document, String> {
             path: path.to_string(),
             body: Body::Text(text),
         }),
-        Err(DocumentProblem::Missing) => Err(format!("{path} исчез во время сборки")),
-        Err(DocumentProblem::Linked) => Err(linked_reason(path)),
-        Err(DocumentProblem::Unreadable(reason)) => Err(reason),
+        Err(problem) => Err(problem.failure(path)),
     }
 }
 
@@ -487,6 +518,7 @@ fn assemble(ctx: &BuildContext, plan: &PackagePlan, documents: &[Document]) -> V
                 built_at: format_built_at(ctx.built_at),
                 commit,
                 warnings: Vec::new(),
+                left_out: Vec::new(),
             })
         })
         .collect()
@@ -607,7 +639,36 @@ fn linked_reason(path: &str) -> String {
 pub(crate) enum DocumentProblem {
     Missing,
     Linked,
-    Unreadable(String),
+    NotUtf8,
+    Unreadable(std::io::Error),
+}
+
+impl DocumentProblem {
+    /// Why a package that fails on `path` fails.
+    fn failure(&self, path: &str) -> String {
+        match self {
+            Self::Missing => format!("{path} исчез во время сборки"),
+            Self::Linked => linked_reason(path),
+            Self::NotUtf8 => format!("{path} не в кодировке UTF-8"),
+            Self::Unreadable(error) => format!("не удалось прочитать {path}: {error}"),
+        }
+    }
+
+    /// The warning for `path` left out of a package that is built without it; none for a file
+    /// that vanished, which is no longer part of the project.
+    fn left_out_warning(&self, path: &str) -> Option<String> {
+        let reason = match self {
+            Self::Missing => return None,
+            Self::Linked => "ссылка, не читается".to_string(),
+            Self::NotUtf8 => "не в кодировке UTF-8".to_string(),
+            Self::Unreadable(error) => format!("не удалось прочитать: {error}"),
+        };
+        Some(left_out_warning(path, &reason))
+    }
+}
+
+fn left_out_warning(path: &str, reason: &dyn std::fmt::Display) -> String {
+    format!("{path} — {reason}, файл пропущен")
 }
 
 /// False when any component of `relative` under `root` is a symlink or junction, so no
@@ -660,10 +721,9 @@ pub(crate) fn read_document(root: &Path, relative: &str) -> Result<String, Docum
     }
     let bytes = fs::read(root.join(relative)).map_err(|error| match error.kind() {
         ErrorKind::NotFound => DocumentProblem::Missing,
-        _ => DocumentProblem::Unreadable(format!("не удалось прочитать {relative}: {error}")),
+        _ => DocumentProblem::Unreadable(error),
     })?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| DocumentProblem::Unreadable(format!("{relative} не в кодировке UTF-8")))?;
+    let text = String::from_utf8(bytes).map_err(|_| DocumentProblem::NotUtf8)?;
     let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&text);
     Ok(redact(text))
 }
