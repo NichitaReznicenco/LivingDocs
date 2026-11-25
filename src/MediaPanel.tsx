@@ -26,6 +26,7 @@ type Run =
 type Kept<T> = { root: string; provider: Settings["provider"]; project: string; item: T };
 
 const SECOND_MS = 1000;
+const SECONDS_PER_MINUTE = 60;
 const RESUMED_POLL_MS = 3000;
 const RFC3339_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
@@ -45,8 +46,8 @@ function formatMadeAt(madeAt: string): string {
 
 /** "1:05" */
 function formatElapsed(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+  const minutes = Math.floor(seconds / SECONDS_PER_MINUTE);
+  return `${minutes}:${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}`;
 }
 
 /** The kept file through the asset protocol; `made_at` keeps a regenerated file from being served from cache. */
