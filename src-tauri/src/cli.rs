@@ -1,12 +1,13 @@
 //! Command line: no arguments opens the window, `sync <folder>` syncs without one, and
-//! `pdf-pages` is the child the app reads one client PDF in.
+//! `pdf-pages` is the child the app reads one client PDF in. The console binary takes the same
+//! commands but prints the usage where the window would open.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use livingdocs_core::pdf::CHILD_COMMAND;
 
-pub const USAGE: &str = "использование: livingdocs sync <папка проекта>";
+pub const USAGE: &str = "использование: livingdocs-cli sync <папка проекта>";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Launch {
@@ -32,6 +33,14 @@ pub fn parse(args: &[OsString]) -> Launch {
             _ => Launch::Usage,
         },
         _ => Launch::Window,
+    }
+}
+
+/// The console binary cannot open the window: what would open it there prints the usage.
+pub fn parse_without_window(args: &[OsString]) -> Launch {
+    match parse(args) {
+        Launch::Window => Launch::Usage,
+        launch => launch,
     }
 }
 
@@ -67,6 +76,27 @@ mod tests {
     fn sync_without_exactly_one_folder_is_a_usage_error() {
         assert_eq!(parse(&args(&["sync"])), Launch::Usage);
         assert_eq!(parse(&args(&["sync", "a", "b"])), Launch::Usage);
+    }
+
+    #[test]
+    fn console_binary_without_arguments_prints_usage() {
+        assert_eq!(parse_without_window(&args(&[])), Launch::Usage);
+        assert_eq!(parse_without_window(&args(&["--help"])), Launch::Usage);
+    }
+
+    #[test]
+    fn console_binary_syncs_and_reads_pdfs_as_the_window_binary_does() {
+        assert_eq!(
+            parse_without_window(&args(&["sync", r"D:\LivingDocs"])),
+            Launch::Sync {
+                root: PathBuf::from(r"D:\LivingDocs")
+            }
+        );
+        assert_eq!(
+            parse_without_window(&args(&["pdf-pages"])),
+            Launch::PdfPages
+        );
+        assert_eq!(parse_without_window(&args(&["sync"])), Launch::Usage);
     }
 
     #[cfg(windows)]
