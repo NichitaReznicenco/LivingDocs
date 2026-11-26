@@ -4,6 +4,7 @@ import {
   ChatAnswer,
   Citation,
   CommandError,
+  Discussion,
   PackageKind,
   PairReport,
   Place,
@@ -11,11 +12,13 @@ import {
   Settings,
   analysisState,
   analyzeProject,
-  askNotebook,
+  askInDiscussion,
   errorMessage,
   isCommandError,
   latestReport,
+  newDiscussion,
   openCitation,
+  readDiscussion,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
@@ -44,6 +47,9 @@ const PROVIDER_NAMES: Record<Settings["provider"], string> = {
 };
 
 const ANALYSIS_LABEL = "Найти несоответствия";
+const NEW_DISCUSSION_LABEL = "Новое обсуждение";
+const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? Текущее удалится без возврата.";
+const QUESTION_WAIT = "Блокнот думает…";
 const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const ANALYSIS_POLL_MS = 1000;
@@ -324,6 +330,28 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
   );
 }
 
+/**
+ * The kept discussion as answered questions: each question with the answer after it; a remark without its pair is
+ * left out.
+ */
+function keptQuestions(discussion: Discussion): Array<{ question: string; answer: ChatAnswer }> {
+  const remarks = discussion.remarks;
+  return remarks.flatMap((remark, index) => {
+    const next = remarks[index + 1];
+    if (remark.kind !== "question" || next?.kind !== "answer") return [];
+    return [{ question: remark.text, answer: { answer: next.text, citations: next.citations } }];
+  });
+}
+
+/**
+ * A folder's turns with its answered questions replaced by `kept`, which come first; its analyses and the questions
+ * still waiting or left unanswered stay: the discussion holds none of them.
+ */
+function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
+  const stays = turns.filter((turn) => turn.project !== folder || turn.kind !== "question" || turn.state !== "answered");
+  return [...kept, ...stays];
+}
+
 type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
 
 /**
@@ -343,9 +371,9 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
 }
 
 /**
- * Questions to the project's notebook and the mismatch analysis; the history lives only as long as the window, while
- * the latest saved report and a running or failed analysis are asked of the app on opening the project, and shown
- * for that project only.
+ * The project's discussion with its notebook and the mismatch analysis. The discussion, the latest saved report and
+ * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
+ * analysis card started here lives as long as the window.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
  * the analysis, which syncs the project first.
  */
@@ -368,15 +396,25 @@ export function ChatPanel({
   const [latest, setLatest] = useState<Latest>({ state: "none" });
   const [running, setRunning] = useState<RunningByFolder>({});
   const [stopped, setStopped] = useState<CommandError | null>(null);
+  const [discussionError, setDiscussionError] = useState<string | null>(null);
+  const [confirmingNew, setConfirmingNew] = useState(false);
   const lastId = useRef(0);
   const lastOpen = useRef(0);
   const analysisStarts = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
-  const waiting = turns.some((turn) => turn.state === "pending");
-  const asking = turns.some((turn) => turn.state === "pending" && turn.kind === "question");
+  const [rereads, setRereads] = useState(0);
+  /** Questions answered in each folder, so a read that overlapped one is known to be stale. */
+  const answeredIn = useRef<Record<string, number>>({});
+  /** Folders whose read came while a question there still waited: read again once it is answered. */
+  const deferredReads = useRef(new Set<string>());
+  const turnsNow = useRef(turns);
+  turnsNow.current = turns;
   const project = root.trim();
   const shownProject = useRef(project);
   shownProject.current = project;
+  const shownTurns = turns.filter((turn) => turn.project === project);
+  const waiting = shownTurns.some((turn) => turn.state === "pending");
+  const asking = shownTurns.some((turn) => turn.state === "pending" && turn.kind === "question");
   const shownRunning = running[project] ?? null;
   const analyzing = shownRunning !== null;
   const stopShownInHistory =
@@ -389,6 +427,7 @@ export function ChatPanel({
   const resumed = shownRunning?.resumed ?? false;
   const canAsk = !waiting && !blocked && project !== "";
   const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
+  const canStartNew = !waiting && !blocked && project !== "";
 
   function showLatest(requested: string) {
     latestReport(requested)
@@ -456,6 +495,49 @@ export function ChatPanel({
   }, [analyzing, resumed, project]);
 
   useEffect(() => {
+    setDiscussionError(null);
+    setConfirmingNew(false);
+    if (project === "") return;
+    let cancelled = false;
+    const caption = askedOf(project, provider);
+    const answeredBefore = answeredIn.current[project] ?? 0;
+    readDiscussion(project)
+      .then((discussion) => {
+        if (cancelled) return;
+        if ((answeredIn.current[project] ?? 0) !== answeredBefore) {
+          setRereads((count) => count + 1);
+          return;
+        }
+        const waitsHere = turnsNow.current.some(
+          (turn) => turn.project === project && turn.kind === "question" && turn.state === "pending",
+        );
+        if (waitsHere) {
+          deferredReads.current.add(project);
+          return;
+        }
+        const kept: Turn[] = keptQuestions(discussion).map(({ question, answer }) => ({
+          id: ++lastId.current,
+          kind: "question",
+          project,
+          question,
+          askedOf: caption,
+          wait: QUESTION_WAIT,
+          state: "answered",
+          answer,
+        }));
+        setTurns((current) => withKept(current, project, kept));
+      })
+      .catch((failure) => {
+        if (cancelled) return;
+        setTurns((current) => withKept(current, project, []));
+        if (!isCommandError(failure, "root_not_found")) setDiscussionError(errorMessage(failure));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [project, provider, rereads]);
+
+  useEffect(() => {
     const history = scroller.current;
     if (history) history.scrollTop = history.scrollHeight;
   }, [turns]);
@@ -483,10 +565,28 @@ export function ChatPanel({
     const asked = question.trim();
     if (asked === "" || !canAsk) return;
     setQuestion("");
-    await start("question", asked, "Блокнот думает…", async () => ({
-      state: "answered",
-      answer: await askNotebook(project, asked),
-    }));
+    const askedFor = project;
+    await start("question", asked, QUESTION_WAIT, async () => {
+      const answer = await askInDiscussion(askedFor, asked);
+      answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+      return { state: "answered", answer };
+    });
+    if (deferredReads.current.delete(askedFor) && shownProject.current === askedFor) setRereads((count) => count + 1);
+  }
+
+  /** Clears the folder's feed, analysis cards included, and brings back its latest report in their place. */
+  async function startNewDiscussion() {
+    setConfirmingNew(false);
+    const startedFor = project;
+    try {
+      await newDiscussion(startedFor);
+      setTurns((current) => current.filter((turn) => turn.project !== startedFor));
+      if (shownProject.current !== startedFor) return;
+      setDiscussionError(null);
+      showLatest(startedFor);
+    } catch (failure) {
+      if (shownProject.current === startedFor) setDiscussionError(errorMessage(failure));
+    }
   }
 
   /**
@@ -544,6 +644,11 @@ export function ChatPanel({
               {shownStop.message}
             </p>
           ))}
+        {discussionError !== null && (
+          <p role="alert" className="error">
+            {discussionError}
+          </p>
+        )}
         {latest.state === "failed" && (
           <p role="alert" className="error">
             {latest.message}
@@ -555,8 +660,9 @@ export function ChatPanel({
             <ReportCard saved={latest.saved} onOpen={(pkg, cited) => void openSource(pkg, cited)} />
           </div>
         )}
-        {turns.length === 0 ? (
-          latest.state === "none" && (
+        {shownTurns.length === 0 ? (
+          latest.state === "none" &&
+          discussionError === null && (
           <p className="chat-empty">
             Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
             {ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
@@ -565,7 +671,7 @@ export function ChatPanel({
           )
         ) : (
           <ol className="chat-history">
-            {turns.map((turn) => (
+            {shownTurns.map((turn) => (
               <TurnView key={turn.id} turn={turn} onOpen={openCited} onOpenSource={(pkg, cited) => void openSource(pkg, cited)} />
             ))}
           </ol>
@@ -594,6 +700,26 @@ export function ChatPanel({
           <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
             Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
           </p>
+        )}
+        {confirmingNew ? (
+          <div className="chat-confirm">
+            <p>{NEW_DISCUSSION_QUESTION}</p>
+            <button type="button" disabled={!canStartNew} onClick={() => void startNewDiscussion()}>
+              Начать новое
+            </button>
+            <button type="button" onClick={() => setConfirmingNew(false)}>
+              Отмена
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="chat-prepared-button"
+            disabled={!canStartNew}
+            onClick={() => setConfirmingNew(true)}
+          >
+            {NEW_DISCUSSION_LABEL}
+          </button>
         )}
       </div>
       <form className="chat-form" onSubmit={handleSubmit}>

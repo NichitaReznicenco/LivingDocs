@@ -34,7 +34,8 @@ function mockBackend(
     if (cmd === "last_background_sync") return onBackground((args as { root: string }).root);
     if (cmd === "get_consent") return consent;
     if (cmd === "set_consent") return { allowed: (args as { allowed: boolean }).allowed, problem: null };
-    if (cmd === "ask") return { answer: "Ответ блокнота", citations: [] };
+    if (cmd === "ask_in_discussion") return { answer: "Ответ блокнота", citations: [] };
+    if (cmd === "discussion") return { remarks: [] };
     if (cmd === "media_supported") return true;
     if (cmd === "media_state") return { infographic: null, podcast: null, video: null, generating: null };
     if (cmd === "project_files") return [];

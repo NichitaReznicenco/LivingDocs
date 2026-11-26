@@ -618,6 +618,17 @@ body {
   margin: 0;
 }
 
+.chat-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-confirm p {
+  margin: 0;
+}
+
 .analysis-step {
   margin: 0;
   padding: 4px 10px;

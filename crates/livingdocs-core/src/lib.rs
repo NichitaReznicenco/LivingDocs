@@ -3,6 +3,7 @@ pub mod chat;
 pub mod code_files;
 pub mod composer;
 pub mod consent;
+pub mod discussion;
 pub mod document;
 pub mod fake_provider;
 pub mod git;

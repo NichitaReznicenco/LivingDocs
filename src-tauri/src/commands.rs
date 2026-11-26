@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
-use livingdocs_core::chat::{self, ChatAnswer};
+use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::consent;
+use livingdocs_core::discussion::{self, Discussion, FileDiscussionStore};
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
@@ -31,6 +32,7 @@ use crate::background::{
 use crate::settings::{ProviderChoice, Settings, SettingsStore};
 
 const MANIFEST_DIR: &str = "manifests";
+const DISCUSSION_DIR: &str = "discussions";
 const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
@@ -52,6 +54,8 @@ pub struct AppState {
     fake: FakeProvider,
     /// One manifest folder per provider: a fake notebook id must never reset the real manifest.
     manifest_root: PathBuf,
+    /// One discussion folder per provider: demo answers must never reach the real discussion.
+    discussion_root: PathBuf,
     /// One media folder per provider, for the same reason.
     media_root: PathBuf,
     /// One folder of background sync records per provider, for the same reason.
@@ -183,6 +187,7 @@ impl AppState {
         Self {
             fake: FakeProvider::new(),
             manifest_root: data_dir.join(MANIFEST_DIR),
+            discussion_root: data_dir.join(DISCUSSION_DIR),
             media_root: data_dir.join(MEDIA_DIR),
             background_root: data_dir.join(BACKGROUND_DIR),
             settings_store,
@@ -434,11 +439,29 @@ impl AppState {
         report_files::latest_report(root).map_err(CommandError::from)
     }
 
+    fn discussion(&self, root: &Path) -> Result<Discussion, CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::read_discussion(root, &discussions).map_err(CommandError::from)
+    }
+
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
-    fn ask(&self, root: &Path, question: &str) -> Result<ChatAnswer, SyncError> {
-        self.with_provider(|provider, manifests, _| {
-            chat::ask_project(root, question, provider, manifests)
+    /// No consent: a question carries none of the project's files.
+    fn ask_in_discussion(&self, root: &Path, question: &str) -> Result<ChatAnswer, CommandError> {
+        let at = chrono::Local::now().fixed_offset();
+        self.with_provider(|provider, manifests, choice| {
+            let discussions = self.discussions_for(choice);
+            discussion::ask_in_discussion(root, question, provider, manifests, &discussions, at)
         })
+        .map_err(CommandError::from)
+    }
+
+    fn new_discussion(&self, root: &Path) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::new_discussion(root, &discussions).map_err(CommandError::from)
+    }
+
+    fn discussions_for(&self, provider: ProviderChoice) -> FileDiscussionStore {
+        FileDiscussionStore::new(self.discussion_root.join(provider.key()))
     }
 
     fn infographic(&self, root: &Path) -> Result<InfographicImage, CommandError> {
@@ -672,7 +695,8 @@ impl From<SyncError> for CommandError {
             | SyncError::NotebookAccessDenied => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
-            SyncError::MediaStore(_)
+            SyncError::Discussion(_)
+            | SyncError::MediaStore(_)
             | SyncError::NotInNotebook(_)
             | SyncError::ReportNotSaved(_)
             | SyncError::ReportUnreadable { .. } => ErrorKind::Internal,
@@ -781,17 +805,42 @@ pub async fn latest_report(
         .map_err(CommandError::internal)?
 }
 
+/// The project's discussion on the current provider, for the window to show on opening it.
 #[tauri::command]
-pub async fn ask(
+pub async fn discussion(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Discussion, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.discussion(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The window's one way to ask the notebook: the answer, kept in the discussion.
+#[tauri::command]
+pub async fn ask_in_discussion(
     root: String,
     question: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ChatAnswer, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.ask(Path::new(&root), &question))
+    tauri::async_runtime::spawn_blocking(move || {
+        state.ask_in_discussion(Path::new(&root), &question)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn new_discussion(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.new_discussion(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
-        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -1004,39 +1053,72 @@ mod tests {
         assert!(data.path().join("manifests").join("fake").is_dir());
     }
 
+    fn glossary_citation() -> serde_json::Value {
+        json!({
+            "number": 1,
+            "package": "Глоссарий домена",
+            "kind": "docs",
+            "commit": "вне git",
+            "built_at": null,
+            "cited_text": "Пакет — единица компоновки.",
+            "page": null
+        })
+    }
+
+    /// The discussion as the window gets it, with the times and build dates, which change from
+    /// run to run, checked to be there and then left out.
+    fn discussion_json(state: &AppState, root: &Path) -> serde_json::Value {
+        let mut discussion = serde_json::to_value(state.discussion(root).unwrap()).unwrap();
+        for remark in discussion["remarks"].as_array_mut().unwrap() {
+            let at = remark["at"].take();
+            assert!(at.is_string(), "{at}");
+            for citation in remark["citations"].as_array_mut().unwrap() {
+                let built_at = citation["built_at"].take();
+                assert!(built_at.is_string(), "{built_at}");
+            }
+        }
+        discussion
+    }
+
     #[test]
-    fn asking_after_a_sync_cites_the_synced_package() {
+    fn a_question_after_a_sync_cites_the_synced_package_and_is_kept_in_the_discussion() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let answer = state.ask(&root, "Что такое пакет?").unwrap();
+        let answer = state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
 
         let mut citations = serde_json::to_value(&answer.citations).unwrap();
         let built_at = citations[0]["built_at"].take();
         assert!(built_at.is_string(), "{built_at}");
+        assert_eq!(citations, json!([glossary_citation()]));
+        let restarted = AppState::new(data.path());
         assert_eq!(
-            citations,
-            json!([{
-                "number": 1,
-                "package": "Глоссарий домена",
-                "kind": "docs",
-                "commit": "вне git",
-                "built_at": null,
-                "cited_text": "Пакет — единица компоновки.",
-                "page": null
-            }])
+            discussion_json(&restarted, &root),
+            json!({
+                "remarks": [
+                    { "kind": "question", "text": "Что такое пакет?", "citations": [], "at": null },
+                    {
+                        "kind": "answer",
+                        "text": answer.answer,
+                        "citations": [glossary_citation()],
+                        "at": null
+                    }
+                ]
+            })
         );
     }
 
     #[test]
-    fn asking_before_any_sync_hints_to_sync_first() {
+    fn asking_before_any_sync_hints_to_sync_first_and_keeps_nothing() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
 
-        let error = CommandError::from(state.ask(&root, "Что такое пакет?").unwrap_err());
+        let error = state
+            .ask_in_discussion(&root, "Что такое пакет?")
+            .unwrap_err();
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -1045,6 +1127,104 @@ mod tests {
                 "message": "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
             })
         );
+        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+    }
+
+    #[test]
+    fn a_new_discussion_empties_the_kept_one() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+
+        state.new_discussion(&root).unwrap();
+
+        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+    }
+
+    #[test]
+    fn the_fake_providers_discussion_stays_out_of_the_real_one() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+        assert!(data.path().join("discussions").join("fake").is_dir());
+    }
+
+    /// A project synced to the real notebook earlier, without a consent file: the question gets as
+    /// far as the CLI, which is not installed here.
+    #[test]
+    fn a_question_to_the_real_provider_needs_no_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        let manifest = livingdocs_core::manifest::Manifest {
+            notebook: Some(livingdocs_core::provider::NotebookId("notebook-1".into())),
+            packages: [(
+                "Глоссарий домена".to_string(),
+                livingdocs_core::manifest::PackageEntry {
+                    content_hash: "hash".into(),
+                    source_id: livingdocs_core::provider::SourceId("source-1".into()),
+                    commit: None,
+                    built_at: None,
+                },
+            )]
+            .into(),
+            ..Default::default()
+        };
+        state
+            .manifests_for(ProviderChoice::NotebookLm)
+            .save(&fs::canonicalize(&root).unwrap(), &manifest)
+            .unwrap();
+
+        let error = state
+            .ask_in_discussion(&root, "Что такое пакет?")
+            .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Provider, "{}", error.message);
+        assert!(
+            error.message.contains("notebooklm-py[browser]==0.8.6"),
+            "{}",
+            error.message
+        );
+        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+        state.new_discussion(&root).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_discussion_reaches_the_window_naming_its_file_and_a_new_one_replaces_it() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        let files: Vec<PathBuf> = fs::read_dir(data.path().join("discussions").join("fake"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        fs::write(&files[0], "{ \"remarks\": [").unwrap();
+
+        let error = state.discussion(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error.message.starts_with(&format!(
+                "Ошибка обсуждения: обсуждение {} повреждено: ",
+                files[0].display()
+            )),
+            "{}",
+            error.message
+        );
+        state.new_discussion(&root).unwrap();
+        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
     }
 
     #[test]

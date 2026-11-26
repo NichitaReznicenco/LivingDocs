@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::document::Catalog;
 use crate::manifest::{FileManifestStore, Manifest};
@@ -18,7 +18,7 @@ pub struct ChatAnswer {
 
 /// `package`, `kind`, `commit` and `built_at` are `None` for a source the manifest does not know;
 /// `page` is set only when the quote is found on a page of a client PDF.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Citation {
     pub number: u32,
     pub package: Option<String>,
@@ -30,7 +30,7 @@ pub struct Citation {
 }
 
 /// The PDF and its 1-based page a citation quotes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CitedPage {
     pub path: String,
     pub page: u32,
