@@ -1,0 +1,91 @@
+{
+  "project": "LivingDocs",
+  "since": "862777e",
+  "refs": [
+    {
+      "text": "docs/journal-summary-and-discussion-design",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "01eb3cb",
+      "emoji": "📝",
+      "message": "[#summary-and-discussion] Design F-002: summary and discussion",
+      "files": [
+        "CONTEXT.md",
+        "docs/adr/0006-discussion-document-written-by-notebook.md",
+        "docs/issues/042-discussion-kept.md",
+        "docs/issues/043-new-document-from-discussion.md",
+        "docs/issues/044-project-summary.md",
+        "docs/issues/045-update-document-from-discussion.md",
+        "docs/issues/046-summary-and-discussion-live-check.md",
+        "docs/specs/summary-and-discussion.md"
+      ]
+    },
+    {
+      "hash": "a389748",
+      "emoji": "🔀",
+      "message": "Merge pull request #51 from NichitaReznicenco/docs/summary-and-discussion-design",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 14,
+      "deletions": 0
+    },
+    {
+      "path": "docs/adr/0006-discussion-document-written-by-notebook.md",
+      "change": "",
+      "additions": 24,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/042-discussion-kept.md",
+      "change": "",
+      "additions": 49,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/043-new-document-from-discussion.md",
+      "change": "",
+      "additions": 59,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/044-project-summary.md",
+      "change": "",
+      "additions": 45,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/045-update-document-from-discussion.md",
+      "change": "",
+      "additions": 44,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/046-summary-and-discussion-live-check.md",
+      "change": "",
+      "additions": 35,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/specs/summary-and-discussion.md",
+      "change": "",
+      "additions": 195,
+      "deletions": 0,
+      "added": true
+    }
+  ]
+}
