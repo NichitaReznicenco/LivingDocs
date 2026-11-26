@@ -12,6 +12,7 @@ use thiserror::Error;
 use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
 };
+use crate::discussion::DiscussionError;
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
 use crate::package::PackageKind;
@@ -109,6 +110,8 @@ pub enum SyncError {
     NotGenerated(ProviderError),
     #[error("Ошибка манифеста: {0}")]
     Manifest(#[from] ManifestError),
+    #[error("Ошибка обсуждения: {0}")]
+    Discussion(#[from] DiscussionError),
     #[error("Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»")]
     NotSynced,
     #[error(

@@ -57,6 +57,17 @@ export type ChatAnswer = {
   citations: Citation[];
 };
 
+/** A remark of the project's discussion; `citations` are empty for a question, `at` is RFC 3339. */
+export type Remark = {
+  kind: "question" | "answer";
+  text: string;
+  citations: Citation[];
+  at: string;
+};
+
+/** The project's chat as the app keeps it, so it outlives the window. */
+export type Discussion = { remarks: Remark[] };
+
 /** A project file as the notebook got it, split around the marked fragment; `marked` is null when nothing is marked. */
 export type DocumentView = {
   path: string;
@@ -221,8 +232,18 @@ export function notebookFreshness(root: string): Promise<Freshness> {
   return invoke<Freshness>("notebook_freshness", { root });
 }
 
-export function askNotebook(root: string, question: string): Promise<ChatAnswer> {
-  return invoke<ChatAnswer>("ask", { root, question });
+export function readDiscussion(root: string): Promise<Discussion> {
+  return invoke<Discussion>("discussion", { root });
+}
+
+/** Asks the notebook and keeps the question and its answer in the project's discussion. */
+export function askInDiscussion(root: string, question: string): Promise<ChatAnswer> {
+  return invoke<ChatAnswer>("ask_in_discussion", { root, question });
+}
+
+/** Replaces the project's discussion with an empty one; the earlier one is not kept. */
+export function newDiscussion(root: string): Promise<void> {
+  return invoke<void>("new_discussion", { root });
 }
 
 export function generateInfographic(root: string): Promise<InfographicImage> {

@@ -3,10 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AnalysisState, ChatAnswer, CommandError, MismatchReport, Place, SavedReport } from "./api";
+import type { AnalysisState, ChatAnswer, CommandError, Discussion, MismatchReport, Place, SavedReport } from "./api";
 import { ChatPanel } from "./ChatPanel";
 
 const IDLE: AnalysisState = { state: "idle" };
+const NO_DISCUSSION: Discussion = { remarks: [] };
 
 type AskHandler = (question: string) => ChatAnswer | Promise<ChatAnswer>;
 
@@ -14,9 +15,10 @@ function mockAsk(onAsk: AskHandler) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
-    if (cmd === "ask") return onAsk((args as { question: string }).question);
+    if (cmd === "ask_in_discussion") return onAsk((args as { question: string }).question);
     if (cmd === "latest_report") return null;
     if (cmd === "analysis_state") return IDLE;
+    if (cmd === "discussion") return NO_DISCUSSION;
     throw new Error(`unexpected command ${cmd}`);
   });
   return calls;
@@ -61,7 +63,7 @@ describe("ChatPanel", () => {
 
     expect(await screen.findByText("Блокнот думает…")).toBeInTheDocument();
     expect(askButton()).toBeDisabled();
-    expect(calls).toContainEqual({ cmd: "ask", args: { root: "D:\\LivingDocs", question: "Почему ядро на Rust?" } });
+    expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: "D:\\LivingDocs", question: "Почему ядро на Rust?" } });
 
     release(decision);
 
@@ -137,12 +139,14 @@ describe("ChatPanel", () => {
 
     await ask(user, "Что такое пакет?");
     await screen.findByText("Ответ на «Что такое пакет?»");
+    expect(screen.getByText("LivingDocs-007 · Фейковый")).toBeInTheDocument();
+
     rerender(<ChatPanel root={"D:\\LivingDocs"} provider="notebooklm" />);
     await ask(user, "Что такое манифест?");
     await screen.findByText("Ответ на «Что такое манифест?»");
 
-    expect(screen.getByText("LivingDocs-007 · Фейковый")).toBeInTheDocument();
     expect(screen.getByText("LivingDocs · Gemini Notebook")).toBeInTheDocument();
+    expect(screen.queryByText("LivingDocs-007 · Фейковый")).not.toBeInTheDocument();
   });
 
   it("renders bold, inline code and headings of the notebook's Markdown without raw markers", async () => {
@@ -180,7 +184,7 @@ describe("ChatPanel", () => {
     expect(askButton()).toBeDisabled();
     await user.type(questionBox(), "   ");
     expect(askButton()).toBeDisabled();
-    expect(calls.filter((call) => call.cmd === "ask")).toEqual([]);
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
   });
 
   it("invites a first question while the chat is empty, and drops the invitation once asked", async () => {
@@ -256,7 +260,11 @@ const threeSides: ChatAnswer = {
 type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
 
 /** Opening a project asks for its latest report and a running analysis: none, unless a test says otherwise. */
-const NOTHING_SAVED_OR_RUNNING: Handlers = { latest_report: () => null, analysis_state: () => IDLE };
+const NOTHING_SAVED_OR_RUNNING: Handlers = {
+  latest_report: () => null,
+  analysis_state: () => IDLE,
+  discussion: () => NO_DISCUSSION,
+};
 
 function mockCommands(handlers: Handlers) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
@@ -271,7 +279,7 @@ function mockCommands(handlers: Handlers) {
 
 describe("ChatPanel footnotes", () => {
   it("turns [n] into footnotes marked as documentation or code and shows what was compared", async () => {
-    mockCommands({ ask: () => comparison });
+    mockCommands({ ask_in_discussion: () => comparison });
     const user = renderPanel();
 
     await ask(user, "Где расходится?");
@@ -282,7 +290,7 @@ describe("ChatPanel footnotes", () => {
   });
 
   it("cuts a footnote range at the last citation the answer has", async () => {
-    mockCommands({ ask: () => ({ ...comparison, answer: "Манифест хранит хеш [1-4000000000]." }) });
+    mockCommands({ ask_in_discussion: () => ({ ...comparison, answer: "Манифест хранит хеш [1-4000000000]." }) });
     const user = renderPanel();
 
     await ask(user, "Где расходится?");
@@ -292,7 +300,7 @@ describe("ChatPanel footnotes", () => {
   });
 
   it("marks a footnote on the client's documentation as a third kind and compares all three sides", async () => {
-    mockCommands({ ask: () => threeSides });
+    mockCommands({ ask_in_discussion: () => threeSides });
     const user = renderPanel();
 
     await ask(user, "Что заказчик требует о конфиденциальности?");
@@ -310,7 +318,7 @@ describe("ChatPanel footnotes", () => {
   });
 
   it("compares the client's documentation with code when the answer leans on just these two", async () => {
-    mockCommands({ ask: () => ({ ...threeSides, citations: [threeSides.citations[0], threeSides.citations[2]] }) });
+    mockCommands({ ask_in_discussion: () => ({ ...threeSides, citations: [threeSides.citations[0], threeSides.citations[2]] }) });
     const user = renderPanel();
 
     await ask(user, "Что заказчик требует о конфиденциальности?");
@@ -319,7 +327,7 @@ describe("ChatPanel footnotes", () => {
   });
 
   it("compares nothing when the answer leans on the client's documentation alone", async () => {
-    mockCommands({ ask: () => ({ ...threeSides, citations: [threeSides.citations[0]] }) });
+    mockCommands({ ask_in_discussion: () => ({ ...threeSides, citations: [threeSides.citations[0]] }) });
     const user = renderPanel();
 
     await ask(user, "Что заказчик требует о конфиденциальности?");
@@ -330,7 +338,7 @@ describe("ChatPanel footnotes", () => {
 
   it("opens the client's document with the requirement marked", async () => {
     const calls = mockCommands({
-      ask: () => threeSides,
+      ask_in_discussion: () => threeSides,
       open_citation: () => ({
         path: "docs/client/project.md",
         kind: "client",
@@ -361,7 +369,7 @@ describe("ChatPanel footnotes", () => {
   it("signs a citation of a client PDF with its file and page and opens that page with the quote marked", async () => {
     const brief = "docs/client/originals/2026-11-11-brief.pdf";
     const calls = mockCommands({
-      ask: () => ({
+      ask_in_discussion: () => ({
         answer: "Отчёт пишется на русском [1].",
         citations: [
           {
@@ -405,7 +413,7 @@ describe("ChatPanel footnotes", () => {
 
   it("opens the cited file in a dialog with the citation marked, and closes it", async () => {
     const calls = mockCommands({
-      ask: () => comparison,
+      ask_in_discussion: () => comparison,
       open_citation: () => ({
         path: "crates/livingdocs-core/src/manifest.rs",
         kind: "code",
@@ -434,7 +442,7 @@ describe("ChatPanel footnotes", () => {
 
   it("says when the cited fragment is no longer in the file", async () => {
     mockCommands({
-      ask: () => comparison,
+      ask_in_discussion: () => comparison,
       open_citation: () => ({ path: "CONTEXT.md", kind: "docs", page: null, before: "# Новый глоссарий\n", marked: null, after: "" }),
     });
     const user = renderPanel();
@@ -1077,5 +1085,270 @@ describe("ChatPanel analysis of another folder", () => {
 
     expect(screen.getByText("Последний отчёт")).toBeInTheDocument();
     expect(screen.getByText("docs/mismatches/2026-11-20-0900.md")).toBeInTheDocument();
+  });
+});
+
+const FIRST_AT = "2026-11-26T19:00:00+02:00";
+const SECOND_AT = "2026-11-26T19:05:00+02:00";
+
+const kept: Discussion = {
+  remarks: [
+    { kind: "question", text: "Почему ядро на Rust?", citations: [], at: FIRST_AT },
+    { kind: "answer", text: decision.answer, citations: decision.citations, at: FIRST_AT },
+    { kind: "question", text: "Кто выбрал Rust?", citations: [], at: SECOND_AT },
+    { kind: "answer", text: "Автор проекта [1].", citations: decision.citations, at: SECOND_AT },
+  ],
+};
+
+const DAMAGED: CommandError = {
+  kind: "internal",
+  message: "Ошибка обсуждения: обсуждение C:\\discussions\\fake\\ab.json повреждено: EOF while parsing",
+};
+
+const newDiscussionButton = () => screen.getByRole("button", { name: "Новое обсуждение" });
+const CONFIRM_NEW = "Начать новое обсуждение? Текущее удалится без возврата.";
+
+describe("ChatPanel discussion", () => {
+  it("shows the project's kept discussion on opening it, and its footnotes open the cited file", async () => {
+    const calls = mockCommands({
+      discussion: () => kept,
+      open_citation: () => ({ path: "docs/adr/0001.md", kind: "docs", page: null, before: "", marked: decision.citations[0].cited_text, after: "" }),
+    });
+    const user = renderPanel();
+
+    expect(await screen.findByText("Кто выбрал Rust?")).toBeInTheDocument();
+    expect(screen.getByText("Почему ядро на Rust?")).toBeInTheDocument();
+    expect(screen.getByText(/Автор проекта/)).toHaveTextContent("Автор проекта [1].");
+    expect(screen.getAllByText("LivingDocs · Фейковый")).toHaveLength(2);
+    expect(screen.queryByText(/Спросите о проекте/)).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "discussion", args: { root: PROJECT } });
+
+    await user.click(screen.getAllByRole("button", { name: "Сноска 1: документация" })[1]);
+
+    expect(await screen.findByRole("dialog", { name: "docs/adr/0001.md" })).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: PROJECT, package: "Архитектурные решения", citedText: "Ядро на Rust, блокнот через notebooklm-py." },
+    });
+  });
+
+  it("adds a question asked now after the kept ones", async () => {
+    mockCommands({ discussion: () => kept, ask_in_discussion: () => ({ answer: "Так решено в ADR [1].", citations: decision.citations }) });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await ask(user, "Где это записано?");
+
+    expect(await screen.findByText(/Так решено в ADR/)).toHaveTextContent("Так решено в ADR [1].");
+    const questions = screen.getAllByText((_, element) => element?.classList.contains("chat-question") ?? false);
+    expect(questions.map((question) => question.textContent)).toEqual([
+      "Почему ядро на Rust?",
+      "Кто выбрал Rust?",
+      "Где это записано?",
+    ]);
+  });
+
+  it("shows the discussion of the folder opened, not of the one before", async () => {
+    mockCommands({ discussion: ({ root }) => (root === PROJECT ? kept : NO_DISCUSSION) });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    expect(await screen.findByText("Кто выбрал Rust?")).toBeInTheDocument();
+
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+
+    expect(await screen.findByText(/Спросите о проекте/)).toBeInTheDocument();
+    expect(screen.queryByText("Кто выбрал Rust?")).not.toBeInTheDocument();
+  });
+
+  it("reads the discussion again when the provider changes", async () => {
+    const calls = mockCommands({ discussion: () => NO_DISCUSSION });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await screen.findByText(/Спросите о проекте/);
+
+    rerender(<ChatPanel root={PROJECT} provider="notebooklm" />);
+    await act(async () => {});
+
+    expect(calls.filter((call) => call.cmd === "discussion")).toHaveLength(2);
+  });
+
+  it("asks to confirm a new discussion, and keeps the feed when it is cancelled", async () => {
+    const calls = mockCommands({ discussion: () => kept });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(newDiscussionButton());
+
+    expect(screen.getByText(CONFIRM_NEW)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.queryByText(CONFIRM_NEW)).not.toBeInTheDocument();
+    expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+    expect(calls.filter((call) => call.cmd === "new_discussion")).toEqual([]);
+  });
+
+  it("clears the feed once a new discussion is confirmed", async () => {
+    const calls = mockCommands({ discussion: () => kept, new_discussion: () => null });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(newDiscussionButton());
+    await user.click(screen.getByRole("button", { name: "Начать новое" }));
+
+    expect(await screen.findByText(/Спросите о проекте/)).toBeInTheDocument();
+    expect(screen.queryByText("Кто выбрал Rust?")).not.toBeInTheDocument();
+    expect(screen.queryByText("Почему ядро на Rust?")).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "new_discussion", args: { root: PROJECT } });
+  });
+
+  it("says why a new discussion did not start and keeps the feed", async () => {
+    mockCommands({
+      discussion: () => kept,
+      new_discussion: () => {
+        const error: CommandError = { kind: "internal", message: "Ошибка обсуждения: обсуждение C:\\discussions\\fake\\ab.json недоступно: отказано в доступе" };
+        throw error;
+      },
+    });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(newDiscussionButton());
+    await user.click(screen.getByRole("button", { name: "Начать новое" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("недоступно: отказано в доступе");
+    expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+  });
+
+  it("shows a discussion that cannot be read in the chat, and lets a new one start", async () => {
+    let damaged = true;
+    const calls = mockCommands({
+      discussion: () => {
+        if (damaged) throw DAMAGED;
+        return NO_DISCUSSION;
+      },
+      new_discussion: () => {
+        damaged = false;
+        return null;
+      },
+    });
+    const user = renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(DAMAGED.message);
+    expect(newDiscussionButton()).toBeEnabled();
+
+    await user.click(newDiscussionButton());
+    await user.click(screen.getByRole("button", { name: "Начать новое" }));
+
+    expect(await screen.findByText(/Спросите о проекте/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "new_discussion", args: { root: PROJECT } });
+  });
+
+  it("keeps a new discussion off while a question waits for its answer", async () => {
+    mockCommands({ ask_in_discussion: () => new Promise<ChatAnswer>(() => {}) });
+    const user = renderPanel();
+
+    await ask(user, "Почему ядро на Rust?");
+
+    expect(await screen.findByText("Блокнот думает…")).toBeInTheDocument();
+    expect(newDiscussionButton()).toBeDisabled();
+  });
+});
+
+describe("ChatPanel discussion while a question waits", () => {
+  const asked = "Почему ядро на Rust?";
+  const answered: ChatAnswer = { answer: "Ядро на Rust по выбору автора [1].", citations: decision.citations };
+  const keptPair = (): Discussion["remarks"] => [
+    { kind: "question", text: asked, citations: [], at: FIRST_AT },
+    { kind: "answer", text: answered.answer, citations: answered.citations, at: FIRST_AT },
+  ];
+  const questionTexts = () =>
+    screen.queryAllByText((_, element) => element?.classList.contains("chat-question") ?? false).map((q) => q.textContent);
+
+  it("says nothing while the folder typed does not exist yet", async () => {
+    mockCommands({
+      discussion: () => {
+        const error: CommandError = { kind: "root_not_found", message: "Папка проекта не найдена: Liv" };
+        throw error;
+      },
+    });
+    renderPanel();
+    await act(async () => {});
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/Спросите о проекте/)).toBeInTheDocument();
+  });
+
+  it("lets another folder ask and start anew while a question waits in this one", async () => {
+    mockCommands({ ask_in_discussion: () => new Promise<ChatAnswer>(() => {}) });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await ask(user, asked);
+    await screen.findByText("Блокнот думает…");
+
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    await user.type(questionBox(), "Что такое пакет?");
+
+    expect(askButton()).toBeEnabled();
+    expect(newDiscussionButton()).toBeEnabled();
+  });
+
+  it("keeps a question answered after its folder was read again before the answer was kept", async () => {
+    const stored: Discussion["remarks"] = [];
+    let reads = 0;
+    let releaseRead: () => void = () => {};
+    let releaseAnswer: () => void = () => {};
+    mockCommands({
+      discussion: ({ root }) => {
+        if (root !== PROJECT) return NO_DISCUSSION;
+        reads++;
+        const snapshot: Discussion = { remarks: [...stored] };
+        if (reads !== 2) return snapshot;
+        return new Promise<Discussion>((resolve) => (releaseRead = () => resolve(snapshot)));
+      },
+      ask_in_discussion: () =>
+        new Promise<ChatAnswer>((resolve) => {
+          releaseAnswer = () => {
+            stored.push(...keptPair());
+            resolve(answered);
+          };
+        }),
+    });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await ask(user, asked);
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+
+    await act(async () => releaseAnswer());
+    await act(async () => releaseRead());
+    await act(async () => {});
+
+    expect(questionTexts()).toEqual([asked]);
+  });
+
+  it("shows a question once when its folder is read after the answer was kept but before it came", async () => {
+    const stored: Discussion["remarks"] = [];
+    let reads = 0;
+    let releaseRead: () => void = () => {};
+    let releaseAnswer: () => void = () => {};
+    mockCommands({
+      discussion: ({ root }) => {
+        if (root !== PROJECT) return NO_DISCUSSION;
+        reads++;
+        if (reads !== 2) return { remarks: [...stored] };
+        return new Promise<Discussion>((resolve) => (releaseRead = () => resolve({ remarks: [...stored] })));
+      },
+      ask_in_discussion: () => new Promise<ChatAnswer>((resolve) => (releaseAnswer = () => resolve(answered))),
+    });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await ask(user, asked);
+    rerender(<ChatPanel root={OTHER} provider="fake" />);
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+
+    stored.push(...keptPair());
+    await act(async () => releaseRead());
+    await act(async () => releaseAnswer());
+    await act(async () => {});
+
+    expect(questionTexts()).toEqual([asked]);
   });
 });
