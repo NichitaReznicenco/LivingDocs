@@ -1,6 +1,6 @@
 # Пропущенные файлы внутри собранного пакета: предупреждение и место в дереве (тикет 040)
 
-**Дата:** 2026-11-25 · **Проект:** LivingDocs-journal · docs/journal-left-out-files-in-package · PR #45 — слит · issues/040-left-out-files-in-package.md — done
+**Дата:** 2026-11-25 · **Проект:** LivingDocs · docs/journal-left-out-files-in-package · PR #45 — слит · issues/040-left-out-files-in-package.md — done
 
 - **Коммиты:** 2 (с 5ea0619)
 - **Файлы:** 13

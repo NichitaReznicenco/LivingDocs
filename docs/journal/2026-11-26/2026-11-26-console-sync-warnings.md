@@ -1,6 +1,6 @@
 # Консольный итог синхронизации называет пропущенные файлы и пакеты (тикет 041)
 
-**Дата:** 2026-11-26 · **Проект:** LivingDocs-journal · docs/journal-console-sync-warnings · PR #47 — триаж, слит · PR #48 — слит · issues/041-console-sync-warnings.md — done · feat/console-sync-warnings, docs/triage-console-sync-warnings — удалены локально и на origin
+**Дата:** 2026-11-26 · **Проект:** LivingDocs · docs/journal-console-sync-warnings · PR #47 — триаж, слит · PR #48 — слит · issues/041-console-sync-warnings.md — done · feat/console-sync-warnings, docs/triage-console-sync-warnings — удалены локально и на origin
 
 - **Коммиты:** 4 (с ada1354)
 - **Файлы:** 4
