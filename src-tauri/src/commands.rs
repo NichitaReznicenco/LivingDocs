@@ -19,7 +19,9 @@ use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{MediaKind, NotebookProvider};
 use livingdocs_core::report_files;
-use livingdocs_core::sync::{self as core_sync, Freshness, PackageStatus, SyncError, SyncSummary};
+use livingdocs_core::sync::{
+    self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
+};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -555,24 +557,64 @@ impl AppState {
     }
 }
 
-/// "Проект LivingDocs: пакетов 5, с ошибкой 1"; any failed package makes the exit code partial.
+/// "Проект LivingDocs: пакетов 5, с ошибкой 1", the skipped and warning counts when there are
+/// any, then a line per note the window's summary shows, in package order. Only a failed
+/// package makes the exit code partial.
 fn background_report(summary: &SyncSummary) -> (HeadlessExit, String) {
-    let failed = summary
+    let count = |wanted: fn(&PackageStatus) -> bool| {
+        summary
+            .packages
+            .iter()
+            .filter(|package| wanted(&package.status))
+            .count()
+    };
+    let failed = count(|status| matches!(status, PackageStatus::Failed { .. }));
+    let skipped = count(|status| matches!(status, PackageStatus::Skipped { .. }));
+    let warnings: usize = summary
         .packages
         .iter()
-        .filter(|package| matches!(package.status, PackageStatus::Failed { .. }))
-        .count();
+        .map(|package| package.warnings.len())
+        .sum();
     let exit = if failed == 0 {
         HeadlessExit::Synced
     } else {
         HeadlessExit::PartlySynced
     };
-    let report = format!(
+    let mut headline = format!(
         "Проект {}: пакетов {}, с ошибкой {failed}",
         summary.project,
         summary.packages.len()
     );
-    (exit, report)
+    if skipped > 0 {
+        headline.push_str(&format!(", пропущено {skipped}"));
+    }
+    if warnings > 0 {
+        headline.push_str(&format!(", предупреждений {warnings}"));
+    }
+    let lines: Vec<String> = std::iter::once(headline)
+        .chain(summary.packages.iter().flat_map(attention_lines))
+        .collect();
+    (exit, lines.join("\n"))
+}
+
+/// The window's `attentionNotes` for one package: its reason, then a warning per left-out file.
+fn attention_lines(package: &PackageSummary) -> impl Iterator<Item = String> + '_ {
+    let reason = match &package.status {
+        PackageStatus::Removed { reason } => Some(format!("удалён: {reason}")),
+        PackageStatus::Skipped { reason } => Some(format!("пропущен: {reason}")),
+        PackageStatus::Failed { reason } => Some(format!("ошибка: {reason}")),
+        PackageStatus::Added { .. }
+        | PackageStatus::Replaced { .. }
+        | PackageStatus::Unchanged { .. } => None,
+    };
+    let warnings = package
+        .warnings
+        .iter()
+        .map(|warning| format!("предупреждение: {warning}"));
+    reason
+        .into_iter()
+        .chain(warnings)
+        .map(move |note| format!("{} — {note}", package.name))
 }
 
 fn infographic_image(kept: &KeptMedia) -> std::io::Result<InfographicImage> {
@@ -1791,7 +1833,140 @@ mod tests {
         let run = state.finish_background(&root, Ok(summary));
 
         assert_eq!(run.exit.code(), 3);
-        assert_eq!(run.report, "Проект LivingDocs: пакетов 1, с ошибкой 1");
+        assert_eq!(
+            run.report,
+            "Проект LivingDocs: пакетов 1, с ошибкой 1\n\
+             Глоссарий домена — ошибка: CONTEXT.md не в кодировке UTF-8"
+        );
+    }
+
+    fn unchanged_with_warnings(name: &str, warnings: &[&str]) -> PackageSummary {
+        let mut package = PackageSummary::new(
+            name.into(),
+            PackageStatus::Unchanged {
+                source_id: livingdocs_core::provider::SourceId("source-1".into()),
+            },
+        );
+        package.warnings = warnings.iter().map(|warning| warning.to_string()).collect();
+        package
+    }
+
+    fn summary_of(packages: Vec<PackageSummary>) -> SyncSummary {
+        SyncSummary {
+            project: "LivingDocs".into(),
+            packages,
+        }
+    }
+
+    #[test]
+    fn background_report_names_a_left_out_file_and_still_exits_0() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let summary = summary_of(vec![unchanged_with_warnings(
+            "Код: src",
+            &["src/legacy.ts — не в кодировке UTF-8, файл пропущен"],
+        )]);
+
+        let run = state.finish_background(&root, Ok(summary));
+
+        assert_eq!(run.exit.code(), 0);
+        assert_eq!(
+            run.report,
+            "Проект LivingDocs: пакетов 1, с ошибкой 0, предупреждений 1\n\
+             Код: src — предупреждение: src/legacy.ts — не в кодировке UTF-8, файл пропущен"
+        );
+    }
+
+    #[test]
+    fn background_report_names_a_skipped_package_and_still_exits_0() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let summary = summary_of(vec![PackageSummary::new(
+            "Обзор проекта".into(),
+            PackageStatus::Skipped {
+                reason: "нет README.md".into(),
+            },
+        )]);
+
+        let run = state.finish_background(&root, Ok(summary));
+
+        assert_eq!(run.exit.code(), 0);
+        assert_eq!(
+            run.report,
+            "Проект LivingDocs: пакетов 1, с ошибкой 0, пропущено 1\n\
+             Обзор проекта — пропущен: нет README.md"
+        );
+    }
+
+    #[test]
+    fn background_report_lists_notes_in_package_order_after_both_counts() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let summary = summary_of(vec![
+            PackageSummary::new(
+                "Спеки и тикеты".into(),
+                PackageStatus::Removed {
+                    reason: "пакета больше нет".into(),
+                },
+            ),
+            PackageSummary::new(
+                "Обзор проекта".into(),
+                PackageStatus::Skipped {
+                    reason: "нет README.md".into(),
+                },
+            ),
+            unchanged_with_warnings(
+                "Документация заказчика",
+                &[
+                    "docs/client/scan.pdf — нет текстового слоя, файл пропущен",
+                    "docs/client/old.pdf — нет текстового слоя, файл пропущен",
+                ],
+            ),
+        ]);
+
+        let run = state.finish_background(&root, Ok(summary));
+
+        assert_eq!(run.exit.code(), 0);
+        assert_eq!(
+            run.report,
+            "Проект LivingDocs: пакетов 3, с ошибкой 0, пропущено 1, предупреждений 2\n\
+             Спеки и тикеты — удалён: пакета больше нет\n\
+             Обзор проекта — пропущен: нет README.md\n\
+             Документация заказчика — предупреждение: docs/client/scan.pdf — нет текстового слоя, файл пропущен\n\
+             Документация заказчика — предупреждение: docs/client/old.pdf — нет текстового слоя, файл пропущен"
+        );
+    }
+
+    #[test]
+    fn unwritten_background_record_note_ends_the_whole_report() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        fs::write(data.path().join("background"), "not a folder").unwrap();
+        let summary = summary_of(vec![unchanged_with_warnings(
+            "Код: src",
+            &["src/legacy.ts — не в кодировке UTF-8, файл пропущен"],
+        )]);
+
+        let run = state.finish_background(&root, Ok(summary));
+
+        let lines: Vec<&str> = run.report.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", run.report);
+        assert_eq!(
+            lines[0],
+            "Проект LivingDocs: пакетов 1, с ошибкой 0, предупреждений 1"
+        );
+        assert!(
+            lines[1].starts_with(
+                "Код: src — предупреждение: src/legacy.ts — не в кодировке UTF-8, файл пропущен; \
+                 итог для окна не записан: "
+            ),
+            "{}",
+            run.report
+        );
     }
 
     fn notebook_in_another_account() -> SyncError {

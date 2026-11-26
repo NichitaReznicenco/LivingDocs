@@ -1,6 +1,7 @@
 # 041: Консольный итог синхронизации называет пропущенные файлы и пакеты
 
-Status: todo
+Status: done
+Claimed by: feat/console-sync-warnings
 Spec: —
 Blocked by: —
 Touches: tauri/commands
@@ -39,11 +40,11 @@ Triage: ready-for-agent
 
 ### Критерии приёмки
 
-- [ ] Итог без пропущенных пакетов и предупреждений равен прежней строке «Проект LivingDocs: пакетов 1, с ошибкой 1» (существующий тест остаётся зелёным без правок).
-- [ ] Пакет с предупреждением «src/legacy.ts — не в кодировке UTF-8, файл пропущен» → первая строка с «предупреждений 1», следом «Код: src — предупреждение: src/legacy.ts — не в кодировке UTF-8, файл пропущен»; код выхода `0`.
-- [ ] Пропущенный пакет «Обзор проекта» с причиной «нет README.md» → «пропущено 1» и строка «Обзор проекта — пропущен: нет README.md»; код выхода `0`.
-- [ ] Пакет с ошибкой → строка «<пакет> — ошибка: <причина>»; код выхода `3`.
-- [ ] Строка в `docs/user-guide.md` (раздел про автосинхронизацию и `livingdocs-cli.exe`): итог называет пропущенные файлы и пакеты, код выхода от них не зависит.
+- [x] Итог без пропущенных пакетов и предупреждений начинается прежней строкой «Проект LivingDocs: пакетов 1, с ошибкой 1».
+- [x] Пакет с предупреждением «src/legacy.ts — не в кодировке UTF-8, файл пропущен» → первая строка с «предупреждений 1», следом «Код: src — предупреждение: src/legacy.ts — не в кодировке UTF-8, файл пропущен»; код выхода `0`.
+- [x] Пропущенный пакет «Обзор проекта» с причиной «нет README.md» → «пропущено 1» и строка «Обзор проекта — пропущен: нет README.md»; код выхода `0`.
+- [x] Пакет с ошибкой → строка «<пакет> — ошибка: <причина>»; код выхода `3`.
+- [x] Строка в `docs/user-guide.md` (раздел про автосинхронизацию и `livingdocs-cli.exe`): итог называет пропущенные файлы и пакеты, код выхода от них не зависит.
 
 ### Вне рамок
 
@@ -52,6 +53,27 @@ Triage: ready-for-agent
 - Ограничение длины причин и предупреждений (Minor из ревью 040).
 - Машиночитаемый вывод (`--json`).
 
+## План
+
+- **Base:** `feat/console-sync-warnings` от `b337f91` (ветка триажа `docs/triage-console-sync-warnings`, поверх `main@ada1354`); worktree `D:\LivingDocs-041`.
+- **Seams:** `AppState::finish_background(root, Ok(summary)) -> BackgroundRun { exit, report }` — тот же шов, что у существующих тестов итога в `src-tauri/src/commands.rs`; `SyncSummary` собирается в тесте литералом, ядро не трогается.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Тест `background_sync_with_a_failed_package_exits_3` ждёт вторую строку: `"Проект LivingDocs: пакетов 1, с ошибкой 1\nГлоссарий домена — ошибка: CONTEXT.md не в кодировке UTF-8"`, код `3` | `src-tauri/src/commands.rs` (tests) | `cargo test -p livingdocs --lib background_sync_with_a_failed_package_exits_3` → FAIL: `assertion left == right`, left — одна первая строка |
+| 2 | Тест `background_report_names_a_left_out_file_and_still_exits_0`: пакет «Код: src» (`Unchanged`) с предупреждением «src/legacy.ts — не в кодировке UTF-8, файл пропущен» → `"Проект LivingDocs: пакетов 1, с ошибкой 0, предупреждений 1\nКод: src — предупреждение: src/legacy.ts — не в кодировке UTF-8, файл пропущен"`, код `0` | там же | `cargo test -p livingdocs --lib background_report_names_a_left_out_file` → FAIL: нет счётчика и строки |
+| 3 | Тест `background_report_names_a_skipped_package_and_still_exits_0`: «Обзор проекта» `Skipped { "нет README.md" }` → `"Проект LivingDocs: пакетов 1, с ошибкой 0, пропущено 1\nОбзор проекта — пропущен: нет README.md"`, код `0` | там же | `cargo test -p livingdocs --lib background_report_names_a_skipped_package` → FAIL |
+| 4 | Тест `background_report_lists_notes_in_package_order_after_both_counts`: «Спеки и тикеты» `Removed { "пакета больше нет" }`, «Обзор проекта» `Skipped { "нет README.md" }`, «Документация заказчика» `Unchanged` с двумя предупреждениями → первая строка `…пакетов 3, с ошибкой 0, пропущено 1, предупреждений 2`, следом «— удалён: …», «— пропущен: …», две «— предупреждение: …» в этом порядке; удалённый пакет счётчика не получает | там же | `cargo test -p livingdocs --lib background_report_lists_notes` → FAIL |
+| 5 | Тест `unwritten_background_record_note_ends_the_whole_report`: папка `background` занята файлом, пакет с предупреждением → вторая (последняя) строка кончается на `; итог для окна не записан: …`, первая строка без заметки | там же | `cargo test -p livingdocs --lib unwritten_background_record_note` → FAIL: строки предупреждения нет |
+| 6 | `background_report` строит первую строку со счётчиками `пропущено`/`предупреждений` (только ненулевыми) и строки `<пакет> — <удалён/пропущен/ошибка>: <причина>`, `<пакет> — предупреждение: <текст>` в порядке пакетов, как `attentionNotes` окна; код выхода — по-прежнему только от `Failed` | `src-tauri/src/commands.rs` | `cargo test -p livingdocs --lib background` → PASS (шаги 1–5 и прежние тесты фоновой синхронизации) |
+| 7 | Строка в `docs/user-guide.md` (абзац про `livingdocs-cli.exe`): итог называет пропущенные файлы и пакеты, код выхода от них не зависит | `docs/user-guide.md` | вычитка диффа |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; меняется `commands.rs` → integration на тикете: `cargo test --workspace -j 1` → 0 failures, `npm test` → 0 failures. Ручная проверка: `target/debug/livingdocs-cli.exe sync D:\LivingDocs` из worktree — первая строка без счётчиков (у проекта нет пропущенных файлов и пакетов: все PDF в `docs/client` с текстом); код выхода `0`.
+
 ## Comments
 
 **Триаж 2026-11-26.** Находка ревью 040 «фоновая синхронизация молчит о предупреждениях» подтверждена только для текста консоли: функция итога для синхронизации без окна считает лишь пакеты с ошибкой. Окно предупреждения фоновой синхронизации показывает — запись хранит весь `SyncSummary`, панель опрашивает её и выводит теми же `attentionNotes`. Решения мейнтейнера: счётчики и по строке на каждое, как в итоге окна; код выхода от предупреждений и пропущенных пакетов не зависит. `.out-of-scope/` похожих отказов не содержит.
+
+**Реализация 2026-11-26.** Критерий 1 противоречил критерию 4: в тесте `background_sync_with_a_failed_package_exits_3` пакет с ошибкой, и по критерию 4 у итога появляется вторая строка. Решение мейнтейнера: прав критерий 4, критерий 1 говорит о первой строке итога; тест дополняется строкой ошибки.
+
+**Проверка 2026-11-26.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -j 1 -- -D warnings` — exit 0; `cargo test --workspace -j 1` — 410 passed, 0 failed; `npm test` — 118 passed. Ручная: `target\debug\livingdocs-cli.exe sync D:\LivingDocs` → «Проект LivingDocs: пакетов 12, с ошибкой 0», код `0`; запись фоновой синхронизации — 12 пакетов без `warnings`. План ошибочно ждал PDF без текста в `docs/client` — его там нет (`scan.pdf` — фикстура тестов 040), поэтому строки предупреждений и пропусков вживую не показаны; их покрывают тесты на шве `finish_background`. Живой прогон на временном проекте с файлом не в UTF-8 отклонён: он создал бы отдельный блокнот в Gemini.
