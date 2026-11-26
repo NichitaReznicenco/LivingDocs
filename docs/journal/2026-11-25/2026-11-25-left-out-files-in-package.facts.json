@@ -1,0 +1,119 @@
+{
+  "project": "LivingDocs-journal",
+  "since": "5ea0619",
+  "refs": [
+    {
+      "text": "docs/journal-left-out-files-in-package",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "fd24c4a",
+      "emoji": "✨",
+      "message": "[#left-out-files-in-package] Show files left out of a built package",
+      "files": [
+        "crates/livingdocs-core/src/code_files.rs",
+        "crates/livingdocs-core/src/composer.rs",
+        "crates/livingdocs-core/src/package.rs",
+        "crates/livingdocs-core/src/project_files.rs",
+        "crates/livingdocs-core/tests/code_packages.rs",
+        "crates/livingdocs-core/tests/composer.rs",
+        "crates/livingdocs-core/tests/project_files.rs",
+        "crates/livingdocs-core/tests/reconcile.rs",
+        "docs/issues/040-left-out-files-in-package.md",
+        "docs/user-guide.md",
+        "src/ProjectFiles.test.tsx",
+        "src/ProjectFiles.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "be99e9e",
+      "emoji": "🔀",
+      "message": "Merge pull request #45 from NichitaReznicenco/feat/left-out-files-in-package",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/code_files.rs",
+      "change": "",
+      "additions": 22,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/composer.rs",
+      "change": "",
+      "additions": 108,
+      "deletions": 48
+    },
+    {
+      "path": "crates/livingdocs-core/src/package.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/project_files.rs",
+      "change": "",
+      "additions": 17,
+      "deletions": 5
+    },
+    {
+      "path": "crates/livingdocs-core/tests/code_packages.rs",
+      "change": "",
+      "additions": 27,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/composer.rs",
+      "change": "",
+      "additions": 142,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/project_files.rs",
+      "change": "",
+      "additions": 23,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/reconcile.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "docs/issues/040-left-out-files-in-package.md",
+      "change": "",
+      "additions": 40,
+      "deletions": 8
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 1
+    },
+    {
+      "path": "src/ProjectFiles.test.tsx",
+      "change": "",
+      "additions": 22,
+      "deletions": 0
+    },
+    {
+      "path": "src/ProjectFiles.tsx",
+      "change": "",
+      "additions": 32,
+      "deletions": 18
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 5,
+      "deletions": 2
+    }
+  ]
+}
