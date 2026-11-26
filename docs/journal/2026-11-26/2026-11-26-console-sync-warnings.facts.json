@@ -1,0 +1,71 @@
+{
+  "project": "LivingDocs-journal",
+  "since": "ada1354",
+  "refs": [
+    {
+      "text": "docs/journal-console-sync-warnings",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "b337f91",
+      "emoji": "📝",
+      "message": "[#console-sync-warnings] Triage the console sync summary gap",
+      "files": [
+        "docs/issues/040-left-out-files-in-package.md",
+        "docs/issues/041-console-sync-warnings.md"
+      ]
+    },
+    {
+      "hash": "9a0515d",
+      "emoji": "🔀",
+      "message": "Merge pull request #47 from NichitaReznicenco/docs/triage-console-sync-warnings",
+      "files": []
+    },
+    {
+      "hash": "2e6f4e5",
+      "emoji": "✨",
+      "message": "[#console-sync-warnings] Name left-out files and packages in the console sync summary",
+      "files": [
+        "docs/issues/041-console-sync-warnings.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs"
+      ]
+    },
+    {
+      "hash": "4919ec5",
+      "emoji": "🔀",
+      "message": "Merge pull request #48 from NichitaReznicenco/feat/console-sync-warnings",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "docs/issues/040-left-out-files-in-package.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/041-console-sync-warnings.md",
+      "change": "",
+      "additions": 79,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 183,
+      "deletions": 8
+    }
+  ]
+}
