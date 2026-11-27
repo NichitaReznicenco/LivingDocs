@@ -469,7 +469,14 @@ export function SyncPanel() {
       </aside>
 
       <main className="conversation">
-        <ChatPanel root={root} provider={provider} blocked={savingSettings} syncing={busy} consentMissing={noConsent} />
+        <ChatPanel
+          root={root}
+          provider={provider}
+          blocked={savingSettings}
+          syncing={busy}
+          consentMissing={noConsent}
+          onDocumentWritten={refreshFiles}
+        />
       </main>
 
       <aside className="studio" aria-label="Студия">

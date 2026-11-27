@@ -10,10 +10,17 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::chat::{self, ChatAnswer, Citation};
-use crate::manifest::FileManifestStore;
-use crate::provider::NotebookProvider;
-use crate::store_file::{project_key_name, write_json_atomically};
-use crate::sync::{SyncError, project_key};
+use crate::citing;
+use crate::document::Catalog;
+use crate::draft_path;
+use crate::manifest::{FileManifestStore, Manifest};
+use crate::package::hex_sha256;
+use crate::provider::{Answer, NotebookProvider, Reference};
+use crate::secrets::redact;
+use crate::store_file::{project_key_name, write_json_atomically, write_new};
+use crate::sync::{
+    Freshness, SyncError, lost_notebook, notebook_freshness, project_key, synced_notebook,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discussion {
@@ -34,6 +41,8 @@ pub struct Remark {
 pub enum RemarkKind {
     Question,
     Answer,
+    /// A document written from the discussion; its text is the document's path.
+    Document,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -136,4 +145,208 @@ pub fn ask_in_discussion(
 /// discussion is not kept anywhere.
 pub fn new_discussion(root: &Path, discussions: &FileDiscussionStore) -> Result<(), SyncError> {
     Ok(discussions.save(&project_key(root)?, &Discussion::default())?)
+}
+
+/// A document the notebook wrote from the discussion, to be shown before it is written:
+/// `base_hash` is the SHA-256 of the file as it was when drafted, `None` while there was none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDraft {
+    pub path: String,
+    pub text: String,
+    pub base_hash: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// What one question to the notebook may carry; a guess until a live notebook tells (046).
+const MAX_DRAFT_REQUEST_CHARS: usize = 100_000;
+
+/// Asks the notebook to write a new document at `path` from the whole discussion, its remarks
+/// in order with every secret-looking line cut out. Nothing is asked for a path the document may
+/// not go to or for a request over the limit.
+pub fn draft_document(
+    root: &Path,
+    path: &str,
+    provider: &dyn NotebookProvider,
+    manifests: &FileManifestStore,
+    discussions: &FileDiscussionStore,
+) -> Result<DocumentDraft, SyncError> {
+    let key = project_key(root)?;
+    let path = draft_path::checked_new(root, path)?;
+    let request = draft_request(&discussions.load(&key)?, &path);
+    let length = request.chars().count();
+    if length > MAX_DRAFT_REQUEST_CHARS {
+        return Err(SyncError::Refused(format!(
+            "Обсуждение не помещается в один вопрос блокноту: {length} знаков из \
+             {MAX_DRAFT_REQUEST_CHARS} — начните «Новое обсуждение» или оформите документ короче"
+        )));
+    }
+    let manifest = manifests.load(&key)?;
+    let notebook = synced_notebook(&manifest)?;
+    let answer = provider
+        .ask(notebook, &request, &[])
+        .map_err(|error| lost_notebook(error, &manifest, provider))?;
+    let mut warnings = Vec::new();
+    if notebook_freshness(root, manifests)? == Freshness::Stale {
+        warnings.push(STALE_NOTEBOOK.to_string());
+    }
+    Ok(DocumentDraft {
+        path,
+        text: with_sources(root, &answer, &manifest)?,
+        base_hash: None,
+        warnings,
+    })
+}
+
+const STALE_NOTEBOOK: &str = "Блокнот отстаёт от проекта: после последней синхронизации есть \
+                              новые коммиты, черновик может их не знать — нажмите \
+                              «Синхронизировать» и оформите заново";
+
+/// The answer without its footnotes and, when it had any, with a section of sources after it:
+/// a line per footnote, in order of appearance, with the exact lines of its quote, or with its
+/// package alone when the quote is found nowhere.
+fn with_sources(root: &Path, answer: &Answer, manifest: &Manifest) -> Result<String, SyncError> {
+    let last = answer
+        .references
+        .iter()
+        .map(|r| r.number)
+        .max()
+        .unwrap_or(0);
+    let numbers = citing::prose_footnotes(&answer.text, last);
+    let text = citing::without_footnotes(&answer.text);
+    if numbers.is_empty() {
+        return Ok(text);
+    }
+    let catalog = Catalog::load(root)?;
+    let sources: Vec<String> = numbers
+        .into_iter()
+        .filter_map(|number| source_line(number, &answer.references, manifest, &catalog))
+        .collect();
+    if sources.is_empty() {
+        return Ok(text);
+    }
+    Ok(format!(
+        "{}\n\n## Источники\n\n{}\n",
+        text.trim_end(),
+        sources.join("\n")
+    ))
+}
+
+/// `- [1] `CONTEXT.md:4-4` — техническая документация`, or `- [4] Глоссарий домена — без точных
+/// строк`; none for a number no reference has.
+fn source_line(
+    number: u32,
+    references: &[Reference],
+    manifest: &Manifest,
+    catalog: &Catalog,
+) -> Option<String> {
+    let cited: Vec<&Reference> = references.iter().filter(|r| r.number == number).collect();
+    if let Some(lines) = cited
+        .iter()
+        .find_map(|reference| citing::cited_lines(reference, manifest, catalog))
+    {
+        return Some(format!(
+            "- [{number}] `{}` — {}",
+            lines.label(),
+            lines.layer.name()
+        ));
+    }
+    let package = citing::cited_package(cited.first()?, manifest).unwrap_or(OUTSIDE_PROJECT);
+    Some(format!("- [{number}] {package} — без точных строк"))
+}
+
+const OUTSIDE_PROJECT: &str = "источник вне проекта";
+
+/// Checks the path again and that the file is still as it was when drafted, then writes the
+/// draft whole, through a temp file beside it, and marks the discussion with the document's
+/// path. The discussion is read first, so a damaged one stops the write before the file is made.
+/// Neither commits nor syncs: the file shows as changed until the next sync.
+pub fn write_draft(
+    root: &Path,
+    draft: &DocumentDraft,
+    discussions: &FileDiscussionStore,
+    at: DateTime<FixedOffset>,
+) -> Result<(), SyncError> {
+    let key = project_key(root)?;
+    let path = draft_path::checked(root, &draft.path)?;
+    let mut discussion = discussions.load(&key)?;
+    let target = root.join(&path);
+    let not_written = |error: io::Error| SyncError::DocumentNotWritten {
+        path: path.clone(),
+        reason: error.to_string(),
+    };
+    let changed = || draft_path::refusal(&draft.path, CHANGED_SINCE_DRAFTING);
+    if hash_on_disk(&target).map_err(not_written)? != draft.base_hash {
+        return Err(changed());
+    }
+    match write_document(&target, draft.text.as_bytes(), draft.base_hash.is_none()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
+        Err(error) => return Err(not_written(error)),
+    }
+    discussion.remarks.push(Remark {
+        kind: RemarkKind::Document,
+        text: path.clone(),
+        citations: Vec::new(),
+        at: at.to_rfc3339(),
+    });
+    Ok(discussions.save(&key, &discussion)?)
+}
+
+const CHANGED_SINCE_DRAFTING: &str = "файл изменился после оформления — оформите заново";
+
+/// Writes the document through `.<name>.livingdocs.tmp` beside it: a dot name the composer
+/// skips, and one no file of the project is expected to have. A new document is linked into
+/// place, which fails with `AlreadyExists` rather than replace a file that appeared since the
+/// check; a file system without hard links falls back to a rename.
+fn write_document(target: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
+    let dir = target.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let temp = dir.join(format!(".{name}.livingdocs.tmp"));
+    write_new(&temp, bytes)?;
+    let placed = if new {
+        match fs::hard_link(&temp, target) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => fs::rename(&temp, target),
+            linked => linked.and_then(|()| fs::remove_file(&temp)),
+        }
+    } else {
+        fs::rename(&temp, target)
+    };
+    placed.inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
+/// The SHA-256 of the file's bytes; `None` when nothing lies there.
+fn hash_on_disk(path: &Path) -> io::Result<Option<String>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(hex_sha256(&bytes))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The remarks in order, then the task. Old answers lose their footnotes: the notebook would see
+/// numbers without the references they stood for.
+fn draft_request(discussion: &Discussion, path: &str) -> String {
+    let remarks = discussion
+        .remarks
+        .iter()
+        .map(|remark| match remark.kind {
+            RemarkKind::Question => format!("Вопрос: {}", remark.text),
+            RemarkKind::Answer => format!("Ответ: {}", citing::without_footnotes(&remark.text)),
+            RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
+        })
+        .collect::<Vec<_>>();
+    let remarks = if remarks.is_empty() {
+        "Обсуждения ещё не было.".to_string()
+    } else {
+        redact(&remarks.join("\n\n"))
+    };
+    format!(
+        "Ниже — обсуждение проекта, реплики по порядку.\n\n{remarks}\n\n\
+         Напиши новый документ `{path}` с учётом договорённостей этого обсуждения. Ответь только \
+         текстом документа в Markdown, без вступления и заключения. Пиши на русском. Опирайся на \
+         документацию заказчика, техническую документацию и код проекта и ставь сноски на них."
+    )
 }

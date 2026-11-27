@@ -9,6 +9,7 @@ use std::path::Path;
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
 
 use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
+use crate::citing;
 use crate::composer::stays_inside;
 use crate::git::{OUTSIDE_GIT, UNCOMMITTED_SUFFIX};
 use crate::store_file::write_new;
@@ -154,12 +155,8 @@ fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> Strin
     out
 }
 
-/// `path:from-to`, or `path, стр. N` in a PDF, where lines within a page mean little to people.
 fn place_label(place: &Place) -> String {
-    match place.page {
-        Some(page) => format!("{}, стр. {page}", place.path),
-        None => format!("{}:{}-{}", place.path, place.line_from, place.line_to),
-    }
+    citing::lines_label(&place.path, place.line_from, place.line_to, place.page)
 }
 
 /// `[2, 5] ` for the footnotes of the item's text that led to `place`, so the numbers in the text

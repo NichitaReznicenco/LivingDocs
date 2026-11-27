@@ -2,14 +2,12 @@
 //! report whose items point at exact lines of the project's files.
 
 use std::fmt;
-use std::ops::RangeInclusive;
 use std::path::Path;
-use std::sync::LazyLock;
 
 use chrono::{DateTime, FixedOffset};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::citing;
 use crate::document::Catalog;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
@@ -647,40 +645,6 @@ fn numbered(line: &str, number: u32) -> Option<&str> {
 
 const EMPHASIS: [char; 2] = ['*', '_'];
 
-static FOOTNOTES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]").expect("footnote pattern is valid")
-});
-
-/// `[1]`, `[2, 3]` and `[4-6]` in `text`, in order of appearance, each number once and none
-/// past `last`: the answer is the notebook's text, so a range in it is cut to the references
-/// it really has.
-fn footnotes(text: &str, last: u32) -> Vec<u32> {
-    let mut numbers = Vec::new();
-    for group in FOOTNOTES.captures_iter(text) {
-        let ranges = group[1]
-            .split(',')
-            .filter_map(|part| footnote_range(part, last));
-        for number in ranges.flatten() {
-            if !numbers.contains(&number) {
-                numbers.push(number);
-            }
-        }
-    }
-    numbers
-}
-
-/// "3" → 3..=3, "4-6" → 4..=6, cut at `last`; a range running backwards counts as its start
-/// alone, one starting past `last` as nothing.
-fn footnote_range(part: &str, last: u32) -> Option<RangeInclusive<u32>> {
-    let mut bounds = part.split(['–', '-']).map(|n| n.trim().parse::<u32>());
-    let from = bounds.next()?.ok().filter(|&from| from <= last)?;
-    let to = match bounds.next() {
-        Some(Ok(to)) if to >= from => to.min(last),
-        _ => from,
-    };
-    Some(from..=to)
-}
-
 /// The exact lines of every footnote of `text` that leads to a project file still holding its
 /// quote, each with the footnotes that led to it; a footnote on the journal, on a source outside
 /// the project or on a changed file is no place. Places of the pair's `left` layer come first,
@@ -694,7 +658,7 @@ fn places(
 ) -> Vec<Place> {
     let last = references.iter().map(|r| r.number).max().unwrap_or(0);
     let mut places: Vec<Place> = Vec::new();
-    for number in footnotes(text, last) {
+    for number in citing::footnotes(text, last) {
         for reference in references.iter().filter(|r| r.number == number) {
             let Some(place) = place(reference, manifest, catalog) else {
                 continue;
@@ -712,20 +676,14 @@ fn places(
 }
 
 fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Option<Place> {
-    let (package, _) = manifest
-        .packages
-        .iter()
-        .find(|(_, entry)| entry.source_id == reference.source_id)?;
-    let layer = Layer::of(package)?;
-    let found = catalog.find(package, &reference.cited_text).ok()??;
-    let (line_from, line_to) = found.lines();
+    let lines = citing::cited_lines(reference, manifest, catalog)?;
     Some(Place {
-        layer,
-        package: package.clone(),
-        line_from,
-        line_to,
-        page: found.page,
-        path: found.path,
+        layer: lines.layer,
+        package: lines.package,
+        path: lines.path,
+        line_from: lines.line_from,
+        line_to: lines.line_to,
+        page: lines.page,
         cited_text: reference.cited_text.clone(),
         footnotes: vec![reference.number],
     })

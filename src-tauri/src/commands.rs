@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
 use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::consent;
-use livingdocs_core::discussion::{self, Discussion, FileDiscussionStore};
+use livingdocs_core::discussion::{self, Discussion, DocumentDraft, FileDiscussionStore};
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
@@ -460,6 +460,24 @@ impl AppState {
         discussion::new_discussion(root, &discussions).map_err(CommandError::from)
     }
 
+    /// Sends the discussion and the project's quotes, so it passes the consent gate before the
+    /// provider is asked anything; no sync lock, as for a question.
+    fn draft_document(&self, root: &Path, path: &str) -> Result<DocumentDraft, CommandError> {
+        self.with_provider(|provider, manifests, choice| {
+            self.require_consent(root, choice)?;
+            let discussions = self.discussions_for(choice);
+            discussion::draft_document(root, path, provider, manifests, &discussions)
+                .map_err(CommandError::from)
+        })
+    }
+
+    /// Sends nothing, so it needs no consent.
+    fn write_draft(&self, root: &Path, draft: &DocumentDraft) -> Result<(), CommandError> {
+        let at = chrono::Local::now().fixed_offset();
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::write_draft(root, draft, &discussions, at).map_err(CommandError::from)
+    }
+
     fn discussions_for(&self, provider: ProviderChoice) -> FileDiscussionStore {
         FileDiscussionStore::new(self.discussion_root.join(provider.key()))
     }
@@ -671,6 +689,8 @@ pub enum ErrorKind {
     NotSynced,
     Busy,
     NoConsent,
+    /// A document the discussion may not draft or write there, or not now.
+    Refused,
     Internal,
 }
 
@@ -695,7 +715,9 @@ impl From<SyncError> for CommandError {
             | SyncError::NotebookAccessDenied => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
+            SyncError::Refused(_) => ErrorKind::Refused,
             SyncError::Discussion(_)
+            | SyncError::DocumentNotWritten { .. }
             | SyncError::MediaStore(_)
             | SyncError::NotInNotebook(_)
             | SyncError::ReportNotSaved(_)
@@ -839,6 +861,31 @@ pub async fn new_discussion(
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.new_discussion(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The notebook's draft of a new document at `path`, for the window to show before writing it.
+#[tauri::command]
+pub async fn draft_document(
+    root: String,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<DocumentDraft, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.draft_document(Path::new(&root), &path))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn write_draft(
+    root: String,
+    draft: DocumentDraft,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.write_draft(Path::new(&root), &draft))
         .await
         .map_err(CommandError::internal)?
 }
@@ -2423,6 +2470,107 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CommandError::internal("task panicked")).unwrap(),
             json!({ "kind": "internal", "message": "Внутренняя ошибка: task panicked" })
+        );
+    }
+
+    #[test]
+    fn drafting_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let error = state.draft_document(&root, "docs/decision.md").unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn a_draft_with_the_fake_provider_needs_no_consent_and_is_written_with_a_mark() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+
+        let draft = state.draft_document(&root, "docs/decision.md").unwrap();
+
+        let mut shown = serde_json::to_value(&draft).unwrap();
+        let text = shown["text"].take();
+        assert_eq!(
+            shown,
+            json!({ "path": "docs/decision.md", "text": null, "base_hash": null, "warnings": [] })
+        );
+        let text = text.as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "Фейковый блокнот: ответ найден в «Глоссарий домена».\n\n## Источники\n\n- [1] "
+            ),
+            "{text}"
+        );
+        state.write_draft(&root, &draft).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("docs/decision.md")).unwrap(),
+            draft.text
+        );
+        let remarks = discussion_json(&state, &root)["remarks"].clone();
+        assert_eq!(
+            remarks[2],
+            json!({ "kind": "document", "text": "docs/decision.md", "citations": [], "at": null })
+        );
+    }
+
+    #[test]
+    fn writing_a_draft_sends_nothing_and_needs_no_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        let draft = DocumentDraft {
+            path: "docs/decision.md".into(),
+            text: "# Решение\n".into(),
+            base_hash: None,
+            warnings: Vec::new(),
+        };
+
+        state.write_draft(&root, &draft).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("docs/decision.md")).unwrap(),
+            "# Решение\n"
+        );
+    }
+
+    #[test]
+    fn refused_paths_and_writes_reach_the_window_as_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/decision.md"), "# Чужая правка\n").unwrap();
+        let draft = DocumentDraft {
+            path: "docs/decision.md".into(),
+            text: "# Решение\n".into(),
+            base_hash: None,
+            warnings: Vec::new(),
+        };
+
+        assert_eq!(
+            serde_json::to_value(state.draft_document(&root, "src/x.md").unwrap_err()).unwrap(),
+            json!({
+                "kind": "refused",
+                "message": "src/x.md: этот файл не попадёт в блокнот — выберите docs/*.md, \
+                            docs/adr, docs/specs, docs/issues или docs/client"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(state.write_draft(&root, &draft).unwrap_err()).unwrap(),
+            json!({
+                "kind": "refused",
+                "message": "docs/decision.md: файл изменился после оформления — оформите заново"
+            })
         );
     }
 }
