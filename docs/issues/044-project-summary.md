@@ -1,6 +1,6 @@
 # 044: Сводка о состоянии проекта по кнопке
 
-Status: todo
+Status: done
 Spec: ../specs/summary-and-discussion.md
 Blocked by: 042-discussion-kept.md
 Touches: core/discussion, tauri/commands, ui/ChatPanel
