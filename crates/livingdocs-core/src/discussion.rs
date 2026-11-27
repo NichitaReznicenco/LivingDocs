@@ -1,25 +1,29 @@
 //! Discussion: the project's chat kept by the app, so it outlives the window. The notebook's own
 //! conversation is shared with the analysis and the web version, so it cannot serve as memory.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset, Timelike};
 use serde::{Deserialize, Serialize};
+use similar::{ChangeTag, TextDiff};
 use thiserror::Error;
 
 use crate::analysis::{MismatchReport, SavedReport};
 use crate::chat::{self, ChatAnswer, Citation};
 use crate::citing;
+use crate::composer::is_pdf;
 use crate::document::Catalog;
 use crate::draft_path;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::{hex_sha256, parse_built_at};
+use crate::project_files::project_files;
 use crate::provider::{Answer, NotebookProvider, Reference};
 use crate::report_files;
-use crate::secrets::redact;
+use crate::secrets::{REDACTED_LINE, redact};
 use crate::store_file::{project_key_name, write_json_atomically, write_new};
 use crate::sync::{
     Freshness, SyncError, lost_notebook, notebook_freshness, project_key, synced_notebook,
@@ -282,21 +286,39 @@ pub fn new_discussion(root: &Path, discussions: &FileDiscussionStore) -> Result<
 }
 
 /// A document the notebook wrote from the discussion, to be shown before it is written:
-/// `base_hash` is the SHA-256 of the file as it was when drafted, `None` while there was none.
+/// `base_hash` is the SHA-256 of the file as it was when drafted, `None` while there was none;
+/// `diff` takes the file as it was to `text`, all added for a new one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentDraft {
     pub path: String,
     pub text: String,
     pub base_hash: Option<String>,
+    pub diff: Vec<DiffBlock>,
     pub warnings: Vec<String>,
+}
+
+/// Consecutive lines, without their endings, that the draft keeps, drops or brings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffBlock {
+    pub kind: DiffKind,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffKind {
+    Unchanged,
+    Removed,
+    Added,
 }
 
 /// What one question to the notebook may carry; a guess until a live notebook tells (046).
 const MAX_QUESTION_CHARS: usize = 100_000;
 
-/// Asks the notebook to write a new document at `path` from the whole discussion, its remarks
-/// in order with every secret-looking line cut out. Nothing is asked for a path the document may
-/// not go to or for a request over the limit.
+/// Asks the notebook to write the document at `path` from the whole discussion, its remarks in
+/// order with every secret-looking line cut out: a new one, or the file already there rewritten
+/// whole from its text on disk, which may be newer than the notebook's copy. Nothing is asked for
+/// a path the document may not go to or for a request over the limit.
 pub fn draft_document(
     root: &Path,
     path: &str,
@@ -305,13 +327,23 @@ pub fn draft_document(
     discussions: &FileDiscussionStore,
 ) -> Result<DocumentDraft, SyncError> {
     let key = project_key(root)?;
-    let path = draft_path::checked_new(root, path)?;
-    let request = draft_request(&discussions.load(&key)?, &path);
+    let typed = path;
+    let path = draft_path::checked(root, typed)?;
+    let current = current_document(&root.join(&path), typed)?;
+    let current_text = current.as_ref().map(|current| current.text.as_str());
+    let request = draft_request(&discussions.load(&key)?, &path, current_text);
     let length = request.chars().count();
     if length > MAX_QUESTION_CHARS {
+        let (what, remedy) = match current {
+            Some(_) => (
+                "Обсуждение вместе с текстом документа",
+                "оформите итог в новый файл или сократите документ",
+            ),
+            None => ("Обсуждение", "оформите документ короче"),
+        };
         return Err(SyncError::Refused(format!(
-            "Обсуждение не помещается в один вопрос блокноту: {length} знаков из \
-             {MAX_QUESTION_CHARS} — начните «Новое обсуждение» или оформите документ короче"
+            "{what} не помещается в один вопрос блокноту: {length} знаков из \
+             {MAX_QUESTION_CHARS} — начните «Новое обсуждение» или {remedy}"
         )));
     }
     let manifest = manifests.load(&key)?;
@@ -319,17 +351,183 @@ pub fn draft_document(
     let answer = provider
         .ask(notebook, &request, &[])
         .map_err(|error| lost_notebook(error, &manifest, provider))?;
+    let answer = Answer {
+        text: without_sources(&answer.text),
+        references: answer.references,
+    };
+    let text = with_sources(root, &answer, &manifest)?;
     let mut warnings = Vec::new();
+    if let Some(twin) = pdf_twin(root, &path) {
+        warnings.push(format!(
+            "У файла есть PDF-двойник `{twin}` — он не обновится"
+        ));
+    }
+    if current_text.is_some_and(|text| redact(text) != text) {
+        warnings.push(SECRETS_LEFT_OUT.to_string());
+    }
+    if current_text
+        .is_some_and(|text| !citing::prose_footnotes(&without_sources(text), u32::MAX).is_empty())
+    {
+        warnings.push(OWN_BRACKETED_NUMBERS.to_string());
+    }
+    if text.contains(REDACTED_LINE) {
+        warnings.push(format!(
+            "В черновике осталась пометка «{REDACTED_LINE}»: «Записать» положит её в файл \
+             вместо исходной строки"
+        ));
+    }
     if notebook_freshness(root, manifests)? == Freshness::Stale {
         warnings.push(STALE_NOTEBOOK.to_string());
     }
     Ok(DocumentDraft {
         path,
-        text: with_sources(root, &answer, &manifest)?,
-        base_hash: None,
+        diff: line_diff(current_text.unwrap_or(""), &text),
+        text,
+        base_hash: current.map(|current| current.hash),
         warnings,
     })
 }
+
+/// Lines are compared without their endings, so a file checked out with CRLF and a notebook
+/// answering with LF differ only where the words do.
+fn line_diff(before: &str, after: &str) -> Vec<DiffBlock> {
+    let before: Vec<&str> = before.lines().collect();
+    let after: Vec<&str> = after.lines().collect();
+    let mut blocks: Vec<DiffBlock> = Vec::new();
+    for change in TextDiff::from_slices(&before, &after).iter_all_changes() {
+        let kind = match change.tag() {
+            ChangeTag::Equal => DiffKind::Unchanged,
+            ChangeTag::Delete => DiffKind::Removed,
+            ChangeTag::Insert => DiffKind::Added,
+        };
+        let line = change.value().to_string();
+        match blocks.last_mut() {
+            Some(last) if last.kind == kind => last.lines.push(line),
+            _ => blocks.push(DiffBlock {
+                kind,
+                lines: vec![line],
+            }),
+        }
+    }
+    blocks
+}
+
+/// The PDF of the same name in the same folder, which the draft leaves as it is, named as it lies:
+/// the extension in any case, as the composer takes a twin. Looked at as it lies, never through a
+/// link.
+fn pdf_twin(root: &Path, path: &str) -> Option<String> {
+    let (dir, stem) = path.strip_suffix(".md")?.rsplit_once('/')?;
+    fs::read_dir(root.join(dir))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .find(|name| is_pdf(name) && name[..name.len() - PDF_EXTENSION_LEN] == *stem)
+        .map(|name| format!("{dir}/{name}"))
+}
+
+const PDF_EXTENSION_LEN: usize = ".pdf".len();
+
+/// The text without its trailing section of sources, the last heading of it: the app makes that
+/// section anew from the answer's footnotes, and the old one points at lines that move.
+fn without_sources(text: &str) -> String {
+    let mut offset = 0;
+    let mut sources_at = None;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end();
+        if content == SOURCES_HEADING {
+            sources_at = Some(offset);
+        } else if content.starts_with('#') {
+            sources_at = None;
+        }
+        offset += line.len();
+    }
+    match sources_at {
+        Some(at) => format!("{}\n", text[..at].trim_end()),
+        None => text.to_string(),
+    }
+}
+
+const SOURCES_HEADING: &str = "## Источники";
+
+/// The Markdown files of the project a draft may rewrite: those the composer puts into the
+/// client's documentation or the technical documentation, as «Файлы проекта» list them, that the
+/// rules of a draft's path allow; in order of their paths.
+pub fn draftable_documents(
+    root: &Path,
+    manifests: &FileManifestStore,
+) -> Result<Vec<String>, SyncError> {
+    let listed: BTreeSet<String> = project_files(root, manifests)?
+        .into_iter()
+        .flat_map(|package| package.files)
+        .filter_map(|file| draft_path::checked(root, &file).ok())
+        .collect();
+    Ok(listed.into_iter().collect())
+}
+
+/// The document as it lies on disk, with the SHA-256 of its bytes.
+struct CurrentDocument {
+    text: String,
+    hash: String,
+}
+
+/// `None` when nothing lies at `target`. The path is checked already, so it is no link and no
+/// folder on the way is one; a folder or a file not in UTF-8 is refused.
+fn current_document(target: &Path, typed: &str) -> Result<Option<CurrentDocument>, SyncError> {
+    let unreadable =
+        |error: io::Error| draft_path::refusal(typed, &format!("файл не читается: {error}"));
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(error)),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(draft_path::refusal(typed, "это не файл"));
+        }
+        Ok(_) => {}
+    }
+    same_name_on_disk(target, typed)?;
+    let bytes = fs::read(target).map_err(unreadable)?;
+    let hash = hex_sha256(&bytes);
+    let text = String::from_utf8(bytes)
+        .map_err(|_| draft_path::refusal(typed, "файл не в кодировке UTF-8"))?;
+    let text = match text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(rest) => rest.to_string(),
+        None => text,
+    };
+    Ok(Some(CurrentDocument { text, hash }))
+}
+
+const BYTE_ORDER_MARK: char = '\u{FEFF}';
+
+/// A file system that ignores case finds `store.md` for `Store.md`, and writing the draft would
+/// rename the file: the name must be typed as it lies.
+fn same_name_on_disk(target: &Path, typed: &str) -> Result<(), SyncError> {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Ok(());
+    };
+    let wanted = name.to_string_lossy().to_lowercase();
+    let on_disk = fs::read_dir(dir)
+        .map_err(|error| draft_path::refusal(typed, &format!("папка не читается: {error}")))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .find(|entry| entry.to_string_lossy().to_lowercase() == wanted);
+    match on_disk {
+        Some(real) if real != name => Err(draft_path::refusal(
+            typed,
+            &format!(
+                "на диске файл называется `{}` — введите имя так же",
+                real.to_string_lossy()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+const SECRETS_LEFT_OUT: &str = "Строки документа, похожие на секрет, не ушли в блокнот: он их не \
+                                видел и мог выкинуть — проверьте дифф";
+
+const OWN_BRACKETED_NUMBERS: &str = "В документе есть числа в квадратных скобках, как у сносок: \
+                                     если блокнот сослался на источник с тем же номером, число \
+                                     пропало — проверьте дифф";
 
 const STALE_NOTEBOOK: &str = "Блокнот отстаёт от проекта: после последней синхронизации есть \
                               новые коммиты, черновик может их не знать — нажмите \
@@ -346,7 +544,7 @@ fn with_sources(root: &Path, answer: &Answer, manifest: &Manifest) -> Result<Str
         .max()
         .unwrap_or(0);
     let numbers = citing::prose_footnotes(&answer.text, last);
-    let text = citing::without_footnotes(&answer.text);
+    let text = citing::without_footnotes_to(&answer.text, last);
     if numbers.is_empty() {
         return Ok(text);
     }
@@ -409,7 +607,8 @@ pub fn write_draft(
         reason: error.to_string(),
     };
     let changed = || draft_path::refusal(&draft.path, CHANGED_SINCE_DRAFTING);
-    if hash_on_disk(&target).map_err(not_written)? != draft.base_hash {
+    let on_disk = current_document(&target, &draft.path)?.map(|current| current.hash);
+    if on_disk != draft.base_hash {
         return Err(changed());
     }
     match write_document(&target, draft.text.as_bytes(), draft.base_hash.is_none()) {
@@ -451,18 +650,10 @@ fn write_document(target: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
     })
 }
 
-/// The SHA-256 of the file's bytes; `None` when nothing lies there.
-fn hash_on_disk(path: &Path) -> io::Result<Option<String>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(hex_sha256(&bytes))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// The remarks in order, then the task. Old answers lose their footnotes: the notebook would see
-/// numbers without the references they stood for.
-fn draft_request(discussion: &Discussion, path: &str) -> String {
+/// The remarks in order, then the task, and the document's current text after it when there is
+/// one. Old answers lose their footnotes: the notebook would see numbers without the references
+/// they stood for.
+fn draft_request(discussion: &Discussion, path: &str, current: Option<&str>) -> String {
     let remarks = discussion
         .remarks
         .iter()
@@ -478,10 +669,23 @@ fn draft_request(discussion: &Discussion, path: &str) -> String {
     } else {
         redact(&remarks.join("\n\n"))
     };
-    format!(
-        "Ниже — обсуждение проекта, реплики по порядку.\n\n{remarks}\n\n\
-         Напиши новый документ `{path}` с учётом договорённостей этого обсуждения. Ответь только \
-         текстом документа в Markdown, без вступления и заключения. Пиши на русском. Опирайся на \
-         документацию заказчика, техническую документацию и код проекта и ставь сноски на них."
-    )
+    let task = match current {
+        None => format!(
+            "Напиши новый документ `{path}` с учётом договорённостей этого обсуждения. Ответь \
+             только текстом документа в Markdown, без вступления и заключения. Пиши на русском. \
+             {GROUNDING}"
+        ),
+        Some(text) => format!(
+            "Перепиши документ `{path}` целиком с учётом договорённостей этого обсуждения. \
+             Ответь только новым текстом документа в Markdown, без вступления и заключения. \
+             Сохрани язык документа. {GROUNDING} Раздел «Источники» не пиши, а старый убери: \
+             приложение соберёт его заново по сноскам. Ниже — текущий текст документа с диска, \
+             он новее копии в блокноте.\n\n{}",
+            redact(&without_sources(text))
+        ),
+    };
+    format!("Ниже — обсуждение проекта, реплики по порядку.\n\n{remarks}\n\n{task}")
 }
+
+const GROUNDING: &str = "Опирайся на документацию заказчика, техническую документацию и код \
+                         проекта и ставь сноски на них.";

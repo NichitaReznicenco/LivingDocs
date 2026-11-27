@@ -939,6 +939,57 @@ button.tree-open:hover {
   margin: 0;
 }
 
+.draft-form select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+}
+
+.draft-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+
+.diff-block pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.diff-block {
+  padding: 4px 10px;
+  border-left: 3px solid var(--border);
+}
+
+.diff-unchanged summary {
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.diff-removed {
+  border-left-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
+.diff-added {
+  border-left-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.diff-label {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
 .chat-mark {
   color: var(--muted);
   font-size: 13px;

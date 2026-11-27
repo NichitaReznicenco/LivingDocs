@@ -1,8 +1,8 @@
-//! Where a document drafted from the discussion may go: a new Markdown file the composer puts into
-//! the client's documentation or the technical documentation, so that the notebook and the
-//! project's files see it once written. Checked when drafting and again when writing.
+//! Where a document drafted from the discussion may go: a Markdown file, new or already there, the
+//! composer puts into the client's documentation or the technical documentation, so that the
+//! notebook and the project's files see it once written. Checked when drafting and again when
+//! writing.
 
-use std::fs;
 use std::path::{Component, Path};
 
 use crate::composer::stays_inside;
@@ -58,18 +58,6 @@ pub(crate) fn checked(root: &Path, path: &str) -> Result<String, SyncError> {
     }
     if !stays_inside(root, &relative) {
         return refused("ссылка или путь через папку-ссылку");
-    }
-    Ok(relative)
-}
-
-/// `relative`, checked, once nothing lies there yet, not even a link.
-pub(crate) fn checked_new(root: &Path, path: &str) -> Result<String, SyncError> {
-    let relative = checked(root, path)?;
-    if fs::symlink_metadata(root.join(&relative)).is_ok() {
-        return Err(refusal(
-            path,
-            "файл уже есть — оформляется только новый документ",
-        ));
     }
     Ok(relative)
 }

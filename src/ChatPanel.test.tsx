@@ -274,6 +274,7 @@ const NOTHING_SAVED_OR_RUNNING: Handlers = {
   latest_report: () => null,
   analysis_state: () => IDLE,
   discussion: () => NO_DISCUSSION,
+  draftable_documents: () => [],
 };
 
 function mockCommands(handlers: Handlers) {
@@ -1367,15 +1368,37 @@ const DRAFT: DocumentDraft = {
   path: "docs/decision.md",
   text: "# Решение\n\nОбсуждение хранит приложение.\n\n## Источники\n\n- [1] `CONTEXT.md:4-4` — техническая документация\n",
   base_hash: null,
+  diff: [
+    {
+      kind: "added",
+      lines: ["# Решение", "", "Обсуждение хранит приложение.", "", "## Источники", "", "- [1] `CONTEXT.md:4-4` — техническая документация"],
+    },
+  ],
   warnings: ["Блокнот отстаёт от проекта: после последней синхронизации есть новые коммиты"],
+};
+
+const UPDATE_PATH = "docs/client/features/F-002.md";
+const TWIN_WARNING = "У файла есть PDF-двойник `docs/client/features/F-002.pdf` — он не обновится";
+const UPDATE: DocumentDraft = {
+  path: UPDATE_PATH,
+  text: "# F-002\n\nСводка и обсуждение.\nДокумент обновляется по итогам.\nДифф перед записью.\n\nКонец.\n",
+  base_hash: "a".repeat(64),
+  diff: [
+    { kind: "unchanged", lines: ["# F-002", "", "Сводка и обсуждение."] },
+    { kind: "removed", lines: ["Документ пишется по итогам."] },
+    { kind: "added", lines: ["Документ обновляется по итогам.", "Дифф перед записью."] },
+    { kind: "unchanged", lines: ["", "Конец."] },
+  ],
+  warnings: [TWIN_WARNING],
 };
 
 const draftButton = () => screen.getByRole("button", { name: "Оформить документ" });
 const draftDialog = () => screen.getByRole("dialog", { name: "Черновик: docs/decision.md" });
+const draftPath = () => screen.getByLabelText("Путь документа");
 
 async function draftAt(user: ReturnType<typeof userEvent.setup>, path: string) {
   await user.click(draftButton());
-  await user.type(screen.getByLabelText("Путь нового документа"), path);
+  await user.type(draftPath(), path);
   await user.click(screen.getByRole("button", { name: "Оформить" }));
 }
 
@@ -1463,7 +1486,74 @@ describe("ChatPanel document from the discussion", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(refused.message);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Путь нового документа")).toHaveValue("docs/client/originals/x.md");
+    expect(draftPath()).toHaveValue("docs/client/originals/x.md");
+  });
+
+  it("offers the project's documents to rewrite and puts the chosen one into the path", async () => {
+    const calls = mockCommands({ draftable_documents: () => ["docs/adr/0001-core.md", UPDATE_PATH] });
+    const user = renderPanel();
+
+    await user.click(draftButton());
+    const existing = await screen.findByRole("combobox", { name: "Существующий документ" });
+    await screen.findByRole("option", { name: UPDATE_PATH });
+    await user.selectOptions(existing, UPDATE_PATH);
+
+    expect(draftPath()).toHaveValue(UPDATE_PATH);
+    expect(calls).toContainEqual({ cmd: "draftable_documents", args: { root: PROJECT } });
+  });
+
+  it("shows the draft of a document there as its diff, unchanged lines folded, with the twin warning", async () => {
+    const calls = mockCommands({
+      draftable_documents: () => [UPDATE_PATH],
+      draft_document: () => UPDATE,
+      write_draft: () => null,
+    });
+    const user = renderPanel();
+
+    await user.click(draftButton());
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Существующий документ" }), UPDATE_PATH);
+    await user.click(screen.getByRole("button", { name: "Оформить" }));
+
+    const dialog = await screen.findByRole("dialog", { name: `Черновик: ${UPDATE_PATH}` });
+    expect(within(dialog).getByText("обновление документа")).toBeInTheDocument();
+    expect(within(dialog).getByText(TWIN_WARNING)).toBeInTheDocument();
+    expect(within(dialog).getByRole("region", { name: "было" })).toHaveTextContent("Документ пишется по итогам.");
+    expect(within(dialog).getByRole("region", { name: "стало" })).toHaveTextContent(
+      "Документ обновляется по итогам. Дифф перед записью.",
+    );
+    const folded = within(dialog).getByText("без изменений · 3 строки").closest("details");
+    expect(folded).not.toHaveAttribute("open");
+    expect(within(dialog).getByText("без изменений · 2 строки")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Записать" }));
+
+    expect(calls).toContainEqual({ cmd: "write_draft", args: { root: PROJECT, draft: UPDATE } });
+    expect(await screen.findByText(/Оформлен документ/)).toHaveTextContent(`Оформлен документ ${UPDATE_PATH}`);
+  });
+
+  it("says the project's documents are being looked for while the list comes", async () => {
+    mockCommands({ draftable_documents: () => new Promise<string[]>(() => {}) });
+    const user = renderPanel();
+
+    await user.click(draftButton());
+
+    expect(screen.getByRole("status")).toHaveTextContent("Ищу документы проекта…");
+    expect(draftPath()).toBeEnabled();
+  });
+
+  it("says why the project's documents could not be listed and still takes a path", async () => {
+    mockCommands({
+      draftable_documents: () => {
+        throw { kind: "manifest", message: "манифест повреждён" } satisfies CommandError;
+      },
+    });
+    const user = renderPanel();
+
+    await user.click(draftButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Список документов не получен: манифест повреждён");
+    await user.type(draftPath(), "docs/decision.md");
+    expect(screen.getByRole("button", { name: "Оформить" })).toBeEnabled();
   });
 
   it("keeps drafting off without consent and says why", () => {

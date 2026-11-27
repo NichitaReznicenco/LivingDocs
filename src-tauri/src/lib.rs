@@ -92,6 +92,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::new_discussion,
             commands::summarize_project,
             commands::draft_document,
+            commands::draftable_documents,
             commands::write_draft,
             commands::analyze,
             commands::analysis_state,

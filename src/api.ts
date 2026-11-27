@@ -257,15 +257,29 @@ export function summarizeProject(root: string): Promise<ProjectSummary> {
   return invoke<ProjectSummary>("summarize_project", { root });
 }
 
+/** Consecutive lines, without their endings, that a draft keeps, drops or brings. */
+export type DiffBlock = { kind: "unchanged" | "removed" | "added"; lines: string[] };
+
 /**
  * A document the notebook wrote from the discussion, shown before it is written: `base_hash` is the file's hash when it
- * was drafted, null while there was none.
+ * was drafted, null while there was none; `diff` takes the file as it was to `text`, all added for a new one.
  */
-export type DocumentDraft = { path: string; text: string; base_hash: string | null; warnings: string[] };
+export type DocumentDraft = {
+  path: string;
+  text: string;
+  base_hash: string | null;
+  diff: DiffBlock[];
+  warnings: string[];
+};
 
-/** Asks the notebook to write a new document at `path` from the whole discussion. */
+/** Asks the notebook to write the document at `path` from the whole discussion: a new one, or the file there rewritten. */
 export function draftDocument(root: string, path: string): Promise<DocumentDraft> {
   return invoke<DocumentDraft>("draft_document", { root, path });
+}
+
+/** The project's Markdown files a draft may rewrite, in order of their paths. */
+export function draftableDocuments(root: string): Promise<string[]> {
+  return invoke<string[]>("draftable_documents", { root });
 }
 
 /** Writes the draft into the project and marks the discussion; refused when the file changed since drafting. */

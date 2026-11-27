@@ -492,6 +492,12 @@ impl AppState {
         discussion::write_draft(root, draft, &discussions, at).map_err(CommandError::from)
     }
 
+    /// Reads the project only, so it needs no consent.
+    fn draftable_documents(&self, root: &Path) -> Result<Vec<String>, CommandError> {
+        let manifests = self.manifests_for(self.settings().provider);
+        discussion::draftable_documents(root, &manifests).map_err(CommandError::from)
+    }
+
     fn discussions_for(&self, provider: ProviderChoice) -> FileDiscussionStore {
         FileDiscussionStore::new(self.discussion_root.join(provider.key()))
     }
@@ -900,6 +906,18 @@ pub async fn draft_document(
 ) -> Result<DocumentDraft, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.draft_document(Path::new(&root), &path))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The Markdown files a draft may rewrite, for the window to offer beside a new path.
+#[tauri::command]
+pub async fn draftable_documents(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<String>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.draftable_documents(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -2524,10 +2542,19 @@ mod tests {
 
         let mut shown = serde_json::to_value(&draft).unwrap();
         let text = shown["text"].take();
+        let diff = shown["diff"].take();
         assert_eq!(
             shown,
-            json!({ "path": "docs/decision.md", "text": null, "base_hash": null, "warnings": [] })
+            json!({
+                "path": "docs/decision.md",
+                "text": null,
+                "base_hash": null,
+                "diff": null,
+                "warnings": []
+            })
         );
+        assert_eq!(diff.as_array().map(Vec::len), Some(1), "{diff}");
+        assert_eq!(diff[0]["kind"], "added");
         let text = text.as_str().unwrap();
         assert!(
             text.starts_with(
@@ -2548,6 +2575,50 @@ mod tests {
     }
 
     #[test]
+    fn the_draft_of_a_document_there_reaches_the_window_with_its_diff_and_hash() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/decision.md"), "# Решение\nСтарый текст.\n").unwrap();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let draft = state.draft_document(&root, "docs/decision.md").unwrap();
+
+        let shown = serde_json::to_value(&draft).unwrap();
+        let hash = shown["base_hash"].as_str().unwrap();
+        assert!(
+            hash.len() == 64 && hash.chars().all(|ch| ch.is_ascii_hexdigit()),
+            "{hash}"
+        );
+        assert_eq!(
+            shown["diff"][0],
+            json!({ "kind": "removed", "lines": ["# Решение", "Старый текст."] })
+        );
+        assert_eq!(shown["diff"][1]["kind"], "added");
+        state.write_draft(&root, &draft).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("docs/decision.md")).unwrap(),
+            draft.text
+        );
+    }
+
+    #[test]
+    fn documents_to_rewrite_are_listed_without_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/decision.md"), "# Решение\n").unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert_eq!(
+            state.draftable_documents(&root).unwrap(),
+            vec!["docs/decision.md".to_string()]
+        );
+    }
+
+    #[test]
     fn writing_a_draft_sends_nothing_and_needs_no_consent() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
@@ -2557,6 +2628,7 @@ mod tests {
             path: "docs/decision.md".into(),
             text: "# Решение\n".into(),
             base_hash: None,
+            diff: Vec::new(),
             warnings: Vec::new(),
         };
 
@@ -2580,6 +2652,7 @@ mod tests {
             path: "docs/decision.md".into(),
             text: "# Решение\n".into(),
             base_hash: None,
+            diff: Vec::new(),
             warnings: Vec::new(),
         };
 
