@@ -1,0 +1,165 @@
+{
+  "project": "LivingDocs-journal043",
+  "since": "25f0b2d",
+  "refs": [
+    {
+      "text": "docs/journal-new-document-from-discussion",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "ace6de1",
+      "emoji": "✨",
+      "message": "[#new-document-from-discussion] Draft a new document from the discussion",
+      "files": [
+        "crates/livingdocs-core/src/analysis.rs",
+        "crates/livingdocs-core/src/citing.rs",
+        "crates/livingdocs-core/src/discussion.rs",
+        "crates/livingdocs-core/src/draft_path.rs",
+        "crates/livingdocs-core/src/lib.rs",
+        "crates/livingdocs-core/src/report_files.rs",
+        "crates/livingdocs-core/src/sync.rs",
+        "crates/livingdocs-core/tests/discussion_draft.rs",
+        "docs/issues/043-new-document-from-discussion.md",
+        "docs/specs/summary-and-discussion.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/DraftModal.tsx",
+        "src/SyncPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "86bfc63",
+      "emoji": "🔀",
+      "message": "Merge pull request #56 from NichitaReznicenco/feat/new-document-from-discussion",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/analysis.rs",
+      "change": "",
+      "additions": 9,
+      "deletions": 51
+    },
+    {
+      "path": "crates/livingdocs-core/src/citing.rs",
+      "change": "",
+      "additions": 189,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/discussion.rs",
+      "change": "",
+      "additions": 217,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/src/draft_path.rs",
+      "change": "",
+      "additions": 115,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/src/lib.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/report_files.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 5
+    },
+    {
+      "path": "crates/livingdocs-core/src/sync.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion_draft.rs",
+      "change": "",
+      "additions": 664,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/043-new-document-from-discussion.md",
+      "change": "",
+      "additions": 42,
+      "deletions": 12
+    },
+    {
+      "path": "docs/specs/summary-and-discussion.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 149,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 83,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 160,
+      "deletions": 1
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 182,
+      "deletions": 22
+    },
+    {
+      "path": "src/DraftModal.tsx",
+      "change": "",
+      "additions": 76,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "src/SyncPanel.tsx",
+      "change": "",
+      "additions": 8,
+      "deletions": 1
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 22,
+      "deletions": 3
+    }
+  ]
+}
