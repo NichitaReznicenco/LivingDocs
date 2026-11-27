@@ -10,7 +10,9 @@ use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
 use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::consent;
-use livingdocs_core::discussion::{self, Discussion, DocumentDraft, FileDiscussionStore};
+use livingdocs_core::discussion::{
+    self, Discussion, DocumentDraft, FileDiscussionStore, ProjectSummary,
+};
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
@@ -471,6 +473,18 @@ impl AppState {
         })
     }
 
+    /// Sends the latest mismatch report, so it passes the consent gate before the provider is
+    /// asked anything; no sync lock, as for a question.
+    fn summarize_project(&self, root: &Path) -> Result<ProjectSummary, CommandError> {
+        let at = chrono::Local::now().fixed_offset();
+        self.with_provider(|provider, manifests, choice| {
+            self.require_consent(root, choice)?;
+            let discussions = self.discussions_for(choice);
+            discussion::summarize_project(root, provider, manifests, &discussions, at)
+                .map_err(CommandError::from)
+        })
+    }
+
     /// Sends nothing, so it needs no consent.
     fn write_draft(&self, root: &Path, draft: &DocumentDraft) -> Result<(), CommandError> {
         let at = chrono::Local::now().fixed_offset();
@@ -861,6 +875,18 @@ pub async fn new_discussion(
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.new_discussion(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The notebook's summary of the project, kept in the discussion.
+#[tauri::command]
+pub async fn summarize_project(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ProjectSummary, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -2572,5 +2598,49 @@ mod tests {
                 "message": "docs/decision.md: файл изменился после оформления — оформите заново"
             })
         );
+    }
+
+    #[test]
+    fn a_summary_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let error = state.summarize_project(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NoConsent);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn a_summary_with_the_fake_provider_needs_no_consent_and_is_kept_as_a_summary() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let summary = state.summarize_project(&root).unwrap();
+
+        let shown = serde_json::to_value(&summary).unwrap();
+        assert_eq!(shown["warnings"], json!([]));
+        let answer = shown["answer"]["answer"].as_str().unwrap();
+        assert!(!answer.is_empty(), "{shown}");
+        assert!(shown["answer"]["citations"].is_array(), "{shown}");
+        let remarks = discussion_json(&state, &root)["remarks"].clone();
+        assert_eq!(remarks.as_array().unwrap().len(), 1, "{remarks}");
+        assert_eq!(remarks[0]["kind"], json!("summary"));
+        assert_eq!(remarks[0]["text"], json!(answer));
+    }
+
+    #[test]
+    fn a_summary_before_any_sync_reaches_the_window_as_not_synced() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state.summarize_project(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
     }
 }

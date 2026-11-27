@@ -3,6 +3,7 @@
 pub mod denying;
 pub mod hostile_pdf;
 pub mod scripted_cli;
+pub mod scripted_notebook;
 pub mod signed_in;
 
 use std::path::Path;

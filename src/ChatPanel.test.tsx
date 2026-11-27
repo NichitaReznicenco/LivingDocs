@@ -10,6 +10,7 @@ import type {
   Discussion,
   DocumentDraft,
   MismatchReport,
+  ProjectSummary,
   Place,
   SavedReport,
 } from "./api";
@@ -1509,5 +1510,108 @@ describe("ChatPanel discussion while a document is drafted", () => {
     release(DRAFT);
     await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
     expect(newDiscussionButton()).toBeDisabled();
+  });
+});
+
+const SUMMARY_WAIT = "Блокнот составляет сводку…";
+const summaryButton = () => screen.getByRole("button", { name: "Сводка" });
+const summaryMark = () => screen.queryByText("Сводка", { selector: ".chat-question" });
+
+describe("ChatPanel project summary", () => {
+  it("asks for the summary and shows it marked «Сводка» with its footnotes", async () => {
+    let release: (summary: ProjectSummary) => void = () => {};
+    const calls = mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });
+    const user = renderPanel();
+
+    await user.click(summaryButton());
+
+    expect(await screen.findByText(SUMMARY_WAIT)).toBeInTheDocument();
+    expect(summaryButton()).toBeDisabled();
+    expect(analyzeButton()).toBeDisabled();
+    expect(askButton()).toBeDisabled();
+    expect(calls).toContainEqual({ cmd: "summarize_project", args: { root: PROJECT } });
+
+    release({ answer: decision, warnings: [] });
+
+    expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
+    expect(summaryMark()).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Сноска 1: документация" })).toBeInTheDocument();
+    expect(screen.queryByText(SUMMARY_WAIT)).not.toBeInTheDocument();
+    expect(summaryButton()).toBeEnabled();
+  });
+
+  it("shows how far the notebook is behind the project beside the summary", async () => {
+    const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях — нажмите «Синхронизировать»";
+    mockCommands({ summarize_project: () => ({ answer: decision, warnings: [behind] }) });
+    const user = renderPanel();
+
+    await user.click(summaryButton());
+
+    expect(await screen.findByText(behind)).toBeInTheDocument();
+  });
+
+  it("asks to sync first when the project was never synced", async () => {
+    const notSynced: CommandError = {
+      kind: "not_synced",
+      message: "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»",
+    };
+    mockCommands({
+      summarize_project: () => {
+        throw notSynced;
+      },
+    });
+    const user = renderPanel();
+
+    await user.click(summaryButton());
+
+    expect(await screen.findByRole("status")).toHaveTextContent(notSynced.message);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a summary kept in the discussion, marked, after the window is opened again", async () => {
+    mockCommands({
+      discussion: () => ({
+        remarks: [
+          { kind: "summary", text: decision.answer, citations: decision.citations, at: FIRST_AT },
+          ...kept.remarks.slice(2),
+        ],
+      }),
+    });
+    renderPanel();
+
+    expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
+    expect(summaryMark()).toBeInTheDocument();
+    expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+  });
+
+  it("keeps the summary off without consent and says why", () => {
+    mockCommands({});
+    render(<ChatPanel root={PROJECT} provider="notebooklm" consentMissing />);
+
+    expect(summaryButton()).toBeDisabled();
+    expect(summaryButton()).toHaveAccessibleDescription(
+      "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.",
+    );
+  });
+});
+
+describe("ChatPanel summary while the project changes", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the summary off while a sync runs and while an analysis found after a reload runs", async () => {
+    vi.useFakeTimers();
+    mockCommands({ analysis_state: (): AnalysisState => ({ state: "running", step: "синхронизация" }) });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" syncing />);
+
+    expect(summaryButton()).toBeDisabled();
+
+    rerender(<ChatPanel root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
+    expect(summaryButton()).toBeDisabled();
   });
 });

@@ -11,6 +11,17 @@ pub(crate) fn media_accusative(kind: MediaKind) -> &'static str {
     }
 }
 
+/// "1 коммит", "2 коммита", "5 коммитов".
+pub(crate) fn commits(commits: u32) -> String {
+    let word = match (commits % 10, commits % 100) {
+        (_, 11..=14) => "коммитов",
+        (1, _) => "коммит",
+        (2..=4, _) => "коммита",
+        _ => "коммитов",
+    };
+    format!("{commits} {word}")
+}
+
 /// "1 минуту", "3 минуты", "45 минут".
 pub(crate) fn minutes(minutes: u32) -> String {
     let word = match (minutes % 10, minutes % 100) {

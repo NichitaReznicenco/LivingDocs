@@ -86,6 +86,11 @@ pub fn format_built_at(built_at: DateTime<FixedOffset>) -> String {
     built_at.format(BUILT_AT_FORMAT).to_string()
 }
 
+/// The build date as `format_built_at` wrote it, to the minute; `None` for any other text.
+pub(crate) fn parse_built_at(built_at: &str) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_str(built_at, BUILT_AT_FORMAT).ok()
+}
+
 pub fn content_hash(body: &str) -> String {
     hex_sha256(body.as_bytes())
 }

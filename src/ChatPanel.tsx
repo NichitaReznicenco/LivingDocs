@@ -20,6 +20,7 @@ import {
   newDiscussion,
   openCitation,
   readDiscussion,
+  summarizeProject,
   writeDraft,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
@@ -27,18 +28,18 @@ import { DraftModal, ShownDraft } from "./DraftModal";
 import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
 type Outcome =
-  | { state: "answered"; answer: ChatAnswer }
+  | { state: "answered"; answer: ChatAnswer; warnings?: string[] }
   | { state: "reported"; saved: SavedReport }
   | { state: "written" }
   | { state: "failed"; message: string; notSynced: boolean };
 
 /**
  * `wait` is what the reply says while it is pending; `project` is the folder it was asked of. A document turn is the
- * mark of a document written from the discussion, its path in `question`.
+ * mark of a document written from the discussion, its path in `question`; a summary turn asks «Сводка».
  */
 type Turn = {
   id: number;
-  kind: "question" | "analysis" | "document";
+  kind: "question" | "summary" | "analysis" | "document";
   project: string;
   question: string;
   askedOf: string;
@@ -57,6 +58,9 @@ const ANALYSIS_LABEL = "Найти несоответствия";
 const NEW_DISCUSSION_LABEL = "Новое обсуждение";
 const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? Текущее удалится без возврата.";
 const QUESTION_WAIT = "Блокнот думает…";
+const SUMMARY_LABEL = "Сводка";
+const SUMMARY_WAIT = "Блокнот составляет сводку…";
+const SUMMARY_NO_CONSENT_ID = "summary-no-consent";
 const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
@@ -332,6 +336,12 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
             {turn.wait}
           </p>
         )}
+        {turn.state === "answered" &&
+          turn.warnings?.map((warning) => (
+            <p key={warning} role="status" className="stale">
+              {warning}
+            </p>
+          ))}
         {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} />}
         {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
@@ -349,25 +359,34 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
   );
 }
 
-type Kept = { kind: "question"; question: string; answer: ChatAnswer } | { kind: "document"; path: string };
+type Kept =
+  | { kind: "question"; question: string; answer: ChatAnswer }
+  | { kind: "summary"; answer: ChatAnswer }
+  | { kind: "document"; path: string };
 
 /**
- * The kept discussion in order: each question with the answer after it, and the marks of documents written; a remark
- * without its pair is left out.
+ * The kept discussion in order: each question with the answer after it, the summaries, and the marks of documents
+ * written; a remark without its pair is left out.
  */
 function keptRemarks(discussion: Discussion): Kept[] {
   const remarks = discussion.remarks;
   return remarks.flatMap((remark, index): Kept[] => {
     if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
+    if (remark.kind === "summary") return [{ kind: "summary", answer: { answer: remark.text, citations: remark.citations } }];
     const next = remarks[index + 1];
     if (remark.kind !== "question" || next?.kind !== "answer") return [];
     return [{ kind: "question", question: remark.text, answer: { answer: next.text, citations: next.citations } }];
   });
 }
 
+/** A question or a summary: what the notebook answers into the discussion. */
+function asksNotebook(turn: Turn): boolean {
+  return turn.kind === "question" || turn.kind === "summary";
+}
+
 /** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
 function isKept(turn: Turn): boolean {
-  return turn.kind === "document" || (turn.kind === "question" && turn.state === "answered");
+  return turn.kind === "document" || (asksNotebook(turn) && turn.state === "answered");
 }
 
 /**
@@ -409,8 +428,9 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
  * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
  * analysis card started here lives as long as the window.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
- * the analysis, which syncs the project first. `consentMissing` holds drafting a document too, which sends the
- * discussion and the project's quotes; `onDocumentWritten` hears of every document written into the project.
+ * the analysis, which syncs the project first. `consentMissing` holds the summary too, which sends the latest report,
+ * and drafting a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every
+ * document written into the project.
  */
 export function ChatPanel({
   root,
@@ -456,7 +476,7 @@ export function ChatPanel({
   shownProject.current = project;
   const shownTurns = turns.filter((turn) => turn.project === project);
   const waiting = shownTurns.some((turn) => turn.state === "pending");
-  const asking = shownTurns.some((turn) => turn.state === "pending" && turn.kind === "question");
+  const asking = shownTurns.some((turn) => turn.state === "pending" && asksNotebook(turn));
   const shownRunning = running[project] ?? null;
   const analyzing = shownRunning !== null;
   const stopShownInHistory =
@@ -469,6 +489,7 @@ export function ChatPanel({
   const resumed = shownRunning?.resumed ?? false;
   const canAsk = !waiting && !blocked && project !== "";
   const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
+  const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
   const canStartNew = !waiting && !blocked && project !== "" && !drafting && shownDraft === null;
   const canDraft =
     !waiting && !blocked && project !== "" && !consentMissing && !drafting && draftForm === null && shownDraft === null;
@@ -556,26 +577,26 @@ export function ChatPanel({
           return;
         }
         const waitsHere = turnsNow.current.some(
-          (turn) => turn.project === project && turn.kind === "question" && turn.state === "pending",
+          (turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending",
         );
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
         }
-        const kept: Turn[] = keptRemarks(discussion).map((remark) =>
-          remark.kind === "document"
-            ? documentTurn(++lastId.current, project, remark.path, caption)
-            : {
-                id: ++lastId.current,
-                kind: "question",
-                project,
-                question: remark.question,
-                askedOf: caption,
-                wait: QUESTION_WAIT,
-                state: "answered",
-                answer: remark.answer,
-              },
-        );
+        const kept: Turn[] = keptRemarks(discussion).map((remark): Turn => {
+          if (remark.kind === "document") return documentTurn(++lastId.current, project, remark.path, caption);
+          const summary = remark.kind === "summary";
+          return {
+            id: ++lastId.current,
+            kind: remark.kind,
+            project,
+            question: summary ? SUMMARY_LABEL : remark.question,
+            askedOf: caption,
+            wait: summary ? SUMMARY_WAIT : QUESTION_WAIT,
+            state: "answered",
+            answer: remark.answer,
+          };
+        });
         setTurns((current) => withKept(current, project, kept));
       })
       .catch((failure) => {
@@ -622,7 +643,23 @@ export function ChatPanel({
       answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
       return { state: "answered", answer };
     });
-    if (deferredReads.current.delete(askedFor) && shownProject.current === askedFor) setRereads((count) => count + 1);
+    rereadIfDeferred(askedFor);
+  }
+
+  /** Kept in the discussion as a question's answer is, so it shares the guard against reads that overlap it. */
+  async function summarize() {
+    if (!canSummarize) return;
+    const askedFor = project;
+    await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async () => {
+      const summary = await summarizeProject(askedFor);
+      answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+      return { state: "answered", answer: summary.answer, warnings: summary.warnings };
+    });
+    rereadIfDeferred(askedFor);
+  }
+
+  function rereadIfDeferred(folder: string) {
+    if (deferredReads.current.delete(folder) && shownProject.current === folder) setRereads((count) => count + 1);
   }
 
   /** Clears the folder's feed, analysis cards included, and brings back its latest report in their place. */
@@ -771,7 +808,7 @@ export function ChatPanel({
           <p className="chat-empty">
             Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
             {ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
-            соберёт отчёт с точными строками.
+            соберёт отчёт с точными строками. «{SUMMARY_LABEL}» расскажет, что сейчас с проектом.
           </p>
           )
         ) : (
@@ -804,6 +841,20 @@ export function ChatPanel({
         {consentMissing && (
           <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
             Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
+          </p>
+        )}
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canSummarize}
+          aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+          onClick={() => void summarize()}
+        >
+          {SUMMARY_LABEL}
+        </button>
+        {consentMissing && (
+          <p id={SUMMARY_NO_CONSENT_ID} className="hint">
+            Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.
           </p>
         )}
         <button
