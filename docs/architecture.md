@@ -30,7 +30,7 @@ crates/livingdocs-core  компоновщик, манифест, синхрон
 | `sync` | `sync_project`, свежесть блокнота, `project_files` — список пакетов с файлами для окна |
 | `reconcile` | Сверка манифеста с живыми источниками и запись изменений по одной |
 | `chat` | Вопрос блокноту, сопоставление цитат с пакетами по манифесту, вид каждой цитаты, файл и страница цитаты из PDF заказчика |
-| `discussion` | Обсуждение проекта: `FileDiscussionStore` (`<sha256 пути>.json`, атомарная запись через rename, повреждённый файл — ошибка с его именем), `ask_in_discussion` — ответ `chat` плюс реплики вопроса и ответа, записанные только после ответа блокнота, `read_discussion`, `new_discussion` — запись заменяется пустой. Серверный разговор блокнота не используется |
+| `discussion` | Обсуждение проекта: `FileDiscussionStore` (`<sha256 пути>.json`, атомарная запись через rename, повреждённый файл — ошибка с его именем), `ask_in_discussion` — ответ `chat` плюс реплики вопроса и ответа, записанные только после ответа блокнота, `read_discussion`, `new_discussion` — запись заменяется пустой, `summarize_project` — готовый вопрос с последним отчётом о несоответствиях (`report_files`, вырезание секретов, оговорка, если отчёта нет или он старше последней сборки пакетов) и реплика `summary`, `draft_document` / `write_draft` — черновик нового документа и его запись. Серверный разговор блокнота не используется |
 | `analysis` | `analyze_project`: синхронизация, вопрос на каждую пару слоёв с источниками только этой пары, нарезка ответа на пункты, места `путь:с-по` по сноскам; шаги `AnalysisStep` колбэком, ошибка `AnalysisError` с шагом |
 | `report_files` | Отчёт в `docs/mismatches/`: `.md` и `.json` атомарной парой, суффикс при занятом имени; `latest_report` — новейший по минуте и суффиксу |
 | `document` | Открытие файла проекта с отмеченной цитатой, PDF — страницей с цитатой; каталог файлов пакетов и нечёткий поиск цитаты (в PDF — постранично), общий с чатом и анализом; страницы PDF каталог берёт из сборки, без второго чтения |
@@ -74,7 +74,7 @@ trait MediaGenerator {
 | `lib.rs` | Запуск: окно или `sync` без окна; регистрация команд |
 | `cli.rs` | Разбор аргументов: `sync <папка>`, `pdf-pages`, иначе окно; у консольного бинаря вместо окна — подсказка |
 | `main.rs`, `bin/livingdocs-cli.rs` | Два exe над одной `livingdocs_lib`: `livingdocs.exe` — в release GUI-подсистема, без консоли; `livingdocs-cli.exe` — console-подсистема, оболочка ждёт его и получает вывод и код выхода, окна он не открывает |
-| `commands.rs` | `AppState` и команды: `sync`, `discussion`, `ask_in_discussion`, `new_discussion`, `analyze`, `analysis_state`, `latest_report`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent` |
+| `commands.rs` | `AppState` и команды: `sync`, `discussion`, `ask_in_discussion`, `new_discussion`, `summarize_project`, `draft_document`, `write_draft`, `analyze`, `analysis_state`, `latest_report`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent` |
 | `settings.rs` | `settings.json`: провайдер и путь к `notebooklm.exe` |
 | `background.rs` | Итог фоновой синхронизации на диске, коды выхода |
 

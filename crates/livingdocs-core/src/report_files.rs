@@ -101,8 +101,23 @@ fn commit_line(report: &MismatchReport) -> String {
 /// The report as people read it without the app: when and on which commit it ran, then every
 /// pair of layers with its items and their exact lines.
 fn markdown(report: &MismatchReport, started_at: DateTime<FixedOffset>) -> String {
+    markdown_started(report, &started_at.format(STARTED_FORMAT).to_string())
+}
+
+const STARTED_FORMAT: &str = "%Y-%m-%d %H:%M %:z";
+
+/// The report read back, worded as it was saved; a start that is not RFC 3339 is shown as kept.
+pub(crate) fn saved_markdown(report: &MismatchReport) -> String {
+    let started = DateTime::parse_from_rfc3339(&report.started_at).map_or_else(
+        |_| report.started_at.clone(),
+        |started| started.format(STARTED_FORMAT).to_string(),
+    );
+    markdown_started(report, &started)
+}
+
+fn markdown_started(report: &MismatchReport, started: &str) -> String {
     let mut out = String::from("# Отчёт о несоответствиях\n\n");
-    let _ = writeln!(out, "- Запуск: {}", started_at.format("%Y-%m-%d %H:%M %:z"));
+    let _ = writeln!(out, "- Запуск: {started}");
     let _ = writeln!(out, "- Коммит: {}", commit_line(report));
     if !report.warnings.is_empty() {
         out.push_str("\n## Предупреждения синхронизации\n\n");

@@ -59,10 +59,10 @@ export type ChatAnswer = {
 
 /**
  * A remark of the project's discussion; `citations` are empty for a question and a document, `at` is RFC 3339. The text
- * of a document is the path it was written to.
+ * of a document is the path it was written to; a summary is kept without the prepared question it answers.
  */
 export type Remark = {
-  kind: "question" | "answer" | "document";
+  kind: "question" | "answer" | "summary" | "document";
   text: string;
   citations: Citation[];
   at: string;
@@ -247,6 +247,14 @@ export function askInDiscussion(root: string, question: string): Promise<ChatAns
 /** Replaces the project's discussion with an empty one; the earlier one is not kept. */
 export function newDiscussion(root: string): Promise<void> {
   return invoke<void>("new_discussion", { root });
+}
+
+/** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
+export type ProjectSummary = { answer: ChatAnswer; warnings: string[] };
+
+/** Asks the notebook for the summary of the project with the latest mismatch report in it, and keeps the answer. */
+export function summarizeProject(root: string): Promise<ProjectSummary> {
+  return invoke<ProjectSummary>("summarize_project", { root });
 }
 
 /**

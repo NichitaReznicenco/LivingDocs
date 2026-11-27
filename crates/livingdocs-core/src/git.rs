@@ -38,6 +38,17 @@ pub fn head_sha(root: &Path) -> Option<String> {
     run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
 }
 
+/// How many commits HEAD has that `commit` lacks; `None` outside git, for a sha that is not
+/// one, or for a commit the repository no longer holds.
+pub(crate) fn commits_since(root: &Path, commit: &str) -> Option<u32> {
+    if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    run_git(root, &["rev-list", "--count", &format!("{commit}..HEAD")])?
+        .parse()
+        .ok()
+}
+
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
     run_git(dir, &["rev-parse", "--show-toplevel"])
         .map(|path| PathBuf::from(path.replace('/', MAIN_SEPARATOR_STR)))

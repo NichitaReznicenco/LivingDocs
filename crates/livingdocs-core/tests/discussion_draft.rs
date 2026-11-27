@@ -1,104 +1,17 @@
 mod common;
 
-use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use chrono::{DateTime, FixedOffset};
+use common::scripted_notebook::{Reply, Scripted};
 use common::{built_at, commit_all, init_repo, pdf_fixture, write};
 use livingdocs_core::discussion::{
     DocumentDraft, FileDiscussionStore, Remark, RemarkKind, ask_in_discussion, draft_document,
     read_discussion, write_draft,
 };
-use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::provider::{
-    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
-};
 use livingdocs_core::sync::{SyncError, sync_project};
-
-/// A prepared answer: its text and `(number, package title, cited text)` references.
-type Reply = (&'static str, Vec<(u32, &'static str, &'static str)>);
-
-/// The fake notebook, synced for real, answering every question with the next prepared reply
-/// and keeping the questions it was asked.
-struct Scripted {
-    fake: FakeProvider,
-    replies: Mutex<VecDeque<Reply>>,
-    asked: Mutex<Vec<String>>,
-}
-
-impl Scripted {
-    fn new(replies: Vec<Reply>) -> Self {
-        Self {
-            fake: FakeProvider::new(),
-            replies: Mutex::new(replies.into()),
-            asked: Mutex::default(),
-        }
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-}
-
-impl NotebookProvider for Scripted {
-    fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
-        self.fake.create_notebook(title)
-    }
-
-    fn add_source(
-        &self,
-        notebook: &NotebookId,
-        title: &str,
-        content: &str,
-    ) -> Result<SourceId, ProviderError> {
-        self.fake.add_source(notebook, title, content)
-    }
-
-    fn list_sources(&self, notebook: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError> {
-        self.fake.list_sources(notebook)
-    }
-
-    fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError> {
-        self.fake.delete_source(notebook, source)
-    }
-
-    fn ask(
-        &self,
-        notebook: &NotebookId,
-        question: &str,
-        _: &[SourceId],
-    ) -> Result<Answer, ProviderError> {
-        self.asked.lock().unwrap().push(question.to_string());
-        let known = self.fake.list_sources(notebook)?;
-        let (text, references) = self
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("asked more questions than replies were prepared");
-        let source_of = |title: &str| {
-            known
-                .iter()
-                .find(|source| source.title == title)
-                .map(|source| source.id.clone())
-                .unwrap_or_else(|| SourceId(format!("{title}-id")))
-        };
-        Ok(Answer {
-            text: text.to_string(),
-            references: references
-                .into_iter()
-                .map(|(number, title, cited)| Reference {
-                    number,
-                    source_id: source_of(title),
-                    cited_text: cited.to_string(),
-                })
-                .collect(),
-        })
-    }
-}
 
 /// A synced project beside the app's data folder, with a glossary, a decision, the client's
 /// brief and code.

@@ -5,22 +5,26 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Timelike};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::analysis::{MismatchReport, SavedReport};
 use crate::chat::{self, ChatAnswer, Citation};
 use crate::citing;
 use crate::document::Catalog;
 use crate::draft_path;
+use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
-use crate::package::hex_sha256;
+use crate::package::{hex_sha256, parse_built_at};
 use crate::provider::{Answer, NotebookProvider, Reference};
+use crate::report_files;
 use crate::secrets::redact;
 use crate::store_file::{project_key_name, write_json_atomically, write_new};
 use crate::sync::{
     Freshness, SyncError, lost_notebook, notebook_freshness, project_key, synced_notebook,
 };
+use crate::wording;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discussion {
@@ -41,6 +45,8 @@ pub struct Remark {
 pub enum RemarkKind {
     Question,
     Answer,
+    /// The notebook's summary of the project; the prepared question it answers is not kept.
+    Summary,
     /// A document written from the discussion; its text is the document's path.
     Document,
 }
@@ -141,6 +147,134 @@ pub fn ask_in_discussion(
     Ok(answer)
 }
 
+/// The notebook's summary of the project and what the window shows beside it (a notebook
+/// behind the project).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectSummary {
+    pub answer: ChatAnswer,
+    pub warnings: Vec<String>,
+}
+
+/// Asks the notebook the prepared question of the summary with the latest mismatch report in it,
+/// every secret-looking line cut out, since reports never reach the notebook. Neither analyses nor
+/// syncs. The discussion is read before asking and again after, as for a question.
+pub fn summarize_project(
+    root: &Path,
+    provider: &dyn NotebookProvider,
+    manifests: &FileManifestStore,
+    discussions: &FileDiscussionStore,
+    at: DateTime<FixedOffset>,
+) -> Result<ProjectSummary, SyncError> {
+    let key = project_key(root)?;
+    discussions.load(&key)?;
+    let manifest = manifests.load(&key)?;
+    let latest = report_files::latest_report(root)?;
+    let question = summary_question(latest.as_ref(), &manifest);
+    let length = question.chars().count();
+    if let Some(saved) = latest.filter(|_| length > MAX_QUESTION_CHARS) {
+        return Err(SyncError::Refused(format!(
+            "Последний отчёт о несоответствиях не помещается в один вопрос блокноту: {length} \
+             знаков из {MAX_QUESTION_CHARS} — откройте {} или спросите в чате о нужной части \
+             отчёта",
+            saved.path
+        )));
+    }
+    let warnings = behind_warnings(root, manifests, &manifest)?;
+    let answer = chat::ask_project(root, &question, provider, manifests)?;
+    let mut discussion = discussions.load(&key)?;
+    discussion.remarks.push(Remark {
+        kind: RemarkKind::Summary,
+        text: answer.answer.clone(),
+        citations: answer.citations.clone(),
+        at: at.to_rfc3339(),
+    });
+    discussions.save(&key, &discussion)?;
+    Ok(ProjectSummary { answer, warnings })
+}
+
+/// Told before the notebook is asked, so a manifest that cannot be read costs no question. The
+/// commits are counted only when HEAD has some the synced commit lacks: after checking out an
+/// older commit the notebook is not behind, only built from another one.
+fn behind_warnings(
+    root: &Path,
+    manifests: &FileManifestStore,
+    manifest: &Manifest,
+) -> Result<Vec<String>, SyncError> {
+    if notebook_freshness(root, manifests)? != Freshness::Stale {
+        return Ok(Vec::new());
+    }
+    let lag = manifest
+        .last_sync
+        .as_ref()
+        .and_then(|last| last.commit.as_deref())
+        .and_then(|commit| git::commits_since(root, commit))
+        .filter(|&lag| lag > 0);
+    Ok(vec![match lag {
+        Some(lag) => format!(
+            "Блокнот отстаёт от проекта на {}: сводка не знает о последних изменениях — нажмите \
+             «Синхронизировать»",
+            wording::commits(lag)
+        ),
+        None => OTHER_COMMIT.to_string(),
+    }])
+}
+
+const OTHER_COMMIT: &str = "Блокнот собран не по текущему коммиту: сводка может не знать о \
+                            последних изменениях — нажмите «Синхронизировать»";
+
+const SUMMARY_TASK: &str = "Составь сводку о состоянии проекта. Ответь на русском, даже если \
+                            документы проекта на другом языке. Ответ — четыре раздела с такими \
+                            заголовками:\n\n\
+                            ## Что просили\n\nЧего заказчик требует в своей документации.\n\n\
+                            ## Что сделано\n\nЧто из этого уже есть в технической документации \
+                            и коде.\n\n\
+                            ## Что расходится\n\nГде документация заказчика, техническая \
+                            документация и код говорят разное.\n\n\
+                            ## Что дальше\n\nЧто осталось сделать и что решить в первую \
+                            очередь.\n\n\
+                            Опирайся на документацию заказчика, техническую документацию и код \
+                            проекта и ставь сноски на них.";
+
+const NO_ANALYSIS: &str = "Анализа несоответствий ещё не было: отчёта о несоответствиях в проекте \
+                           нет. В разделе «Что расходится» так и скажи и посоветуй нажать \
+                           «Найти несоответствия».";
+
+/// The task, then what the section on mismatches stands on: the report as people read it, with a
+/// caveat when it is older than what the notebook holds now, or the word that there is none.
+fn summary_question(latest: Option<&SavedReport>, manifest: &Manifest) -> String {
+    let Some(saved) = latest else {
+        return format!("{SUMMARY_TASK}\n\n{NO_ANALYSIS}");
+    };
+    let report = redact(&report_files::saved_markdown(&saved.report));
+    let lead = match started_before_last_build(&saved.report, manifest) {
+        Some(started) => format!(
+            "Последний отчёт о несоответствиях составлен {started}, раньше последней \
+             синхронизации: проект с тех пор менялся. В разделе «Что расходится» опирайся на \
+             этот отчёт, но предупреди, что он мог устареть, и посоветуй запустить «Найти \
+             несоответствия» заново."
+        ),
+        None => "В разделе «Что расходится» опирайся на последний отчёт о несоответствиях ниже."
+            .to_string(),
+    };
+    format!("{SUMMARY_TASK}\n\n{lead}\n\n{report}")
+}
+
+/// "2026-11-07 10:00 +02:00", as the report's own start is worded, when some package in the
+/// notebook was built after the minute the report started. The analysis's own sync builds its
+/// packages at that very minute, and a sync that changes no package builds none, so neither makes
+/// the report old. A later sync within that same minute, or one that only removes a package, is
+/// not told apart.
+fn started_before_last_build(report: &MismatchReport, manifest: &Manifest) -> Option<String> {
+    let started = DateTime::parse_from_rfc3339(&report.started_at).ok()?;
+    let started_minute = started.with_second(0)?.with_nanosecond(0)?;
+    let newest_build = manifest
+        .packages
+        .values()
+        .filter_map(|entry| entry.built_at.as_deref().and_then(parse_built_at))
+        .max()?;
+    (newest_build > started_minute).then(|| started.format("%Y-%m-%d %H:%M %:z").to_string())
+}
+
 /// Replaces the record with an empty one, whatever it held, damaged or not: the earlier
 /// discussion is not kept anywhere.
 pub fn new_discussion(root: &Path, discussions: &FileDiscussionStore) -> Result<(), SyncError> {
@@ -158,7 +292,7 @@ pub struct DocumentDraft {
 }
 
 /// What one question to the notebook may carry; a guess until a live notebook tells (046).
-const MAX_DRAFT_REQUEST_CHARS: usize = 100_000;
+const MAX_QUESTION_CHARS: usize = 100_000;
 
 /// Asks the notebook to write a new document at `path` from the whole discussion, its remarks
 /// in order with every secret-looking line cut out. Nothing is asked for a path the document may
@@ -174,10 +308,10 @@ pub fn draft_document(
     let path = draft_path::checked_new(root, path)?;
     let request = draft_request(&discussions.load(&key)?, &path);
     let length = request.chars().count();
-    if length > MAX_DRAFT_REQUEST_CHARS {
+    if length > MAX_QUESTION_CHARS {
         return Err(SyncError::Refused(format!(
             "Обсуждение не помещается в один вопрос блокноту: {length} знаков из \
-             {MAX_DRAFT_REQUEST_CHARS} — начните «Новое обсуждение» или оформите документ короче"
+             {MAX_QUESTION_CHARS} — начните «Новое обсуждение» или оформите документ короче"
         )));
     }
     let manifest = manifests.load(&key)?;
@@ -335,6 +469,7 @@ fn draft_request(discussion: &Discussion, path: &str) -> String {
         .map(|remark| match remark.kind {
             RemarkKind::Question => format!("Вопрос: {}", remark.text),
             RemarkKind::Answer => format!("Ответ: {}", citing::without_footnotes(&remark.text)),
+            RemarkKind::Summary => format!("Сводка: {}", citing::without_footnotes(&remark.text)),
             RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
         })
         .collect::<Vec<_>>();
