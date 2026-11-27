@@ -103,9 +103,24 @@ fn inline_code(line: &str) -> Vec<Range<usize>> {
 /// `text` with the footnotes of its prose cut out: they point at references kept elsewhere, if
 /// at all. Code and link labels keep their brackets.
 pub(crate) fn without_footnotes(text: &str) -> String {
+    without_marks(text, prose_marks(text))
+}
+
+/// `text` without the footnotes of its prose that name a reference of the answer, 1 to `last`.
+/// Other bracketed numbers stay: in a document the notebook rewrote, they are the document's own.
+pub(crate) fn without_footnotes_to(text: &str, last: u32) -> String {
+    let cited = prose_marks(text).into_iter().filter(|mark| {
+        numbers_of(std::iter::once(mark.numbers), last)
+            .iter()
+            .any(|&number| number >= 1)
+    });
+    without_marks(text, cited.collect())
+}
+
+fn without_marks(text: &str, marks: Vec<Mark<'_>>) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut from = 0;
-    for mark in prose_marks(text) {
+    for mark in marks {
         kept.push_str(&text[from..mark.range.start]);
         from = mark.range.end;
     }

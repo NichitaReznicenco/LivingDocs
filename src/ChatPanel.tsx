@@ -14,6 +14,7 @@ import {
   analyzeProject,
   askInDiscussion,
   draftDocument,
+  draftableDocuments,
   errorMessage,
   isCommandError,
   latestReport,
@@ -402,8 +403,11 @@ function documentTurn(id: number, project: string, path: string, caption: string
   return { id, kind: "document", project, question: path, askedOf: caption, wait: "", state: "written" };
 }
 
-/** The path being typed for a new document, and why the last try was refused. */
+/** The path being typed or picked for a document, and why the last try was refused. */
 type DraftForm = { path: string; failure: string | null };
+
+/** The project's documents a draft may rewrite, offered in the form beside a new path. */
+type Draftable = { state: "loading" } | { state: "listed"; paths: string[] } | { state: "failed"; message: string };
 
 type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
 
@@ -458,6 +462,8 @@ export function ChatPanel({
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [shownDraft, setShownDraft] = useState<ShownDraft | null>(null);
+  const [draftable, setDraftable] = useState<Draftable>({ state: "loading" });
+  const lastListing = useRef(0);
   /** The path of a draft sent back for rework, offered again by the next «Оформить документ». */
   const reworkPath = useRef("");
   const lastId = useRef(0);
@@ -698,8 +704,22 @@ export function ChatPanel({
     }
   }
 
+  /** The documents to rewrite are read anew each time the form opens, so a file written since is offered too. */
   function openDraftForm() {
-    if (canDraft) setDraftForm({ path: reworkPath.current, failure: null });
+    if (!canDraft) return;
+    setDraftForm({ path: reworkPath.current, failure: null });
+    const listing = ++lastListing.current;
+    const listedFor = project;
+    setDraftable({ state: "loading" });
+    draftableDocuments(listedFor)
+      .then((paths) => {
+        if (lastListing.current === listing && shownProject.current === listedFor) setDraftable({ state: "listed", paths });
+      })
+      .catch((failure) => {
+        if (lastListing.current === listing && shownProject.current === listedFor) {
+          setDraftable({ state: "failed", message: errorMessage(failure) });
+        }
+      });
   }
 
   /** A refusal keeps the form open with the path as typed; a draft that comes for a folder no longer shown is dropped. */
@@ -894,7 +914,35 @@ export function ChatPanel({
       </div>
       {draftForm !== null && (
         <form className="draft-form" onSubmit={submitDraft}>
-          <label htmlFor="draft-path">Путь нового документа</label>
+          {draftable.state === "listed" && draftable.paths.length > 0 && (
+            <>
+              <label htmlFor="draft-existing">Существующий документ</label>
+              <select
+                id="draft-existing"
+                value={draftable.paths.includes(draftForm.path.trim()) ? draftForm.path.trim() : ""}
+                disabled={drafting}
+                onChange={(event) => setDraftForm({ path: event.currentTarget.value, failure: null })}
+              >
+                <option value="">— новый документ —</option>
+                {draftable.paths.map((path) => (
+                  <option key={path} value={path}>
+                    {path}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          {draftable.state === "loading" && (
+            <p role="status" className="chat-prepared-note">
+              Ищу документы проекта…
+            </p>
+          )}
+          {draftable.state === "failed" && (
+            <p role="alert" className="error">
+              Список документов не получен: {draftable.message}
+            </p>
+          )}
+          <label htmlFor="draft-path">Путь документа</label>
           <div className="row">
             <input
               id="draft-path"
@@ -911,7 +959,8 @@ export function ChatPanel({
             </button>
           </div>
           <p className="chat-prepared-note">
-            Только новый .md в docs/, docs/adr, docs/specs, docs/issues или docs/client; один вопрос блокноту.
+            Существующий .md из списка блокнот перепишет целиком, дифф покажется до записи; новый — в docs/, docs/adr,
+            docs/specs, docs/issues или docs/client. Один вопрос блокноту.
           </p>
           {drafting && (
             <p role="status" className="chat-wait">

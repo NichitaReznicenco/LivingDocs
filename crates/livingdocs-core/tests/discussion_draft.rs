@@ -7,8 +7,8 @@ use chrono::{DateTime, FixedOffset};
 use common::scripted_notebook::{Reply, Scripted};
 use common::{built_at, commit_all, init_repo, pdf_fixture, write};
 use livingdocs_core::discussion::{
-    DocumentDraft, FileDiscussionStore, Remark, RemarkKind, ask_in_discussion, draft_document,
-    read_discussion, write_draft,
+    DiffBlock, DiffKind, DocumentDraft, FileDiscussionStore, Remark, RemarkKind, ask_in_discussion,
+    draft_document, draftable_documents, read_discussion, write_draft,
 };
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::sync::{SyncError, sync_project};
@@ -170,16 +170,338 @@ fn an_absolute_path_is_refused_even_inside_the_project() {
 }
 
 #[test]
-fn a_path_of_a_file_already_there_is_refused() {
+fn a_folder_or_a_file_not_in_utf8_is_refused_before_asking() {
     let provider = Scripted::new(vec![]);
     let project = synced_project(&provider);
-    write(&project.root, "docs/decision.md", "# Было\n");
+    fs::create_dir_all(project.root.join("docs/folder.md")).unwrap();
+    fs::write(
+        project.root.join("docs/latin1.md"),
+        [b'#', b' ', 0xE9, b'\n'],
+    )
+    .unwrap();
 
-    assert_refused(&project, "docs/decision.md", &provider);
-    assert_eq!(
-        fs::read_to_string(project.root.join("docs/decision.md")).unwrap(),
-        "# Было\n"
+    assert_refused(&project, "docs/folder.md", &provider);
+    assert_refused(&project, "docs/latin1.md", &provider);
+}
+
+const STORE_PATH: &str = "docs/specs/store.md";
+/// What the notebook got with the last sync; the file changed on disk after it.
+const STORE_SYNCED: &str = "# Хранилище\n\nУстаревшая строка из блокнота.\n";
+const STORE: &str = "# Хранилище\n\nОбсуждение хранит приложение.\nЧерновик пишет блокнот.\n\n\
+                     ## Запись\n\nФайл пишется атомарно.\n";
+const STORE_DRAFT: &str = "# Хранилище\n\nОбсуждение хранит приложение.\n\
+                           Черновик пишет блокнот по тексту с диска.\nДифф считает ядро.\n\n\
+                           ## Запись\n\nФайл пишется атомарно.\n";
+
+/// A project synced with `STORE_SYNCED`, whose file on disk then became `on_disk`.
+fn project_with_store(provider: &Scripted, on_disk: &str) -> Project {
+    let project = project();
+    write(&project.root, STORE_PATH, STORE_SYNCED);
+    project.sync(provider);
+    write(&project.root, STORE_PATH, on_disk);
+    project
+}
+
+#[test]
+fn rewriting_a_document_sends_its_text_from_disk_after_the_remarks() {
+    let provider = Scripted::new(vec![
+        answer("Обсуждение хранит приложение [1]."),
+        (STORE_DRAFT, vec![]),
+    ]);
+    let project = project_with_store(&provider, STORE);
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let draft = project.draft(STORE_PATH, &provider).unwrap();
+
+    let request = &provider.asked()[1];
+    let order = [
+        "Вопрос: Где живёт обсуждение?",
+        "Ответ: Обсуждение хранит приложение.",
+        "Перепиши документ `docs/specs/store.md` целиком",
+        "Черновик пишет блокнот.\n\n## Запись\n\nФайл пишется атомарно.",
+    ];
+    let offsets: Vec<usize> = order.iter().map(|part| offset(request, part)).collect();
+    assert!(offsets.is_sorted(), "{offsets:?} in:\n{request}");
+    assert!(
+        !request.contains("Устаревшая строка из блокнота."),
+        "{request}"
     );
+    assert!(request.contains("Сохрани язык документа"), "{request}");
+    assert!(!request.contains("Пиши на русском"), "{request}");
+    assert!(request.contains("Раздел «Источники» не пиши"), "{request}");
+    assert!(!request.contains("Напиши новый документ"), "{request}");
+    assert_eq!(draft.path, STORE_PATH);
+    assert_eq!(draft.text, STORE_DRAFT);
+    assert!(draft.base_hash.is_some());
+    assert_eq!(draft.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn a_secret_in_the_document_does_not_reach_the_notebook_and_is_warned_of() {
+    let provider = Scripted::new(vec![answer("Принято [1]."), (STORE_DRAFT, vec![])]);
+    let project = project_with_store(&provider, &format!("{STORE}\nТокен CI: {TOKEN}\n"));
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let draft = project.draft(STORE_PATH, &provider).unwrap();
+
+    let request = &provider.asked()[1];
+    assert!(!request.contains(TOKEN), "{request}");
+    assert!(
+        request.contains("[строка вырезана: похожа на секрет]"),
+        "{request}"
+    );
+    assert_eq!(
+        draft.warnings,
+        vec![
+            "Строки документа, похожие на секрет, не ушли в блокнот: он их не видел и мог \
+             выкинуть — проверьте дифф"
+                .to_string()
+        ]
+    );
+}
+
+fn block(kind: DiffKind, lines: &[&str]) -> DiffBlock {
+    DiffBlock {
+        kind,
+        lines: lines.iter().map(|line| line.to_string()).collect(),
+    }
+}
+
+/// `STORE` to `STORE_DRAFT`, worked out by hand.
+fn store_diff() -> Vec<DiffBlock> {
+    vec![
+        block(
+            DiffKind::Unchanged,
+            &["# Хранилище", "", "Обсуждение хранит приложение."],
+        ),
+        block(DiffKind::Removed, &["Черновик пишет блокнот."]),
+        block(
+            DiffKind::Added,
+            &[
+                "Черновик пишет блокнот по тексту с диска.",
+                "Дифф считает ядро.",
+            ],
+        ),
+        block(
+            DiffKind::Unchanged,
+            &["", "## Запись", "", "Файл пишется атомарно."],
+        ),
+    ]
+}
+
+#[test]
+fn the_draft_of_a_document_there_carries_its_diff_in_blocks() {
+    let provider = Scripted::new(vec![answer("Принято [1]."), (STORE_DRAFT, vec![])]);
+    let project = project_with_store(&provider, STORE);
+    project.ask("Где живёт обсуждение?", &provider);
+
+    assert_eq!(
+        project.draft(STORE_PATH, &provider).unwrap().diff,
+        store_diff()
+    );
+}
+
+#[test]
+fn line_endings_of_the_file_on_disk_make_no_difference_in_the_diff() {
+    let provider = Scripted::new(vec![answer("Принято [1]."), (STORE_DRAFT, vec![])]);
+    let project = project_with_store(&provider, &STORE.replace('\n', "\r\n"));
+    project.ask("Где живёт обсуждение?", &provider);
+
+    assert_eq!(
+        project.draft(STORE_PATH, &provider).unwrap().diff,
+        store_diff()
+    );
+}
+
+#[test]
+fn the_draft_of_a_new_document_is_all_added() {
+    let provider = Scripted::new(vec![answer("Принято [1]."), answer(DRAFT)]);
+    let project = synced_project(&provider);
+
+    assert_eq!(
+        drafted(&project, &provider).diff,
+        vec![block(
+            DiffKind::Added,
+            &[
+                "# Решение",
+                "",
+                "Обсуждение хранит приложение.",
+                "",
+                "## Источники",
+                "",
+                "- [1] `CONTEXT.md:4-4` — техническая документация",
+            ],
+        )]
+    );
+}
+
+#[test]
+fn only_a_document_with_a_pdf_of_the_same_name_beside_it_warns_of_its_twin() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        ("# F-001\n\nREQ-001. Обновлено.\n", vec![]),
+        ("# Ядро на Rust\n\nОбновлено.\n", vec![]),
+    ]);
+    let project = synced_project(&provider);
+    fs::write(project.root.join("docs/client/F-001.pdf"), b"%PDF-1.4\n").unwrap();
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let with_twin = project.draft("docs/client/F-001.md", &provider).unwrap();
+    let without = project.draft("docs/adr/0001-core.md", &provider).unwrap();
+
+    assert_eq!(
+        with_twin.warnings,
+        vec!["У файла есть PDF-двойник `docs/client/F-001.pdf` — он не обновится".to_string()]
+    );
+    assert_eq!(without.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn a_twin_with_its_extension_in_capitals_is_named_as_it_lies() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        ("# F-001\n\nREQ-001. Обновлено.\n", vec![]),
+    ]);
+    let project = synced_project(&provider);
+    fs::write(project.root.join("docs/client/F-001.PDF"), b"%PDF-1.4\n").unwrap();
+    project.ask("Где живёт обсуждение?", &provider);
+
+    assert_eq!(
+        project
+            .draft("docs/client/F-001.md", &provider)
+            .unwrap()
+            .warnings,
+        vec!["У файла есть PDF-двойник `docs/client/F-001.PDF` — он не обновится".to_string()]
+    );
+}
+
+/// On a file system that ignores case, `Store.md` would rewrite `store.md` and rename it.
+#[test]
+fn a_document_typed_in_another_case_than_on_disk_is_refused_with_its_name() {
+    let provider = Scripted::new(vec![]);
+    let project = project_with_store(&provider, STORE);
+    if !project.root.join("docs/specs/Store.md").exists() {
+        eprintln!("SKIPPED: the file system tells names apart by case");
+        return;
+    }
+
+    match project.draft("docs/specs/Store.md", &provider) {
+        Err(SyncError::Refused(message)) => {
+            assert!(message.contains("`store.md`"), "{message}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(provider.asked().is_empty());
+}
+
+const OLD_SOURCES: &str = "\n## Источники\n\n- [1] `docs/adr/0001-core.md:3-3` — техническая \
+                           документация\n";
+
+#[test]
+fn the_old_sources_neither_reach_the_notebook_nor_stay_twice_in_the_draft() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        (
+            "# Хранилище\n\nОбсуждение хранит приложение [1].\n\n## Источники\n\n\
+             - [1] `docs/adr/0001-core.md:3-3` — техническая документация\n",
+            vec![(1, GLOSSARY, KEPT_BY_APP)],
+        ),
+    ]);
+    let project = project_with_store(&provider, &format!("{STORE}{OLD_SOURCES}"));
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let draft = project.draft(STORE_PATH, &provider).unwrap();
+
+    let request = &provider.asked()[1];
+    assert!(!request.contains("0001-core.md:3-3"), "{request}");
+    assert!(request.contains("Файл пишется атомарно."), "{request}");
+    assert_eq!(
+        draft.text,
+        "# Хранилище\n\nОбсуждение хранит приложение.\n\n## Источники\n\n\
+         - [1] `CONTEXT.md:4-4` — техническая документация\n"
+    );
+}
+
+#[test]
+fn bracketed_numbers_of_the_document_past_the_references_stay_and_are_warned_of() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        (
+            "# Хранилище\n\nСм. пункт [7] приложения. Обсуждение хранит приложение [1].\n",
+            vec![(1, GLOSSARY, KEPT_BY_APP)],
+        ),
+    ]);
+    let project = project_with_store(&provider, "# Хранилище\n\nСм. пункт [7] приложения.\n");
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let draft = project.draft(STORE_PATH, &provider).unwrap();
+
+    assert!(
+        draft.text.starts_with(
+            "# Хранилище\n\nСм. пункт [7] приложения. Обсуждение хранит приложение.\n"
+        ),
+        "{}",
+        draft.text
+    );
+    assert_eq!(
+        draft.warnings,
+        vec![
+            "В документе есть числа в квадратных скобках, как у сносок: если блокнот сослался \
+             на источник с тем же номером, число пропало — проверьте дифф"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_placeholder_of_a_cut_line_in_the_draft_is_warned_of_before_it_replaces_the_line() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        (
+            "# Хранилище\n\n[строка вырезана: похожа на секрет]\n",
+            vec![],
+        ),
+    ]);
+    let project = project_with_store(&provider, &format!("# Хранилище\n\nТокен CI: {TOKEN}\n"));
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let draft = project.draft(STORE_PATH, &provider).unwrap();
+
+    assert!(
+        draft.warnings.contains(
+            &"В черновике осталась пометка «[строка вырезана: похожа на секрет]»: «Записать» \
+              положит её в файл вместо исходной строки"
+                .to_string()
+        ),
+        "{:?}",
+        draft.warnings
+    );
+}
+
+#[test]
+fn a_byte_order_mark_makes_no_difference_in_the_diff() {
+    let provider = Scripted::new(vec![answer("Принято [1]."), (STORE_DRAFT, vec![])]);
+    let project = project_with_store(&provider, &format!("\u{FEFF}{STORE}"));
+    project.ask("Где живёт обсуждение?", &provider);
+
+    assert_eq!(
+        project.draft(STORE_PATH, &provider).unwrap().diff,
+        store_diff()
+    );
+}
+
+#[test]
+fn a_document_too_long_for_one_request_is_refused_without_asking() {
+    let provider = Scripted::new(vec![]);
+    let project = project_with_store(&provider, &"Длинная строка документа.\n".repeat(5_000));
+
+    match project.draft(STORE_PATH, &provider) {
+        Err(SyncError::Refused(message)) => {
+            assert!(message.contains("в новый файл"), "{message}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(provider.asked().is_empty());
 }
 
 #[cfg(windows)]
@@ -390,6 +712,7 @@ fn new_draft(path: &str, text: &str) -> DocumentDraft {
         path: path.to_string(),
         text: text.to_string(),
         base_hash: None,
+        diff: Vec::new(),
         warnings: Vec::new(),
     }
 }
@@ -475,6 +798,111 @@ fn a_file_that_appeared_after_drafting_is_left_as_it_is() {
         "# Чужая правка\n"
     );
     assert!(project.remarks().is_empty());
+}
+
+/// The draft of `STORE_PATH` from one question, the file on disk being `STORE`.
+fn drafted_store(provider: &Scripted) -> (Project, DocumentDraft) {
+    let project = project_with_store(provider, STORE);
+    project.ask("Где живёт обсуждение?", provider);
+    let draft = project.draft(STORE_PATH, provider).unwrap();
+    (project, draft)
+}
+
+fn store_provider() -> Scripted {
+    Scripted::new(vec![answer("Принято [1]."), (STORE_DRAFT, vec![])])
+}
+
+#[test]
+fn writing_the_draft_of_a_document_left_as_it_was_replaces_it_and_marks_the_discussion() {
+    let provider = store_provider();
+    let (project, draft) = drafted_store(&provider);
+
+    project.write(&draft).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(project.root.join(STORE_PATH)).unwrap(),
+        STORE_DRAFT
+    );
+    let remarks = project.remarks();
+    assert_eq!(remarks.last().unwrap().kind, RemarkKind::Document);
+    assert_eq!(remarks.last().unwrap().text, STORE_PATH);
+}
+
+#[test]
+fn a_document_changed_after_drafting_is_left_as_it_is() {
+    let provider = store_provider();
+    let (project, draft) = drafted_store(&provider);
+    write(&project.root, STORE_PATH, "# Чужая правка\n");
+
+    match project.write(&draft) {
+        Err(SyncError::Refused(message)) => {
+            assert!(message.contains("оформите заново"), "{message}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(project.root.join(STORE_PATH)).unwrap(),
+        "# Чужая правка\n"
+    );
+    assert_eq!(project.remarks().len(), 2);
+}
+
+#[test]
+fn a_document_removed_after_drafting_is_not_brought_back() {
+    let provider = store_provider();
+    let (project, draft) = drafted_store(&provider);
+    fs::remove_file(project.root.join(STORE_PATH)).unwrap();
+
+    assert!(matches!(project.write(&draft), Err(SyncError::Refused(_))));
+    assert!(!project.root.join(STORE_PATH).exists());
+}
+
+#[test]
+fn documents_to_rewrite_are_the_markdown_files_a_draft_may_go_to() {
+    let provider = Scripted::new(vec![]);
+    let project = project();
+    write(&project.root, "docs/user-guide.md", "# Руководство\n");
+    write(&project.root, STORE_PATH, STORE);
+    write(
+        &project.root,
+        "docs/client/originals/note.md",
+        "# Оригинал\n",
+    );
+    write(
+        &project.root,
+        "docs/mismatches/2026-11-27-1200.md",
+        "# Отчёт\n",
+    );
+    write(
+        &project.root,
+        "docs/journal/2026-11-27/entry.md",
+        "# Журнал\n",
+    );
+    write(&project.root, "src/notes.md", "# Заметки к коду\n");
+    fs::write(
+        project.root.join("docs/client/F-001.pdf"),
+        pdf_fixture("cyrillic-two-pages.pdf"),
+    )
+    .unwrap();
+    let outside = project.root.parent().unwrap().join("outside");
+    write(&outside, "notes.md", "# Чужой файл\n");
+    if let Err(error) = link(
+        &outside.join("notes.md"),
+        &project.root.join("docs/linked.md"),
+    ) {
+        eprintln!("no link among the files listed: {error}");
+    }
+    project.sync(&provider);
+
+    assert_eq!(
+        draftable_documents(&project.root, &project.manifests).unwrap(),
+        vec![
+            "docs/adr/0001-core.md".to_string(),
+            "docs/client/F-001.md".to_string(),
+            STORE_PATH.to_string(),
+            "docs/user-guide.md".to_string(),
+        ]
+    );
 }
 
 #[test]
