@@ -1,6 +1,6 @@
 # 042: Обсуждение проекта сохраняется и переживает закрытие окна
 
-Status: todo
+Status: done
 Spec: ../specs/summary-and-discussion.md
 Blocked by: —
 Touches: core/discussion, core/chat, tauri/commands, ui/ChatPanel
