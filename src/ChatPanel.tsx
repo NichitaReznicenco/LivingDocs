@@ -13,25 +13,32 @@ import {
   analysisState,
   analyzeProject,
   askInDiscussion,
+  draftDocument,
   errorMessage,
   isCommandError,
   latestReport,
   newDiscussion,
   openCitation,
   readDiscussion,
+  writeDraft,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
+import { DraftModal, ShownDraft } from "./DraftModal";
 import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
   | { state: "reported"; saved: SavedReport }
+  | { state: "written" }
   | { state: "failed"; message: string; notSynced: boolean };
 
-/** `wait` is what the reply says while it is pending; `project` is the folder it was asked of. */
+/**
+ * `wait` is what the reply says while it is pending; `project` is the folder it was asked of. A document turn is the
+ * mark of a document written from the discussion, its path in `question`.
+ */
 type Turn = {
   id: number;
-  kind: "question" | "analysis";
+  kind: "question" | "analysis" | "document";
   project: string;
   question: string;
   askedOf: string;
@@ -52,6 +59,9 @@ const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? �
 const QUESTION_WAIT = "Блокнот думает…";
 const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
+const DRAFT_LABEL = "Оформить документ";
+const DRAFT_NO_CONSENT_ID = "draft-no-consent";
+const DRAFT_WAIT = "Блокнот пишет документ…";
 const ANALYSIS_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** Worded as the commit label of a package built from uncommitted edits. */
@@ -301,6 +311,15 @@ function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource 
 }
 
 function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCitation; onOpenSource: OpenSource }) {
+  if (turn.kind === "document") {
+    return (
+      <li className="chat-turn chat-mark">
+        <p>
+          Оформлен документ <code>{turn.question}</code>
+        </p>
+      </li>
+    );
+  }
   return (
     <li className="chat-turn">
       <div className="chat-mine">
@@ -330,27 +349,42 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
   );
 }
 
+type Kept = { kind: "question"; question: string; answer: ChatAnswer } | { kind: "document"; path: string };
+
 /**
- * The kept discussion as answered questions: each question with the answer after it; a remark without its pair is
- * left out.
+ * The kept discussion in order: each question with the answer after it, and the marks of documents written; a remark
+ * without its pair is left out.
  */
-function keptQuestions(discussion: Discussion): Array<{ question: string; answer: ChatAnswer }> {
+function keptRemarks(discussion: Discussion): Kept[] {
   const remarks = discussion.remarks;
-  return remarks.flatMap((remark, index) => {
+  return remarks.flatMap((remark, index): Kept[] => {
+    if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
     const next = remarks[index + 1];
     if (remark.kind !== "question" || next?.kind !== "answer") return [];
-    return [{ question: remark.text, answer: { answer: next.text, citations: next.citations } }];
+    return [{ kind: "question", question: remark.text, answer: { answer: next.text, citations: next.citations } }];
   });
 }
 
+/** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
+function isKept(turn: Turn): boolean {
+  return turn.kind === "document" || (turn.kind === "question" && turn.state === "answered");
+}
+
 /**
- * A folder's turns with its answered questions replaced by `kept`, which come first; its analyses and the questions
- * still waiting or left unanswered stay: the discussion holds none of them.
+ * A folder's turns with its kept ones replaced by `kept`, which come first; its analyses and the questions still
+ * waiting or left unanswered stay: the discussion holds none of them.
  */
 function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
-  const stays = turns.filter((turn) => turn.project !== folder || turn.kind !== "question" || turn.state !== "answered");
+  const stays = turns.filter((turn) => turn.project !== folder || !isKept(turn));
   return [...kept, ...stays];
 }
+
+function documentTurn(id: number, project: string, path: string, caption: string): Turn {
+  return { id, kind: "document", project, question: path, askedOf: caption, wait: "", state: "written" };
+}
+
+/** The path being typed for a new document, and why the last try was refused. */
+type DraftForm = { path: string; failure: string | null };
 
 type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
 
@@ -375,7 +409,8 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
  * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
  * analysis card started here lives as long as the window.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
- * the analysis, which syncs the project first.
+ * the analysis, which syncs the project first. `consentMissing` holds drafting a document too, which sends the
+ * discussion and the project's quotes; `onDocumentWritten` hears of every document written into the project.
  */
 export function ChatPanel({
   root,
@@ -383,12 +418,14 @@ export function ChatPanel({
   blocked = false,
   syncing = false,
   consentMissing = false,
+  onDocumentWritten,
 }: {
   root: string;
   provider: Settings["provider"] | null;
   blocked?: boolean;
   syncing?: boolean;
   consentMissing?: boolean;
+  onDocumentWritten?: () => void;
 }) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -398,6 +435,11 @@ export function ChatPanel({
   const [stopped, setStopped] = useState<CommandError | null>(null);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [confirmingNew, setConfirmingNew] = useState(false);
+  const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [shownDraft, setShownDraft] = useState<ShownDraft | null>(null);
+  /** The path of a draft sent back for rework, offered again by the next «Оформить документ». */
+  const reworkPath = useRef("");
   const lastId = useRef(0);
   const lastOpen = useRef(0);
   const analysisStarts = useRef(0);
@@ -427,7 +469,9 @@ export function ChatPanel({
   const resumed = shownRunning?.resumed ?? false;
   const canAsk = !waiting && !blocked && project !== "";
   const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
-  const canStartNew = !waiting && !blocked && project !== "";
+  const canStartNew = !waiting && !blocked && project !== "" && !drafting && shownDraft === null;
+  const canDraft =
+    !waiting && !blocked && project !== "" && !consentMissing && !drafting && draftForm === null && shownDraft === null;
 
   function showLatest(requested: string) {
     latestReport(requested)
@@ -442,6 +486,9 @@ export function ChatPanel({
   useEffect(() => {
     setLatest({ state: "none" });
     setStopped(null);
+    setDraftForm(null);
+    setShownDraft(null);
+    reworkPath.current = "";
     if (project === "") return;
     let cancelled = false;
     const startsAtOpen = analysisStarts.current;
@@ -515,16 +562,20 @@ export function ChatPanel({
           deferredReads.current.add(project);
           return;
         }
-        const kept: Turn[] = keptQuestions(discussion).map(({ question, answer }) => ({
-          id: ++lastId.current,
-          kind: "question",
-          project,
-          question,
-          askedOf: caption,
-          wait: QUESTION_WAIT,
-          state: "answered",
-          answer,
-        }));
+        const kept: Turn[] = keptRemarks(discussion).map((remark) =>
+          remark.kind === "document"
+            ? documentTurn(++lastId.current, project, remark.path, caption)
+            : {
+                id: ++lastId.current,
+                kind: "question",
+                project,
+                question: remark.question,
+                askedOf: caption,
+                wait: QUESTION_WAIT,
+                state: "answered",
+                answer: remark.answer,
+              },
+        );
         setTurns((current) => withKept(current, project, kept));
       })
       .catch((failure) => {
@@ -608,6 +659,60 @@ export function ChatPanel({
     } finally {
       setRunning((current) => without(current, startedFor));
     }
+  }
+
+  function openDraftForm() {
+    if (canDraft) setDraftForm({ path: reworkPath.current, failure: null });
+  }
+
+  /** A refusal keeps the form open with the path as typed; a draft that comes for a folder no longer shown is dropped. */
+  async function submitDraft(event: FormEvent) {
+    event.preventDefault();
+    if (draftForm === null || drafting) return;
+    const path = draftForm.path.trim();
+    if (path === "") return;
+    const draftedFor = project;
+    setDrafting(true);
+    setDraftForm({ path: draftForm.path, failure: null });
+    try {
+      const draft = await draftDocument(draftedFor, path);
+      if (shownProject.current !== draftedFor) return;
+      setDraftForm(null);
+      setShownDraft({ draft, writing: false, failure: null });
+    } catch (failure) {
+      if (shownProject.current === draftedFor) {
+        setDraftForm((form) => form && { ...form, failure: errorMessage(failure) });
+      }
+    } finally {
+      setDrafting(false);
+    }
+  }
+
+  /** Counts as an answer for a read of the discussion that overlaps it, so that read does not drop the mark. */
+  async function writeShownDraft() {
+    if (shownDraft === null || shownDraft.writing) return;
+    const { draft } = shownDraft;
+    const writtenFor = project;
+    setShownDraft({ draft, writing: true, failure: null });
+    try {
+      await writeDraft(writtenFor, draft);
+      answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
+      reworkPath.current = "";
+      setTurns((current) => [
+        ...current,
+        documentTurn(++lastId.current, writtenFor, draft.path, askedOf(writtenFor, provider)),
+      ]);
+      if (shownProject.current === writtenFor) setShownDraft(null);
+      onDocumentWritten?.();
+    } catch (failure) {
+      if (shownProject.current === writtenFor) setShownDraft({ draft, writing: false, failure: errorMessage(failure) });
+    }
+  }
+
+  function closeDraft(rework: boolean) {
+    if (shownDraft === null || shownDraft.writing) return;
+    reworkPath.current = rework ? shownDraft.draft.path : "";
+    setShownDraft(null);
   }
 
   async function openSource(pkg: string, cited: string) {
@@ -701,6 +806,20 @@ export function ChatPanel({
             Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
           </p>
         )}
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canDraft}
+          aria-describedby={consentMissing ? DRAFT_NO_CONSENT_ID : undefined}
+          onClick={openDraftForm}
+        >
+          {DRAFT_LABEL}
+        </button>
+        {consentMissing && (
+          <p id={DRAFT_NO_CONSENT_ID} className="hint">
+            Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.
+          </p>
+        )}
         {confirmingNew ? (
           <div className="chat-confirm">
             <p>{NEW_DISCUSSION_QUESTION}</p>
@@ -722,6 +841,39 @@ export function ChatPanel({
           </button>
         )}
       </div>
+      {draftForm !== null && (
+        <form className="draft-form" onSubmit={submitDraft}>
+          <label htmlFor="draft-path">Путь нового документа</label>
+          <div className="row">
+            <input
+              id="draft-path"
+              value={draftForm.path}
+              disabled={drafting}
+              placeholder="docs/decision.md"
+              onChange={(event) => setDraftForm({ path: event.currentTarget.value, failure: null })}
+            />
+            <button type="submit" disabled={drafting || draftForm.path.trim() === ""}>
+              Оформить
+            </button>
+            <button type="button" disabled={drafting} onClick={() => setDraftForm(null)}>
+              Отмена
+            </button>
+          </div>
+          <p className="chat-prepared-note">
+            Только новый .md в docs/, docs/adr, docs/specs, docs/issues или docs/client; один вопрос блокноту.
+          </p>
+          {drafting && (
+            <p role="status" className="chat-wait">
+              {DRAFT_WAIT}
+            </p>
+          )}
+          {draftForm.failure !== null && (
+            <p role="alert" className="error">
+              {draftForm.failure}
+            </p>
+          )}
+        </form>
+      )}
       <form className="chat-form" onSubmit={handleSubmit}>
         <label htmlFor="chat-question" className="visually-hidden">
           Вопрос
@@ -739,6 +891,14 @@ export function ChatPanel({
         </div>
       </form>
       {opened && <DocumentModal opened={opened} onClose={closeDocument} />}
+      {shownDraft && (
+        <DraftModal
+          shown={shownDraft}
+          onWrite={() => void writeShownDraft()}
+          onRework={() => closeDraft(true)}
+          onDiscard={() => closeDraft(false)}
+        />
+      )}
     </section>
   );
 }

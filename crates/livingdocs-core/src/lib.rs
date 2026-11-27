@@ -1,10 +1,12 @@
 pub mod analysis;
 pub mod chat;
+mod citing;
 pub mod code_files;
 pub mod composer;
 pub mod consent;
 pub mod discussion;
 pub mod document;
+mod draft_path;
 pub mod fake_provider;
 pub mod git;
 pub mod manifest;

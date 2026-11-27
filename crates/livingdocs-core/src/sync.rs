@@ -138,6 +138,11 @@ pub enum SyncError {
     ReportNotSaved(std::io::Error),
     #[error("Отчёт {path} не прочитан: {reason}")]
     ReportUnreadable { path: String, reason: String },
+    /// A document the discussion is not let to draft or write, and why.
+    #[error("{0}")]
+    Refused(String),
+    #[error("Документ {path} не записан: {reason}")]
+    DocumentNotWritten { path: String, reason: String },
 }
 
 const OTHER_ACCOUNT_WITHOUT_EMAILS: &str = "Блокнот проекта создан под другим Google-аккаунтом, \

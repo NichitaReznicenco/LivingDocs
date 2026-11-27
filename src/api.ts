@@ -57,9 +57,12 @@ export type ChatAnswer = {
   citations: Citation[];
 };
 
-/** A remark of the project's discussion; `citations` are empty for a question, `at` is RFC 3339. */
+/**
+ * A remark of the project's discussion; `citations` are empty for a question and a document, `at` is RFC 3339. The text
+ * of a document is the path it was written to.
+ */
 export type Remark = {
-  kind: "question" | "answer";
+  kind: "question" | "answer" | "document";
   text: string;
   citations: Citation[];
   at: string;
@@ -189,7 +192,7 @@ export type BackgroundSync = { root: string; finished_at: string } & (
 );
 
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "no_consent" | "internal";
+  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "no_consent" | "refused" | "internal";
   message: string;
 };
 
@@ -244,6 +247,22 @@ export function askInDiscussion(root: string, question: string): Promise<ChatAns
 /** Replaces the project's discussion with an empty one; the earlier one is not kept. */
 export function newDiscussion(root: string): Promise<void> {
   return invoke<void>("new_discussion", { root });
+}
+
+/**
+ * A document the notebook wrote from the discussion, shown before it is written: `base_hash` is the file's hash when it
+ * was drafted, null while there was none.
+ */
+export type DocumentDraft = { path: string; text: string; base_hash: string | null; warnings: string[] };
+
+/** Asks the notebook to write a new document at `path` from the whole discussion. */
+export function draftDocument(root: string, path: string): Promise<DocumentDraft> {
+  return invoke<DocumentDraft>("draft_document", { root, path });
+}
+
+/** Writes the draft into the project and marks the discussion; refused when the file changed since drafting. */
+export function writeDraft(root: string, draft: DocumentDraft): Promise<void> {
+  return invoke<void>("write_draft", { root, draft });
 }
 
 export function generateInfographic(root: string): Promise<InfographicImage> {

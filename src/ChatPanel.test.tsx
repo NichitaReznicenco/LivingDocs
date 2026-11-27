@@ -3,7 +3,16 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AnalysisState, ChatAnswer, CommandError, Discussion, MismatchReport, Place, SavedReport } from "./api";
+import type {
+  AnalysisState,
+  ChatAnswer,
+  CommandError,
+  Discussion,
+  DocumentDraft,
+  MismatchReport,
+  Place,
+  SavedReport,
+} from "./api";
 import { ChatPanel } from "./ChatPanel";
 
 const IDLE: AnalysisState = { state: "idle" };
@@ -1350,5 +1359,155 @@ describe("ChatPanel discussion while a question waits", () => {
     await act(async () => {});
 
     expect(questionTexts()).toEqual([asked]);
+  });
+});
+
+const DRAFT: DocumentDraft = {
+  path: "docs/decision.md",
+  text: "# Решение\n\nОбсуждение хранит приложение.\n\n## Источники\n\n- [1] `CONTEXT.md:4-4` — техническая документация\n",
+  base_hash: null,
+  warnings: ["Блокнот отстаёт от проекта: после последней синхронизации есть новые коммиты"],
+};
+
+const draftButton = () => screen.getByRole("button", { name: "Оформить документ" });
+const draftDialog = () => screen.getByRole("dialog", { name: "Черновик: docs/decision.md" });
+
+async function draftAt(user: ReturnType<typeof userEvent.setup>, path: string) {
+  await user.click(draftButton());
+  await user.type(screen.getByLabelText("Путь нового документа"), path);
+  await user.click(screen.getByRole("button", { name: "Оформить" }));
+}
+
+describe("ChatPanel document from the discussion", () => {
+  it("drafts a new document at the path typed and shows it whole with its warnings", async () => {
+    let release: (draft: DocumentDraft) => void = () => {};
+    const calls = mockCommands({ draft_document: () => new Promise((resolve) => (release = resolve)) });
+    const user = renderPanel();
+
+    await draftAt(user, "docs/decision.md");
+
+    expect(await screen.findByText("Блокнот пишет документ…")).toBeInTheDocument();
+    expect(draftButton()).toBeDisabled();
+    expect(calls).toContainEqual({ cmd: "draft_document", args: { root: PROJECT, path: "docs/decision.md" } });
+
+    release(DRAFT);
+
+    const dialog = await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
+    expect(within(dialog).getByText(/## Источники/)).toHaveTextContent("- [1] `CONTEXT.md:4-4` — техническая документация");
+    expect(within(dialog).getByText(DRAFT.warnings[0])).toBeInTheDocument();
+    expect(screen.queryByText("Блокнот пишет документ…")).not.toBeInTheDocument();
+  });
+
+  it("writes the draft, closes it, marks the feed and has the project's files read again", async () => {
+    const calls = mockCommands({ draft_document: () => DRAFT, write_draft: () => null });
+    const written = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel root={PROJECT} provider="fake" onDocumentWritten={written} />);
+
+    await draftAt(user, "docs/decision.md");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Записать" }));
+
+    expect(calls).toContainEqual({ cmd: "write_draft", args: { root: PROJECT, draft: DRAFT } });
+    expect(await screen.findByText("docs/decision.md")).toBeInTheDocument();
+    expect(screen.getByText(/Оформлен документ/)).toHaveTextContent("Оформлен документ docs/decision.md");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(written).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the draft open and says why when writing it is refused", async () => {
+    const refused: CommandError = {
+      kind: "refused",
+      message: "docs/decision.md: файл изменился после оформления — оформите заново",
+    };
+    mockCommands({
+      draft_document: () => DRAFT,
+      write_draft: () => {
+        throw refused;
+      },
+    });
+    const user = renderPanel();
+
+    await draftAt(user, "docs/decision.md");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Записать" }));
+
+    expect(await within(draftDialog()).findByRole("alert")).toHaveTextContent(refused.message);
+    expect(screen.queryByText(/Оформлен документ/)).not.toBeInTheDocument();
+  });
+
+  it.each(["Доработать", "Отказаться"])("closes the draft on «%s» without writing it", async (button) => {
+    const calls = mockCommands({ draft_document: () => DRAFT });
+    const user = renderPanel();
+
+    await draftAt(user, "docs/decision.md");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: button }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.map((call) => call.cmd)).not.toContain("write_draft");
+    expect(screen.queryByText(/Оформлен документ/)).not.toBeInTheDocument();
+  });
+
+  it("says why a path is refused and opens no draft", async () => {
+    const refused: CommandError = {
+      kind: "refused",
+      message: "docs/client/originals/x.md: оригиналы заказчика в docs/client/originals не меняются",
+    };
+    mockCommands({
+      draft_document: () => {
+        throw refused;
+      },
+    });
+    const user = renderPanel();
+
+    await draftAt(user, "docs/client/originals/x.md");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(refused.message);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Путь нового документа")).toHaveValue("docs/client/originals/x.md");
+  });
+
+  it("keeps drafting off without consent and says why", () => {
+    mockCommands({});
+    render(<ChatPanel root={PROJECT} provider="notebooklm" consentMissing />);
+
+    expect(draftButton()).toBeDisabled();
+    expect(draftButton()).toHaveAccessibleDescription(
+      "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.",
+    );
+  });
+
+  it("shows a document written earlier as a mark in the kept discussion, in its place", async () => {
+    mockCommands({
+      discussion: () => ({
+        remarks: [
+          ...kept.remarks.slice(0, 2),
+          { kind: "document", text: "docs/decision.md", citations: [], at: SECOND_AT },
+          ...kept.remarks.slice(2),
+        ],
+      }),
+    });
+    renderPanel();
+
+    const mark = await screen.findByText(/Оформлен документ/);
+    expect(mark).toHaveTextContent("Оформлен документ docs/decision.md");
+    const follows = (earlier: Node, later: Node) =>
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(screen.getByText("Почему ядро на Rust?"), mark)).toBe(true);
+    expect(follows(mark, screen.getByText("Кто выбрал Rust?"))).toBe(true);
+  });
+});
+
+describe("ChatPanel discussion while a document is drafted", () => {
+  it("keeps a new discussion off while the notebook writes the draft and while it is shown", async () => {
+    let release: (draft: DocumentDraft) => void = () => {};
+    mockCommands({ draft_document: () => new Promise((resolve) => (release = resolve)) });
+    const user = renderPanel();
+
+    await draftAt(user, "docs/decision.md");
+    await screen.findByText("Блокнот пишет документ…");
+    expect(newDiscussionButton()).toBeDisabled();
+
+    release(DRAFT);
+    await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
+    expect(newDiscussionButton()).toBeDisabled();
   });
 });
