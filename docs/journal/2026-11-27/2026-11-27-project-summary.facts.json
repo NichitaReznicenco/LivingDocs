@@ -1,0 +1,157 @@
+{
+  "project": "LivingDocs",
+  "since": "791cd10",
+  "refs": [
+    {
+      "text": "docs/journal-project-summary",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "015744f",
+      "emoji": "✨",
+      "message": "[#project-summary] Summarize the project state from the chat",
+      "files": [
+        "crates/livingdocs-core/src/discussion.rs",
+        "crates/livingdocs-core/src/git.rs",
+        "crates/livingdocs-core/src/package.rs",
+        "crates/livingdocs-core/src/report_files.rs",
+        "crates/livingdocs-core/src/wording.rs",
+        "crates/livingdocs-core/tests/common/mod.rs",
+        "crates/livingdocs-core/tests/common/scripted_notebook.rs",
+        "crates/livingdocs-core/tests/discussion_draft.rs",
+        "crates/livingdocs-core/tests/discussion_summary.rs",
+        "docs/architecture.md",
+        "docs/issues/044-project-summary.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "843c798",
+      "emoji": "📝",
+      "message": "[#project-summary] Mark ticket 044 done after the live demo",
+      "files": [
+        "docs/issues/044-project-summary.md"
+      ]
+    },
+    {
+      "hash": "c135542",
+      "emoji": "🔀",
+      "message": "Merge pull request #58 from NichitaReznicenco/feat/project-summary",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/discussion.rs",
+      "change": "",
+      "additions": 140,
+      "deletions": 5
+    },
+    {
+      "path": "crates/livingdocs-core/src/git.rs",
+      "change": "",
+      "additions": 11,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/package.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/report_files.rs",
+      "change": "",
+      "additions": 16,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/src/wording.rs",
+      "change": "",
+      "additions": 11,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/mod.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/common/scripted_notebook.rs",
+      "change": "",
+      "additions": 101,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion_draft.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 88
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion_summary.rs",
+      "change": "",
+      "additions": 405,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "docs/issues/044-project-summary.md",
+      "change": "",
+      "additions": 41,
+      "deletions": 9
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 71,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 104,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 78,
+      "deletions": 27
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 10,
+      "deletions": 2
+    }
+  ]
+}
