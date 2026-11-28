@@ -9,6 +9,7 @@ import type {
   CommandError,
   Discussion,
   DocumentDraft,
+  EditProposal,
   MismatchReport,
   ProjectSummary,
   Place,
@@ -1682,6 +1683,202 @@ describe("ChatPanel project summary", () => {
     expect(summaryButton()).toHaveAccessibleDescription(
       "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.",
     );
+  });
+});
+
+const PROPOSAL: EditProposal = {
+  edits: [
+    {
+      number: 1,
+      path: "docs/specs/store.md",
+      layer: "tech_docs",
+      old_text: "Черновик пишет блокнот.",
+      new_text: "Черновик пишет блокнот по тексту с диска.",
+      rationale: "Договорились, что черновик пишется по тексту с диска",
+      remark: 2,
+      diff: [
+        { kind: "unchanged", lines: ["Обсуждение хранит приложение."] },
+        { kind: "removed", lines: ["Черновик пишет блокнот."] },
+        { kind: "added", lines: ["Черновик пишет блокнот по тексту с диска."] },
+      ],
+      state: "fit",
+    },
+    {
+      number: 2,
+      path: "docs/adr/0001-core.md",
+      layer: "tech_docs",
+      old_text: "Фрагмент, которого в файле уже нет.",
+      new_text: "Новый текст.",
+      rationale: "Договорились заменить старый фрагмент",
+      remark: 4,
+      diff: [
+        { kind: "removed", lines: ["Фрагмент, которого в файле уже нет."] },
+        { kind: "added", lines: ["Новый текст."] },
+      ],
+      state: "stale",
+      reason: "прежнего фрагмента нет в файле — файл изменился или модель ошиблась",
+    },
+    {
+      number: 3,
+      path: "docs/client/originals/brief.md",
+      layer: null,
+      old_text: "Исходный текст заказчика.",
+      new_text: "Исправленный текст заказчика.",
+      rationale: "Договорились поправить бриф",
+      remark: 4,
+      diff: [
+        { kind: "removed", lines: ["Исходный текст заказчика."] },
+        { kind: "added", lines: ["Исправленный текст заказчика."] },
+      ],
+      state: "refused",
+      reason: "оригиналы заказчика в docs/client/originals не меняются",
+    },
+  ],
+  file_hashes: { "docs/specs/store.md": "ab12", "docs/adr/0001-core.md": "cd34" },
+  warnings: ["У `docs/specs/store.md` есть PDF-двойник `docs/specs/store.pdf` — он не обновится"],
+};
+
+const EDITS_WAIT = "Модель правок ищет правки…";
+const editsButton = () => screen.getByRole("button", { name: "Предложить правки" });
+/** What opening the project reads, which proposing and closing the list must not add to. */
+const READS = ["latest_report", "analysis_state", "discussion", "draftable_documents"];
+
+describe("ChatPanel edits from the discussion", () => {
+  it("keeps «Предложить правки» off in an empty discussion and says why", async () => {
+    mockCommands({});
+    renderPanel();
+    await act(async () => {});
+
+    expect(editsButton()).toBeDisabled();
+    expect(editsButton()).toHaveAccessibleDescription("Предлагать правки не из чего: обсуждение пусто.");
+  });
+
+  it("proposes edits from the kept discussion and lists each with its file, layer, diff, rationale and remark", async () => {
+    let release: (proposal: EditProposal) => void = () => {};
+    const calls = mockCommands({
+      discussion: () => kept,
+      propose_edits: () => new Promise((resolve) => (release = resolve)),
+    });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(editsButton());
+
+    expect(await screen.findByText(EDITS_WAIT)).toBeInTheDocument();
+    expect(editsButton()).toBeDisabled();
+    expect(calls).toContainEqual({ cmd: "propose_edits", args: { root: PROJECT } });
+
+    release(PROPOSAL);
+
+    const dialog = await screen.findByRole("dialog", { name: "Предложенные правки" });
+    expect(screen.queryByText(EDITS_WAIT)).not.toBeInTheDocument();
+    expect(within(dialog).getByText(PROPOSAL.warnings[0])).toBeInTheDocument();
+    const [fit, stale, refused] = within(dialog).getAllByRole("listitem");
+    expect(within(fit).getByText("docs/specs/store.md")).toBeInTheDocument();
+    expect(within(fit).getByText("техническая документация")).toBeInTheDocument();
+    expect(within(fit).getByRole("region", { name: "было" })).toHaveTextContent("Черновик пишет блокнот.");
+    expect(within(fit).getByRole("region", { name: "стало" })).toHaveTextContent("Черновик пишет блокнот по тексту с диска.");
+    expect(within(fit).getByText(/Договорились, что черновик/)).toHaveTextContent(
+      "Договорились, что черновик пишется по тексту с диска · реплика 2",
+    );
+    expect(within(stale).getByText(/^Устарела:/)).toHaveTextContent(
+      "Устарела: прежнего фрагмента нет в файле — файл изменился или модель ошиблась",
+    );
+    expect(within(refused).getByText(/^Отброшена:/)).toHaveTextContent(
+      "Отброшена: оригиналы заказчика в docs/client/originals не меняются",
+    );
+    expect(within(fit).queryByText(/^(Устарела|Отброшена):/)).not.toBeInTheDocument();
+  });
+
+  it("closes the list on «Закрыть» without asking the app for anything more", async () => {
+    const calls = mockCommands({ discussion: () => kept, propose_edits: () => PROPOSAL });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(editsButton());
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Закрыть" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.filter((call) => call.cmd === "propose_edits")).toHaveLength(1);
+    expect(calls.map((call) => call.cmd).filter((cmd) => cmd !== "propose_edits" && !READS.includes(cmd))).toEqual([]);
+    expect(editsButton()).toBeEnabled();
+  });
+
+  it("says why under the button when proposing is refused, and lets it be tried again", async () => {
+    const refusal: CommandError = {
+      kind: "edit_model",
+      message: "Настоящая модель правок появится вместе с Claude Code — пока правки предлагает только фейковый провайдер",
+    };
+    mockCommands({
+      discussion: () => kept,
+      propose_edits: () => {
+        throw refusal;
+      },
+    });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(editsButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal.message);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(editsButton()).toBeEnabled();
+  });
+
+  it("keeps drafting off while edits are proposed", async () => {
+    mockCommands({ discussion: () => kept, propose_edits: () => new Promise(() => {}) });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(editsButton());
+    await screen.findByText(EDITS_WAIT);
+    expect(draftButton()).toBeDisabled();
+  });
+
+  it("keeps proposing off while the draft form is open", async () => {
+    mockCommands({ discussion: () => kept });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(draftButton());
+
+    expect(draftPath()).toBeInTheDocument();
+    expect(editsButton()).toBeDisabled();
+  });
+
+  it("shows a proposal running for another folder neither as a wait nor as a held button", async () => {
+    mockCommands({ discussion: () => kept, propose_edits: () => new Promise(() => {}) });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await screen.findByText("Кто выбрал Rust?");
+    await user.click(editsButton());
+    await screen.findByText(EDITS_WAIT);
+
+    rerender(<ChatPanel root={"D:\\Other"} provider="fake" />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(screen.queryByText(EDITS_WAIT)).not.toBeInTheDocument();
+    expect(editsButton()).toBeEnabled();
+    expect(newDiscussionButton()).toBeEnabled();
+  });
+
+  it("drops the last refusal once the discussion goes on", async () => {
+    mockCommands({
+      discussion: () => kept,
+      ask_in_discussion: () => decision,
+      propose_edits: () => {
+        throw { kind: "edit_model", message: "Модель правок не ответила вовремя — повторите" };
+      },
+    });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+    await user.click(editsButton());
+    await screen.findByRole("alert");
+
+    await ask(user, "А ещё?");
+
+    expect(await screen.findByText("А ещё?")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 

@@ -14,6 +14,8 @@ use livingdocs_core::discussion::{
     self, Discussion, DocumentDraft, FileDiscussionStore, ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
+use livingdocs_core::edits::{self, EditProposal};
+use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
@@ -50,6 +52,8 @@ const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работ
 const SETTINGS_FILE: &str = "settings.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const MEDIA_BUSY: &str = "Медиа уже генерируется — дождитесь результата";
+const NO_REAL_EDIT_MODEL: &str = "Настоящая модель правок появится вместе с Claude Code — пока \
+                                  правки предлагает только фейковый провайдер";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook.
@@ -492,6 +496,24 @@ impl AppState {
         discussion::write_draft(root, draft, &discussions, at).map_err(CommandError::from)
     }
 
+    /// The fake edit model sends nothing anywhere, so it needs no consent; the real one is not
+    /// connected yet. Reads and writes nothing a sync does, so no sync lock.
+    fn propose_edits(&self, root: &Path) -> Result<EditProposal, CommandError> {
+        let choice = self.settings().provider;
+        match choice {
+            ProviderChoice::Fake => {
+                let manifests = self.manifests_for(choice);
+                let discussions = self.discussions_for(choice);
+                edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
+                    .map_err(CommandError::from)
+            }
+            ProviderChoice::NotebookLm => Err(CommandError::new(
+                ErrorKind::EditModel,
+                NO_REAL_EDIT_MODEL.to_string(),
+            )),
+        }
+    }
+
     /// Reads the project only, so it needs no consent.
     fn draftable_documents(&self, root: &Path) -> Result<Vec<String>, CommandError> {
         let manifests = self.manifests_for(self.settings().provider);
@@ -711,6 +733,8 @@ pub enum ErrorKind {
     NoConsent,
     /// A document the discussion may not draft or write there, or not now.
     Refused,
+    /// The edit model is missing, signed out, timed out, cancelled or answered badly.
+    EditModel,
     Internal,
 }
 
@@ -736,12 +760,14 @@ impl From<SyncError> for CommandError {
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
             SyncError::Refused(_) => ErrorKind::Refused,
+            SyncError::EditModel(_) => ErrorKind::EditModel,
             SyncError::Discussion(_)
             | SyncError::DocumentNotWritten { .. }
             | SyncError::MediaStore(_)
             | SyncError::NotInNotebook(_)
             | SyncError::ReportNotSaved(_)
-            | SyncError::ReportUnreadable { .. } => ErrorKind::Internal,
+            | SyncError::ReportUnreadable { .. }
+            | SyncError::MirrorNotBuilt(_) => ErrorKind::Internal,
         };
         Self {
             kind,
@@ -918,6 +944,18 @@ pub async fn draftable_documents(
 ) -> Result<Vec<String>, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.draftable_documents(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The edit model's edits of the project from the discussion, checked, for the window to list.
+#[tauri::command]
+pub async fn propose_edits(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<EditProposal, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.propose_edits(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -1232,6 +1270,74 @@ mod tests {
         state.new_discussion(&root).unwrap();
 
         assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+    }
+
+    /// A synced project with a decision of its own, discussed once on the fake provider.
+    fn discussed_project_with_a_decision(state: &AppState) -> (tempfile::TempDir, PathBuf) {
+        let (project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs/adr")).unwrap();
+        fs::write(
+            root.join("docs/adr/0001-core.md"),
+            "# Ядро на Rust\n\nЯдро на Rust.\n",
+        )
+        .unwrap();
+        state.sync(&root).unwrap();
+        state
+            .ask_in_discussion(&root, "Почему ядро на Rust?")
+            .unwrap();
+        (project, root)
+    }
+
+    #[test]
+    fn proposing_edits_with_the_fake_model_sends_the_checked_edits_as_json() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let (_project, root) = discussed_project_with_a_decision(&state);
+
+        let proposal = serde_json::to_value(state.propose_edits(&root).unwrap()).unwrap();
+
+        let edits = proposal["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 3, "{proposal}");
+        assert_eq!(edits[0]["number"], 1);
+        assert_eq!(edits[0]["path"], "docs/adr/0001-core.md");
+        assert_eq!(edits[0]["layer"], "tech_docs");
+        assert_eq!(edits[0]["state"], "fit");
+        assert_eq!(edits[0]["remark"], 1);
+        assert_eq!(
+            edits[0]["diff"][0],
+            json!({ "kind": "removed", "lines": ["# Ядро на Rust"] })
+        );
+        assert!(edits[0]["rationale"].is_string(), "{proposal}");
+        assert_eq!(edits[1]["state"], "stale");
+        assert!(edits[1]["reason"].is_string(), "{proposal}");
+        assert_ne!(edits[1]["reason"], edits[1]["rationale"], "{proposal}");
+        assert_eq!(edits[2]["path"], "docs/client/originals/brief.md");
+        assert_eq!(edits[2]["state"], "refused");
+        assert!(edits[2]["reason"].is_string(), "{proposal}");
+        assert!(
+            proposal["file_hashes"]["docs/adr/0001-core.md"].is_string(),
+            "{proposal}"
+        );
+        assert_eq!(proposal["warnings"], json!([]));
+    }
+
+    #[test]
+    fn proposing_edits_with_the_real_provider_is_refused_until_claude_code_is_connected() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let (_project, root) = discussed_project_with_a_decision(&state);
+        state.set_consent(&root, true).unwrap();
+        state
+            .set_settings(Settings {
+                provider: ProviderChoice::NotebookLm,
+                notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
+            })
+            .unwrap();
+
+        let error = state.propose_edits(&root).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::EditModel, "{}", error.message);
+        assert!(error.message.contains("Claude Code"), "{}", error.message);
     }
 
     #[test]

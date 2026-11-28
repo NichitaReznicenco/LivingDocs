@@ -32,3 +32,24 @@ pub(crate) fn minutes(minutes: u32) -> String {
     };
     format!("{minutes} {word}")
 }
+
+/// "1 реплика", "2 реплики", "5 реплик".
+pub(crate) fn remarks(remarks: usize) -> String {
+    let word = match (remarks % 10, remarks % 100) {
+        (_, 11..=14) => "реплик",
+        (1, _) => "реплика",
+        (2..=4, _) => "реплики",
+        _ => "реплик",
+    };
+    format!("{remarks} {word}")
+}
+
+/// "1 раз", "2 раза", "5 раз".
+pub(crate) fn times(times: usize) -> String {
+    let word = match (times % 10, times % 100) {
+        (_, 11..=14) => "раз",
+        (2..=4, _) => "раза",
+        _ => "раз",
+    };
+    format!("{times} {word}")
+}

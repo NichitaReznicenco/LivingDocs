@@ -94,6 +94,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::draft_document,
             commands::draftable_documents,
             commands::write_draft,
+            commands::propose_edits,
             commands::analyze,
             commands::analysis_state,
             commands::latest_report,

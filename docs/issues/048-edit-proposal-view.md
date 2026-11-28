@@ -1,6 +1,6 @@
 # 048: Предложение правок и просмотр
 
-Status: todo
+Status: done
 Spec: ../specs/edit-model.md
 Blocked by: 047-document-file-prefactor.md
 Touches: core/edits, core/discussion, tauri/commands, ui/ChatPanel
@@ -27,10 +27,49 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] Зеркало содержит файлы пакетов и не содержит `.env`, файла вне allowlist, тестовой фикстуры и ссылки; строка с секретом в зеркале вырезана.
-- [ ] Зеркало удалено после прогона — и после ошибки модели.
-- [ ] Задание несёт все реплики по порядку с номерами.
-- [ ] Правка в оригиналы, в несуществующий файл, в `src/…`, с `..` — отброшена с причиной.
-- [ ] Фрагмент, встречающийся дважды или ни разу, — устаревшая; задевающий вырезанную строку — устаревшая с причиной о секрете; фрагмент с LF в файле с CRLF находится.
-- [ ] Окно показывает список с причинами; «Закрыть» ничего не пишет.
-- [ ] Кнопка неактивна в пустом обсуждении.
+- [x] Зеркало содержит файлы пакетов и не содержит `.env`, файла вне allowlist, тестовой фикстуры и ссылки; строка с секретом в зеркале вырезана.
+- [x] Зеркало удалено после прогона — и после ошибки модели.
+- [x] Задание несёт все реплики по порядку с номерами.
+- [x] Правка в оригиналы, в несуществующий файл, в `src/…`, с `..` — отброшена с причиной.
+- [x] Фрагмент, встречающийся дважды или ни разу, — устаревшая; задевающий вырезанную строку — устаревшая с причиной о секрете; фрагмент с LF в файле с CRLF находится.
+- [x] Окно показывает список с причинами; «Закрыть» ничего не пишет.
+- [x] Кнопка неактивна в пустом обсуждении.
+
+## План
+
+- **Base:** `main` @ `7e083dc`, ветка `feat/edit-proposal-view`, worktree `D:\LivingDocs-048`.
+- **Seams:**
+  - ядро — `edits::propose_edits(root, &dyn EditModel, manifests, discussions) -> Result<EditProposal, SyncError>`; заглушка `EditModel` в самом тесте запоминает задание и снимок зеркала (пути и тексты) и возвращает заготовленные правки или ошибку;
+  - фейковая модель — `fake_edit_model::FakeEditModel` через тот же `propose_edits`;
+  - Tauri — `AppState::propose_edits(root)`, JSON-форма предложения;
+  - окно — `ChatPanel` под `mockIPC`.
+- **Интерфейс ядра** (новый модуль `edits`, рядом с `discussion`):
+  - `trait EditModel { fn propose(&self, mirror: &Path, request: &str) -> Result<Vec<SuggestedEdit>, EditModelError>; }`;
+  - `SuggestedEdit { path, old_text, new_text, reason, remark }` — то, что вернула модель; эти же имена пойдут в `--json-schema` (049);
+  - `EditModelError`: `NotInstalled`, `NotSignedIn`, `TimedOut`, `Cancelled`, `Unreadable(String)`, `Failed(String)`; в `SyncError` — новый вариант `EditModel`, в окне — новый `ErrorKind::EditModel`;
+  - `EditProposal { edits, file_hashes, warnings }`; `Edit { number, path, layer, old_text, new_text, reason, remark, diff, state }`, где `state` — `fit` / `stale { reason }` / `refused { reason }`.
+- **Не делаю здесь:** пересечения (051), срез как параметр (появится в 053 вместе со вторым срезом), проверку номера реплики, отмену, таймаут, разрешение и подпись о лимите (049), запись (050).
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Каркас: модуль `edits` с типами, трейтом и `propose_edits`, который пока возвращает пустое предложение без вызова модели; `tempfile` из dev- в обычные зависимости ядра | `crates/livingdocs-core/src/edits.rs`, `lib.rs`, `sync.rs`, `Cargo.toml` | `cargo check --workspace --tests` → OK |
+| 2 | Тесты зеркала: в нём файлы пакетов (`CONTEXT.md`, `docs/adr/…`, `docs/client/F-001.md`, `src/lib.rs`), строка с секретом вырезана; нет `.env`, `notes.txt`, `tests/fixtures/sample.rs`, PDF и ссылки (ссылка — с пропуском, если ОС её не даёт); зеркало удалено после прогона и после ошибки модели, ошибка доходит как `SyncError::EditModel` | `crates/livingdocs-core/tests/edits.rs` | `cargo test -p livingdocs-core --test edits mirror` → FAIL: модель не вызвана (снимок зеркала пуст) |
+| 3 | Зеркало: файлы из «Файлов проекта» (кроме пропущенных и не собранных пакетов и PDF), каждый — через `read_document` с вырезанием секретов; папка во временном каталоге, удаляется guard-ом при любом исходе | `edits.rs` | то же → PASS |
+| 4 | Тест задания: все реплики по порядку с номерами `[1]`, `[2]`…, правила (один файл, один фрагмент, дословно и один раз, без новых и удалённых файлов, язык файла, обоснование на русском) и список путей, которые можно менять | `tests/edits.rs` | `… --test edits request` → FAIL: задание пусто |
+| 5 | Задание: строка реплики выносится из `draft_request` в общую функцию модуля `discussion`; список путей — правила черновика по тем же «Файлам проекта», без второй компоновки | `edits.rs`, `discussion.rs` | `… --test edits` → PASS; `… --test discussion_draft` → PASS |
+| 6 | Тесты отказа: правка в `docs/client/originals/…`, в несуществующий файл, в `src/lib.rs`, с `..`, с пустым прежним фрагментом — `refused` с причиной | `tests/edits.rs` | `… --test edits refused` → FAIL: правок 0 |
+| 7 | Проверка пути — правилами черновика, существование — `document_file::read`; причина без повтора пути | `edits.rs` | то же → PASS |
+| 8 | Тесты устаревших: фрагмент дважды и ни разу — `stale`; фрагмент с пометкой вырезанной строки — `stale` с причиной «задевает строку, похожую на секрет»; фрагмент с LF в файле с CRLF — `fit` | `tests/edits.rs` | `… --test edits stale` → FAIL |
+| 9 | Поиск фрагмента без различия CRLF/LF, с подсчётом перекрывающихся вхождений | `edits.rs` | то же → PASS |
+| 10 | Тест годной правки: слой, номер реплики, обоснование, дифф с двумя соседними строками (литерал), хеш файла; предупреждение о PDF-двойнике | `tests/edits.rs` | `… --test edits fit` → FAIL |
+| 11 | Дифф — `line_diff` по файлу до и после замены, крайние «без изменений» обрезаны до двух строк; слой — по пакету файла; `pdf_twin` из `discussion` становится `pub(crate)` | `edits.rs`, `discussion.rs` | то же → PASS |
+| 12 | Тест: пустое и повреждённое обсуждение — отказ до вызова модели | `tests/edits.rs` | `… --test edits discussion` → FAIL: модель вызвана |
+| 13 | Проверка обсуждения до сборки зеркала | `edits.rs` | то же → PASS |
+| 14 | Тест фейковой модели: на тестовом проекте — три правки: годная, устаревшая, в оригиналы | `tests/edits.rs` | `… --test edits fake` → FAIL: правок 0 |
+| 15 | `FakeEditModel`: первая непустая строка первого `.md` в `docs/` зеркала (не оригиналы) — годная правка; фрагмент, которого нет в том же файле, — устаревшая; `docs/client/originals/brief.md` — отброшенная | `crates/livingdocs-core/src/fake_edit_model.rs`, `lib.rs` | то же → PASS |
+| 16 | Tauri-тесты: при фейковом провайдере — JSON-форма предложения (`state`, `reason`, `layer`, `diff`); при настоящем — `edit_model`-отказ «появится с Claude Code», модель не вызвана | `src-tauri/src/commands.rs` (тесты) | `cargo test -p livingdocs --lib propose` → FAIL |
+| 17 | `AppState::propose_edits` и команда `propose_edits`; регистрация в `lib.rs`; `ErrorKind::EditModel` | `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` | то же → PASS |
+| 18 | Тесты окна: «Предложить правки» неактивна в пустом обсуждении с подписью почему; во время прогона неактивна; список с файлом, слоем, диффом, обоснованием и номером реплики; устаревшие и отброшенные с причиной; «Закрыть» закрывает, других команд не вызывает | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → FAIL: кнопки нет |
+| 19 | Типы и вызов в `api.ts`; окно списка `EditsModal` (дифф — общий `DiffView` из `DraftModal`); кнопка рядом с «Оформить документ» | `src/api.ts`, `src/EditsModal.tsx`, `src/DraftModal.tsx`, `src/ChatPanel.tsx`, `src/App.css` | то же → PASS; `npx tsc --noEmit` → OK |
+
+**Итоговая проверка:** команды Tauri и типы IPC меняются — integration-уровень: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace -j 1` (через очередь) → 0 failures; `npm test` → 0 failures; `npx tsc --noEmit`. Демо из тикета — в живом окне через CDP (фейковый провайдер, LivingDocs, две реплики → три правки, «Закрыть» → `git status` и обсуждение без изменений).
