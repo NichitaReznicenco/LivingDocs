@@ -13,6 +13,7 @@ use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
 };
 use crate::discussion::DiscussionError;
+use crate::edits::EditModelError;
 use crate::git;
 use crate::manifest::{FileManifestStore, LastSync, Manifest, ManifestError};
 use crate::package::PackageKind;
@@ -143,6 +144,10 @@ pub enum SyncError {
     Refused(String),
     #[error("Документ {path} не записан: {reason}")]
     DocumentNotWritten { path: String, reason: String },
+    #[error("{0}")]
+    EditModel(#[from] EditModelError),
+    #[error("Копия проекта для модели правок не собрана: {0}")]
+    MirrorNotBuilt(std::io::Error),
 }
 
 const OTHER_ACCOUNT_WITHOUT_EMAILS: &str = "Блокнот проекта создан под другим Google-аккаунтом, \

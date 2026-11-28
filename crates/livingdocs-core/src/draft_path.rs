@@ -18,46 +18,69 @@ const CLIENT_DIR: &str = "docs/client";
 /// The client's originals stay as they came (OUT-02).
 const ORIGINALS_DIR: &str = "docs/client/originals";
 
+/// Why a path is no place for a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PathProblem {
+    NotRelative,
+    BadName(String),
+    NotMarkdown,
+    Originals,
+    NotPackaged,
+    Linked,
+}
+
+impl PathProblem {
+    /// Worded for a document drafted from the discussion.
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            Self::NotRelative => {
+                "нужен путь от корня проекта, без «..», например docs/decision.md".to_string()
+            }
+            Self::BadName(part) => format!(
+                "имя «{part}» не годится: точка в начале или в конце, пробел в конце, знаки \
+                 <>:\"|?* или имя устройства Windows"
+            ),
+            Self::NotMarkdown => "документ оформляется только в файл .md (строчными)".to_string(),
+            Self::Originals => {
+                "оригиналы заказчика в docs/client/originals не меняются".to_string()
+            }
+            Self::NotPackaged => "этот файл не попадёт в блокнот — выберите docs/*.md, docs/adr, \
+                                  docs/specs, docs/issues или docs/client"
+                .to_string(),
+            Self::Linked => "ссылка или путь через папку-ссылку".to_string(),
+        }
+    }
+}
+
 /// `path` as typed, with `/` between its parts, once it names a Markdown file of the
 /// documentation the notebook gets; the file and every folder on the way are looked at as they
 /// are, never through a link.
 pub(crate) fn checked(root: &Path, path: &str) -> Result<String, SyncError> {
-    let refused = |reason: &str| Err(refusal(path, reason));
-    let parts = match relative_parts(path) {
-        Some(parts) => parts,
-        None => {
-            return refused("нужен путь от корня проекта, без «..», например docs/decision.md");
-        }
-    };
+    check(root, path).map_err(|problem| refusal(path, &problem.reason()))
+}
+
+pub(crate) fn check(root: &Path, path: &str) -> Result<String, PathProblem> {
+    let parts = relative_parts(path).ok_or(PathProblem::NotRelative)?;
     if let Some(part) = parts.iter().find(|part| !plain_name(part)) {
-        return Err(refusal(
-            path,
-            &format!(
-                "имя «{part}» не годится: точка в начале или в конце, пробел в конце, знаки \
-                 <>:\"|?* или имя устройства Windows"
-            ),
-        ));
+        return Err(PathProblem::BadName(part.to_string()));
     }
     let relative = parts.join("/");
     if !relative.ends_with(MARKDOWN_EXTENSION) {
-        return refused("документ оформляется только в файл .md (строчными)");
+        return Err(PathProblem::NotMarkdown);
     }
     let dir = parts[..parts.len() - 1].join("/");
     let dir_any_case = dir.to_lowercase();
     if dir_any_case == ORIGINALS_DIR || dir_any_case.starts_with(&format!("{ORIGINALS_DIR}/")) {
-        return refused("оригиналы заказчика в docs/client/originals не меняются");
+        return Err(PathProblem::Originals);
     }
     let packaged = TECH_DOCS_DIRS.contains(&dir.as_str())
         || dir == CLIENT_DIR
         || dir.starts_with(&format!("{CLIENT_DIR}/"));
     if !packaged {
-        return refused(
-            "этот файл не попадёт в блокнот — выберите docs/*.md, docs/adr, docs/specs, \
-             docs/issues или docs/client",
-        );
+        return Err(PathProblem::NotPackaged);
     }
     if !stays_inside(root, &relative) {
-        return refused("ссылка или путь через папку-ссылку");
+        return Err(PathProblem::Linked);
     }
     Ok(relative)
 }

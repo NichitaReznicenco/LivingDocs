@@ -192,7 +192,16 @@ export type BackgroundSync = { root: string; finished_at: string } & (
 );
 
 export type CommandError = {
-  kind: "root_not_found" | "provider" | "manifest" | "not_synced" | "busy" | "no_consent" | "refused" | "internal";
+  kind:
+    | "root_not_found"
+    | "provider"
+    | "manifest"
+    | "not_synced"
+    | "busy"
+    | "no_consent"
+    | "refused"
+    | "edit_model"
+    | "internal";
   message: string;
 };
 
@@ -285,6 +294,33 @@ export function draftableDocuments(root: string): Promise<string[]> {
 /** Writes the draft into the project and marks the discussion; refused when the file changed since drafting. */
 export function writeDraft(root: string, draft: DocumentDraft): Promise<void> {
   return invoke<void>("write_draft", { root, draft });
+}
+
+/**
+ * An edit as the app checked it: `remark` is the number of the remark it rests on, `layer` null for a path outside the
+ * project's documentation; a stale or refused one says why in `reason`.
+ */
+export type Edit = {
+  number: number;
+  path: string;
+  layer: Layer | null;
+  old_text: string;
+  new_text: string;
+  rationale: string;
+  remark: number;
+  diff: DiffBlock[];
+} & ({ state: "fit" } | { state: "stale"; reason: string } | { state: "refused"; reason: string });
+
+/** One run of the edit model: its checked edits, each file's hash as it was then, and what to warn of above them. */
+export type EditProposal = {
+  edits: Edit[];
+  file_hashes: Record<string, string>;
+  warnings: string[];
+};
+
+/** Asks the edit model for edits of the project from the whole discussion; writes nothing. */
+export function proposeEdits(root: string): Promise<EditProposal> {
+  return invoke<EditProposal>("propose_edits", { root });
 }
 
 export function generateInfographic(root: string): Promise<InfographicImage> {

@@ -8,6 +8,8 @@ pub mod discussion;
 pub mod document;
 mod document_file;
 mod draft_path;
+pub mod edits;
+pub mod fake_edit_model;
 pub mod fake_provider;
 pub mod git;
 pub mod manifest;

@@ -17,8 +17,8 @@ function lineCount(count: number): string {
 
 const CHANGED_LABELS = { removed: "было", added: "стало" } as const;
 
-/** The file as it was to the draft: what stays is folded, what goes and what comes is shown. */
-function DiffView({ blocks }: { blocks: DiffBlock[] }) {
+/** The file as it was to the draft or edit: what stays is folded, what goes and what comes is shown. */
+export function DiffView({ blocks }: { blocks: DiffBlock[] }) {
   return (
     <div className="modal-text draft-diff">
       {blocks.map((block, index) =>

@@ -15,17 +15,20 @@ import {
   askInDiscussion,
   draftDocument,
   draftableDocuments,
+  EditProposal,
   errorMessage,
   isCommandError,
   latestReport,
   newDiscussion,
   openCitation,
+  proposeEdits,
   readDiscussion,
   summarizeProject,
   writeDraft,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
+import { EditsModal } from "./EditsModal";
 import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
 type Outcome =
@@ -67,6 +70,9 @@ const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
 const DRAFT_NO_CONSENT_ID = "draft-no-consent";
 const DRAFT_WAIT = "Блокнот пишет документ…";
+const EDITS_LABEL = "Предложить правки";
+const EDITS_EMPTY_ID = "edits-empty";
+const EDITS_WAIT = "Модель правок ищет правки…";
 const ANALYSIS_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** Worded as the commit label of a package built from uncommitted edits. */
@@ -463,6 +469,10 @@ export function ChatPanel({
   const [drafting, setDrafting] = useState(false);
   const [shownDraft, setShownDraft] = useState<ShownDraft | null>(null);
   const [draftable, setDraftable] = useState<Draftable>({ state: "loading" });
+  /** The folder edits are being proposed for: its run neither shows nor holds anything in another folder. */
+  const [proposingFor, setProposingFor] = useState<string | null>(null);
+  const [shownEdits, setShownEdits] = useState<EditProposal | null>(null);
+  const [editsFailure, setEditsFailure] = useState<string | null>(null);
   const lastListing = useRef(0);
   /** The path of a draft sent back for rework, offered again by the next «Оформить документ». */
   const reworkPath = useRef("");
@@ -496,9 +506,28 @@ export function ChatPanel({
   const canAsk = !waiting && !blocked && project !== "";
   const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
   const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
-  const canStartNew = !waiting && !blocked && project !== "" && !drafting && shownDraft === null;
+  const proposing = proposingFor === project;
+  const editing = proposing || shownEdits !== null;
+  const canStartNew = !waiting && !blocked && project !== "" && !drafting && shownDraft === null && !editing;
   const canDraft =
-    !waiting && !blocked && project !== "" && !consentMissing && !drafting && draftForm === null && shownDraft === null;
+    !waiting &&
+    !blocked &&
+    project !== "" &&
+    !consentMissing &&
+    !drafting &&
+    draftForm === null &&
+    shownDraft === null &&
+    !editing;
+  const discussed = shownTurns.some(isKept);
+  const canProposeEdits =
+    !waiting &&
+    !blocked &&
+    project !== "" &&
+    discussed &&
+    !editing &&
+    !drafting &&
+    draftForm === null &&
+    shownDraft === null;
 
   function showLatest(requested: string) {
     latestReport(requested)
@@ -515,6 +544,8 @@ export function ChatPanel({
     setStopped(null);
     setDraftForm(null);
     setShownDraft(null);
+    setShownEdits(null);
+    setEditsFailure(null);
     reworkPath.current = "";
     if (project === "") return;
     let cancelled = false;
@@ -627,6 +658,7 @@ export function ChatPanel({
   /** Adds a pending turn and settles it with what `run` brings. */
   async function start(kind: Turn["kind"], shown: string, wait: string, run: () => Promise<Outcome>) {
     const id = ++lastId.current;
+    setEditsFailure(null);
     setTurns((current) => [
       ...current,
       { id, kind, project, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" },
@@ -772,6 +804,22 @@ export function ChatPanel({
     setShownDraft(null);
   }
 
+  /** A proposal or refusal that comes for a folder no longer shown is dropped. */
+  async function proposeShownEdits() {
+    if (!canProposeEdits) return;
+    const proposedFor = project;
+    setProposingFor(proposedFor);
+    setEditsFailure(null);
+    try {
+      const proposal = await proposeEdits(proposedFor);
+      if (shownProject.current === proposedFor) setShownEdits(proposal);
+    } catch (failure) {
+      if (shownProject.current === proposedFor) setEditsFailure(errorMessage(failure));
+    } finally {
+      setProposingFor((running) => (running === proposedFor ? null : running));
+    }
+  }
+
   async function openSource(pkg: string, cited: string) {
     const id = ++lastOpen.current;
     setOpened({ state: "loading", title: pkg, cited });
@@ -891,6 +939,30 @@ export function ChatPanel({
             Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.
           </p>
         )}
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canProposeEdits}
+          aria-describedby={project !== "" && !discussed ? EDITS_EMPTY_ID : undefined}
+          onClick={() => void proposeShownEdits()}
+        >
+          {EDITS_LABEL}
+        </button>
+        {project !== "" && !discussed && (
+          <p id={EDITS_EMPTY_ID} className="hint">
+            Предлагать правки не из чего: обсуждение пусто.
+          </p>
+        )}
+        {proposing && (
+          <p role="status" className="chat-wait">
+            {EDITS_WAIT}
+          </p>
+        )}
+        {editsFailure !== null && (
+          <p role="alert" className="error">
+            {editsFailure}
+          </p>
+        )}
         {confirmingNew ? (
           <div className="chat-confirm">
             <p>{NEW_DISCUSSION_QUESTION}</p>
@@ -999,6 +1071,7 @@ export function ChatPanel({
           onDiscard={() => closeDraft(false)}
         />
       )}
+      {shownEdits && <EditsModal proposal={shownEdits} onClose={() => setShownEdits(null)} />}
     </section>
   );
 }

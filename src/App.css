@@ -1026,6 +1026,60 @@ button.tree-open:hover {
   margin: 10px 16px 0;
 }
 
+.edits {
+  flex: 1;
+  margin: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.edit {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.edit .modal-text {
+  flex: none;
+  padding: 6px 0;
+  overflow: visible;
+}
+
+.edit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+
+.edit-head .modal-path {
+  margin: 0;
+}
+
+.edit-number {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.edit-problem {
+  margin: 4px 0 0;
+}
+
+.edit-stale .diff-block,
+.edit-refused .diff-block {
+  opacity: 0.6;
+}
+
+.edit-rationale {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .draft-actions {
   display: flex;
   flex-wrap: wrap;

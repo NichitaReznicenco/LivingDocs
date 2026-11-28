@@ -21,7 +21,7 @@ use crate::draft_path;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::parse_built_at;
-use crate::project_files::project_files;
+use crate::project_files::{PackageFiles, project_files};
 use crate::provider::{Answer, NotebookProvider, Reference};
 use crate::report_files;
 use crate::secrets::{REDACTED_LINE, redact};
@@ -379,7 +379,7 @@ pub fn draft_document(
 /// The PDF of the same name in the same folder, which the draft leaves as it is, named as it lies:
 /// the extension in any case, as the composer takes a twin. Looked at as it lies, never through a
 /// link.
-fn pdf_twin(root: &Path, path: &str) -> Option<String> {
+pub(crate) fn pdf_twin(root: &Path, path: &str) -> Option<String> {
     let (dir, stem) = path.strip_suffix(".md")?.rsplit_once('/')?;
     fs::read_dir(root.join(dir))
         .ok()?
@@ -421,12 +421,16 @@ pub fn draftable_documents(
     root: &Path,
     manifests: &FileManifestStore,
 ) -> Result<Vec<String>, SyncError> {
-    let listed: BTreeSet<String> = project_files(root, manifests)?
-        .into_iter()
-        .flat_map(|package| package.files)
-        .filter_map(|file| draft_path::checked(root, &file).ok())
+    Ok(draftable_in(root, &project_files(root, manifests)?))
+}
+
+pub(crate) fn draftable_in(root: &Path, packages: &[PackageFiles]) -> Vec<String> {
+    let listed: BTreeSet<String> = packages
+        .iter()
+        .flat_map(|package| &package.files)
+        .filter_map(|file| draft_path::checked(root, file).ok())
         .collect();
-    Ok(listed.into_iter().collect())
+    listed.into_iter().collect()
 }
 
 const SECRETS_LEFT_OUT: &str = "Строки документа, похожие на секрет, не ушли в блокнот: он их не \
@@ -541,12 +545,7 @@ fn draft_request(discussion: &Discussion, path: &str, current: Option<&str>) -> 
     let remarks = discussion
         .remarks
         .iter()
-        .map(|remark| match remark.kind {
-            RemarkKind::Question => format!("Вопрос: {}", remark.text),
-            RemarkKind::Answer => format!("Ответ: {}", citing::without_footnotes(&remark.text)),
-            RemarkKind::Summary => format!("Сводка: {}", citing::without_footnotes(&remark.text)),
-            RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
-        })
+        .map(remark_line)
         .collect::<Vec<_>>();
     let remarks = if remarks.is_empty() {
         "Обсуждения ещё не было.".to_string()
@@ -569,6 +568,17 @@ fn draft_request(discussion: &Discussion, path: &str, current: Option<&str>) -> 
         ),
     };
     format!("Ниже — обсуждение проекта, реплики по порядку.\n\n{remarks}\n\n{task}")
+}
+
+/// A remark as a model is told it, secrets and all: an answer without its footnotes, whose
+/// references the model never sees.
+pub(crate) fn remark_line(remark: &Remark) -> String {
+    match remark.kind {
+        RemarkKind::Question => format!("Вопрос: {}", remark.text),
+        RemarkKind::Answer => format!("Ответ: {}", citing::without_footnotes(&remark.text)),
+        RemarkKind::Summary => format!("Сводка: {}", citing::without_footnotes(&remark.text)),
+        RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
+    }
 }
 
 const GROUNDING: &str = "Опирайся на документацию заказчика, техническую документацию и код \
