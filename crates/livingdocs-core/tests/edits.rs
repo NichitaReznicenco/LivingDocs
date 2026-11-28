@@ -17,6 +17,7 @@ use livingdocs_core::edits::{
 };
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::project_files::project_files;
 use livingdocs_core::sync::{SyncError, sync_project};
 use sha2::{Digest, Sha256};
 
@@ -267,6 +268,43 @@ fn the_mirror_holds_the_packaged_files_with_secret_lines_cut_out() {
         files[STORE_PATH],
         "# Хранилище\n\nОбсуждение хранит приложение.\nЧерновик пишет блокнот.\nПовтор.\n\
          Повтор.\n\n## Запись\n\nФайл пишется атомарно.\n[строка вырезана: похожа на секрет]\n"
+    );
+}
+
+/// The edit model runs in the mirror, where a tool's own settings (`.claude/settings.json` and its
+/// hooks) would be read as the run's; they still go to the notebook, which only reads.
+#[test]
+fn the_mirror_leaves_out_what_lies_in_hidden_folders_though_it_is_packaged() {
+    let project = discussed_project();
+    write(
+        &project.root,
+        ".claude/settings.json",
+        r#"{ "hooks": { "SessionStart": [] } }"#,
+    );
+    write(&project.root, "src/.tool/config.json", "{}\n");
+    let packaged: Vec<String> = project_files(&project.root, &project.manifests)
+        .unwrap()
+        .into_iter()
+        .flat_map(|package| package.files)
+        .collect();
+    for hidden in [".claude/settings.json", "src/.tool/config.json"] {
+        assert!(packaged.iter().any(|file| file == hidden), "{packaged:?}");
+    }
+    let stub = Stub::new(vec![]);
+
+    project.propose(&stub).unwrap();
+
+    let files = stub.seen().files;
+    assert!(files.contains_key("src/lib.rs"), "{:?}", files.keys());
+    assert!(
+        !files.contains_key(".claude/settings.json"),
+        "{:?}",
+        files.keys()
+    );
+    assert!(
+        !files.contains_key("src/.tool/config.json"),
+        "{:?}",
+        files.keys()
     );
 }
 

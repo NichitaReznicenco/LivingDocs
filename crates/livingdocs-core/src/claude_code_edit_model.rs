@@ -62,6 +62,7 @@ impl<R: EditRunner> EditModel for ClaudeCodeEditModel<R> {
             "-p",
             "--safe-mode",
             "--restricted",
+            "--strict-mcp-config",
             "--tools",
             READ_ONLY_TOOLS,
             "--no-session-persistence",

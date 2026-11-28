@@ -82,11 +82,12 @@ fn runs_claude_read_only_in_the_mirror_with_the_request_on_stdin() {
     assert_eq!(call.cwd, mirror.path());
     assert_eq!(call.stdin, "Ниже — обсуждение проекта.\n\n[1] Вопрос");
     assert_eq!(
-        call.args[..9],
+        call.args[..10],
         [
             "-p",
             "--safe-mode",
             "--restricted",
+            "--strict-mcp-config",
             "--tools",
             "Read,Grep,Glob",
             "--no-session-persistence",
@@ -95,7 +96,7 @@ fn runs_claude_read_only_in_the_mirror_with_the_request_on_stdin() {
             "--json-schema",
         ]
     );
-    let schema: serde_json::Value = serde_json::from_str(&call.args[9]).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&call.args[10]).unwrap();
     assert_eq!(
         schema,
         json!({
@@ -121,7 +122,7 @@ fn runs_claude_read_only_in_the_mirror_with_the_request_on_stdin() {
             "additionalProperties": false
         })
     );
-    assert_eq!(call.args[10..], ["--model", "sonnet", "--effort", "medium"]);
+    assert_eq!(call.args[11..], ["--model", "sonnet", "--effort", "medium"]);
 }
 
 #[test]
