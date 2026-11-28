@@ -378,7 +378,7 @@ fn a_notebook_synced_on_a_later_commit_than_the_one_checked_out_is_marked_withou
 fn a_report_too_large_for_one_question_is_refused_before_asking() {
     let provider = Scripted::new(vec![]);
     let project = synced_project(&provider);
-    let long = "а".repeat(100_000);
+    let long = "а".repeat(3_500);
     write(
         &project.root,
         REPORT_JSON,
@@ -393,7 +393,7 @@ fn a_report_too_large_for_one_question_is_refused_before_asking() {
 
     match error {
         SyncError::Refused(message) => {
-            assert!(message.contains("из 100000"), "{message}");
+            assert!(message.contains("из 3500"), "{message}");
             assert!(
                 message.contains("docs/mismatches/2026-11-08-0346.md"),
                 "{message}"
