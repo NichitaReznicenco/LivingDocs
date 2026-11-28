@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset, Timelike};
 use serde::{Deserialize, Serialize};
-use similar::{ChangeTag, TextDiff};
 use thiserror::Error;
 
 use crate::analysis::{MismatchReport, SavedReport};
@@ -16,15 +15,17 @@ use crate::chat::{self, ChatAnswer, Citation};
 use crate::citing;
 use crate::composer::is_pdf;
 use crate::document::Catalog;
+use crate::document_file;
+pub use crate::document_file::{DiffBlock, DiffKind};
 use crate::draft_path;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
-use crate::package::{hex_sha256, parse_built_at};
+use crate::package::parse_built_at;
 use crate::project_files::project_files;
 use crate::provider::{Answer, NotebookProvider, Reference};
 use crate::report_files;
 use crate::secrets::{REDACTED_LINE, redact};
-use crate::store_file::{project_key_name, write_json_atomically, write_new};
+use crate::store_file::{project_key_name, write_json_atomically};
 use crate::sync::{
     Freshness, SyncError, lost_notebook, notebook_freshness, project_key, synced_notebook,
 };
@@ -297,21 +298,6 @@ pub struct DocumentDraft {
     pub warnings: Vec<String>,
 }
 
-/// Consecutive lines, without their endings, that the draft keeps, drops or brings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiffBlock {
-    pub kind: DiffKind,
-    pub lines: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiffKind {
-    Unchanged,
-    Removed,
-    Added,
-}
-
 /// What one question to the notebook may carry. Measured live (046): the server rejects a question
 /// past a token-like threshold, first reached by English prose at ~4,500 characters; this keeps a
 /// margin for code and identifiers.
@@ -331,7 +317,7 @@ pub fn draft_document(
     let key = project_key(root)?;
     let typed = path;
     let path = draft_path::checked(root, typed)?;
-    let current = current_document(&root.join(&path), typed)?;
+    let current = document_file::read(&root.join(&path), typed)?;
     let current_text = current.as_ref().map(|current| current.text.as_str());
     let request = draft_request(&discussions.load(&key)?, &path, current_text);
     let length = request.chars().count();
@@ -383,35 +369,11 @@ pub fn draft_document(
     }
     Ok(DocumentDraft {
         path,
-        diff: line_diff(current_text.unwrap_or(""), &text),
+        diff: document_file::line_diff(current_text.unwrap_or(""), &text),
         text,
         base_hash: current.map(|current| current.hash),
         warnings,
     })
-}
-
-/// Lines are compared without their endings, so a file checked out with CRLF and a notebook
-/// answering with LF differ only where the words do.
-fn line_diff(before: &str, after: &str) -> Vec<DiffBlock> {
-    let before: Vec<&str> = before.lines().collect();
-    let after: Vec<&str> = after.lines().collect();
-    let mut blocks: Vec<DiffBlock> = Vec::new();
-    for change in TextDiff::from_slices(&before, &after).iter_all_changes() {
-        let kind = match change.tag() {
-            ChangeTag::Equal => DiffKind::Unchanged,
-            ChangeTag::Delete => DiffKind::Removed,
-            ChangeTag::Insert => DiffKind::Added,
-        };
-        let line = change.value().to_string();
-        match blocks.last_mut() {
-            Some(last) if last.kind == kind => last.lines.push(line),
-            _ => blocks.push(DiffBlock {
-                kind,
-                lines: vec![line],
-            }),
-        }
-    }
-    blocks
 }
 
 /// The PDF of the same name in the same folder, which the draft leaves as it is, named as it lies:
@@ -465,63 +427,6 @@ pub fn draftable_documents(
         .filter_map(|file| draft_path::checked(root, &file).ok())
         .collect();
     Ok(listed.into_iter().collect())
-}
-
-/// The document as it lies on disk, with the SHA-256 of its bytes.
-struct CurrentDocument {
-    text: String,
-    hash: String,
-}
-
-/// `None` when nothing lies at `target`. The path is checked already, so it is no link and no
-/// folder on the way is one; a folder or a file not in UTF-8 is refused.
-fn current_document(target: &Path, typed: &str) -> Result<Option<CurrentDocument>, SyncError> {
-    let unreadable =
-        |error: io::Error| draft_path::refusal(typed, &format!("файл не читается: {error}"));
-    match fs::symlink_metadata(target) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(unreadable(error)),
-        Ok(metadata) if !metadata.is_file() => {
-            return Err(draft_path::refusal(typed, "это не файл"));
-        }
-        Ok(_) => {}
-    }
-    same_name_on_disk(target, typed)?;
-    let bytes = fs::read(target).map_err(unreadable)?;
-    let hash = hex_sha256(&bytes);
-    let text = String::from_utf8(bytes)
-        .map_err(|_| draft_path::refusal(typed, "файл не в кодировке UTF-8"))?;
-    let text = match text.strip_prefix(BYTE_ORDER_MARK) {
-        Some(rest) => rest.to_string(),
-        None => text,
-    };
-    Ok(Some(CurrentDocument { text, hash }))
-}
-
-const BYTE_ORDER_MARK: char = '\u{FEFF}';
-
-/// A file system that ignores case finds `store.md` for `Store.md`, and writing the draft would
-/// rename the file: the name must be typed as it lies.
-fn same_name_on_disk(target: &Path, typed: &str) -> Result<(), SyncError> {
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return Ok(());
-    };
-    let wanted = name.to_string_lossy().to_lowercase();
-    let on_disk = fs::read_dir(dir)
-        .map_err(|error| draft_path::refusal(typed, &format!("папка не читается: {error}")))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name())
-        .find(|entry| entry.to_string_lossy().to_lowercase() == wanted);
-    match on_disk {
-        Some(real) if real != name => Err(draft_path::refusal(
-            typed,
-            &format!(
-                "на диске файл называется `{}` — введите имя так же",
-                real.to_string_lossy()
-            ),
-        )),
-        _ => Ok(()),
-    }
 }
 
 const SECRETS_LEFT_OUT: &str = "Строки документа, похожие на секрет, не ушли в блокнот: он их не \
@@ -609,11 +514,11 @@ pub fn write_draft(
         reason: error.to_string(),
     };
     let changed = || draft_path::refusal(&draft.path, CHANGED_SINCE_DRAFTING);
-    let on_disk = current_document(&target, &draft.path)?.map(|current| current.hash);
+    let on_disk = document_file::read(&target, &draft.path)?.map(|current| current.hash);
     if on_disk != draft.base_hash {
         return Err(changed());
     }
-    match write_document(&target, draft.text.as_bytes(), draft.base_hash.is_none()) {
+    match document_file::write(&target, draft.text.as_bytes(), draft.base_hash.is_none()) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
         Err(error) => return Err(not_written(error)),
@@ -628,29 +533,6 @@ pub fn write_draft(
 }
 
 const CHANGED_SINCE_DRAFTING: &str = "файл изменился после оформления — оформите заново";
-
-/// Writes the document through `.<name>.livingdocs.tmp` beside it: a dot name the composer
-/// skips, and one no file of the project is expected to have. A new document is linked into
-/// place, which fails with `AlreadyExists` rather than replace a file that appeared since the
-/// check; a file system without hard links falls back to a rename.
-fn write_document(target: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
-    let dir = target.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let temp = dir.join(format!(".{name}.livingdocs.tmp"));
-    write_new(&temp, bytes)?;
-    let placed = if new {
-        match fs::hard_link(&temp, target) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => fs::rename(&temp, target),
-            linked => linked.and_then(|()| fs::remove_file(&temp)),
-        }
-    } else {
-        fs::rename(&temp, target)
-    };
-    placed.inspect_err(|_| {
-        let _ = fs::remove_file(&temp);
-    })
-}
 
 /// The remarks in order, then the task, and the document's current text after it when there is
 /// one. Old answers lose their footnotes: the notebook would see numbers without the references

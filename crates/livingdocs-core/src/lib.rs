@@ -6,6 +6,7 @@ pub mod composer;
 pub mod consent;
 pub mod discussion;
 pub mod document;
+mod document_file;
 mod draft_path;
 pub mod fake_provider;
 pub mod git;
