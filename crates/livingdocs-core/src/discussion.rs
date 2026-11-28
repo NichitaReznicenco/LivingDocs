@@ -312,8 +312,10 @@ pub enum DiffKind {
     Added,
 }
 
-/// What one question to the notebook may carry; a guess until a live notebook tells (046).
-const MAX_QUESTION_CHARS: usize = 100_000;
+/// What one question to the notebook may carry. Measured live (046): the server rejects a question
+/// past a token-like threshold, first reached by English prose at ~4,500 characters; this keeps a
+/// margin for code and identifiers.
+const MAX_QUESTION_CHARS: usize = 3_500;
 
 /// Asks the notebook to write the document at `path` from the whole discussion, its remarks in
 /// order with every secret-looking line cut out: a new one, or the file already there rewritten
