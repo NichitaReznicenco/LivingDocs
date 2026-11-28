@@ -10,15 +10,17 @@ import {
   defaultProjectRoot,
   errorMessage,
   getConsent,
+  getEditModelConsent,
   getSettings,
   isCommandError,
   lastBackgroundSync,
   notebookFreshness,
   saveSettings,
   setConsent,
+  setEditModelConsent,
   syncProject,
 } from "./api";
-import { ChatPanel } from "./ChatPanel";
+import { ChatPanel, EditModelConsent } from "./ChatPanel";
 import { KIND_NAMES } from "./kinds";
 import { MediaPanel } from "./MediaPanel";
 import { ProjectFiles } from "./ProjectFiles";
@@ -99,13 +101,22 @@ function useStaleNotebook() {
 
 const CONSENT_LABEL = "Разрешаю отправлять этот проект в Gemini Notebook";
 const NO_CONSENT_HINT = "Синхронизация недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+const EDIT_MODEL_CONSENT_LABEL = "Разрешаю отправлять этот проект в Claude Code (Anthropic)";
+
+type ConsentApi = {
+  read: (root: string) => Promise<ConsentState>;
+  write: (root: string, allowed: boolean) => Promise<ConsentState>;
+};
+
+const NOTEBOOK_CONSENT: ConsentApi = { read: getConsent, write: setConsent };
+const EDIT_MODEL_CONSENT: ConsentApi = { read: getEditModelConsent, write: setEditModelConsent };
 
 /**
- * The project's upload consent, asked only for the real provider: the fake one sends nothing
- * anywhere. `consent` is null until the answer for the folder now typed has come, so a sync never
- * runs on another folder's consent. Only the latest request may update the result.
+ * One of the project's upload consents, asked only for the real provider: the fake one sends nothing
+ * anywhere. `consent` is null until the answer for the folder now typed has come, so nothing is ever sent
+ * on another folder's consent. Only the latest request may update the result.
  */
-function useConsent(root: string, provider: Settings["provider"] | null) {
+function useConsent(root: string, provider: Settings["provider"] | null, { read, write }: ConsentApi) {
   const [answer, setAnswer] = useState<{ root: string; state: ConsentState } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -116,21 +127,21 @@ function useConsent(root: string, provider: Settings["provider"] | null) {
     const id = ++latest.current;
     setError(null);
     if (!needed || root === "") return;
-    getConsent(root)
+    read(root)
       .then((state) => {
         if (id === latest.current) setAnswer({ root, state });
       })
       .catch(() => {
         if (id === latest.current) setAnswer(null);
       });
-  }, [root, needed]);
+  }, [root, needed, read]);
 
   async function change(allowed: boolean) {
     const id = ++latest.current;
     setError(null);
     setSaving(true);
     try {
-      const state = await setConsent(root, allowed);
+      const state = await write(root, allowed);
       if (id === latest.current) setAnswer({ root, state });
     } catch (failure) {
       if (id === latest.current) setError(errorMessage(failure));
@@ -309,8 +320,16 @@ export function SyncPanel() {
   const { stale, problem: freshnessProblem, check } = useStaleNotebook();
   const rootRef = useRef(root);
   rootRef.current = root;
-  const consent = useConsent(root.trim(), provider);
+  const consent = useConsent(root.trim(), provider, NOTEBOOK_CONSENT);
   const noConsent = consent.needed && consent.consent?.allowed !== true;
+  const editModelConsent = useConsent(root.trim(), provider, EDIT_MODEL_CONSENT);
+  const editModelConsentState: EditModelConsent = !editModelConsent.needed
+    ? "given"
+    : editModelConsent.consent === null
+      ? "unknown"
+      : editModelConsent.consent.allowed
+        ? "given"
+        : "missing";
   const showNoConsentHint = consent.needed && consent.consent?.allowed === false && root.trim() !== "";
   const markShown = useBackgroundSync(root.trim(), (polledRoot, record) => {
     if (record.result === "synced") {
@@ -419,6 +438,25 @@ export function SyncPanel() {
                   {consent.error}
                 </p>
               )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={editModelConsent.consent?.allowed === true}
+                  disabled={editModelConsent.consent === null || editModelConsent.saving}
+                  onChange={(event) => void editModelConsent.change(event.currentTarget.checked)}
+                />
+                {EDIT_MODEL_CONSENT_LABEL}
+              </label>
+              {editModelConsent.consent?.problem && (
+                <p role="alert" className="error">
+                  {editModelConsent.consent.problem}
+                </p>
+              )}
+              {editModelConsent.error && (
+                <p role="alert" className="error">
+                  {editModelConsent.error}
+                </p>
+              )}
             </div>
           )}
         </form>
@@ -475,6 +513,7 @@ export function SyncPanel() {
           blocked={savingSettings}
           syncing={busy}
           consentMissing={noConsent}
+          editModelConsent={editModelConsentState}
           onDocumentWritten={refreshFiles}
         />
       </main>

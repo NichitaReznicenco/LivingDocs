@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"duration_ms":30120,"num_turns":4,"result":"","session_id":"1f2e3d4c-5b6a-7980-a1b2-c3d4e5f6a7b8","total_cost_usd":0.0655,"structured_output":{"edits":[{"file":"docs/specs/store.md","before":"Черновик пишет блокнот.","after":"Черновик пишет блокнот по тексту с диска."}]}}

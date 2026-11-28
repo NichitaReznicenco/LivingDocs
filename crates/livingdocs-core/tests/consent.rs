@@ -204,3 +204,108 @@ fn consent_behind_a_link_is_an_error() {
 
     assert!(consent::read(&root).is_err());
 }
+
+#[test]
+fn edit_model_consent_is_written_beside_the_notebook_one_and_leaves_it_alone() {
+    let (_dir, root) = project();
+    consent::write(&root, true).unwrap();
+
+    consent::write_edit_model(&root, true).unwrap();
+
+    assert_eq!(
+        consent_json(&root),
+        serde_json::json!({ "notebook_upload": true, "edit_model_upload": true })
+    );
+    assert!(consent::read(&root).unwrap());
+    assert!(consent::read_edit_model(&root).unwrap());
+}
+
+#[test]
+fn notebook_consent_does_not_allow_the_edit_model() {
+    let (_dir, root) = project();
+
+    consent::write(&root, true).unwrap();
+
+    assert!(!consent::read_edit_model(&root).unwrap());
+}
+
+#[test]
+fn edit_model_consent_does_not_allow_the_notebook() {
+    let (_dir, root) = project();
+
+    consent::write_edit_model(&root, true).unwrap();
+
+    assert!(!consent::read(&root).unwrap());
+    assert_eq!(
+        consent_json(&root),
+        serde_json::json!({ "edit_model_upload": true })
+    );
+}
+
+#[test]
+fn withdrawing_the_edit_model_consent_keeps_the_file_with_a_refusal() {
+    let (_dir, root) = project();
+    consent::write_edit_model(&root, true).unwrap();
+
+    consent::write_edit_model(&root, false).unwrap();
+
+    assert_eq!(
+        consent_json(&root),
+        serde_json::json!({ "edit_model_upload": false })
+    );
+    assert!(!consent::read_edit_model(&root).unwrap());
+}
+
+#[test]
+fn edit_model_mark_written_twice_is_an_error_instead_of_the_last_one_winning() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "edit_model_upload": false, "edit_model_upload": true }"#,
+    )
+    .unwrap();
+
+    let error = consent::read_edit_model(&root).unwrap_err();
+
+    assert!(
+        error.to_string().contains(".livingdocs.json"),
+        "error does not name the file: {error}"
+    );
+}
+
+#[test]
+fn edit_model_mark_that_is_not_yes_or_no_is_an_error() {
+    let (_dir, root) = project();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "notebook_upload": true, "edit_model_upload": 1 }"#,
+    )
+    .unwrap();
+
+    assert!(consent::read_edit_model(&root).is_err());
+    assert!(consent::read(&root).unwrap());
+}
+
+#[test]
+fn edit_model_consent_in_something_that_is_not_a_file_is_an_error_and_is_left_alone() {
+    let (_dir, root) = project();
+    fs::create_dir(root.join(".livingdocs.json")).unwrap();
+
+    assert!(consent::read_edit_model(&root).is_err());
+    assert!(consent::write_edit_model(&root, true).is_err());
+    assert!(root.join(".livingdocs.json").is_dir());
+}
+
+/// Skipped where the OS does not let this user make links (Windows without developer mode).
+#[test]
+fn edit_model_consent_behind_a_link_is_an_error() {
+    let (dir, root) = project();
+    let elsewhere = dir.path().join("elsewhere.json");
+    fs::write(&elsewhere, r#"{ "edit_model_upload": true }"#).unwrap();
+    if symlink_file(&elsewhere, &root.join(".livingdocs.json")).is_err() {
+        eprintln!("skipped: links are not permitted here");
+        return;
+    }
+
+    assert!(consent::read_edit_model(&root).is_err());
+}

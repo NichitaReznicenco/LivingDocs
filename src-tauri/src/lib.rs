@@ -95,6 +95,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::draftable_documents,
             commands::write_draft,
             commands::propose_edits,
+            commands::cancel_edits,
             commands::analyze,
             commands::analysis_state,
             commands::latest_report,
@@ -105,6 +106,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::media_supported,
             commands::get_consent,
             commands::set_consent,
+            commands::get_edit_model_consent,
+            commands::set_edit_model_consent,
             commands::get_settings,
             commands::save_settings
         ])

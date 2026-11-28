@@ -1,6 +1,8 @@
 pub mod analysis;
+pub mod bounded_process;
 pub mod chat;
 mod citing;
+pub mod claude_code_edit_model;
 pub mod code_files;
 pub mod composer;
 pub mod consent;

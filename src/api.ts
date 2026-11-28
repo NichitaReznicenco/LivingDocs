@@ -216,6 +216,15 @@ export function setConsent(root: string, allowed: boolean): Promise<ConsentState
   return invoke<ConsentState>("set_consent", { root, allowed });
 }
 
+/** The same for the edit model (Claude Code): a mark of its own, which the notebook's neither gives nor takes. */
+export function getEditModelConsent(root: string): Promise<ConsentState> {
+  return invoke<ConsentState>("get_edit_model_consent", { root });
+}
+
+export function setEditModelConsent(root: string, allowed: boolean): Promise<ConsentState> {
+  return invoke<ConsentState>("set_edit_model_consent", { root, allowed });
+}
+
 export function defaultProjectRoot(): Promise<string | null> {
   return invoke<string | null>("default_project_root");
 }
@@ -321,6 +330,11 @@ export type EditProposal = {
 /** Asks the edit model for edits of the project from the whole discussion; writes nothing. */
 export function proposeEdits(root: string): Promise<EditProposal> {
   return invoke<EditProposal>("propose_edits", { root });
+}
+
+/** Ends the edit model's run for this folder, if one goes on; its `proposeEdits` then fails as cancelled. */
+export function cancelEdits(root: string): Promise<void> {
+  return invoke<void>("cancel_edits", { root });
 }
 
 export function generateInfographic(root: string): Promise<InfographicImage> {

@@ -52,6 +52,11 @@ mod imp {
         )
     }
 
+    /// No limit but one: the child and whatever it starts die with the job.
+    pub fn contain(child: &Child) -> io::Result<Job> {
+        assign(child, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)
+    }
+
     fn assign(child: &Child, flags: u32, memory_limit_bytes: usize) -> io::Result<Job> {
         // SAFETY: plain Win32 calls on a job this function owns and the child's live handle;
         // the limit structure outlives the call that reads it.
@@ -98,7 +103,11 @@ mod imp {
         Ok(Job)
     }
 
+    pub fn contain(_child: &Child) -> io::Result<Job> {
+        Ok(Job)
+    }
+
     pub fn hide_window(_command: &mut Command) {}
 }
 
-pub(crate) use imp::{hide_window, limit_memory};
+pub(crate) use imp::{contain, hide_window, limit_memory};
