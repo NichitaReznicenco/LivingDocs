@@ -12,6 +12,7 @@ pub mod edits;
 pub mod fake_edit_model;
 pub mod fake_provider;
 pub mod git;
+mod job;
 pub mod manifest;
 pub mod media;
 pub mod notebooklm_provider;

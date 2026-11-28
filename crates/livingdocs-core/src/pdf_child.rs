@@ -11,6 +11,7 @@ use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::job;
 use crate::pdf::{CHILD_COMMAND, MAX_PAGES, Page, PdfProblem};
 use crate::pdf_refusals::{Refusals, key_of};
 
@@ -181,97 +182,4 @@ fn could_be_read(pages: &[Page]) -> bool {
         .iter()
         .all(|page| (1..=MAX_PAGES as u32).contains(&page.number) && !page.text.is_empty());
     !pages.is_empty() && numbers_rise && in_range
-}
-
-#[cfg(windows)]
-mod job {
-    use std::ffi::c_void;
-    use std::io;
-    use std::mem::{size_of, zeroed};
-    use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Child, Command};
-    use std::ptr;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-        JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-    };
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-    /// Closing it kills the child, if it still runs.
-    pub struct Job(HANDLE);
-
-    impl Job {
-        /// Ends every process in the job, so none holds the child's pipes open.
-        pub fn terminate(&self) {
-            // SAFETY: the handle is a live job handle owned by `self`.
-            unsafe { TerminateJobObject(self.0, 1) };
-        }
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            // SAFETY: the handle came from CreateJobObjectW and is closed only here.
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    /// A crash ends the child at once instead of waiting on the error-reporting dialog, and the
-    /// child may start no process of its own.
-    pub fn limit_memory(child: &Child, limit_bytes: usize) -> io::Result<Job> {
-        // SAFETY: plain Win32 calls on a job this function owns and the child's live handle;
-        // the limit structure outlives the call that reads it.
-        unsafe {
-            let handle = CreateJobObjectW(ptr::null(), ptr::null());
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = Job(handle);
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            limits.BasicLimitInformation.ActiveProcessLimit = 1;
-            limits.ProcessMemoryLimit = limit_bytes;
-            let set = SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast::<c_void>(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            if set == 0 || AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(job)
-        }
-    }
-
-    pub fn hide_window(command: &mut Command) {
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-}
-
-/// Only Windows caps the child's memory; elsewhere the child still keeps an abort and the
-/// timeout away from this process.
-#[cfg(not(windows))]
-mod job {
-    use std::io;
-    use std::process::{Child, Command};
-
-    pub struct Job;
-
-    impl Job {
-        pub fn terminate(&self) {}
-    }
-
-    pub fn limit_memory(_child: &Child, _limit_bytes: usize) -> io::Result<Job> {
-        Ok(Job)
-    }
-
-    pub fn hide_window(_command: &mut Command) {}
 }
