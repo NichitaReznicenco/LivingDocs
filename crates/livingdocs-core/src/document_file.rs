@@ -1,0 +1,133 @@
+//! A Markdown file of the project as the app reads, compares and writes it: a draft of the
+//! discussion now, edits later. The rules of where such a file may lie stay in `draft_path`.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use similar::{ChangeTag, TextDiff};
+
+use crate::draft_path;
+use crate::package::hex_sha256;
+use crate::store_file::write_new;
+use crate::sync::SyncError;
+
+/// Consecutive lines, without their endings, that a new text keeps, drops or brings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffBlock {
+    pub kind: DiffKind,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffKind {
+    Unchanged,
+    Removed,
+    Added,
+}
+
+/// Lines are compared without their endings, so a file checked out with CRLF and a notebook
+/// answering with LF differ only where the words do.
+pub(crate) fn line_diff(before: &str, after: &str) -> Vec<DiffBlock> {
+    let before: Vec<&str> = before.lines().collect();
+    let after: Vec<&str> = after.lines().collect();
+    let mut blocks: Vec<DiffBlock> = Vec::new();
+    for change in TextDiff::from_slices(&before, &after).iter_all_changes() {
+        let kind = match change.tag() {
+            ChangeTag::Equal => DiffKind::Unchanged,
+            ChangeTag::Delete => DiffKind::Removed,
+            ChangeTag::Insert => DiffKind::Added,
+        };
+        let line = change.value().to_string();
+        match blocks.last_mut() {
+            Some(last) if last.kind == kind => last.lines.push(line),
+            _ => blocks.push(DiffBlock {
+                kind,
+                lines: vec![line],
+            }),
+        }
+    }
+    blocks
+}
+
+/// The document as it lies on disk, with the SHA-256 of its bytes.
+pub(crate) struct DocumentFile {
+    pub(crate) text: String,
+    pub(crate) hash: String,
+}
+
+/// `None` when nothing lies at `target`. The path is checked already, so it is no link and no
+/// folder on the way is one; a folder or a file not in UTF-8 is refused.
+pub(crate) fn read(target: &Path, typed: &str) -> Result<Option<DocumentFile>, SyncError> {
+    let unreadable =
+        |error: io::Error| draft_path::refusal(typed, &format!("файл не читается: {error}"));
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(error)),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(draft_path::refusal(typed, "это не файл"));
+        }
+        Ok(_) => {}
+    }
+    same_name_on_disk(target, typed)?;
+    let bytes = fs::read(target).map_err(unreadable)?;
+    let hash = hex_sha256(&bytes);
+    let text = String::from_utf8(bytes)
+        .map_err(|_| draft_path::refusal(typed, "файл не в кодировке UTF-8"))?;
+    let text = match text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(rest) => rest.to_string(),
+        None => text,
+    };
+    Ok(Some(DocumentFile { text, hash }))
+}
+
+const BYTE_ORDER_MARK: char = '\u{FEFF}';
+
+/// A file system that ignores case finds `store.md` for `Store.md`, and writing the draft would
+/// rename the file: the name must be typed as it lies.
+fn same_name_on_disk(target: &Path, typed: &str) -> Result<(), SyncError> {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Ok(());
+    };
+    let wanted = name.to_string_lossy().to_lowercase();
+    let on_disk = fs::read_dir(dir)
+        .map_err(|error| draft_path::refusal(typed, &format!("папка не читается: {error}")))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .find(|entry| entry.to_string_lossy().to_lowercase() == wanted);
+    match on_disk {
+        Some(real) if real != name => Err(draft_path::refusal(
+            typed,
+            &format!(
+                "на диске файл называется `{}` — введите имя так же",
+                real.to_string_lossy()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Writes the document through `.<name>.livingdocs.tmp` beside it: a dot name the composer
+/// skips, and one no file of the project is expected to have. A new document is linked into
+/// place, which fails with `AlreadyExists` rather than replace a file that appeared since the
+/// check; a file system without hard links falls back to a rename.
+pub(crate) fn write(target: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
+    let dir = target.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let temp = dir.join(format!(".{name}.livingdocs.tmp"));
+    write_new(&temp, bytes)?;
+    let placed = if new {
+        match fs::hard_link(&temp, target) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => fs::rename(&temp, target),
+            linked => linked.and_then(|()| fs::remove_file(&temp)),
+        }
+    } else {
+        fs::rename(&temp, target)
+    };
+    placed.inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
