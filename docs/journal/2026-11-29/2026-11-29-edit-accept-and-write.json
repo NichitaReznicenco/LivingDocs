@@ -1,0 +1,213 @@
+{
+  "title": "Принятие и запись правок: только принятые, с окончаниями строк файла",
+  "date": "2026-11-29",
+  "slug": "edit-accept-and-write",
+  "accent": { "light": "#2f6f5e", "dark": "#7fc9b3" },
+  "refs": [
+    { "text": "PR #72", "status": "ok", "label": "слит" },
+    { "text": "Тикет 050", "status": "ok", "label": "done" },
+    { "text": "/code-review high", "status": "ok", "label": "5 из 6 исправлено" },
+    { "text": "/verify", "status": "ok", "label": "PASS" }
+  ],
+  "metrics": [
+    { "label": "Тесты Rust", "value": "536 → 552", "note": "cargo test --workspace -j 1" },
+    { "label": "Тесты окна", "value": "170 → 177", "note": "vitest" },
+    { "label": "Находки ревью", "value": "6", "note": "/code-review high: 2 important, 1 pre_existing, 3 nit" }
+  ],
+  "summary": {
+    "outcomes": [
+      "У каждой годной правки выбор «Принять / Отклонить / Не решено»; «Записать принятые» кладёт в проект только принятые.",
+      "Перед записью файл читается с диска заново и каждый фрагмент ищется ещё раз: найденные правки одного файла записываются вместе, ненайденные отпадают как устаревшие.",
+      "Запись меняет только фрагменты: CRLF, отметка порядка байтов и перевод строки в конце остаются, правка одной строки — одна строка в `git diff`.",
+      "Новая реплика обсуждения «итог правок» с числами и изменёнными файлами; лента показывает её строкой, «Оформить документ» передаёт блокноту.",
+      "Ядро не доверяет предложению, которое возвращает окно: путь, состав пакетов и номера проверяются заново, пересекающиеся принятые правки — отказ без изменений на диске."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "npm run tauri dev", "note": "фейковый провайдер: фейковая модель даёт три годные правки, устаревшую и отброшенную" }
+    ],
+    "steps": [
+      "Задать вопрос в чате, нажать «Предложить правки».",
+      "У годных правок выбрать «Принять» или «Отклонить»; остальные остаются «Не решено».",
+      "«Записать принятые» — у каждой правки появляется «Записана / Отклонена / Без решения / Отпала: …», сверху итог.",
+      "«Закрыть» — итог остаётся строкой в ленте, записанный файл в «Файлах проекта» помечен «изменён — синхронизируйте».",
+      "«Закрыть» или Esc без записи ничего не меняют и итога не оставляют."
+    ],
+    "behavior": [
+      { "where": "Окно «Предложенные правки»", "before": "только список, принимать нельзя", "after": "выбор у каждой годной правки и «Записать принятые»" },
+      { "where": "Файл изменился после прогона", "before": "—", "after": "записываются правки, чьи фрагменты остались на месте, с предупреждением; остальные отпадают" },
+      { "where": "Файл не удалось записать", "before": "—", "after": "его правки отпадают «файл не записан», другие файлы записываются, итог называет только записанные" },
+      { "where": "Лента обсуждения", "before": "вопросы, ответы, сводки, оформленные документы", "after": "плюс строка «Итог правок: предложено N, записано, отклонено, отпало»" }
+    ],
+    "limits": [
+      "Между файлами атомарности нет: прерванная запись может оставить часть файлов записанными, но ни одного наполовину.",
+      "«Файлы проекта» помечают изменённым весь пакет, а не только записанный файл.",
+      "Запись, где все принятые отпали, всё равно оставляет итог «записано 0».",
+      "Пересечения в окне не гасятся (тикет 051): ядро отказывает при записи."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Операция `edits::write_accepted`", "before": "модуль правок только предлагал", "after": "предложение, решения, манифесты, обсуждения → итог по каждой правке" },
+      { "scope": "arch", "kind": "new", "what": "`RemarkKind::Edits` — реплика «итог правок»", "before": "четыре вида реплик", "after": "пятый вид; текст — строка итога, `remark_line` передаёт её как есть" },
+      { "scope": "arch", "kind": "new", "what": "Tauri `write_edits(root, proposal, accepted, rejected)`", "before": "—", "after": "JSON `EditsWritten`: исходы, счётчики, строка итога, предупреждения" },
+      { "scope": "code", "kind": "new", "what": "`FileText` — поиск без различия CRLF/LF и замена на месте", "before": "—", "after": "позиции LF-текста переводятся обратно в исходный" },
+      { "scope": "code", "kind": "changed", "what": "`document_file::DocumentFile.byte_order_mark`", "before": "отметка срезалась молча", "after": "чтение сообщает о ней, запись возвращает" },
+      { "scope": "code", "kind": "refactor", "what": "`offered(root, manifests)`", "before": "фильтр пакетов внутри `propose_edits`", "after": "общий для предложения и записи" },
+      { "scope": "code", "kind": "changed", "what": "`FakeEditModel`", "before": "одна годная правка", "after": "три годные: две строки первого документа и одна второго" },
+      { "scope": "code", "kind": "changed", "what": "`EditsModal`, `ChatPanel`", "before": "список без действий", "after": "выбор, запись, исходы, ход-отметка `edits` в ленте" }
+    ],
+    "overview": [
+      "Окно держит предложение и отдаёт его обратно вместе с номерами принятых и отклонённых. Ядро в `write_accepted` сначала читает обсуждение (повреждённое останавливает запись), проверяет номера, заново собирает список файлов, которые видела бы модель, и раскладывает правки по исходам: устаревшие и отброшенные — «отпала», отклонённые, без решения, принятые — по файлам.",
+      "Запись идёт в два прохода. Первый: по каждому файлу текст читается с диска, фрагменты ищутся ровно один раз, пересечения проверяются, новый текст собирается в памяти. Второй: файлы пишутся по одному через временный файл рядом. Поэтому пересечение во втором файле не оставит записанным первый.",
+      "Обсуждение перечитывается перед сохранением итога, как в `ask_in_discussion`: реплики, сохранённые за время записи, не теряются."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "write_accepted",
+        "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "pub fn write_accepted(root: &Path, proposal: &EditProposal, decisions: &EditDecisions, manifests: &FileManifestStore, discussions: &FileDiscussionStore, at: DateTime<FixedOffset>) -> Result<EditsWritten, SyncError>",
+        "text": [
+          "Каждая правка получает ровно один исход в `BTreeMap<u32, EditFate>`: счётчики сходятся с «предложено». Принятые проходят `recheck` — путь по правилам черновика, принадлежность к пакетам, которые видела модель, пустой прежний фрагмент, пометка вырезанной строки.",
+          "Сбой записи файла не прерывает остальные: его правки получают `Dropped` с текстом ошибки, итог сохраняется. Иначе повторная запись приняла бы уже записанные правки за устаревшие и недосчитала итог."
+        ],
+        "code": "        let fate = match document_file::write(&root.join(&path), bytes.as_bytes(), false) {\n            Ok(()) => {\n                written_files.push(path);\n                EditFate::Written\n            }\n            Err(error) => EditFate::Dropped {\n                reason: format!(\"файл не записан: {error}\"),\n            },\n        };",
+        "lang": "rust"
+      },
+      {
+        "kind": "class",
+        "name": "FileText",
+        "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "struct FileText<'a> { original: &'a str, unified: String, crlf_at: Vec<usize> }",
+        "text": [
+          "Поиск идёт в тексте, где каждый CRLF заменён на LF, а `crlf_at` помнит, где такие LF стоят. Граница найденного фрагмента переводится в исходный текст прибавлением числа выброшенных CR до неё — через `partition_point`.",
+          "Граница прямо перед переводом строки остаётся перед CR этого перевода: заменяется только фрагмент, окончания соседних строк не трогаются, смешанные файлы тоже переживают запись. Новые строки фрагмента берут преобладающее окончание файла."
+        ],
+        "code": "    fn original_at(&self, at: usize) -> usize {\n        at + self.crlf_at.partition_point(|&lf| lf < at)\n    }\n\n    fn ending(&self) -> &'static str {\n        let bare_lf = self.unified.matches('\\n').count() - self.crlf_at.len();\n        if self.crlf_at.len() > bare_lf {\n            \"\\r\\n\"\n        } else {\n            \"\\n\"\n        }\n    }",
+        "lang": "rust"
+      },
+      {
+        "kind": "component",
+        "name": "EditsModal",
+        "where": "src/EditsModal.tsx",
+        "signature": "export function EditsModal({ proposal, onWrite, onClose }: { proposal: EditProposal; onWrite: (accepted: number[], rejected: number[]) => Promise<EditsWritten>; onClose: () => void })",
+        "text": [
+          "Выбор хранится по номеру правки; у годной — `radiogroup` «Решение по правке N». Пока идёт запись, «Закрыть», Esc и щелчок по фону не закрывают окно. После записи выбор исчезает, у каждой правки — исход, сверху строка итога."
+        ]
+      }
+    ],
+    "diagrams": [
+      {
+        "title": "Поток записи",
+        "mermaid": "sequenceDiagram\n  participant W as EditsModal\n  participant T as write_edits\n  participant C as write_accepted\n  participant D as Диск\n  participant S as Обсуждение\n  W->>T: proposal, accepted, rejected\n  T->>C: + manifests, discussions\n  C->>S: load (повреждённое — отказ)\n  C->>C: номера, offered, recheck\n  C->>D: читать файлы, искать фрагменты\n  C->>C: пересечения — отказ\n  C->>D: писать файл за файлом\n  C->>S: перечитать, добавить «итог правок»\n  C-->>W: EditsWritten"
+      },
+      {
+        "title": "Затронутые модули",
+        "mermaid": "flowchart LR\n  M[EditsModal]:::touched --> P[ChatPanel]:::touched\n  P --> A[api.ts]:::touched\n  A --> K[commands.rs write_edits]:::touched\n  K --> E[edits.rs]:::touched\n  E --> F[document_file.rs]:::touched\n  E --> R[discussion.rs]:::touched\n  E --> PF[project_files]\n  classDef touched stroke-width:2px"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/edits.rs", "change": "`write_accepted`, `EditsWritten`/`EditFate`/`EditCounts`, `FileText`, `check_decisions`, `recheck`, `offered`" },
+      { "path": "crates/livingdocs-core/src/discussion.rs", "change": "`RemarkKind::Edits`, `remark_line` для итога; `load`/`save` хранилища — `pub(crate)`" },
+      { "path": "crates/livingdocs-core/src/document_file.rs", "change": "поле `byte_order_mark`, константа `BYTE_ORDER_MARK` наружу" },
+      { "path": "crates/livingdocs-core/src/fake_edit_model.rs", "change": "три годные правки для демо" },
+      { "path": "crates/livingdocs-core/tests/edits.rs", "change": "14 тестов записи и тест фейковой модели под пять правок" },
+      { "path": "src-tauri/src/commands.rs", "change": "`AppState::write_edits`, команда `write_edits`, два теста JSON и без разрешения" },
+      { "path": "src-tauri/src/lib.rs", "change": "регистрация `write_edits`" },
+      { "path": "src/EditsModal.tsx", "change": "выбор, «Записать принятые», исходы, итог, ошибка записи" },
+      { "path": "src/ChatPanel.tsx", "change": "ход-отметка `edits`, `writeShownEdits`, итог в ленте и в `keptRemarks`" },
+      { "path": "src/ChatPanel.test.tsx", "change": "7 тестов принятия и записи" },
+      { "path": "src/api.ts", "change": "`writeEdits`, `EditsWritten`, `EditOutcome`, вид реплики `edits`" },
+      { "path": "src/App.css", "change": "стили выбора, исходов и итога" },
+      { "path": "docs/user-guide.md", "change": "раздел «Принятие и запись правок»" },
+      { "path": "CONTEXT.md", "change": "термин «Итог правок»" },
+      { "path": "docs/issues/050-edit-accept-and-write.md", "change": "«План», Status: done, критерии отмечены" }
+    ],
+    "decisions": [
+      {
+        "title": "Позиции переводятся из LF-текста в исходный, заменяется только фрагмент",
+        "why": "правка одной строки — одна строка в `git diff`, смешанные окончания переживают запись",
+        "rejected": "работать в LF и в конце заменить все `\\n` на окончание файла — смешанный файл стал бы целиком CRLF"
+      },
+      {
+        "title": "Итог — строка в `text` реплики, без отдельного поля",
+        "why": "окно и блокнот показывают одну и ту же формулировку ядра; старые записи обсуждения читаются без изменений",
+        "rejected": "структурированное поле в `Remark` уже сейчас — нужно только 051 для отклонённых правок"
+      },
+      {
+        "title": "«Отпало» считает все незаписанные, кроме отклонённых и без решения",
+        "why": "каждая правка ровно в одной корзине, числа сходятся с «предложено»",
+        "rejected": "считать только принятые, устаревшие при записи — сумма не сходится"
+      },
+      {
+        "title": "Отказ при пересекающихся принятых правках взят из 051",
+        "why": "без него две принятые правки на одни строки испортили бы файл до 051",
+        "rejected": "оставить на 051 или отбрасывать позднюю правку как устаревшую — двойная работа"
+      },
+      {
+        "title": "Сбой записи файла — исход правок, а не ошибка всей записи",
+        "tag": "ревью",
+        "why": "итог честно называет записанное; повторная запись не путает записанное с устаревшим",
+        "rejected": "ранний выход на первом `DocumentNotWritten` — уже записанные файлы оставались без итога"
+      }
+    ],
+    "misses": [
+      {
+        "title": "Baseline встал на ночь",
+        "symptom": "вывод `cargo test` оборвался на `Compiling windows-future`, `test-slot --status` — free",
+        "cause": "машина уснула посреди сборки; процесс `cargo` жил и продолжил после пробуждения",
+        "fix": "дождался уведомления: 536 / 0",
+        "lesson": "оборванный вывод при живом `cargo` и свежем времени записи файла — пауза, а не сбой"
+      },
+      {
+        "title": "Clippy снят из-за нехватки памяти",
+        "symptom": "Background command ... was stopped because the system is running low on memory",
+        "cause": "LSP `rust-analyzer` этой сессии держал ≈800 МБ рядом со сборкой на 6 ГБ RAM",
+        "fix": "остановил дерево `rust-analyzer` (родитель — `claude.exe` сессии), после разрешения перезапустил clippy — exit 0"
+      },
+      {
+        "title": "Ревью нашло доверие к предложению из окна",
+        "symptom": "правка в файл пропущенного пакета записывалась; повторный номер правки тихо проходил",
+        "cause": "`draft_path::check` проверяет папку, а не состав пакетов; номера не проверялись на повтор",
+        "fix": "`offered` + `draftable_in` при записи, отказ при повторе; закрыто тестами",
+        "lesson": "проверки предложения повторять против проекта на момент записи, а не на момент прогона"
+      }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace -j 1", "result": "552 / 0", "status": "ok", "scope": "после ревью" },
+      { "name": "npm test", "result": "177 / 177", "status": "ok" },
+      { "name": "tsc --noEmit", "result": "0", "status": "ok" },
+      { "name": "cargo fmt --check, clippy -D warnings", "result": "чисто", "status": "ok" },
+      { "name": "/code-review high", "result": "5 исправлено, 1 оставлена", "status": "ok" },
+      { "name": "/verify (WebView2 CDP)", "result": "PASS, 4 пробы", "status": "ok" }
+    ],
+    "gatesNote": "/verify шёл на одноразовой git-копии `CONTEXT.md` и `docs/adr`: запись правок меняет файлы открытого проекта.",
+    "log": [
+      { "phase": "План", "text": "«План» в тикете; решены пересечения (отказ записи уже в 050) и счёт «отпало» (все незаписанные)." },
+      { "phase": "Baseline", "text": "cargo 536 / 0 (с паузой на сон машины), vitest 170 / 170." },
+      { "phase": "Ядро", "text": "9 тестов записи RED на заглушке → `write_accepted` и `FileText` → GREEN; тест «Оформить документ» и фейковая модель — RED → GREEN." },
+      { "phase": "Tauri и окно", "text": "`write_edits` RED → GREEN 6 / 6; 7 тестов окна RED (нет `radiogroup`) → GREEN 96 / 96." },
+      { "phase": "Ревью", "text": "`/code-review high`: 6 находок; 4 новых RED-теста, исправления, 552 / 0." },
+      { "phase": "Проверка", "text": "`/verify` в живом окне: демо по тикету, Esc, файл изменён снаружи, поддельное предложение через IPC, перезагрузка." },
+      { "phase": "Завершение", "text": "PR #72 слит, `main` перемотан, exe пересобран, worktree удалён." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Тикет 051", "text": "Пересечения в окне (гасить, «пересекается с правкой N») и память об отклонённых в итоге и задании модели." },
+      { "title": "Пустой итог правок", "text": "Запись, где все принятые отпали, оставляет «записано 0»; решить в 051." },
+      { "title": "Состояние файла в «Файлах проекта»", "text": "Помечается изменённым весь пакет, а не записанный файл; у «Оформить документ» то же." },
+      { "title": "Смена провайдера при открытом окне", "text": "Итог черновика и правок пишется в обсуждение текущего провайдера; поправить для обоих окон." }
+    ],
+    "closes": [
+      { "title": "Тикет 050", "date": "2026-11-29" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/050-edit-accept-and-write.md" },
+      { "label": "Spec", "text": "docs/specs/edit-model.md" },
+      { "label": "Следующий", "text": "docs/issues/051-edit-overlaps-and-rejections.md" }
+    ]
+  }
+}
