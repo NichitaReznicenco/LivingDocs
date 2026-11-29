@@ -1807,7 +1807,7 @@ describe("ChatPanel edits from the discussion", () => {
   it("says why under the button when proposing is refused, and lets it be tried again", async () => {
     const refusal: CommandError = {
       kind: "edit_model",
-      message: "Настоящая модель правок появится вместе с Claude Code — пока правки предлагает только фейковый провайдер",
+      message: "Нужен Claude Code: установите и войдите",
     };
     mockCommands({
       discussion: () => kept,
@@ -1879,6 +1879,125 @@ describe("ChatPanel edits from the discussion", () => {
 
     expect(await screen.findByText("А ещё?")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+const EDIT_MODEL_CONSENT_HINT =
+  "Правки недоступны: отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)» под папкой проекта.";
+const SUBSCRIPTION_NOTE = "Расходует лимит подписки Claude";
+const CANCELLED: CommandError = { kind: "edit_model", message: "Прогон модели правок отменён" };
+
+describe("ChatPanel edits by Claude Code", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps «Предложить правки» off without the edit model's consent and names where to give it", async () => {
+    mockCommands({ discussion: () => kept });
+    render(<ChatPanel root={PROJECT} provider="notebooklm" editModelConsent="missing" />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(editsButton()).toBeDisabled();
+    expect(editsButton()).toHaveAccessibleDescription(`${SUBSCRIPTION_NOTE} ${EDIT_MODEL_CONSENT_HINT}`);
+  });
+
+  it("holds «Предложить правки» without naming a refusal while the edit model's consent is unknown", async () => {
+    mockCommands({ discussion: () => kept });
+    render(<ChatPanel root={PROJECT} provider="notebooklm" editModelConsent="unknown" />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(editsButton()).toBeDisabled();
+    expect(editsButton()).toHaveAccessibleDescription(SUBSCRIPTION_NOTE);
+  });
+
+  it("shows how the run ended when «Отменить» did not reach the app", async () => {
+    let refuse: (error: CommandError) => void = () => {};
+    mockCommands({
+      discussion: () => kept,
+      propose_edits: () => new Promise((_resolve, reject) => (refuse = reject)),
+      cancel_edits: () => {
+        throw { kind: "internal", message: "Внутренняя ошибка: поток остановлен" };
+      },
+    });
+    render(<ChatPanel root={PROJECT} provider="notebooklm" />);
+    await screen.findByText("Кто выбрал Rust?");
+    fireEvent.click(editsButton());
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+    await act(async () => {});
+
+    refuse({ kind: "edit_model", message: "Модель правок не ответила вовремя — повторите" });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Модель правок не ответила вовремя — повторите");
+  });
+
+  it("lets edits be proposed without the notebook's consent once the edit model's is there", async () => {
+    mockCommands({ discussion: () => kept });
+    render(<ChatPanel root={PROJECT} provider="notebooklm" consentMissing />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(editsButton()).toBeEnabled();
+    expect(editsButton()).toHaveAccessibleDescription(SUBSCRIPTION_NOTE);
+  });
+
+  it("says that a run spends the Claude subscription with the real provider only", async () => {
+    mockCommands({ discussion: () => kept });
+    const { rerender } = render(<ChatPanel root={PROJECT} provider="fake" />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(screen.queryByText(SUBSCRIPTION_NOTE)).not.toBeInTheDocument();
+
+    rerender(<ChatPanel root={PROJECT} provider="notebooklm" />);
+
+    expect(await screen.findByText(SUBSCRIPTION_NOTE)).toBeInTheDocument();
+  });
+
+  it("shows how long the run has gone and cancels it on «Отменить» without a refusal to show", async () => {
+    vi.useFakeTimers();
+    let refuse: (error: CommandError) => void = () => {};
+    const calls = mockCommands({
+      discussion: () => kept,
+      propose_edits: () => new Promise((_resolve, reject) => (refuse = reject)),
+      cancel_edits: () => {
+        refuse(CANCELLED);
+        return null;
+      },
+    });
+    render(<ChatPanel root={PROJECT} provider="notebooklm" />);
+    await act(async () => {});
+    await act(async () => {});
+
+    fireEvent.click(editsButton());
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveTextContent(`${EDITS_WAIT} · 0:00`);
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(`${EDITS_WAIT} · 0:03`);
+
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(calls).toContainEqual({ cmd: "cancel_edits", args: { root: PROJECT } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Отменить" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(editsButton()).toBeEnabled();
+  });
+
+  it("shows a cancel it did not ask for, as it shows a timeout", async () => {
+    mockCommands({
+      discussion: () => kept,
+      propose_edits: () => {
+        throw CANCELLED;
+      },
+    });
+    render(<ChatPanel root={PROJECT} provider="notebooklm" />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    fireEvent.click(editsButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(CANCELLED.message);
   });
 });
 

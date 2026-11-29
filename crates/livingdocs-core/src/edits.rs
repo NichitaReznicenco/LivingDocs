@@ -166,12 +166,13 @@ const EMPTY_DISCUSSION: &str = "Предлагать правки не из че
                                 блокнот о проекте и договоритесь о правках";
 
 /// A temporary folder with every file the built packages are made of, at the same paths, each
-/// with its secret-looking lines cut out as the composer cuts them; PDFs stay out. Removed when
-/// dropped.
+/// with its secret-looking lines cut out as the composer cuts them; PDFs stay out, and so does
+/// anything under a hidden folder: the model runs in the mirror, and a tool's settings there
+/// (`.claude/settings.json` with its hooks) would be read as the run's own. Removed when dropped.
 fn mirror(root: &Path, packages: &[PackageFiles]) -> io::Result<TempDir> {
     let mirror = tempfile::Builder::new().prefix(MIRROR_PREFIX).tempdir()?;
     for file in packages.iter().flat_map(|package| &package.files) {
-        if is_pdf(file) {
+        if is_pdf(file) || is_hidden(file) {
             continue;
         }
         let Ok(text) = read_document(root, file) else {
@@ -187,6 +188,11 @@ fn mirror(root: &Path, packages: &[PackageFiles]) -> io::Result<TempDir> {
 }
 
 const MIRROR_PREFIX: &str = "livingdocs-mirror-";
+
+/// `file` is a path with `/` relative to the project, as packages list it.
+fn is_hidden(file: &str) -> bool {
+    file.split('/').any(|part| part.starts_with('.'))
+}
 
 /// The layer of each file by the package it goes to.
 fn layers(packages: &[PackageFiles]) -> BTreeMap<String, Layer> {

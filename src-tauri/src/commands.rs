@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
+use livingdocs_core::bounded_process::Cancel;
 use livingdocs_core::chat::ChatAnswer;
+use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
     self, Discussion, DocumentDraft, FileDiscussionStore, ProjectSummary,
@@ -52,8 +54,8 @@ const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работ
 const SETTINGS_FILE: &str = "settings.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const MEDIA_BUSY: &str = "Медиа уже генерируется — дождитесь результата";
-const NO_REAL_EDIT_MODEL: &str = "Настоящая модель правок появится вместе с Claude Code — пока \
-                                  правки предлагает только фейковый провайдер";
+const NO_EDIT_MODEL_CONSENT: &str = "Отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)»";
+const EDITS_BUSY: &str = "Модель правок уже ищет правки — дождитесь итога или отмените прогон";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook.
@@ -78,6 +80,28 @@ pub struct AppState {
     /// The analysis running now and the last failure of each project's; both outlive a window
     /// reload, so the window asks here. Kept in memory only: a restart forgets the failures.
     analyses: Mutex<Analyses>,
+    /// `claude` on `PATH`; only tests point it elsewhere.
+    edit_model_program: PathBuf,
+    /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
+    editing: Mutex<Option<RunningEdits>>,
+}
+
+/// The project the edit model runs for and the way to cancel it.
+struct RunningEdits {
+    project: PathBuf,
+    cancel: Cancel,
+}
+
+/// Clears the running edit model's run when it ends, however it ends.
+struct EditingMark<'a> {
+    editing: &'a Mutex<Option<RunningEdits>>,
+    cancel: Cancel,
+}
+
+impl Drop for EditingMark<'_> {
+    fn drop(&mut self) {
+        *lock(self.editing) = None;
+    }
 }
 
 #[derive(Default)]
@@ -201,6 +225,8 @@ impl AppState {
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
             generating: Mutex::new(None),
             analyses: Mutex::default(),
+            edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
+            editing: Mutex::new(None),
         }
     }
 
@@ -245,28 +271,12 @@ impl AppState {
         self.sync_holding_lock(root)
     }
 
-    /// A consent file that cannot be read counts as a refusal, with the reason to show.
     pub fn consent(&self, root: &Path) -> ConsentState {
-        match consent::read(root) {
-            Ok(allowed) => ConsentState {
-                allowed,
-                problem: None,
-            },
-            Err(error) => ConsentState {
-                allowed: false,
-                problem: Some(format!("{error} — отправка не разрешена")),
-            },
-        }
+        consent_state(consent::read(root))
     }
 
-    /// Never creates the folder: a mistyped path must not leave a consent file behind.
     pub fn set_consent(&self, root: &Path, allowed: bool) -> Result<ConsentState, CommandError> {
-        if !root.is_dir() {
-            return Err(SyncError::RootNotFound(root.to_path_buf()).into());
-        }
-        consent::write(root, allowed).map_err(|error| {
-            CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
-        })?;
+        write_consent(root, || consent::write(root, allowed))?;
         Ok(self.consent(root))
     }
 
@@ -496,21 +506,92 @@ impl AppState {
         discussion::write_draft(root, draft, &discussions, at).map_err(CommandError::from)
     }
 
-    /// The fake edit model sends nothing anywhere, so it needs no consent; the real one is not
-    /// connected yet. Reads and writes nothing a sync does, so no sync lock.
+    /// The fake edit model sends nothing anywhere, so it needs no consent. The real one sends the
+    /// mirror to Anthropic, so its own consent is asked before `claude` is started, and the
+    /// notebook's neither stands in for it nor is needed. One run at a time, cancelled by
+    /// `cancel_edits`. Reads and writes nothing a sync does, so no sync lock.
     fn propose_edits(&self, root: &Path) -> Result<EditProposal, CommandError> {
         let choice = self.settings().provider;
-        match choice {
+        let manifests = self.manifests_for(choice);
+        let discussions = self.discussions_for(choice);
+        let proposal = match choice {
             ProviderChoice::Fake => {
-                let manifests = self.manifests_for(choice);
-                let discussions = self.discussions_for(choice);
                 edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
-                    .map_err(CommandError::from)
             }
-            ProviderChoice::NotebookLm => Err(CommandError::new(
-                ErrorKind::EditModel,
-                NO_REAL_EDIT_MODEL.to_string(),
-            )),
+            ProviderChoice::NotebookLm => {
+                self.require_edit_model_consent(root)?;
+                let running = self.start_editing(core_sync::project_key(root)?)?;
+                let runner = claude_runner(&self.edit_model_program, running.cancel.clone());
+                let model = ClaudeCodeEditModel::new(runner);
+                edits::propose_edits(root, &model, &manifests, &discussions)
+            }
+        };
+        proposal.map_err(CommandError::from)
+    }
+
+    /// Points the real edit model at another program than `claude` on `PATH`.
+    #[cfg(test)]
+    pub fn with_edit_model_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.edit_model_program = program.into();
+        self
+    }
+
+    /// As the notebook's consent, but its own mark.
+    pub fn edit_model_consent(&self, root: &Path) -> ConsentState {
+        consent_state(consent::read_edit_model(root))
+    }
+
+    pub fn set_edit_model_consent(
+        &self,
+        root: &Path,
+        allowed: bool,
+    ) -> Result<ConsentState, CommandError> {
+        write_consent(root, || consent::write_edit_model(root, allowed))?;
+        Ok(self.edit_model_consent(root))
+    }
+
+    fn require_edit_model_consent(&self, root: &Path) -> Result<(), CommandError> {
+        if !root.is_dir() {
+            return Err(SyncError::RootNotFound(root.to_path_buf()).into());
+        }
+        let consent = self.edit_model_consent(root);
+        if consent.allowed {
+            return Ok(());
+        }
+        Err(CommandError::new(
+            ErrorKind::NoConsent,
+            consent
+                .problem
+                .unwrap_or_else(|| NO_EDIT_MODEL_CONSENT.to_string()),
+        ))
+    }
+
+    /// Refuses at once while another run of the edit model goes on, whatever its project.
+    fn start_editing(&self, project: PathBuf) -> Result<EditingMark<'_>, CommandError> {
+        let mut editing = lock(&self.editing);
+        if editing.is_some() {
+            return Err(CommandError::busy(EDITS_BUSY));
+        }
+        let cancel = Cancel::new();
+        *editing = Some(RunningEdits {
+            project,
+            cancel: cancel.clone(),
+        });
+        Ok(EditingMark {
+            editing: &self.editing,
+            cancel,
+        })
+    }
+
+    /// Ends the run of this project, if one goes on; anything else is left alone.
+    fn cancel_edits(&self, root: &Path) {
+        let Ok(key) = core_sync::project_key(root) else {
+            return;
+        };
+        if let Some(running) = lock(&self.editing).as_ref()
+            && running.project == key
+        {
+            running.cancel.cancel();
         }
     }
 
@@ -698,6 +779,33 @@ fn attention_lines(package: &PackageSummary) -> impl Iterator<Item = String> + '
         .into_iter()
         .chain(warnings)
         .map(move |note| format!("{} — {note}", package.name))
+}
+
+/// A consent file that cannot be read counts as a refusal, with the reason to show.
+fn consent_state(read: Result<bool, consent::ConsentError>) -> ConsentState {
+    match read {
+        Ok(allowed) => ConsentState {
+            allowed,
+            problem: None,
+        },
+        Err(error) => ConsentState {
+            allowed: false,
+            problem: Some(format!("{error} — отправка не разрешена")),
+        },
+    }
+}
+
+/// Never creates the folder: a mistyped path must not leave a consent file behind.
+fn write_consent(
+    root: &Path,
+    write: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), CommandError> {
+    if !root.is_dir() {
+        return Err(SyncError::RootNotFound(root.to_path_buf()).into());
+    }
+    write().map_err(|error| {
+        CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
+    })
 }
 
 fn infographic_image(kept: &KeptMedia) -> std::io::Result<InfographicImage> {
@@ -960,6 +1068,19 @@ pub async fn propose_edits(
         .map_err(CommandError::internal)?
 }
 
+/// Ends the edit model's run for this project, if one goes on; its `propose_edits` then fails as
+/// cancelled.
+#[tauri::command]
+pub async fn cancel_edits(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.cancel_edits(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
 #[tauri::command]
 pub async fn write_draft(
     root: String,
@@ -1049,6 +1170,31 @@ pub async fn set_consent(
     tauri::async_runtime::spawn_blocking(move || state.set_consent(Path::new(&root), allowed))
         .await
         .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn get_edit_model_consent(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConsentState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.edit_model_consent(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command]
+pub async fn set_edit_model_consent(
+    root: String,
+    allowed: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConsentState, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.set_edit_model_consent(Path::new(&root), allowed)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
@@ -1321,23 +1467,123 @@ mod tests {
         assert_eq!(proposal["warnings"], json!([]));
     }
 
+    const CLAUDE_NOWHERE: &str = r"Z:\nowhere\claude.exe";
+    const NO_EDIT_MODEL_CONSENT_SHOWN: &str = "Отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)»";
+
+    /// The project discussed and synced on the fake notebook, then taken as the real notebook's
+    /// by copying its manifest and discussion over, since the real one cannot run here.
+    fn discussed_on_the_real_notebook(data: &Path) -> (AppState, tempfile::TempDir, PathBuf) {
+        let state = AppState::new(data).with_edit_model_program(CLAUDE_NOWHERE);
+        let (project, root) = discussed_project_with_a_decision(&state);
+        for dir in [MANIFEST_DIR, DISCUSSION_DIR] {
+            let real = data.join(dir).join(ProviderChoice::NotebookLm.key());
+            fs::create_dir_all(&real).unwrap();
+            for entry in fs::read_dir(data.join(dir).join(ProviderChoice::Fake.key())).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), real.join(entry.file_name())).unwrap();
+            }
+        }
+        state.set_settings(real_provider_without_cli()).unwrap();
+        (state, project, root)
+    }
+
     #[test]
-    fn proposing_edits_with_the_real_provider_is_refused_until_claude_code_is_connected() {
+    fn real_edits_without_their_consent_refuse_before_looking_for_claude_even_with_the_notebooks() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
-        let (_project, root) = discussed_project_with_a_decision(&state);
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
         state.set_consent(&root, true).unwrap();
-        state
-            .set_settings(Settings {
-                provider: ProviderChoice::NotebookLm,
-                notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
-            })
+
+        let error = state.propose_edits(&root).unwrap_err();
+
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({ "kind": "no_consent", "message": NO_EDIT_MODEL_CONSENT_SHOWN })
+        );
+    }
+
+    #[test]
+    fn real_edits_with_their_consent_go_on_to_claude_without_the_notebooks() {
+        let data = tempfile::tempdir().unwrap();
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
+        state.set_edit_model_consent(&root, true).unwrap();
+
+        let error = state.propose_edits(&root).unwrap_err();
+
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({ "kind": "edit_model", "message": "Нужен Claude Code: установите и войдите" })
+        );
+    }
+
+    #[test]
+    fn edit_model_consent_is_kept_apart_from_the_notebooks() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let allowed = state.set_edit_model_consent(&root, true).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&allowed).unwrap(),
+            json!({ "allowed": true, "problem": null })
+        );
+        assert_eq!(state.edit_model_consent(&root), allowed);
+        assert!(!state.consent(&root).allowed);
+        state.set_consent(&root, true).unwrap();
+        let withdrawn = state.set_edit_model_consent(&root, false).unwrap();
+        assert!(!withdrawn.allowed);
+        assert!(state.consent(&root).allowed);
+    }
+
+    #[test]
+    fn edit_model_consent_for_a_missing_folder_is_not_found_and_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let (project, _root) = project_with_glossary();
+        let gone = project.path().join("Gone");
+        let state = AppState::new(data.path());
+
+        let error = state.set_edit_model_consent(&gone, true).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::RootNotFound);
+        assert!(!gone.exists());
+    }
+
+    #[test]
+    fn a_second_run_of_the_edit_model_while_one_runs_is_busy() {
+        let data = tempfile::tempdir().unwrap();
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
+        state.set_edit_model_consent(&root, true).unwrap();
+        let _running = state
+            .start_editing(core_sync::project_key(&root).unwrap())
             .unwrap();
 
         let error = state.propose_edits(&root).unwrap_err();
 
-        assert_eq!(error.kind, ErrorKind::EditModel, "{}", error.message);
-        assert!(error.message.contains("Claude Code"), "{}", error.message);
+        assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
+    }
+
+    #[test]
+    fn cancelling_edits_ends_the_run_of_that_project_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.cancel_edits(&root);
+        let running = state
+            .start_editing(core_sync::project_key(&root).unwrap())
+            .unwrap();
+
+        state.cancel_edits(&elsewhere);
+        assert!(!running.cancel.is_cancelled());
+        state.cancel_edits(&root);
+        assert!(running.cancel.is_cancelled());
+
+        drop(running);
+        assert!(
+            state
+                .start_editing(core_sync::project_key(&root).unwrap())
+                .is_ok()
+        );
     }
 
     #[test]

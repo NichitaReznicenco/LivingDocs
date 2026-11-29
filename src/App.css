@@ -159,6 +159,10 @@ body {
   color: var(--fg);
 }
 
+.sync-form .consent label ~ label {
+  margin-top: 8px;
+}
+
 .consent .hint {
   margin: 6px 0 0;
   color: var(--muted);
@@ -362,6 +366,12 @@ body {
 .chat-wait {
   margin: 0;
   color: var(--muted);
+}
+
+.chat-run {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }
 
 .chat-hint {

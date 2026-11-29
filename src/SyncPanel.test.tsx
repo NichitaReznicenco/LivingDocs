@@ -22,6 +22,7 @@ function mockBackend(
   onSaveSettings: () => null | Promise<null> = () => null,
   onBackground: BackgroundHandler = () => null,
   consent: ConsentState | Promise<ConsentState> = { allowed: false, problem: null },
+  editModelConsent: ConsentState | Promise<ConsentState> = { allowed: false, problem: null },
 ) {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
@@ -34,6 +35,8 @@ function mockBackend(
     if (cmd === "last_background_sync") return onBackground((args as { root: string }).root);
     if (cmd === "get_consent") return consent;
     if (cmd === "set_consent") return { allowed: (args as { allowed: boolean }).allowed, problem: null };
+    if (cmd === "get_edit_model_consent") return editModelConsent;
+    if (cmd === "set_edit_model_consent") return { allowed: (args as { allowed: boolean }).allowed, problem: null };
     if (cmd === "ask_in_discussion") return { answer: "Ответ блокнота", citations: [] };
     if (cmd === "discussion") return { remarks: [] };
     if (cmd === "media_supported") return true;
@@ -444,6 +447,77 @@ describe("SyncPanel", () => {
       expect(await screen.findByText(problem)).toBeInTheDocument();
       expect(await consentBox()).not.toBeChecked();
       expect(syncButton()).toBeDisabled();
+    });
+  });
+
+  describe("edit model consent", () => {
+    const realSettings: Settings = { provider: "notebooklm", notebooklm_path: null };
+    const editModelLabel = "Разрешаю отправлять этот проект в Claude Code (Anthropic)";
+    const editModelBox = () => screen.findByRole("checkbox", { name: editModelLabel });
+    const callsOf = (calls: Array<{ cmd: string; args: unknown }>, cmd: string) =>
+      calls.filter((call) => call.cmd === cmd).map((call) => call.args);
+    const proposeButton = () => screen.getByRole("button", { name: "Предложить правки" });
+
+    function mockRealProvider(editModelConsent: ConsentState | Promise<ConsentState>) {
+      return mockBackend(
+        () => summary([]),
+        "D:\\LivingDocs",
+        upToDate,
+        realSettings,
+        () => null,
+        () => null,
+        { allowed: true, problem: null },
+        editModelConsent,
+      );
+    }
+
+    it("neither shows the box nor asks about it with the fake provider", async () => {
+      const calls = mockBackend(() => summary([]));
+      await renderWithDefaultRoot();
+      await screen.findByLabelText("Провайдер");
+
+      expect(screen.queryByRole("checkbox", { name: editModelLabel })).not.toBeInTheDocument();
+      expect(callsOf(calls, "get_edit_model_consent")).toEqual([]);
+    });
+
+    it("shows its own box beside the notebook's and tells the chat it is missing", async () => {
+      const calls = mockRealProvider({ allowed: false, problem: null });
+      await renderWithDefaultRoot();
+
+      expect(await editModelBox()).not.toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Разрешаю отправлять этот проект в Gemini Notebook" })).toBeChecked();
+      expect(callsOf(calls, "get_edit_model_consent")).toContainEqual({ root: "D:\\LivingDocs" });
+      expect(proposeButton()).toHaveAccessibleDescription(/отправка в Claude Code не разрешена/);
+    });
+
+    it("saves its consent alone when the box is ticked", async () => {
+      const calls = mockRealProvider({ allowed: false, problem: null });
+      const user = await renderWithDefaultRoot();
+
+      await user.click(await editModelBox());
+
+      await waitFor(async () => expect(await editModelBox()).toBeChecked());
+      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: "D:\\LivingDocs", allowed: true }]);
+      expect(callsOf(calls, "set_consent")).toEqual([]);
+      expect(proposeButton()).not.toHaveAccessibleDescription(/отправка в Claude Code не разрешена/);
+    });
+
+    it("keeps the button off without claiming a refusal while its consent is still being read", async () => {
+      mockRealProvider(new Promise<ConsentState>(() => {}));
+      await renderWithDefaultRoot();
+      await screen.findByRole("checkbox", { name: "Разрешаю отправлять этот проект в Gemini Notebook" });
+
+      expect(proposeButton()).toBeDisabled();
+      expect(proposeButton()).not.toHaveAccessibleDescription(/отправка в Claude Code не разрешена/);
+    });
+
+    it("shows why its consent could not be read", async () => {
+      const problem = "Файл .livingdocs.json не читается: ключ «edit_model_upload» повторяется — отправка не разрешена";
+      mockRealProvider({ allowed: false, problem });
+      await renderWithDefaultRoot();
+
+      expect(await screen.findByText(problem)).toBeInTheDocument();
+      expect(await editModelBox()).not.toBeChecked();
     });
   });
 

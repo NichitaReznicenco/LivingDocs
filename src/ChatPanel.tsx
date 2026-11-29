@@ -13,6 +13,7 @@ import {
   analysisState,
   analyzeProject,
   askInDiscussion,
+  cancelEdits,
   draftDocument,
   draftableDocuments,
   EditProposal,
@@ -28,6 +29,7 @@ import {
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
+import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
 import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
@@ -41,6 +43,12 @@ type Outcome =
  * `wait` is what the reply says while it is pending; `project` is the folder it was asked of. A document turn is the
  * mark of a document written from the discussion, its path in `question`; a summary turn asks «Сводка».
  */
+/**
+ * The edit model's consent as the window knows it: `unknown` while it is read or could not be, which holds
+ * «Предложить правки» without claiming a refusal. The fake model needs none, so it is `given`.
+ */
+export type EditModelConsent = "given" | "missing" | "unknown";
+
 type Turn = {
   id: number;
   kind: "question" | "summary" | "analysis" | "document";
@@ -73,6 +81,11 @@ const DRAFT_WAIT = "Блокнот пишет документ…";
 const EDITS_LABEL = "Предложить правки";
 const EDITS_EMPTY_ID = "edits-empty";
 const EDITS_WAIT = "Модель правок ищет правки…";
+const EDITS_COST_ID = "edits-cost";
+const EDITS_COST = "Расходует лимит подписки Claude";
+const EDITS_NO_CONSENT_ID = "edits-no-consent";
+const EDITS_NO_CONSENT =
+  "Правки недоступны: отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)» под папкой проекта.";
 const ANALYSIS_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** Worded as the commit label of a package built from uncommitted edits. */
@@ -448,6 +461,7 @@ export function ChatPanel({
   blocked = false,
   syncing = false,
   consentMissing = false,
+  editModelConsent = "given",
   onDocumentWritten,
 }: {
   root: string;
@@ -455,8 +469,10 @@ export function ChatPanel({
   blocked?: boolean;
   syncing?: boolean;
   consentMissing?: boolean;
+  editModelConsent?: EditModelConsent;
   onDocumentWritten?: () => void;
 }) {
+  const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
@@ -473,6 +489,8 @@ export function ChatPanel({
   const [proposingFor, setProposingFor] = useState<string | null>(null);
   const [shownEdits, setShownEdits] = useState<EditProposal | null>(null);
   const [editsFailure, setEditsFailure] = useState<string | null>(null);
+  /** The folder whose run «Отменить» was pressed for: the refusal that run ends with is the person's own doing. */
+  const cancelledFor = useRef<string | null>(null);
   const lastListing = useRef(0);
   /** The path of a draft sent back for rework, offered again by the next «Оформить документ». */
   const reworkPath = useRef("");
@@ -519,11 +537,22 @@ export function ChatPanel({
     shownDraft === null &&
     !editing;
   const discussed = shownTurns.some(isKept);
+  const editsElapsed = useElapsedSeconds(proposing);
+  const editsSpendSubscription = provider === "notebooklm";
+  const editsDescription =
+    [
+      editsSpendSubscription && EDITS_COST_ID,
+      project !== "" && !discussed && EDITS_EMPTY_ID,
+      editModelConsentMissing && EDITS_NO_CONSENT_ID,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const canProposeEdits =
     !waiting &&
     !blocked &&
     project !== "" &&
     discussed &&
+    editModelConsent === "given" &&
     !editing &&
     !drafting &&
     draftForm === null &&
@@ -804,20 +833,33 @@ export function ChatPanel({
     setShownDraft(null);
   }
 
-  /** A proposal or refusal that comes for a folder no longer shown is dropped. */
+  /** A proposal or refusal that comes for a folder no longer shown is dropped, and so is the end of a run cancelled here. */
   async function proposeShownEdits() {
     if (!canProposeEdits) return;
     const proposedFor = project;
+    cancelledFor.current = null;
     setProposingFor(proposedFor);
     setEditsFailure(null);
     try {
       const proposal = await proposeEdits(proposedFor);
       if (shownProject.current === proposedFor) setShownEdits(proposal);
     } catch (failure) {
-      if (shownProject.current === proposedFor) setEditsFailure(errorMessage(failure));
+      const cancelledHere = cancelledFor.current === proposedFor;
+      if (shownProject.current === proposedFor && !cancelledHere) setEditsFailure(errorMessage(failure));
     } finally {
+      cancelledFor.current = null;
       setProposingFor((running) => (running === proposedFor ? null : running));
     }
+  }
+
+  /** A cancel that did not reach the app leaves the run's own end to be shown. */
+  function cancelShownEdits() {
+    if (!proposing) return;
+    const cancelled = project;
+    cancelledFor.current = cancelled;
+    cancelEdits(cancelled).catch(() => {
+      if (cancelledFor.current === cancelled) cancelledFor.current = null;
+    });
   }
 
   async function openSource(pkg: string, cited: string) {
@@ -943,20 +985,35 @@ export function ChatPanel({
           type="button"
           className="chat-prepared-button"
           disabled={!canProposeEdits}
-          aria-describedby={project !== "" && !discussed ? EDITS_EMPTY_ID : undefined}
+          aria-describedby={editsDescription}
           onClick={() => void proposeShownEdits()}
         >
           {EDITS_LABEL}
         </button>
+        {editsSpendSubscription && (
+          <p id={EDITS_COST_ID} className="chat-prepared-note">
+            {EDITS_COST}
+          </p>
+        )}
         {project !== "" && !discussed && (
           <p id={EDITS_EMPTY_ID} className="hint">
             Предлагать правки не из чего: обсуждение пусто.
           </p>
         )}
-        {proposing && (
-          <p role="status" className="chat-wait">
-            {EDITS_WAIT}
+        {editModelConsentMissing && (
+          <p id={EDITS_NO_CONSENT_ID} className="hint">
+            {EDITS_NO_CONSENT}
           </p>
+        )}
+        {proposing && (
+          <div className="chat-run">
+            <p role="status" className="chat-wait">
+              <span>{EDITS_WAIT}</span> · {formatElapsed(editsElapsed)}
+            </p>
+            <button type="button" onClick={cancelShownEdits}>
+              Отменить
+            </button>
+          </div>
         )}
         {editsFailure !== null && (
           <p role="alert" className="error">

@@ -14,6 +14,7 @@ import {
   mediaState,
   mediaSupported,
 } from "./api";
+import { formatElapsed, useElapsedSeconds } from "./elapsed";
 
 /** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
 type Run =
@@ -37,8 +38,6 @@ type KindInfo<K extends MediaKind> = {
   generate: (root: string) => Promise<MediaItem[K]>;
 };
 
-const SECOND_MS = 1000;
-const SECONDS_PER_MINUTE = 60;
 const RESUMED_POLL_MS = 3000;
 const RFC3339_MINUTE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
@@ -67,12 +66,6 @@ function formatMadeAt(madeAt: string): string {
   return `${day}.${month}.${year} ${hour}:${minute}`;
 }
 
-/** "1:05" */
-function formatElapsed(seconds: number): string {
-  const minutes = Math.floor(seconds / SECONDS_PER_MINUTE);
-  return `${minutes}:${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}`;
-}
-
 /** The kept file through the asset protocol; `made_at` keeps a regenerated file from being served from cache. */
 function mediaSource(file: MediaFile): string {
   return `${convertFileSrc(file.path)}?v=${encodeURIComponent(file.made_at)}`;
@@ -97,20 +90,6 @@ function useMediaSupported(provider: Settings["provider"] | null): boolean {
   }, [provider]);
 
   return supported;
-}
-
-/** Seconds since `running` turned true; back to zero when it turns false. */
-function useElapsedSeconds(running: boolean): number {
-  const [seconds, setSeconds] = useState(0);
-
-  useEffect(() => {
-    setSeconds(0);
-    if (!running) return;
-    const timer = setInterval(() => setSeconds((current) => current + 1), SECOND_MS);
-    return () => clearInterval(timer);
-  }, [running]);
-
-  return seconds;
 }
 
 function endResumed(current: Run): Run {
