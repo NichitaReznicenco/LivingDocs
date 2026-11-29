@@ -1,5 +1,6 @@
-//! An edit model for demos and tests, without network: three prepared edits of the mirror's
-//! first document — one the app takes, one gone stale, one into the client's originals.
+//! An edit model for demos and tests, without network: three edits the app takes — two lines of
+//! the mirror's first document and one of its second — then one gone stale and one into the
+//! client's originals.
 
 use std::fs;
 use std::path::Path;
@@ -16,17 +17,21 @@ const GONE_FRAGMENT: &str = "Фрагмент, которого в файле у
 
 impl EditModel for FakeEditModel {
     fn propose(&self, mirror: &Path, _request: &str) -> Result<Vec<SuggestedEdit>, EditModelError> {
+        let documents = documents(mirror);
         let mut edits = Vec::new();
-        if let Some((path, line)) = first_document_line(mirror) {
+        if let Some((first, lines)) = documents.first() {
+            for line in lines.iter().take(2) {
+                edits.push(clarified(first, line));
+            }
+        }
+        if let Some((second, lines)) = documents.get(1)
+            && let Some(line) = lines.first()
+        {
+            edits.push(clarified(second, line));
+        }
+        if let Some((first, _)) = documents.first() {
             edits.push(SuggestedEdit {
-                path: path.clone(),
-                new_text: format!("{line} — по итогам обсуждения"),
-                old_text: line,
-                rationale: "Договорились уточнить начало документа".to_string(),
-                remark: 1,
-            });
-            edits.push(SuggestedEdit {
-                path,
+                path: first.clone(),
                 old_text: GONE_FRAGMENT.to_string(),
                 new_text: "Новый текст на месте ушедшего фрагмента.".to_string(),
                 rationale: "Договорились заменить фрагмент, который с тех пор исчез".to_string(),
@@ -44,9 +49,19 @@ impl EditModel for FakeEditModel {
     }
 }
 
-/// The first non-empty line of the first Markdown file under `docs/`, by path, outside the
-/// client's originals.
-fn first_document_line(mirror: &Path) -> Option<(String, String)> {
+fn clarified(path: &str, line: &str) -> SuggestedEdit {
+    SuggestedEdit {
+        path: path.to_string(),
+        old_text: line.to_string(),
+        new_text: format!("{line} — по итогам обсуждения"),
+        rationale: "Договорились уточнить начало документа".to_string(),
+        remark: 1,
+    }
+}
+
+/// The Markdown files under `docs/`, by path, outside the client's originals, each with its
+/// non-empty lines.
+fn documents(mirror: &Path) -> Vec<(String, Vec<String>)> {
     let mut files = Vec::new();
     collect(mirror, mirror, &mut files);
     files.sort();
@@ -57,14 +72,16 @@ fn first_document_line(mirror: &Path) -> Option<(String, String)> {
                 && !path.starts_with(ORIGINALS_PREFIX)
                 && path.ends_with(".md")
         })
-        .find_map(|path| {
+        .filter_map(|path| {
             let text = fs::read_to_string(mirror.join(&path)).ok()?;
-            let line = text
+            let lines: Vec<String> = text
                 .lines()
-                .find(|line| !line.trim().is_empty())?
-                .to_string();
-            Some((path, line))
+                .filter(|line| !line.trim().is_empty())
+                .map(str::to_string)
+                .collect();
+            (!lines.is_empty()).then_some((path, lines))
         })
+        .collect()
 }
 
 fn collect(base: &Path, dir: &Path, files: &mut Vec<String>) {

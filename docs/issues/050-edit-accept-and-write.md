@@ -1,6 +1,6 @@
 # 050: Принятие и запись правок
 
-Status: todo
+Status: done
 Spec: ../specs/edit-model.md
 Blocked by: 048-edit-proposal-view.md
 Touches: core/edits, core/discussion, tauri/commands, ui/ChatPanel, docs/user-guide
@@ -29,11 +29,57 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] Принятая записана, отклонённая и без решения — нет.
-- [ ] Две принятые правки одного файла записаны вместе.
-- [ ] Файл с CRLF и отметкой порядка байтов остался с CRLF и отметкой; отсутствие перевода строки в конце сохранено.
-- [ ] Файл изменился после прогона в другом месте — правка записана; в том же месте — отпала как устаревшая.
-- [ ] Итог в обсуждении с числами; закрытие без записи итога не оставляет.
-- [ ] Повреждённое обсуждение — отказ до записи файлов.
-- [ ] «Оформить документ» видит итог правок короткой отметкой.
-- [ ] «Записать принятые» неактивна без принятых.
+- [x] Принятая записана, отклонённая и без решения — нет.
+- [x] Две принятые правки одного файла записаны вместе.
+- [x] Файл с CRLF и отметкой порядка байтов остался с CRLF и отметкой; отсутствие перевода строки в конце сохранено.
+- [x] Файл изменился после прогона в другом месте — правка записана; в том же месте — отпала как устаревшая.
+- [x] Итог в обсуждении с числами; закрытие без записи итога не оставляет.
+- [x] Повреждённое обсуждение — отказ до записи файлов.
+- [x] «Оформить документ» видит итог правок короткой отметкой.
+- [x] «Записать принятые» неактивна без принятых.
+
+## План
+
+- **Base:** `feat/edit-accept-and-write` от `main` @ `4259382`, worktree `D:\LivingDocs-050`.
+- **Seams:**
+  - ядро — новая операция `edits::write_accepted(root, &proposal, &decisions, discussions, at) -> Result<EditsWritten, SyncError>` и уже существующая `discussion::draft_document` (что получает блокнот);
+  - Tauri — `AppState::write_edits` и JSON-форма итога;
+  - окно — `ChatPanel` + `EditsModal` через vitest `mockIPC`.
+
+**Решения:**
+- **Реплика «итог правок».** `RemarkKind::Edits` (`"edits"`); `text` — строка итога, которую формулирует ядро: «Итог правок: предложено 5, записано 1, отклонено 1, отпало 2. Изменены файлы: `docs/…`.» Окно показывает её строкой ленты, а `remark_line` передаёт её блокноту как есть. Отдельного поля в `Remark` нет; список отклонённых добавит 051.
+- **Итог записи** (`EditsWritten`): `edits` — по одному элементу на правку предложения: `{number, outcome: written | rejected | undecided | dropped, reason?}`; `counts {proposed, written, rejected, dropped}`; `summary` — та же строка, что в обсуждении; `warnings` — «файл изменился после прогона».
+- **Счёт.** «Отпало» — устаревшие и отброшенные ещё в предложении плюс принятые, которые устарели при записи. «Без решения» — годные без выбора. Каждая правка попадает ровно в одну корзину.
+- **Ядро не доверяет предложению из окна.** У принятой правки путь заново проверяется `draft_path::checked`. Правка с пометкой вырезанной строки в новом тексте, с пустым прежним фрагментом или с состоянием не `fit` отпадает, а не записывается.
+- **Отказ всей записи без изменений на диске:** нет принятых; номер есть и в принятых, и в отклонённых; номера нет в предложении; повреждённое обсуждение (читается первым); фрагменты двух принятых правок одного файла пересекаются в тексте с диска. Последнее — это ядерная часть 051, взята сюда, чтобы не портить файл. В 051 остаются номера пересечений в предложении и окно.
+- **Запись файла.**
+  - Прежние фрагменты ищутся в тексте с диска без различия CRLF/LF, ровно один раз. Позиции переводятся обратно в исходный текст, и заменяется только найденный участок.
+  - Переводы строк в новом фрагменте делаются по преобладающему окончанию файла.
+  - Отметка порядка байтов возвращается на место, наличие или отсутствие `\n` в конце сохраняется.
+  - Запись идёт через `document_file::write`; чтобы знать про отметку порядка байтов, в `DocumentFile` добавляется поле `byte_order_mark`.
+- **Фейковая модель** для демо даёт три годные правки: две строки первого документа и одну строку второго; затем устаревшую и в оригиналы. Тесты фейковой модели в ядре и в Tauri обновляются.
+- **Окно.**
+  - У годной правки — группа «Принять / Отклонить / Не решено», по умолчанию «Не решено».
+  - «Записать принятые» неактивна без принятых, во время записи — «Записываю…».
+  - После записи список показывает, что стало с каждой правкой («Записана», «Отклонена», «Без решения», «Отпала: …»), и итог; остаётся «Закрыть».
+  - Строка итога появляется в ленте, вызывается `onDocumentWritten` (обновляет «Файлы проекта»).
+  - Ошибка записи показывается в окне, выбор сохраняется.
+- **`CONTEXT.md`:** термин «Итог правок» в раздел «Правки».
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Заглушка `write_accepted` → `Err(Refused("не реализовано"))`, типы `EditDecisions`, `EditsWritten`, `EditOutcome`, `EditCounts`, `RemarkKind::Edits` (`remark_line` → текст) | `core/src/edits.rs`, `core/src/discussion.rs` | `cargo check --workspace --tests` → 0 ошибок |
+| 2 | Тесты записи: `an_accepted_edit_is_written_and_rejected_or_undecided_ones_are_not`, `two_accepted_edits_of_one_file_are_written_together`, `a_file_with_crlf_and_a_byte_order_mark_keeps_them_and_its_missing_final_newline`, `a_file_changed_elsewhere_since_the_run_is_written_with_a_warning_and_in_the_same_place_drops_the_edit`, `the_discussion_keeps_the_outcome_with_its_numbers_and_a_closed_list_leaves_none`, `a_damaged_discussion_stops_the_write_before_any_file`, `a_forged_fit_edit_into_the_originals_is_dropped_not_written`, `a_write_without_accepted_or_with_a_number_twice_or_unknown_is_refused_and_touches_nothing`, `accepted_edits_overlapping_in_one_file_refuse_the_write_and_touch_nothing` | `core/tests/edits.rs` | `cargo test -p livingdocs-core --test edits write` → FAIL: `called Result::unwrap() on an Err value: Refused("не реализовано")` (у тестов на отказ — FAIL по тексту причины) |
+| 3 | Реализация `write_accepted`: проверки, повторный поиск, применение, окончания строк, отметка порядка байтов, атомарная запись, реплика | `core/src/edits.rs`, `core/src/document_file.rs` | та же команда → PASS; `cargo test -p livingdocs-core --test edits` → PASS |
+| 4 | Тест: `a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly` — вопрос блокноту (`Scripted::asked`) содержит строку итога | `core/tests/edits.rs` | `cargo test -p livingdocs-core --test edits a_draft_after` → FAIL, если `remark_line` ещё не передаёт итог, иначе зелёный сразу: тогда проверяю, что без ветки `Edits` тест падает |
+| 5 | Фейковая модель: три годные + устаревшая + оригиналы; тест `the_fake_model_proposes_…` переписан под пять правок | `core/src/fake_edit_model.rs`, `core/tests/edits.rs` | сначала тест → FAIL `left: 3, right: 5`; потом модель → PASS |
+| 6 | Tauri-тест `writing_edits_with_the_fake_model_sends_the_outcome_as_json_and_marks_the_discussion` (принять 1, отклонить 2 → JSON итога, последняя реплика `kind: "edits"`) + `writing_edits_sends_nothing_and_needs_no_consent`; обновить тест фейкового предложения | `src-tauri/src/commands.rs` | `cargo test -p livingdocs --lib edits` → FAIL: нет `write_edits` — сначала заглушка метода с `Err`, FAIL по `unwrap` |
+| 7 | `AppState::write_edits` + `#[tauri::command] write_edits(root, proposal, accepted, rejected)`, регистрация | `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` | та же команда → PASS |
+| 8 | Тесты окна: выбор у годной, нет выбора у устаревшей и отброшенной; «Записать принятые» неактивна без принятых; запись шлёт `write_edits` с `accepted: [1]`, `rejected: [2]`, показывает итог по правкам и строку в ленте, зовёт `onDocumentWritten`; «Закрыть» не зовёт `write_edits`; сохранённая реплика `edits` видна строкой ленты после чтения обсуждения; ошибка записи — в окне, выбор цел | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → FAIL: нет роли `radiogroup`/кнопки «Записать принятые» |
+| 9 | `api.ts` (`writeEdits`, типы итога, `Remark.kind` + `"edits"`), `EditsModal` (выбор, запись, итог), `ChatPanel` (ход-отметка `edits`, `keptRemarks`, `isKept`), стили | `src/api.ts`, `src/EditsModal.tsx`, `src/ChatPanel.tsx`, `src/App.css` | `npx vitest run src/ChatPanel.test.tsx` → PASS; `npx tsc --noEmit` → 0 |
+| 10 | Документация: абзац «Предложить правки» — выбор, запись, итог, окончания строк, отметка порядка байтов, что git не вызывается; термин «Итог правок» | `docs/user-guide.md`, `CONTEXT.md` | вычитка |
+
+**Итоговая проверка:**
+- `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`.
+- `bash ~/.claude/scripts/test-slot.sh -- cargo test --workspace -j 1` → 0 failures; `npm test` → 0 failures; `npx tsc --noEmit` → 0.
+- Демо по тикету — в живом окне с фейковым провайдером через `/verify` (запускает пользователь) или CDP.

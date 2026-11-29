@@ -58,11 +58,12 @@ export type ChatAnswer = {
 };
 
 /**
- * A remark of the project's discussion; `citations` are empty for a question and a document, `at` is RFC 3339. The text
- * of a document is the path it was written to; a summary is kept without the prepared question it answers.
+ * A remark of the project's discussion; `citations` are empty for a question, a document and edits, `at` is RFC 3339.
+ * The text of a document is the path it was written to, that of edits the outcome of writing them as the app worded
+ * it; a summary is kept without the prepared question it answers.
  */
 export type Remark = {
-  kind: "question" | "answer" | "summary" | "document";
+  kind: "question" | "answer" | "summary" | "document" | "edits";
   text: string;
   citations: Citation[];
   at: string;
@@ -330,6 +331,33 @@ export type EditProposal = {
 /** Asks the edit model for edits of the project from the whole discussion; writes nothing. */
 export function proposeEdits(root: string): Promise<EditProposal> {
   return invoke<EditProposal>("propose_edits", { root });
+}
+
+/** What became of one edit of a proposal once the accepted were written; a dropped one says why. */
+export type EditOutcome = { number: number } & (
+  | { outcome: "written" | "rejected" | "undecided" }
+  | { outcome: "dropped"; reason: string }
+);
+
+/** Every edit's outcome, how many fell each way, the line the discussion keeps, and what to warn of. */
+export type EditsWritten = {
+  edits: EditOutcome[];
+  counts: { proposed: number; written: number; rejected: number; dropped: number };
+  summary: string;
+  warnings: string[];
+};
+
+/**
+ * Writes the accepted edits of `proposal` into the project and keeps the outcome in the discussion; an edit neither
+ * accepted nor rejected stays undecided. Neither commits nor syncs.
+ */
+export function writeEdits(
+  root: string,
+  proposal: EditProposal,
+  accepted: number[],
+  rejected: number[],
+): Promise<EditsWritten> {
+  return invoke<EditsWritten>("write_edits", { root, proposal, accepted, rejected });
 }
 
 /** Ends the edit model's run for this folder, if one goes on; its `proposeEdits` then fails as cancelled. */
