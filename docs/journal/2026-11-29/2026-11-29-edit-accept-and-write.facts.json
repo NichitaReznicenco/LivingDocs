@@ -1,0 +1,133 @@
+{
+  "project": "LivingDocs",
+  "since": "4259382",
+  "refs": [
+    {
+      "text": "docs/journal-edit-accept-and-write",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "63e79ff",
+      "emoji": "✨",
+      "message": "[#edit-accept-and-write] Accept, reject and write proposed edits",
+      "files": [
+        "CONTEXT.md",
+        "crates/livingdocs-core/src/discussion.rs",
+        "crates/livingdocs-core/src/document_file.rs",
+        "crates/livingdocs-core/src/edits.rs",
+        "crates/livingdocs-core/src/fake_edit_model.rs",
+        "crates/livingdocs-core/tests/edits.rs",
+        "docs/issues/050-edit-accept-and-write.md",
+        "docs/user-guide.md",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/lib.rs",
+        "src/App.css",
+        "src/ChatPanel.test.tsx",
+        "src/ChatPanel.tsx",
+        "src/EditsModal.tsx",
+        "src/api.ts"
+      ]
+    },
+    {
+      "hash": "19f3bdc",
+      "emoji": "🔀",
+      "message": "Merge pull request #72 from NichitaReznicenco/feat/edit-accept-and-write",
+      "files": []
+    }
+  ],
+  "files": [
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 4,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/src/discussion.rs",
+      "change": "",
+      "additions": 9,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/document_file.rs",
+      "change": "",
+      "additions": 12,
+      "deletions": 6
+    },
+    {
+      "path": "crates/livingdocs-core/src/edits.rs",
+      "change": "",
+      "additions": 380,
+      "deletions": 13
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_edit_model.rs",
+      "change": "",
+      "additions": 36,
+      "deletions": 19
+    },
+    {
+      "path": "crates/livingdocs-core/tests/edits.rs",
+      "change": "",
+      "additions": 548,
+      "deletions": 6
+    },
+    {
+      "path": "docs/issues/050-edit-accept-and-write.md",
+      "change": "",
+      "additions": 55,
+      "deletions": 9
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 19,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 111,
+      "deletions": 7
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 36,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 173,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 44,
+      "deletions": 6
+    },
+    {
+      "path": "src/EditsModal.tsx",
+      "change": "",
+      "additions": 126,
+      "deletions": 13
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 31,
+      "deletions": 3
+    }
+  ]
+}
