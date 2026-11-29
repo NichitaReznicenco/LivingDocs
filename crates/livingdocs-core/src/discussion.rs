@@ -54,6 +54,8 @@ pub enum RemarkKind {
     Summary,
     /// A document written from the discussion; its text is the document's path.
     Document,
+    /// The outcome of writing accepted edits, worded as the window shows it.
+    Edits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -78,7 +80,7 @@ impl FileDiscussionStore {
     /// A project never discussed has an empty discussion; an unreadable one is an error naming
     /// its file, so a damaged record is never taken for an empty one and overwritten by the next
     /// question.
-    fn load(&self, project_key: &Path) -> Result<Discussion, DiscussionError> {
+    pub(crate) fn load(&self, project_key: &Path) -> Result<Discussion, DiscussionError> {
         let path = self.path_for(project_key);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -94,7 +96,11 @@ impl FileDiscussionStore {
     }
 
     /// Replaced whole, so a crash never leaves half a discussion behind.
-    fn save(&self, project_key: &Path, discussion: &Discussion) -> Result<(), DiscussionError> {
+    pub(crate) fn save(
+        &self,
+        project_key: &Path,
+        discussion: &Discussion,
+    ) -> Result<(), DiscussionError> {
         let path = self.path_for(project_key);
         write_json_atomically(&path, discussion).map_err(|error| io_error(path, &error))
     }
@@ -578,6 +584,7 @@ pub(crate) fn remark_line(remark: &Remark) -> String {
         RemarkKind::Answer => format!("Ответ: {}", citing::without_footnotes(&remark.text)),
         RemarkKind::Summary => format!("Сводка: {}", citing::without_footnotes(&remark.text)),
         RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
+        RemarkKind::Edits => remark.text.clone(),
     }
 }
 

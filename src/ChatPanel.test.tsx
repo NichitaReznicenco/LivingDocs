@@ -10,6 +10,7 @@ import type {
   Discussion,
   DocumentDraft,
   EditProposal,
+  EditsWritten,
   MismatchReport,
   ProjectSummary,
   Place,
@@ -1879,6 +1880,178 @@ describe("ChatPanel edits from the discussion", () => {
 
     expect(await screen.findByText("А ещё?")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+const SECOND_FIT: EditProposal["edits"][number] = {
+  number: 4,
+  path: "docs/client/F-001.md",
+  layer: "client",
+  old_text: "REQ-001. Документ пишется по итогам обсуждения.",
+  new_text: "REQ-001. Документ пишется после подтверждения.",
+  rationale: "Договорились писать документ после подтверждения",
+  remark: 4,
+  diff: [
+    { kind: "removed", lines: ["REQ-001. Документ пишется по итогам обсуждения."] },
+    { kind: "added", lines: ["REQ-001. Документ пишется после подтверждения."] },
+  ],
+  state: "fit",
+};
+const TO_DECIDE: EditProposal = { ...PROPOSAL, edits: [...PROPOSAL.edits, SECOND_FIT] };
+const WRITTEN: EditsWritten = {
+  edits: [
+    { number: 1, outcome: "written" },
+    { number: 2, outcome: "dropped", reason: "прежнего фрагмента нет в файле — файл изменился или модель ошиблась" },
+    { number: 3, outcome: "dropped", reason: "оригиналы заказчика в docs/client/originals не меняются" },
+    { number: 4, outcome: "rejected" },
+  ],
+  counts: { proposed: 4, written: 1, rejected: 1, dropped: 2 },
+  summary: "Итог правок: предложено 4, записано 1, отклонено 1, отпало 2. Изменены файлы: `docs/specs/store.md`.",
+  warnings: ["`docs/specs/store.md` изменился после прогона: записаны правки, чьи прежние фрагменты остались на месте"],
+};
+const writeAcceptedButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Записать принятые" });
+const choiceOf = (dialog: HTMLElement, number: number) =>
+  within(dialog).getByRole("radiogroup", { name: `Решение по правке ${number}` });
+
+async function openEdits(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByText("Кто выбрал Rust?");
+  await user.click(editsButton());
+  return screen.findByRole("dialog", { name: "Предложенные правки" });
+}
+
+describe("ChatPanel accepting and writing edits", () => {
+  it("gives each fit edit a choice, undecided at first, and a stale or refused one none", async () => {
+    mockCommands({ discussion: () => kept, propose_edits: () => TO_DECIDE });
+    const user = renderPanel();
+
+    const dialog = await openEdits(user);
+
+    for (const number of [1, 4]) {
+      const choice = choiceOf(dialog, number);
+      expect(within(choice).getByRole("radio", { name: "Не решено" })).toBeChecked();
+      expect(within(choice).getByRole("radio", { name: "Принять" })).not.toBeChecked();
+      expect(within(choice).getByRole("radio", { name: "Отклонить" })).not.toBeChecked();
+    }
+    expect(within(dialog).queryByRole("radiogroup", { name: "Решение по правке 2" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("radiogroup", { name: "Решение по правке 3" })).not.toBeInTheDocument();
+  });
+
+  it("keeps «Записать принятые» off until an edit is accepted", async () => {
+    mockCommands({ discussion: () => kept, propose_edits: () => TO_DECIDE });
+    const user = renderPanel();
+    const dialog = await openEdits(user);
+
+    expect(writeAcceptedButton(dialog)).toBeDisabled();
+    await user.click(within(choiceOf(dialog, 4)).getByRole("radio", { name: "Отклонить" }));
+    expect(writeAcceptedButton(dialog)).toBeDisabled();
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    expect(writeAcceptedButton(dialog)).toBeEnabled();
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Не решено" }));
+    expect(writeAcceptedButton(dialog)).toBeDisabled();
+  });
+
+  it("writes the accepted with the rejected named, then shows what became of each edit and the outcome in the feed", async () => {
+    let release: (written: EditsWritten) => void = () => {};
+    const written = vi.fn();
+    const calls = mockCommands({
+      discussion: () => kept,
+      propose_edits: () => TO_DECIDE,
+      write_edits: () => new Promise((resolve) => (release = resolve)),
+    });
+    const user = userEvent.setup();
+    render(<ChatPanel root={PROJECT} provider="fake" onDocumentWritten={written} />);
+    const dialog = await openEdits(user);
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(within(choiceOf(dialog, 4)).getByRole("radio", { name: "Отклонить" }));
+
+    await user.click(writeAcceptedButton(dialog));
+
+    expect(calls).toContainEqual({
+      cmd: "write_edits",
+      args: { root: PROJECT, proposal: TO_DECIDE, accepted: [1], rejected: [4] },
+    });
+    expect(within(dialog).getByRole("button", { name: "Записываю…" })).toBeDisabled();
+    release(WRITTEN);
+
+    expect(await within(dialog).findByText(WRITTEN.summary)).toBeInTheDocument();
+    const [first, second, third, fourth] = within(dialog).getAllByRole("listitem");
+    expect(within(first).getByText("Записана")).toBeInTheDocument();
+    expect(within(second).getByText(/^Отпала:/)).toHaveTextContent(
+      "Отпала: прежнего фрагмента нет в файле — файл изменился или модель ошиблась",
+    );
+    expect(within(third).getByText(/^Отпала:/)).toBeInTheDocument();
+    expect(within(fourth).getByText("Отклонена")).toBeInTheDocument();
+    expect(within(dialog).getByText(WRITTEN.warnings[0])).toBeInTheDocument();
+    expect(within(dialog).queryByRole("radiogroup")).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Записать принятые" })).not.toBeInTheDocument();
+    expect(written).toHaveBeenCalledTimes(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText(WRITTEN.summary)).toBeInTheDocument();
+  });
+
+  it("marks an edit left undecided as such after the write", async () => {
+    mockCommands({
+      discussion: () => kept,
+      propose_edits: () => TO_DECIDE,
+      write_edits: () => ({ ...WRITTEN, edits: [...WRITTEN.edits.slice(0, 3), { number: 4, outcome: "undecided" }] }),
+    });
+    const user = renderPanel();
+    const dialog = await openEdits(user);
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+
+    await user.click(writeAcceptedButton(dialog));
+
+    const items = await within(dialog).findAllByRole("listitem");
+    expect(await within(items[3]).findByText("Без решения")).toBeInTheDocument();
+  });
+
+  it("closes without writing on «Закрыть», leaving no outcome in the feed", async () => {
+    const calls = mockCommands({ discussion: () => kept, propose_edits: () => TO_DECIDE });
+    const user = renderPanel();
+    const dialog = await openEdits(user);
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+
+    await user.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.map((call) => call.cmd)).not.toContain("write_edits");
+    expect(screen.queryByText(/^Итог правок/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the list and the choices and says why when the write is refused", async () => {
+    const damaged: CommandError = {
+      kind: "internal",
+      message: "Ошибка обсуждения: обсуждение C:\\discussions\\fake\\ab.json повреждено: EOF while parsing",
+    };
+    mockCommands({
+      discussion: () => kept,
+      propose_edits: () => TO_DECIDE,
+      write_edits: () => {
+        throw damaged;
+      },
+    });
+    const user = renderPanel();
+    const dialog = await openEdits(user);
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+
+    await user.click(writeAcceptedButton(dialog));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(damaged.message);
+    expect(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" })).toBeChecked();
+    expect(writeAcceptedButton(dialog)).toBeEnabled();
+  });
+
+  it("shows a kept outcome of edits as a line of the feed", async () => {
+    const withOutcome: Discussion = {
+      remarks: [...kept.remarks, { kind: "edits", text: WRITTEN.summary, citations: [], at: SECOND_AT }],
+    };
+    mockCommands({ discussion: () => withOutcome });
+    renderPanel();
+
+    expect(await screen.findByText(WRITTEN.summary)).toBeInTheDocument();
   });
 });
 

@@ -52,10 +52,12 @@ pub(crate) fn line_diff(before: &str, after: &str) -> Vec<DiffBlock> {
     blocks
 }
 
-/// The document as it lies on disk, with the SHA-256 of its bytes.
+/// The document as it lies on disk, with the SHA-256 of its bytes; `text` is without the byte
+/// order mark, which `byte_order_mark` tells of.
 pub(crate) struct DocumentFile {
     pub(crate) text: String,
     pub(crate) hash: String,
+    pub(crate) byte_order_mark: bool,
 }
 
 /// `None` when nothing lies at `target`. The path is checked already, so it is no link and no
@@ -76,14 +78,18 @@ pub(crate) fn read(target: &Path, typed: &str) -> Result<Option<DocumentFile>, S
     let hash = hex_sha256(&bytes);
     let text = String::from_utf8(bytes)
         .map_err(|_| draft_path::refusal(typed, "файл не в кодировке UTF-8"))?;
-    let text = match text.strip_prefix(BYTE_ORDER_MARK) {
-        Some(rest) => rest.to_string(),
-        None => text,
+    let (text, byte_order_mark) = match text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(rest) => (rest.to_string(), true),
+        None => (text, false),
     };
-    Ok(Some(DocumentFile { text, hash }))
+    Ok(Some(DocumentFile {
+        text,
+        hash,
+        byte_order_mark,
+    }))
 }
 
-const BYTE_ORDER_MARK: char = '\u{FEFF}';
+pub(crate) const BYTE_ORDER_MARK: char = '\u{FEFF}';
 
 /// A file system that ignores case finds `store.md` for `Store.md`, and writing the draft would
 /// rename the file: the name must be typed as it lies.

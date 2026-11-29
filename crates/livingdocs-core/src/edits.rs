@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
+use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use thiserror::Error;
@@ -14,15 +16,15 @@ use thiserror::Error;
 use crate::analysis::Layer;
 use crate::composer::{is_pdf, read_document};
 use crate::discussion::{
-    DiffBlock, DiffKind, Discussion, FileDiscussionStore, draftable_in, pdf_twin, read_discussion,
-    remark_line,
+    DiffBlock, DiffKind, Discussion, FileDiscussionStore, Remark, RemarkKind, draftable_in,
+    pdf_twin, read_discussion, remark_line,
 };
-use crate::document_file::{self, line_diff};
+use crate::document_file::{self, BYTE_ORDER_MARK, line_diff};
 use crate::draft_path::{self, PathProblem};
 use crate::manifest::FileManifestStore;
 use crate::project_files::{PackageFiles, PackageStanding, project_files};
 use crate::secrets::{REDACTED_LINE, redact};
-use crate::sync::SyncError;
+use crate::sync::{SyncError, project_key};
 use crate::wording;
 
 /// The seam to the model that proposes edits: it reads the files of `mirror` and answers
@@ -96,6 +98,365 @@ pub enum EditState {
     },
 }
 
+/// What the person chose: the numbers of the edits accepted and rejected; the rest stay undecided.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditDecisions {
+    pub accepted: Vec<u32>,
+    pub rejected: Vec<u32>,
+}
+
+/// What became of every edit of a proposal, how many fell each way, the line the discussion keeps,
+/// and what the window warns of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditsWritten {
+    pub edits: Vec<EditOutcome>,
+    pub counts: EditCounts,
+    pub summary: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditOutcome {
+    pub number: u32,
+    #[serde(flatten)]
+    pub fate: EditFate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum EditFate {
+    Written,
+    Rejected,
+    Undecided,
+    /// Stale or refused when proposed, or accepted and found stale when written.
+    Dropped {
+        reason: String,
+    },
+}
+
+/// Every edit proposed falls in exactly one of written, rejected, dropped, or none when undecided.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditCounts {
+    pub proposed: usize,
+    pub written: usize,
+    pub rejected: usize,
+    pub dropped: usize,
+}
+
+/// Writes the accepted edits of `proposal` into the project and keeps their outcome in the
+/// discussion. The proposal comes back from the window, so every accepted edit is checked again;
+/// each file is read anew and an edit whose fragment is no longer there exactly once drops out
+/// as stale, while the others of that file are written together, each file through a temp file
+/// beside it; a file that cannot be written drops its edits and the others are still written.
+/// The discussion is read first, so a damaged one stops the write before any file, and read again
+/// before the outcome is kept, so what was kept meanwhile stays; accepted edits overlapping in one
+/// file refuse it whole. Neither calls git nor syncs.
+pub fn write_accepted(
+    root: &Path,
+    proposal: &EditProposal,
+    decisions: &EditDecisions,
+    manifests: &FileManifestStore,
+    discussions: &FileDiscussionStore,
+    at: DateTime<FixedOffset>,
+) -> Result<EditsWritten, SyncError> {
+    let key = project_key(root)?;
+    discussions.load(&key)?;
+    check_decisions(proposal, decisions)?;
+    let editable: BTreeSet<String> = draftable_in(root, &offered(root, manifests)?)
+        .into_iter()
+        .collect();
+    let mut fates: BTreeMap<u32, EditFate> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, Vec<&Edit>> = BTreeMap::new();
+    for edit in &proposal.edits {
+        let fate = match (&edit.state, decisions.accepted.contains(&edit.number)) {
+            (EditState::Stale { reason } | EditState::Refused { reason }, _) => EditFate::Dropped {
+                reason: reason.clone(),
+            },
+            (EditState::Fit, true) => match recheck(root, &editable, edit) {
+                Ok(path) => {
+                    by_file.entry(path).or_default().push(edit);
+                    continue;
+                }
+                Err(reason) => EditFate::Dropped { reason },
+            },
+            (EditState::Fit, false) if decisions.rejected.contains(&edit.number) => {
+                EditFate::Rejected
+            }
+            (EditState::Fit, false) => EditFate::Undecided,
+        };
+        fates.insert(edit.number, fate);
+    }
+    let mut warnings = Vec::new();
+    let mut rewrites = Vec::new();
+    for (path, edits) in &by_file {
+        let current = match document_file::read(&root.join(path), path) {
+            Ok(Some(current)) => current,
+            Ok(None) => {
+                drop_all(&mut fates, edits, NO_FILE);
+                continue;
+            }
+            Err(error) => {
+                drop_all(&mut fates, edits, &reason_without_path(&error, path));
+                continue;
+            }
+        };
+        let file = FileText::new(&current.text);
+        let mut found = Vec::new();
+        for edit in edits {
+            match file.find(&unified(&edit.old_text)) {
+                Ok(range) => found.push((edit.number, range, edit.new_text.as_str())),
+                Err(reason) => {
+                    fates.insert(edit.number, EditFate::Dropped { reason });
+                }
+            }
+        }
+        if found.is_empty() {
+            continue;
+        }
+        if proposal.file_hashes.get(path) != Some(&current.hash) {
+            warnings.push(format!(
+                "`{path}` изменился после прогона: записаны правки, чьи прежние фрагменты \
+                 остались на месте"
+            ));
+        }
+        found.sort_by_key(|(_, range, _)| range.start);
+        if let Some(pair) = found
+            .windows(2)
+            .find(|pair| pair[0].1.end > pair[1].1.start)
+        {
+            return Err(SyncError::Refused(format!(
+                "Принятые правки {} и {} файла `{path}` пересекаются — примите одну из них",
+                pair[0].0.min(pair[1].0),
+                pair[0].0.max(pair[1].0)
+            )));
+        }
+        let text = file.with_replaced(&found);
+        let mut bytes = String::new();
+        if current.byte_order_mark {
+            bytes.push(BYTE_ORDER_MARK);
+        }
+        bytes.push_str(&text);
+        rewrites.push((path.clone(), bytes, found));
+    }
+    let mut written_files = Vec::new();
+    for (path, bytes, found) in rewrites {
+        let fate = match document_file::write(&root.join(&path), bytes.as_bytes(), false) {
+            Ok(()) => {
+                written_files.push(path);
+                EditFate::Written
+            }
+            Err(error) => EditFate::Dropped {
+                reason: format!("файл не записан: {error}"),
+            },
+        };
+        for (number, _, _) in found {
+            fates.insert(number, fate.clone());
+        }
+    }
+    let edits: Vec<EditOutcome> = fates
+        .into_iter()
+        .map(|(number, fate)| EditOutcome { number, fate })
+        .collect();
+    let counts = counts(&edits);
+    let summary = summary(&counts, &written_files);
+    let mut discussion = discussions.load(&key)?;
+    discussion.remarks.push(Remark {
+        kind: RemarkKind::Edits,
+        text: summary.clone(),
+        citations: Vec::new(),
+        at: at.to_rfc3339(),
+    });
+    discussions.save(&key, &discussion)?;
+    Ok(EditsWritten {
+        edits,
+        counts,
+        summary,
+        warnings,
+    })
+}
+
+/// No number is twice in the proposal, every number chosen is an edit of it, none is both
+/// accepted and rejected, and at least one is accepted.
+fn check_decisions(proposal: &EditProposal, decisions: &EditDecisions) -> Result<(), SyncError> {
+    let mut known = BTreeSet::new();
+    if let Some(twice) = proposal
+        .edits
+        .iter()
+        .map(|edit| edit.number)
+        .find(|&number| !known.insert(number))
+    {
+        return Err(SyncError::Refused(format!(
+            "В предложении правка {twice} повторяется — предложите правки заново"
+        )));
+    }
+    let chosen = decisions.accepted.iter().chain(&decisions.rejected);
+    if let Some(unknown) = chosen.clone().find(|number| !known.contains(number)) {
+        return Err(SyncError::Refused(format!(
+            "В предложении нет правки {unknown} — предложите правки заново"
+        )));
+    }
+    if let Some(both) = decisions
+        .accepted
+        .iter()
+        .find(|number| decisions.rejected.contains(number))
+    {
+        return Err(SyncError::Refused(format!(
+            "Правка {both} и принята, и отклонена — выберите одно"
+        )));
+    }
+    if decisions.accepted.is_empty() {
+        return Err(SyncError::Refused(NOTHING_ACCEPTED.to_string()));
+    }
+    Ok(())
+}
+
+const NOTHING_ACCEPTED: &str = "Записывать нечего: не принята ни одна правка";
+
+/// The checks of a proposed edit that do not need its file, made again against the project as it
+/// is now: the path as checked, or why the edit drops out.
+fn recheck(root: &Path, editable: &BTreeSet<String>, edit: &Edit) -> Result<String, String> {
+    let path = draft_path::check(root, &edit.path).map_err(|problem| edit_path_reason(&problem))?;
+    if !editable.contains(&path) {
+        return Err(NOT_OFFERED.to_string());
+    }
+    let old = unified(&edit.old_text);
+    let new = unified(&edit.new_text);
+    if old.is_empty() {
+        return Err(EMPTY_OLD_TEXT.to_string());
+    }
+    if old == new {
+        return Err(CHANGES_NOTHING.to_string());
+    }
+    if new.contains(REDACTED_LINE) {
+        return Err(WRITES_CUT_OUT_MARK.to_string());
+    }
+    if old.contains(REDACTED_LINE) {
+        return Err(TOUCHES_SECRET.to_string());
+    }
+    Ok(path)
+}
+
+fn drop_all(fates: &mut BTreeMap<u32, EditFate>, edits: &[&Edit], reason: &str) {
+    for edit in edits {
+        fates.insert(
+            edit.number,
+            EditFate::Dropped {
+                reason: reason.to_string(),
+            },
+        );
+    }
+}
+
+fn counts(edits: &[EditOutcome]) -> EditCounts {
+    let count = |wanted: fn(&EditFate) -> bool| edits.iter().filter(|e| wanted(&e.fate)).count();
+    EditCounts {
+        proposed: edits.len(),
+        written: count(|fate| *fate == EditFate::Written),
+        rejected: count(|fate| *fate == EditFate::Rejected),
+        dropped: count(|fate| matches!(fate, EditFate::Dropped { .. })),
+    }
+}
+
+/// «Итог правок: предложено 4, записано 1, отклонено 1, отпало 1. Изменены файлы: `a.md`.»
+fn summary(counts: &EditCounts, files: &[String]) -> String {
+    let mut line = format!(
+        "Итог правок: предложено {}, записано {}, отклонено {}, отпало {}.",
+        counts.proposed, counts.written, counts.rejected, counts.dropped
+    );
+    if !files.is_empty() {
+        let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect();
+        line.push_str(&format!(" Изменены файлы: {}.", files.join(", ")));
+    }
+    line
+}
+
+/// A file's text as it lies, CRLF and all, searched as if every line ended in LF, and rewritten
+/// in place: only the fragments replaced change, so the endings of every other line stay, the new
+/// lines take the file's own ending, and a final line break is kept as there was or was not one.
+struct FileText<'a> {
+    original: &'a str,
+    unified: String,
+    /// Where in `unified` lies each LF that was a CRLF in `original`, in order.
+    crlf_at: Vec<usize>,
+}
+
+impl<'a> FileText<'a> {
+    fn new(original: &'a str) -> Self {
+        let mut unified = String::with_capacity(original.len());
+        let mut crlf_at = Vec::new();
+        let mut rest = original;
+        while let Some(at) = rest.find("\r\n") {
+            unified.push_str(&rest[..at]);
+            crlf_at.push(unified.len());
+            unified.push('\n');
+            rest = &rest[at + 2..];
+        }
+        unified.push_str(rest);
+        Self {
+            original,
+            unified,
+            crlf_at,
+        }
+    }
+
+    /// The place of `old` in the unified text, when it is there exactly once.
+    fn find(&self, old: &str) -> Result<Range<usize>, String> {
+        match occurrences(&self.unified, old) {
+            1 => {
+                let start = self.unified.find(old).unwrap_or_default();
+                Ok(start..start + old.len())
+            }
+            0 => Err(NOT_FOUND.to_string()),
+            count => Err(format!(
+                "прежний фрагмент встречается в файле {} — непонятно, какой менять",
+                wording::times(count)
+            )),
+        }
+    }
+
+    /// A boundary of the unified text as a boundary of the original: past every CR dropped before
+    /// it, so a fragment ending just before a line break leaves the CR of that break in place.
+    fn original_at(&self, at: usize) -> usize {
+        at + self.crlf_at.partition_point(|&lf| lf < at)
+    }
+
+    /// CRLF when the file has more of them than bare LFs.
+    fn ending(&self) -> &'static str {
+        let bare_lf = self.unified.matches('\n').count() - self.crlf_at.len();
+        if self.crlf_at.len() > bare_lf {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    }
+
+    /// The original with each `(_, range, new)` put in place, the ranges in order and apart.
+    fn with_replaced(&self, found: &[(u32, Range<usize>, &str)]) -> String {
+        let ending = self.ending();
+        let mut text = String::with_capacity(self.original.len());
+        let mut from = 0;
+        for (_, range, new) in found {
+            let start = self.original_at(range.start);
+            text.push_str(&self.original[from..start]);
+            text.push_str(&unified(new).replace('\n', ending));
+            from = self.original_at(range.end);
+        }
+        text.push_str(&self.original[from..]);
+        let ended = self.original.ends_with('\n');
+        match (ended, text.ends_with('\n')) {
+            (true, false) => text.push_str(ending),
+            (false, true) => {
+                text.pop();
+                if text.ends_with('\r') {
+                    text.pop();
+                }
+            }
+            _ => {}
+        }
+        text
+    }
+}
+
 /// Asks the edit model for edits of the documentation from the whole discussion and checks each
 /// against the project on disk. The discussion is read first, so an empty or damaged one costs no
 /// run; the mirror the model reads is gone once it has answered, however it answered. Writes
@@ -110,15 +471,7 @@ pub fn propose_edits(
     if discussion.remarks.is_empty() {
         return Err(SyncError::Refused(EMPTY_DISCUSSION.to_string()));
     }
-    let packages: Vec<PackageFiles> = project_files(root, manifests)?
-        .into_iter()
-        .filter(|package| {
-            !matches!(
-                package.state,
-                PackageStanding::Skipped { .. } | PackageStanding::Failed { .. }
-            )
-        })
-        .collect();
+    let packages = offered(root, manifests)?;
     let editable = draftable_in(root, &packages);
     let request = edit_request(&discussion, &editable);
     let suggested = {
@@ -164,6 +517,20 @@ pub fn propose_edits(
 
 const EMPTY_DISCUSSION: &str = "Предлагать правки не из чего: обсуждение пусто — спросите \
                                 блокнот о проекте и договоритесь о правках";
+
+/// The packages the notebook gets as the project lies now, none skipped or failed: what the model
+/// is offered and what edits may change.
+fn offered(root: &Path, manifests: &FileManifestStore) -> Result<Vec<PackageFiles>, SyncError> {
+    Ok(project_files(root, manifests)?
+        .into_iter()
+        .filter(|package| {
+            !matches!(
+                package.state,
+                PackageStanding::Skipped { .. } | PackageStanding::Failed { .. }
+            )
+        })
+        .collect())
+}
 
 /// A temporary folder with every file the built packages are made of, at the same paths, each
 /// with its secret-looking lines cut out as the composer cuts them; PDFs stay out, and so does

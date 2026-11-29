@@ -1090,6 +1090,42 @@ button.tree-open:hover {
   font-size: 13px;
 }
 
+.edit-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.edit-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.edit-outcome {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.edit-outcome-written {
+  color: var(--ok);
+}
+
+.edit-outcome-rejected,
+.edit-outcome-undecided {
+  color: var(--muted);
+}
+
+.edits-summary {
+  margin: 0;
+  padding: 8px 16px;
+  border-left: 3px solid var(--ok);
+}
+
 .draft-actions {
   display: flex;
   flex-wrap: wrap;

@@ -16,7 +16,7 @@ use livingdocs_core::discussion::{
     self, Discussion, DocumentDraft, FileDiscussionStore, ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
-use livingdocs_core::edits::{self, EditProposal};
+use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
@@ -527,6 +527,32 @@ impl AppState {
             }
         };
         proposal.map_err(CommandError::from)
+    }
+
+    /// Writes files of the project and the discussion only and sends nothing, so it needs no
+    /// consent; reads and writes nothing a sync does, so no sync lock.
+    fn write_edits(
+        &self,
+        root: &Path,
+        proposal: &EditProposal,
+        accepted: &[u32],
+        rejected: &[u32],
+    ) -> Result<EditsWritten, CommandError> {
+        let at = chrono::Local::now().fixed_offset();
+        let choice = self.settings().provider;
+        let decisions = EditDecisions {
+            accepted: accepted.to_vec(),
+            rejected: rejected.to_vec(),
+        };
+        edits::write_accepted(
+            root,
+            proposal,
+            &decisions,
+            &self.manifests_for(choice),
+            &self.discussions_for(choice),
+            at,
+        )
+        .map_err(CommandError::from)
     }
 
     /// Points the real edit model at another program than `claude` on `PATH`.
@@ -1081,6 +1107,24 @@ pub async fn cancel_edits(
         .map_err(CommandError::internal)
 }
 
+/// Writes the accepted edits of the proposal the window was shown, the numbers of the rejected
+/// named beside them, and keeps the outcome in the discussion.
+#[tauri::command]
+pub async fn write_edits(
+    root: String,
+    proposal: EditProposal,
+    accepted: Vec<u32>,
+    rejected: Vec<u32>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<EditsWritten, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.write_edits(Path::new(&root), &proposal, &accepted, &rejected)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
 #[tauri::command]
 pub async fn write_draft(
     root: String,
@@ -1443,7 +1487,7 @@ mod tests {
         let proposal = serde_json::to_value(state.propose_edits(&root).unwrap()).unwrap();
 
         let edits = proposal["edits"].as_array().unwrap();
-        assert_eq!(edits.len(), 3, "{proposal}");
+        assert_eq!(edits.len(), 4, "{proposal}");
         assert_eq!(edits[0]["number"], 1);
         assert_eq!(edits[0]["path"], "docs/adr/0001-core.md");
         assert_eq!(edits[0]["layer"], "tech_docs");
@@ -1454,17 +1498,77 @@ mod tests {
             json!({ "kind": "removed", "lines": ["# Ядро на Rust"] })
         );
         assert!(edits[0]["rationale"].is_string(), "{proposal}");
-        assert_eq!(edits[1]["state"], "stale");
-        assert!(edits[1]["reason"].is_string(), "{proposal}");
-        assert_ne!(edits[1]["reason"], edits[1]["rationale"], "{proposal}");
-        assert_eq!(edits[2]["path"], "docs/client/originals/brief.md");
-        assert_eq!(edits[2]["state"], "refused");
+        assert_eq!(edits[1]["state"], "fit");
+        assert_eq!(edits[2]["state"], "stale");
         assert!(edits[2]["reason"].is_string(), "{proposal}");
+        assert_ne!(edits[2]["reason"], edits[2]["rationale"], "{proposal}");
+        assert_eq!(edits[3]["path"], "docs/client/originals/brief.md");
+        assert_eq!(edits[3]["state"], "refused");
+        assert!(edits[3]["reason"].is_string(), "{proposal}");
         assert!(
             proposal["file_hashes"]["docs/adr/0001-core.md"].is_string(),
             "{proposal}"
         );
         assert_eq!(proposal["warnings"], json!([]));
+    }
+
+    #[test]
+    fn writing_edits_with_the_fake_model_sends_the_outcome_as_json_and_marks_the_discussion() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let (_project, root) = discussed_project_with_a_decision(&state);
+        let proposal = state.propose_edits(&root).unwrap();
+        let proposed = serde_json::to_value(&proposal).unwrap();
+
+        let written = state.write_edits(&root, &proposal, &[1], &[2]).unwrap();
+
+        let summary = "Итог правок: предложено 4, записано 1, отклонено 1, отпало 2. Изменены \
+                       файлы: `docs/adr/0001-core.md`.";
+        assert_eq!(
+            serde_json::to_value(&written).unwrap(),
+            json!({
+                "edits": [
+                    { "number": 1, "outcome": "written" },
+                    { "number": 2, "outcome": "rejected" },
+                    { "number": 3, "outcome": "dropped", "reason": proposed["edits"][2]["reason"] },
+                    { "number": 4, "outcome": "dropped", "reason": proposed["edits"][3]["reason"] }
+                ],
+                "counts": { "proposed": 4, "written": 1, "rejected": 1, "dropped": 2 },
+                "summary": summary,
+                "warnings": []
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("docs/adr/0001-core.md")).unwrap(),
+            "# Ядро на Rust — по итогам обсуждения\n\nЯдро на Rust.\n"
+        );
+        let remarks = discussion_json(&state, &root)["remarks"].clone();
+        assert_eq!(
+            remarks[2],
+            json!({ "kind": "edits", "text": summary, "citations": [], "at": null })
+        );
+    }
+
+    #[test]
+    fn writing_edits_sends_nothing_and_needs_no_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
+        let choice = ProviderChoice::NotebookLm;
+        let proposal = edits::propose_edits(
+            &root,
+            &FakeEditModel,
+            &state.manifests_for(choice),
+            &state.discussions_for(choice),
+        )
+        .unwrap();
+
+        let written = state.write_edits(&root, &proposal, &[2], &[]).unwrap();
+
+        assert_eq!(written.counts.written, 1, "{written:?}");
+        assert_eq!(
+            fs::read_to_string(root.join("docs/adr/0001-core.md")).unwrap(),
+            "# Ядро на Rust\n\nЯдро на Rust. — по итогам обсуждения\n"
+        );
     }
 
     const CLAUDE_NOWHERE: &str = r"Z:\nowhere\claude.exe";

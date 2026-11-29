@@ -26,6 +26,7 @@ import {
   readDiscussion,
   summarizeProject,
   writeDraft,
+  writeEdits,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
@@ -41,7 +42,8 @@ type Outcome =
 
 /**
  * `wait` is what the reply says while it is pending; `project` is the folder it was asked of. A document turn is the
- * mark of a document written from the discussion, its path in `question`; a summary turn asks «Сводка».
+ * mark of a document written from the discussion, its path in `question`; an edits turn is the outcome of writing
+ * edits, its line in `question`; a summary turn asks «Сводка».
  */
 /**
  * The edit model's consent as the window knows it: `unknown` while it is read or could not be, which holds
@@ -51,7 +53,7 @@ export type EditModelConsent = "given" | "missing" | "unknown";
 
 type Turn = {
   id: number;
-  kind: "question" | "summary" | "analysis" | "document";
+  kind: "question" | "summary" | "analysis" | "document" | "edits";
   project: string;
   question: string;
   askedOf: string;
@@ -344,6 +346,13 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
       </li>
     );
   }
+  if (turn.kind === "edits") {
+    return (
+      <li className="chat-turn chat-mark">
+        <p>{turn.question}</p>
+      </li>
+    );
+  }
   return (
     <li className="chat-turn">
       <div className="chat-mine">
@@ -382,16 +391,18 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
 type Kept =
   | { kind: "question"; question: string; answer: ChatAnswer }
   | { kind: "summary"; answer: ChatAnswer }
-  | { kind: "document"; path: string };
+  | { kind: "document"; path: string }
+  | { kind: "edits"; summary: string };
 
 /**
  * The kept discussion in order: each question with the answer after it, the summaries, and the marks of documents
- * written; a remark without its pair is left out.
+ * and edits written; a remark without its pair is left out.
  */
 function keptRemarks(discussion: Discussion): Kept[] {
   const remarks = discussion.remarks;
   return remarks.flatMap((remark, index): Kept[] => {
     if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
+    if (remark.kind === "edits") return [{ kind: "edits", summary: remark.text }];
     if (remark.kind === "summary") return [{ kind: "summary", answer: { answer: remark.text, citations: remark.citations } }];
     const next = remarks[index + 1];
     if (remark.kind !== "question" || next?.kind !== "answer") return [];
@@ -406,7 +417,7 @@ function asksNotebook(turn: Turn): boolean {
 
 /** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
 function isKept(turn: Turn): boolean {
-  return turn.kind === "document" || (asksNotebook(turn) && turn.state === "answered");
+  return turn.kind === "document" || turn.kind === "edits" || (asksNotebook(turn) && turn.state === "answered");
 }
 
 /**
@@ -420,6 +431,10 @@ function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
 
 function documentTurn(id: number, project: string, path: string, caption: string): Turn {
   return { id, kind: "document", project, question: path, askedOf: caption, wait: "", state: "written" };
+}
+
+function editsTurn(id: number, project: string, summary: string, caption: string): Turn {
+  return { id, kind: "edits", project, question: summary, askedOf: caption, wait: "", state: "written" };
 }
 
 /** The path being typed or picked for a document, and why the last try was refused. */
@@ -651,6 +666,7 @@ export function ChatPanel({
         }
         const kept: Turn[] = keptRemarks(discussion).map((remark): Turn => {
           if (remark.kind === "document") return documentTurn(++lastId.current, project, remark.path, caption);
+          if (remark.kind === "edits") return editsTurn(++lastId.current, project, remark.summary, caption);
           const summary = remark.kind === "summary";
           return {
             id: ++lastId.current,
@@ -850,6 +866,22 @@ export function ChatPanel({
       cancelledFor.current = null;
       setProposingFor((running) => (running === proposedFor ? null : running));
     }
+  }
+
+  /**
+   * Writes the accepted edits of the list shown and puts the outcome into the feed, counted as an answer for a read of
+   * the discussion that overlaps it; a refusal reaches the list, which says why.
+   */
+  async function writeShownEdits(proposal: EditProposal, accepted: number[], rejected: number[]) {
+    const writtenFor = project;
+    const written = await writeEdits(writtenFor, proposal, accepted, rejected);
+    answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
+    setTurns((current) => [
+      ...current,
+      editsTurn(++lastId.current, writtenFor, written.summary, askedOf(writtenFor, provider)),
+    ]);
+    onDocumentWritten?.();
+    return written;
   }
 
   /** A cancel that did not reach the app leaves the run's own end to be shown. */
@@ -1128,7 +1160,13 @@ export function ChatPanel({
           onDiscard={() => closeDraft(false)}
         />
       )}
-      {shownEdits && <EditsModal proposal={shownEdits} onClose={() => setShownEdits(null)} />}
+      {shownEdits && (
+        <EditsModal
+          proposal={shownEdits}
+          onWrite={(accepted, rejected) => writeShownEdits(shownEdits, accepted, rejected)}
+          onClose={() => setShownEdits(null)}
+        />
+      )}
     </section>
   );
 }

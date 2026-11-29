@@ -10,10 +10,12 @@ use common::scripted_notebook::{Reply, Scripted};
 use common::{built_at, pdf_fixture, write};
 use livingdocs_core::analysis::Layer;
 use livingdocs_core::discussion::{
-    DiffBlock, DiffKind, DiscussionError, FileDiscussionStore, ask_in_discussion,
+    DiffBlock, DiffKind, DiscussionError, FileDiscussionStore, Remark, RemarkKind,
+    ask_in_discussion, draft_document, read_discussion,
 };
 use livingdocs_core::edits::{
-    Edit, EditModel, EditModelError, EditProposal, EditState, SuggestedEdit, propose_edits,
+    Edit, EditCounts, EditDecisions, EditFate, EditModel, EditModelError, EditOutcome,
+    EditProposal, EditState, EditsWritten, SuggestedEdit, propose_edits, write_accepted,
 };
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::manifest::FileManifestStore;
@@ -123,6 +125,41 @@ impl Project {
 
     fn propose(&self, model: &dyn EditModel) -> Result<EditProposal, SyncError> {
         propose_edits(&self.root, model, &self.manifests, &self.discussions)
+    }
+
+    /// The proposal of the prepared `edits`.
+    fn proposal(&self, edits: Vec<SuggestedEdit>) -> EditProposal {
+        self.propose(&Stub::new(edits)).unwrap()
+    }
+
+    fn write_edits(
+        &self,
+        proposal: &EditProposal,
+        accepted: &[u32],
+        rejected: &[u32],
+    ) -> Result<EditsWritten, SyncError> {
+        let decisions = EditDecisions {
+            accepted: accepted.to_vec(),
+            rejected: rejected.to_vec(),
+        };
+        write_accepted(
+            &self.root,
+            proposal,
+            &decisions,
+            &self.manifests,
+            &self.discussions,
+            at(),
+        )
+    }
+
+    fn read(&self, path: &str) -> Vec<u8> {
+        fs::read(self.root.join(path)).unwrap()
+    }
+
+    fn remarks(&self) -> Vec<Remark> {
+        read_discussion(&self.root, &self.discussions)
+            .unwrap()
+            .remarks
     }
 }
 
@@ -720,8 +757,10 @@ fn a_damaged_discussion_is_refused_before_the_model_is_asked() {
     assert!(!stub.asked());
 }
 
+/// Enough fit edits for a demo to accept one, reject one and leave one undecided, two of them in
+/// one file.
 #[test]
-fn the_fake_model_proposes_a_fit_a_stale_and_an_originals_edit() {
+fn the_fake_model_proposes_three_fit_a_stale_and_an_originals_edit() {
     let project = discussed_project();
 
     let proposal = project.propose(&FakeEditModel).unwrap();
@@ -731,20 +770,523 @@ fn the_fake_model_proposes_a_fit_a_stale_and_an_originals_edit() {
         .iter()
         .map(|edit| (edit.path.as_str(), &edit.state))
         .collect();
-    assert_eq!(states.len(), 3, "{states:?}");
+    assert_eq!(states.len(), 5, "{states:?}");
     assert_eq!(states[0], ("docs/adr/0001-core.md", &EditState::Fit));
+    assert_eq!(states[1], ("docs/adr/0001-core.md", &EditState::Fit));
+    assert_eq!(states[2], ("docs/client/F-001.md", &EditState::Fit));
     assert!(
         matches!(
-            states[1],
+            states[3],
             ("docs/adr/0001-core.md", EditState::Stale { .. })
         ),
         "{states:?}"
     );
     assert!(
         matches!(
-            states[2],
+            states[4],
             ("docs/client/originals/brief.md", EditState::Refused { .. })
         ),
         "{states:?}"
     );
+    let written = project.write_edits(&proposal, &[1, 2, 3], &[]).unwrap();
+    assert_eq!(written.counts.written, 3, "{written:?}");
+}
+
+const F001_PATH: &str = "docs/client/F-001.md";
+const F001: &str = "# F-001\n\nREQ-001. Документ пишется по итогам обсуждения.\n";
+const ADR_PATH: &str = "docs/adr/0001-core.md";
+const ADR: &str = "# Ядро на Rust\n\nЯдро на Rust, блокнот через notebooklm-py.\n";
+
+fn outcomes(written: &EditsWritten) -> Vec<(u32, EditFate)> {
+    written
+        .edits
+        .iter()
+        .map(|EditOutcome { number, fate }| (*number, fate.clone()))
+        .collect()
+}
+
+fn dropped_reason(written: &EditsWritten, number: u32) -> String {
+    match written.edits.iter().find(|edit| edit.number == number) {
+        Some(EditOutcome {
+            fate: EditFate::Dropped { reason },
+            ..
+        }) => reason.clone(),
+        other => panic!("edit {number} is not dropped: {other:?}"),
+    }
+}
+
+#[test]
+fn an_accepted_edit_is_written_and_rejected_or_undecided_ones_are_not() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет блокнот по тексту с диска.",
+        ),
+        suggested(
+            F001_PATH,
+            "REQ-001. Документ пишется по итогам обсуждения.",
+            "REQ-001. Документ пишется после подтверждения.",
+        ),
+        suggested(
+            ADR_PATH,
+            "Ядро на Rust, блокнот через notebooklm-py.",
+            "Ядро на Rust.",
+        ),
+    ]);
+
+    let written = project.write_edits(&proposal, &[1], &[2]).unwrap();
+
+    assert_eq!(
+        String::from_utf8(project.read(STORE_PATH)).unwrap(),
+        "# Хранилище\n\nОбсуждение хранит приложение.\nЧерновик пишет блокнот по тексту с диска.\n\
+         Повтор.\nПовтор.\n\n## Запись\n\nФайл пишется атомарно.\n\
+         Token: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"
+    );
+    assert_eq!(project.read(F001_PATH), F001.as_bytes());
+    assert_eq!(project.read(ADR_PATH), ADR.as_bytes());
+    assert_eq!(
+        outcomes(&written),
+        [
+            (1, EditFate::Written),
+            (2, EditFate::Rejected),
+            (3, EditFate::Undecided)
+        ]
+    );
+    assert_eq!(
+        written.counts,
+        EditCounts {
+            proposed: 3,
+            written: 1,
+            rejected: 1,
+            dropped: 0
+        }
+    );
+    assert!(written.warnings.is_empty(), "{:?}", written.warnings);
+}
+
+#[test]
+fn two_accepted_edits_of_one_file_are_written_together() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Обсуждение хранит приложение.",
+            "Обсуждение хранит ядро.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Файл пишется атомарно.",
+            "Файл пишется через временный файл.",
+        ),
+    ]);
+
+    let written = project.write_edits(&proposal, &[1, 2], &[]).unwrap();
+
+    assert_eq!(
+        String::from_utf8(project.read(STORE_PATH)).unwrap(),
+        "# Хранилище\n\nОбсуждение хранит ядро.\nЧерновик пишет блокнот.\nПовтор.\nПовтор.\n\n\
+         ## Запись\n\nФайл пишется через временный файл.\n\
+         Token: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"
+    );
+    assert_eq!(
+        outcomes(&written),
+        [(1, EditFate::Written), (2, EditFate::Written)]
+    );
+}
+
+#[test]
+fn a_file_with_crlf_and_a_byte_order_mark_keeps_them_and_its_missing_final_newline() {
+    let project = discussed_project();
+    fs::write(
+        project.root.join(CRLF_PATH),
+        "\u{FEFF}# Окончания\r\n\r\nПервая строка.\r\nВторая строка.\r\nТретья строка.",
+    )
+    .unwrap();
+    let proposal = project.proposal(vec![
+        suggested(
+            CRLF_PATH,
+            "Первая строка.\nВторая строка.",
+            "Первая строка.\nНовая вторая.\nЕщё строка.",
+        ),
+        suggested(CRLF_PATH, "Третья строка.", "Последняя строка.\n"),
+        suggested(
+            F001_PATH,
+            "REQ-001. Документ пишется по итогам обсуждения.\n",
+            "REQ-001. Документ пишется.",
+        ),
+    ]);
+
+    let written = project.write_edits(&proposal, &[1, 2, 3], &[]).unwrap();
+
+    assert_eq!(
+        outcomes(&written),
+        [
+            (1, EditFate::Written),
+            (2, EditFate::Written),
+            (3, EditFate::Written)
+        ]
+    );
+    assert_eq!(
+        project.read(CRLF_PATH),
+        "\u{FEFF}# Окончания\r\n\r\nПервая строка.\r\nНовая вторая.\r\nЕщё строка.\r\n\
+         Последняя строка."
+            .as_bytes()
+    );
+    assert_eq!(
+        project.read(F001_PATH),
+        "# F-001\n\nREQ-001. Документ пишется.\n".as_bytes()
+    );
+}
+
+#[test]
+fn a_file_changed_elsewhere_since_the_run_is_written_with_a_warning_and_in_the_same_place_drops_the_edit()
+ {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет блокнот по тексту с диска.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Файл пишется атомарно.",
+            "Файл пишется через временный файл.",
+        ),
+    ]);
+    let changed = STORE
+        .replace("Обсуждение хранит приложение.", "Обсуждение хранит ядро.")
+        .replace("Файл пишется атомарно.", "Файл пишется сразу.");
+    write(&project.root, STORE_PATH, &changed);
+
+    let written = project.write_edits(&proposal, &[1, 2], &[]).unwrap();
+
+    assert_eq!(
+        String::from_utf8(project.read(STORE_PATH)).unwrap(),
+        changed.replace(
+            "Черновик пишет блокнот.",
+            "Черновик пишет блокнот по тексту с диска."
+        )
+    );
+    assert_eq!(written.edits[0].fate, EditFate::Written);
+    assert!(
+        dropped_reason(&written, 2).contains("нет в файле"),
+        "{written:?}"
+    );
+    assert_eq!(written.counts.dropped, 1);
+    assert_eq!(written.warnings.len(), 1, "{:?}", written.warnings);
+    assert!(
+        written.warnings[0].contains(STORE_PATH) && written.warnings[0].contains("изменился"),
+        "{:?}",
+        written.warnings
+    );
+}
+
+#[test]
+fn the_discussion_keeps_the_outcome_with_its_numbers_and_a_closed_list_leaves_none() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет блокнот по тексту с диска.",
+        ),
+        suggested(
+            F001_PATH,
+            "REQ-001. Документ пишется по итогам обсуждения.",
+            "REQ-001. Документ пишется после подтверждения.",
+        ),
+        suggested(
+            ADR_PATH,
+            "Ядро на Rust, блокнот через notebooklm-py.",
+            "Ядро на Rust.",
+        ),
+        suggested(STORE_PATH, "Этой строки нет.", "Иначе."),
+    ]);
+    assert_eq!(project.remarks().len(), 2, "proposing alone keeps nothing");
+
+    let written = project.write_edits(&proposal, &[1], &[2]).unwrap();
+
+    let summary = "Итог правок: предложено 4, записано 1, отклонено 1, отпало 1. Изменены \
+                   файлы: `docs/specs/store.md`.";
+    assert_eq!(written.summary, summary);
+    assert_eq!(
+        written.counts,
+        EditCounts {
+            proposed: 4,
+            written: 1,
+            rejected: 1,
+            dropped: 1
+        }
+    );
+    let remarks = project.remarks();
+    assert_eq!(remarks.len(), 3, "{remarks:?}");
+    assert_eq!(
+        remarks[2],
+        Remark {
+            kind: RemarkKind::Edits,
+            text: summary.to_string(),
+            citations: Vec::new(),
+            at: at().to_rfc3339(),
+        }
+    );
+}
+
+#[test]
+fn a_damaged_discussion_stops_the_write_before_any_file() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![suggested(
+        STORE_PATH,
+        "Черновик пишет блокнот.",
+        "Черновик пишет ядро.",
+    )]);
+    for entry in fs::read_dir(project.dir.path().join("data/discussions")).unwrap() {
+        fs::write(entry.unwrap().path(), "{").unwrap();
+    }
+
+    let error = project.write_edits(&proposal, &[1], &[]).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            SyncError::Discussion(DiscussionError::Corrupt { .. })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(project.read(STORE_PATH), STORE.as_bytes());
+}
+
+/// The window hands the proposal back, so nothing in it is taken on trust: a path the edits may
+/// not change and a fragment bringing the mark of a cut-out line stay unwritten though marked fit.
+#[test]
+fn a_forged_fit_edit_into_the_originals_is_dropped_not_written() {
+    let project = discussed_project();
+    let mut proposal = project.proposal(vec![
+        suggested("docs/client/originals/brief.md", "Как пришёл.", "Иначе."),
+        suggested(
+            STORE_PATH,
+            "Файл пишется атомарно.",
+            &format!("Файл пишется атомарно.\n{CUT_OUT}"),
+        ),
+    ]);
+    for edit in &mut proposal.edits {
+        edit.state = EditState::Fit;
+    }
+
+    let written = project.write_edits(&proposal, &[1, 2], &[]).unwrap();
+
+    assert!(
+        dropped_reason(&written, 1).contains("оригиналы заказчика"),
+        "{written:?}"
+    );
+    assert!(
+        dropped_reason(&written, 2).contains("пометку вырезанной строки"),
+        "{written:?}"
+    );
+    assert_eq!(
+        project.read("docs/client/originals/brief.md"),
+        "# Бриф\n\nКак пришёл.\n".as_bytes()
+    );
+    assert_eq!(project.read(STORE_PATH), STORE.as_bytes());
+}
+
+#[test]
+fn a_write_without_accepted_or_with_a_number_twice_or_unknown_is_refused_and_touches_nothing() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![suggested(
+        STORE_PATH,
+        "Черновик пишет блокнот.",
+        "Черновик пишет ядро.",
+    )]);
+
+    for (accepted, rejected, words) in [
+        (&[][..], &[1][..], "не принята ни одна"),
+        (&[1][..], &[1][..], "и принята, и отклонена"),
+        (&[7][..], &[][..], "нет правки 7"),
+    ] {
+        let error = project
+            .write_edits(&proposal, accepted, rejected)
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, SyncError::Refused(message) if message.contains(words)),
+            "{words}: {error:?}"
+        );
+    }
+    assert_eq!(project.read(STORE_PATH), STORE.as_bytes());
+    assert_eq!(project.remarks().len(), 2);
+}
+
+#[test]
+fn accepted_edits_overlapping_in_one_file_refuse_the_write_and_touch_nothing() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            ADR_PATH,
+            "Ядро на Rust, блокнот через notebooklm-py.",
+            "Ядро на Rust.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Обсуждение хранит приложение.\nЧерновик пишет блокнот.",
+            "Обсуждение и черновик — у приложения.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет ядро.",
+        ),
+    ]);
+
+    let error = project.write_edits(&proposal, &[1, 2, 3], &[]).unwrap_err();
+
+    assert!(
+        matches!(&error, SyncError::Refused(message) if message.contains("пересекаются")),
+        "{error:?}"
+    );
+    assert_eq!(project.read(STORE_PATH), STORE.as_bytes());
+    assert_eq!(project.read(ADR_PATH), ADR.as_bytes());
+    assert_eq!(project.remarks().len(), 2);
+}
+
+#[test]
+fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
+    let project = project(vec![
+        (
+            "Обсуждение хранит приложение [1].",
+            vec![(1, "Глоссарий домена", "Пакет — единица компоновки.")],
+        ),
+        ("# Решение\n\nПравки записаны.\n", vec![]),
+    ]);
+    project.ask("Где живёт обсуждение?");
+    let proposal = project.proposal(vec![suggested(
+        STORE_PATH,
+        "Черновик пишет блокнот.",
+        "Черновик пишет ядро.",
+    )]);
+    let written = project.write_edits(&proposal, &[1], &[]).unwrap();
+
+    draft_document(
+        &project.root,
+        "docs/decision.md",
+        &project.provider,
+        &project.manifests,
+        &project.discussions,
+    )
+    .unwrap();
+
+    let asked = project.provider.asked();
+    let question = asked.last().unwrap();
+    let mark = format!("\n\n{}\n\n", written.summary);
+    assert!(question.contains(&mark), "{question}");
+}
+
+/// A package left out since the run takes its files out of what edits may change, as it would
+/// for a new run: the proposal handed back is not trusted to know.
+#[test]
+fn an_accepted_edit_of_a_file_no_longer_offered_is_dropped_not_written() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![suggested(
+        F001_PATH,
+        "REQ-001. Документ пишется по итогам обсуждения.",
+        "REQ-001. Документ пишется после подтверждения.",
+    )]);
+    assert_eq!(proposal.edits[0].state, EditState::Fit);
+    fs::write(
+        project.root.join("docs/client/latin1.md"),
+        [b'#', b' ', 0xE9, b'\n'],
+    )
+    .unwrap();
+
+    let written = project.write_edits(&proposal, &[1], &[]).unwrap();
+
+    assert!(
+        dropped_reason(&written, 1).contains("модель его не видела"),
+        "{written:?}"
+    );
+    assert_eq!(project.read(F001_PATH), F001.as_bytes());
+}
+
+#[test]
+fn a_proposal_with_an_edit_number_twice_is_refused_and_touches_nothing() {
+    let project = discussed_project();
+    let mut proposal = project.proposal(vec![suggested(
+        STORE_PATH,
+        "Черновик пишет блокнот.",
+        "Черновик пишет ядро.",
+    )]);
+    let mut twin = proposal.edits[0].clone();
+    twin.old_text = "Файл пишется атомарно.".to_string();
+    twin.new_text = "Файл пишется сразу.".to_string();
+    proposal.edits.push(twin);
+
+    let error = project.write_edits(&proposal, &[1], &[]).unwrap_err();
+
+    assert!(
+        matches!(&error, SyncError::Refused(message) if message.contains("повторяется")),
+        "{error:?}"
+    );
+    assert_eq!(project.read(STORE_PATH), STORE.as_bytes());
+}
+
+/// Files are written one by one, with no atomicity across them: one that cannot be written drops
+/// its edits, the others are written, and the outcome kept tells what really changed.
+#[test]
+fn a_file_that_cannot_be_written_drops_its_edits_and_the_others_are_written_and_kept() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            F001_PATH,
+            "REQ-001. Документ пишется по итогам обсуждения.",
+            "REQ-001. Документ пишется после подтверждения.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет ядро.",
+        ),
+    ]);
+    fs::create_dir(project.root.join("docs/client/.F-001.md.livingdocs.tmp")).unwrap();
+
+    let written = project.write_edits(&proposal, &[1, 2], &[]).unwrap();
+
+    assert!(
+        dropped_reason(&written, 1).contains("файл не записан"),
+        "{written:?}"
+    );
+    assert_eq!(written.edits[1].fate, EditFate::Written);
+    assert_eq!(project.read(F001_PATH), F001.as_bytes());
+    assert_eq!(
+        String::from_utf8(project.read(STORE_PATH)).unwrap(),
+        STORE.replace("Черновик пишет блокнот.", "Черновик пишет ядро.")
+    );
+    let remarks = project.remarks();
+    assert_eq!(remarks.last().unwrap().text, written.summary);
+    assert_eq!(
+        written.summary,
+        "Итог правок: предложено 2, записано 1, отклонено 0, отпало 1. Изменены файлы: \
+         `docs/specs/store.md`."
+    );
+}
+
+#[test]
+fn a_changed_file_none_of_whose_edits_is_written_is_not_said_to_be_written() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![suggested(
+        STORE_PATH,
+        "Файл пишется атомарно.",
+        "Файл пишется через временный файл.",
+    )]);
+    let changed = STORE.replace("Файл пишется атомарно.", "Файл пишется сразу.");
+    write(&project.root, STORE_PATH, &changed);
+
+    let written = project.write_edits(&proposal, &[1], &[]).unwrap();
+
+    assert!(
+        dropped_reason(&written, 1).contains("нет в файле"),
+        "{written:?}"
+    );
+    assert!(written.warnings.is_empty(), "{:?}", written.warnings);
 }
