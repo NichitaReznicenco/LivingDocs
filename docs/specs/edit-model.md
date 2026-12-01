@@ -1,6 +1,6 @@
 # Модель правок: правки по итогам обсуждения, принятые по одной
 
-Status: sliced — 047-document-file-prefactor.md, 048-edit-proposal-view.md, 050-edit-accept-and-write.md, 051-edit-overlaps-and-rejections.md, 049-claude-code-edit-model.md, 052-edit-model-live-check.md, 053-code-edits.md
+Status: sliced — 047-document-file-prefactor.md, 048-edit-proposal-view.md, 050-edit-accept-and-write.md, 051-edit-overlaps-and-rejections.md, 049-claude-code-edit-model.md, 052-edit-model-live-check.md, 053-code-edits.md, 054-root-docs-edits.md
 Triage: ready-for-agent
 Client: F-003 — REQ-006, ACC-04; связанные F-002, NFR-002, NFR-003, NFR-006, NFR-007, OUT-01, OUT-02, OUT-04
 ADR: ../adr/0007-edit-model-claude-code-read-only-mirror.md, ../adr/0006-discussion-document-written-by-notebook.md
@@ -213,5 +213,5 @@ ADR: ../adr/0007-edit-model-claude-code-read-only-mirror.md, ../adr/0006-discuss
 - **`ANTHROPIC_API_KEY` важнее подписки:** при выполненном входе и неверном ключе в окружении прогон падает с `"Invalid API key · Fix external API key"` — с настоящим ключом прогон стал бы платным. Решение 049 подтверждено: `claude_runner` убирает ключ из окружения процесса. Ключ, заданный в управляемых (managed) настройках, `--restricted` не отключает — вне рамок.
 - **Установка через npm:** `claude.cmd` не ищется — JSON-схема в аргументе прошла бы через разбор `cmd.exe`. Подсказка «не установлен» советует `claude install`, который ставит нативную сборку.
 - **Прогон на LivingDocs (ACC-04):** обсуждение из трёх договорённостей — `CONTEXT.md` («Модель правок»), «Ограничения» и «Установка» в `docs/user-guide.md`. Модель предложила 2 правки с верными номерами реплик (и пошла за вопросом человека, а не за поправкой блокнота); одна принята, одна отклонена — записана только принятая, одна строка в диффе, отсутствие перевода строки в конце файла сохранилось, итог «предложено 2, записано 1, отклонено 1, отпало 0». Второй прогон без новых реплик — пустой список, отклонённое не вернулось.
-- Договорённость о `CONTEXT.md` модель не предложила ни в первом, ни во втором прогоне, хотя файл в зеркале есть. На одном случае формулировки задания не меняются; повторится — смотреть задание.
+- Договорённость о `CONTEXT.md` модель не предложила ни в первом, ни во втором прогоне, хотя файл в зеркале есть. Причина — не задание: `CONTEXT.md` не входил в изменяемые файлы и задание его не называло; открыт тикетом 054 вместе с `README.md`.
 - **Время:** прогоны на LivingDocs — 17 и 11 с, зонды — 3–5 с. Таймаут — 3 минуты, около десяти самых долгих прогонов.

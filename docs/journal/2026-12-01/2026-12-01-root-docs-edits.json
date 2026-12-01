@@ -1,0 +1,114 @@
+{
+  "title": "Правки в README.md и CONTEXT.md: изменяемые файлы по слою пакета (тикет 054)",
+  "date": "2026-12-01",
+  "slug": "root-docs-edits",
+  "refs": [
+    { "text": "Тикет 054", "status": "ok", "label": "done" },
+    { "text": "PR #76", "status": "ok", "label": "053 слит перед этой сессией" },
+    { "text": "feat/root-docs-edits", "status": "info", "label": "не закоммичено на момент журнала" }
+  ],
+  "metrics": [
+    { "label": "cargo test", "value": "558 → 559", "note": "--workspace -j 1, без отладочной информации" },
+    { "label": "tests/edits.rs", "value": "39 → 40" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Модель правок может менять `README.md` и `CONTEXT.md` в корне: задание называет их среди изменяемых.",
+      "Изменяемые файлы определяет слой пакета — документация заказчика, техническая документация, код — а не правила черновика.",
+      "Записи журнала разработки модель видит, но правки в них отбрасываются с причиной «журнал разработки правкам не меняется» — при прогоне и при записи.",
+      "«Оформить документ» не изменился: в корневые `.md` черновик не пишется.",
+      "Причина того, что на живой проверке 052 модель не предложила правку `CONTEXT.md`, записана в spec."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "cargo test -p livingdocs-core --test edits", "note": "40 тестов, в том числе правка глоссария и отказ записи журнала" }
+    ],
+    "behavior": [
+      { "where": "Правка в `CONTEXT.md` или `README.md`", "before": "отброшена: «…только .md документации … и файлы кода»", "after": "годна, слой «техническая документация», записывается" },
+      { "where": "Правка в запись `docs/journal/`", "before": "«…только .md документации … и файлы кода»", "after": "«журнал разработки правкам не меняется — только документация заказчика, техническая документация и код»" }
+    ],
+    "limits": [
+      "Живой прогон правки `CONTEXT.md` на LivingDocs не проводился."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "changed", "what": "Изменяемые файлы правок", "before": "`draftable_in` (правила черновика) ∪ файлы пакетов кода", "after": "файлы пакетов со слоем, кроме PDF, через `check_edit`" },
+      { "scope": "code", "kind": "changed", "what": "`NOT_EDITABLE`", "before": "«только .md документации … и файлы кода» — для `CONTEXT.md`", "after": "«журнал разработки правкам не меняется» — единственный видимый, но закрытый случай" },
+      { "scope": "code", "kind": "new", "what": "Тесты", "before": "", "after": "`README.md` и запись журнала в тестовом проекте, правка глоссария годна и записана, журнал отброшен при прогоне и записи" }
+    ],
+    "overview": [
+      "`Reach::of` строит изменяемые файлы из тех же пакетов, что получает блокнот: берёт пакеты, у которых `Layer::of(name)` есть, без PDF, каждый путь через `draft_path::check_edit`. Пакет истории слоя не имеет, поэтому журнал закрыт без отдельного правила; оригиналы и скрытые пути отсекает `check_edit`.",
+      "Модуль правок больше не зависит от правил черновика: `draftable_in` остаётся только у «Оформить документ», и его поведение не меняется."
+    ],
+    "internals": [
+      {
+        "kind": "type", "name": "Reach::of", "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "fn of(root: &Path, packages: &[PackageFiles]) -> Self",
+        "text": [
+          "Одно правило вместо двух источников: что видела модель (`mirrored`) и что правкам можно менять (пакеты со слоем). Разница между ними — записи журнала, они получают `NOT_EDITABLE`."
+        ],
+        "code": "Self {\n    seen: mirrored(packages).cloned().collect(),\n    editable: packages\n        .iter()\n        .filter(|package| Layer::of(&package.name).is_some())\n        .flat_map(|package| &package.files)\n        .filter(|file| !is_pdf(file))\n        .filter_map(|file| draft_path::check_edit(root, file).ok())\n        .collect(),\n}",
+        "lang": "rust"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/edits.rs", "change": "`Reach::of` по слою пакета, новая формулировка `NOT_EDITABLE`, без `draftable_in`" },
+      { "path": "crates/livingdocs-core/tests/edits.rs", "change": "`README.md` и запись журнала в проекте, тест правки глоссария, журнал вместо `CONTEXT.md` в тестах отказов" },
+      { "path": "docs/user-guide.md", "change": "«Куда правкам можно»: корневые `.md`, журнал, черновик не меняется" },
+      { "path": "CONTEXT.md", "change": "«Модель правок» — файлы пакетов со слоем, не журнал" },
+      { "path": "docs/specs/edit-model.md", "change": "срез 054 в статусе, причина находки живой проверки 052" },
+      { "path": "docs/issues/054-root-docs-edits.md", "change": "тикет с «Планом», `Status: done`" }
+    ],
+    "decisions": [
+      {
+        "title": "Изменяемые — по слою пакета",
+        "why": "Один allowlist — компоновщика; корневые `.md` попадают сами, журнал выпадает сам, без списков имён.",
+        "rejected": "Добавить `README.md` и `CONTEXT.md` явным списком к правилам черновика."
+      },
+      {
+        "title": "Черновик в корневые `.md` не открывать",
+        "why": "Черновик переписывает файл целиком через вопрос блокноту с пределом 3500 знаков; правка меняет один фрагмент и принимается по одной.",
+        "rejected": "Одно правило пути для черновика и правок."
+      }
+    ],
+    "misses": [
+      {
+        "title": "Прогоны сняты из-за нехватки памяти",
+        "symptom": "Background command … was stopped because the system is running low on memory",
+        "cause": "Тестовая сборка Tauri с нуля в новом worktree с отладочной информацией; rust-analyzer этой сессии перезапускался после правок `.rs` и дорастал до 1,9 ГБ.",
+        "fix": "rust-analyzer гасился деревом перед каждой сборкой; полный прогон — с `CARGO_PROFILE_DEV_DEBUG=0` и `CARGO_PROFILE_TEST_DEBUG=0`.",
+        "lesson": "Новый worktree на этой машине — полная сборка Tauri больше 10 минут; без отладочной информации она проходит."
+      }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace -j 1", "result": "559 / 559", "status": "ok", "scope": "без отладочной информации" },
+      { "name": "cargo test -p livingdocs-core", "result": "0 падений", "status": "ok", "scope": "с отладочной информацией" },
+      { "name": "cargo clippy -D warnings", "result": "0 предупреждений", "status": "ok" },
+      { "name": "cargo fmt --check", "result": "чисто", "status": "ok" },
+      { "name": "renumber --check", "result": "номера в порядке", "status": "ok" }
+    ],
+    "gatesNote": "`npm test` не запускался: окно и `src-tauri` не менялись. Ревью не проводилось: правка около 15 строк, каждый открытый и закрытый случай закреплён тестом.",
+    "log": [
+      { "phase": "После 053", "text": "PR #76 влит, `main` перемотан на `e586ab5`, `livingdocs.exe` пересобран, worktree 053 удалён." },
+      { "phase": "Решения", "text": "Правило по слою пакета, черновик не трогать, тир M с тикетом 054." },
+      { "phase": "RED", "text": "4 падения: задание без `CONTEXT.md`, правка глоссария отброшена, журнал с прежней причиной при прогоне и записи." },
+      { "phase": "GREEN", "text": "`Reach::of` по слою, `NOT_EDITABLE` для журнала; ядро зелёное целиком." },
+      { "phase": "Проверка", "text": "Два полных прогона сняты нехваткой памяти; третий без отладочной информации — 559/559." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Живая правка глоссария", "text": "Прогон модели правок с договорённостью о `CONTEXT.md` на LivingDocs не проводился." },
+      { "title": "rust-analyzer и сборки", "text": "LSP этой машины перезапускает rust-analyzer после правок `.rs`; отключение — в настройках плагина, не сделано." }
+    ],
+    "closes": [
+      { "title": "Корневые `.md` для правок", "date": "2026-12-01" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/054-root-docs-edits.md" },
+      { "label": "Spec", "text": "docs/specs/edit-model.md" }
+    ]
+  }
+}

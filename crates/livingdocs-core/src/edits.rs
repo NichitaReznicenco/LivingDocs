@@ -17,7 +17,7 @@ use crate::analysis::Layer;
 use crate::composer::{is_pdf, read_document};
 use crate::discussion::{
     DiffBlock, DiffKind, Discussion, FileDiscussionStore, RejectedEdit, Remark, RemarkKind,
-    draftable_in, pdf_twin, read_discussion, remark_line,
+    pdf_twin, read_discussion, remark_line,
 };
 use crate::document_file::{self, BYTE_ORDER_MARK, line_diff};
 use crate::draft_path;
@@ -614,8 +614,9 @@ fn mirrored(packages: &[PackageFiles]) -> impl Iterator<Item = &String> {
         .filter(|file| !is_pdf(file) && !is_hidden(file))
 }
 
-/// The files the model sees in the mirror, and those edits may change: the Markdown a document
-/// may be drafted into and the files of the code packages, each by a path an edit may take.
+/// The files the model sees in the mirror, and those edits may change: every file but a PDF of
+/// the packages of a layer — the client's documentation, the technical one and code, never the
+/// journal — each by a path an edit may take.
 struct Reach {
     seen: BTreeSet<String>,
     editable: BTreeSet<String>,
@@ -623,16 +624,14 @@ struct Reach {
 
 impl Reach {
     fn of(root: &Path, packages: &[PackageFiles]) -> Self {
-        let code = packages
-            .iter()
-            .filter(|package| Layer::of(&package.name) == Some(Layer::Code))
-            .flat_map(|package| &package.files)
-            .filter_map(|file| draft_path::check_edit(root, file).ok());
         Self {
             seen: mirrored(packages).cloned().collect(),
-            editable: draftable_in(root, packages)
-                .into_iter()
-                .chain(code)
+            editable: packages
+                .iter()
+                .filter(|package| Layer::of(&package.name).is_some())
+                .flat_map(|package| &package.files)
+                .filter(|file| !is_pdf(file))
+                .filter_map(|file| draft_path::check_edit(root, file).ok())
                 .collect(),
         }
     }
@@ -847,10 +846,9 @@ impl Run<'_> {
     }
 }
 
-/// For a file the model saw but edits may not change, such as `CONTEXT.md`.
-const NOT_EDITABLE: &str = "правкам можно менять только .md документации заказчика и \
-                            технической документации (docs/*.md, docs/adr, docs/specs, \
-                            docs/issues, docs/client) и файлы кода";
+/// For a file the model saw that is of no layer: an entry of the journal.
+const NOT_EDITABLE: &str = "журнал разработки правкам не меняется — только документация \
+                            заказчика, техническая документация и код";
 const EMPTY_OLD_TEXT: &str =
     "пустой прежний фрагмент: правка должна менять то, что уже есть в файле";
 const NO_FILE: &str = "файла нет в проекте — правки не создают файлов";
