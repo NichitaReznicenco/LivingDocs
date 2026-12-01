@@ -64,10 +64,10 @@ pub(crate) fn check(root: &Path, path: &str) -> Result<String, PathProblem> {
     if !relative.ends_with(MARKDOWN_EXTENSION) {
         return Err(PathProblem::NotMarkdown);
     }
-    let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
-    if in_originals(dir) {
+    if in_originals(&relative) {
         return Err(PathProblem::Originals);
     }
+    let dir = dir_of(&relative);
     let packaged = TECH_DOCS_DIRS.contains(&dir)
         || dir == CLIENT_DIR
         || dir.starts_with(&format!("{CLIENT_DIR}/"));
@@ -85,8 +85,7 @@ pub(crate) fn check(root: &Path, path: &str) -> Result<String, PathProblem> {
 /// Which files edits may change is told by the packages, not here.
 pub(crate) fn check_edit(root: &Path, path: &str) -> Result<String, PathProblem> {
     let relative = plain_relative(path)?;
-    let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
-    if in_originals(dir) {
+    if in_originals(&relative) {
         return Err(PathProblem::Originals);
     }
     if !stays_inside(root, &relative) {
@@ -103,9 +102,15 @@ fn plain_relative(path: &str) -> Result<String, PathProblem> {
     Ok(parts.join("/"))
 }
 
-/// In any case: the file system may ignore it.
-fn in_originals(dir: &str) -> bool {
-    let dir = dir.to_lowercase();
+/// The folder of a relative path with `/`, empty for a file in the root.
+fn dir_of(relative: &str) -> &str {
+    relative.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// Whether the file lies under the client's originals, compared case-insensitively: the file
+/// system may ignore case.
+fn in_originals(relative: &str) -> bool {
+    let dir = dir_of(relative).to_lowercase();
     dir == ORIGINALS_DIR || dir.starts_with(&format!("{ORIGINALS_DIR}/"))
 }
 

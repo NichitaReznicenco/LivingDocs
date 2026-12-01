@@ -642,7 +642,7 @@ impl Reach {
         if self.editable.contains(path) {
             Ok(())
         } else if self.seen.contains(path) {
-            Err(EDITS_ONLY.to_string())
+            Err(NOT_EDITABLE.to_string())
         } else {
             Err(NOT_OFFERED.to_string())
         }
@@ -848,9 +848,9 @@ impl Run<'_> {
 }
 
 /// For a file the model saw but edits may not change, such as `CONTEXT.md`.
-const EDITS_ONLY: &str = "правкам можно менять только .md документации заказчика и технической \
-                          документации (docs/*.md, docs/adr, docs/specs, docs/issues, \
-                          docs/client) и файлы кода";
+const NOT_EDITABLE: &str = "правкам можно менять только .md документации заказчика и \
+                            технической документации (docs/*.md, docs/adr, docs/specs, \
+                            docs/issues, docs/client) и файлы кода";
 const EMPTY_OLD_TEXT: &str =
     "пустой прежний фрагмент: правка должна менять то, что уже есть в файле";
 const NO_FILE: &str = "файла нет в проекте — правки не создают файлов";

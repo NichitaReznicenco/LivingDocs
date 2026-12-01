@@ -18,7 +18,7 @@ const GONE_FRAGMENT: &str = "Фрагмент, которого в файле у
 
 impl EditModel for FakeEditModel {
     fn propose(&self, mirror: &Path, _request: &str) -> Result<Vec<SuggestedEdit>, EditModelError> {
-        let documents = documents(mirror);
+        let documents = files(mirror, is_document);
         let mut edits = Vec::new();
         if let Some((first, lines)) = documents.first() {
             for line in lines.iter().take(2) {
@@ -83,6 +83,7 @@ fn is_commented_code(path: &str) -> bool {
             .is_some_and(|(_, extension)| LINE_COMMENT_EXTENSIONS.contains(&extension))
 }
 
+/// A Markdown file under `docs/`, outside the client's originals.
 fn is_document(path: &str) -> bool {
     path.starts_with(DOCS_PREFIX) && !path.starts_with(ORIGINALS_PREFIX) && path.ends_with(".md")
 }
@@ -95,12 +96,6 @@ fn clarified(path: &str, line: &str) -> SuggestedEdit {
         rationale: "Договорились уточнить начало документа".to_string(),
         remark: 1,
     }
-}
-
-/// The Markdown files under `docs/`, by path, outside the client's originals, each with its
-/// non-empty lines.
-fn documents(mirror: &Path) -> Vec<(String, Vec<String>)> {
-    files(mirror, is_document)
 }
 
 /// The files of the mirror that `wanted` takes, by path, each with its non-empty lines.
