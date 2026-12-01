@@ -1,6 +1,7 @@
 //! An edit model for demos and tests, without network: three edits the app takes — two lines of
-//! the mirror's first document and one of its second — then one gone stale and one into the
-//! client's originals.
+//! the mirror's first document and one of its second — then one gone stale, one into the client's
+//! originals, and another wording of the first line of the first document, which overlaps the
+//! first edit.
 
 use std::fs;
 use std::path::Path;
@@ -45,6 +46,17 @@ impl EditModel for FakeEditModel {
             rationale: "Договорились поправить бриф заказчика".to_string(),
             remark: 1,
         });
+        if let Some((first, lines)) = documents.first()
+            && let Some(line) = lines.first()
+        {
+            edits.push(SuggestedEdit {
+                path: first.clone(),
+                old_text: line.clone(),
+                new_text: format!("{line} — другой вариант"),
+                rationale: "Другой вариант той же договорённости о начале документа".to_string(),
+                remark: 1,
+            });
+        }
         Ok(edits)
     }
 }

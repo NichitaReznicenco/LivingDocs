@@ -16,8 +16,8 @@ use thiserror::Error;
 use crate::analysis::Layer;
 use crate::composer::{is_pdf, read_document};
 use crate::discussion::{
-    DiffBlock, DiffKind, Discussion, FileDiscussionStore, Remark, RemarkKind, draftable_in,
-    pdf_twin, read_discussion, remark_line,
+    DiffBlock, DiffKind, Discussion, FileDiscussionStore, RejectedEdit, Remark, RemarkKind,
+    draftable_in, pdf_twin, read_discussion, remark_line,
 };
 use crate::document_file::{self, BYTE_ORDER_MARK, line_diff};
 use crate::draft_path::{self, PathProblem};
@@ -69,7 +69,9 @@ pub struct EditProposal {
 }
 
 /// An edit as checked: numbered from 1 in the model's order, with the layer of its file when the
-/// file is one of the project's, and a small diff of the file around it.
+/// file is one of the project's, a small diff of the file around it, and the numbers of the fit
+/// edits of the same file whose fragments share characters with its own, which cannot be accepted
+/// with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     pub number: u32,
@@ -80,6 +82,8 @@ pub struct Edit {
     pub rationale: String,
     pub remark: u32,
     pub diff: Vec<DiffBlock>,
+    #[serde(default)]
+    pub overlaps: Vec<u32>,
     #[serde(flatten)]
     pub state: EditState,
 }
@@ -253,6 +257,17 @@ pub fn write_accepted(
             fates.insert(number, fate.clone());
         }
     }
+    let rejected = proposal
+        .edits
+        .iter()
+        .filter(|edit| fates.get(&edit.number) == Some(&EditFate::Rejected))
+        .map(|edit| RejectedEdit {
+            path: edit.path.clone(),
+            rationale: edit.rationale.clone(),
+            old_text: edit.old_text.clone(),
+            new_text: edit.new_text.clone(),
+        })
+        .collect();
     let edits: Vec<EditOutcome> = fates
         .into_iter()
         .map(|(number, fate)| EditOutcome { number, fate })
@@ -265,6 +280,7 @@ pub fn write_accepted(
         text: summary.clone(),
         citations: Vec::new(),
         at: at.to_rfc3339(),
+        rejected,
     });
     discussions.save(&key, &discussion)?;
     Ok(EditsWritten {
@@ -490,8 +506,12 @@ pub fn propose_edits(
         file_hashes: BTreeMap::new(),
         warnings: Vec::new(),
     };
+    let mut places = Vec::new();
     for (number, suggestion) in (1..).zip(suggested) {
         let checked = run.check(&suggestion);
+        if let Some(place) = &checked.place {
+            places.push((number, checked.path.clone(), place.clone()));
+        }
         if let Some((path, hash)) = &checked.file {
             proposal.file_hashes.insert(path.clone(), hash.clone());
             let warning = pdf_twin(root, path)
@@ -509,10 +529,32 @@ pub fn propose_edits(
             rationale: suggestion.rationale,
             remark: suggestion.remark,
             diff: checked.diff,
+            overlaps: Vec::new(),
             state: checked.state,
         });
     }
+    for edit in &mut proposal.edits {
+        edit.overlaps = overlapping(&places, edit.number);
+    }
     Ok(proposal)
+}
+
+/// The numbers of the other fit edits of the same file whose places share characters with the
+/// place of edit `number`, in order; none for an edit not fit.
+fn overlapping(places: &[(u32, String, Range<usize>)], number: u32) -> Vec<u32> {
+    let Some((_, path, place)) = places.iter().find(|(n, _, _)| *n == number) else {
+        return Vec::new();
+    };
+    places
+        .iter()
+        .filter(|(other, other_path, other_place)| {
+            *other != number
+                && other_path == path
+                && other_place.start < place.end
+                && place.start < other_place.end
+        })
+        .map(|(other, _, _)| *other)
+        .collect()
 }
 
 const EMPTY_DISCUSSION: &str = "Предлагать правки не из чего: обсуждение пусто — спросите \
@@ -570,12 +612,12 @@ fn layers(packages: &[PackageFiles]) -> BTreeMap<String, Layer> {
         .collect()
 }
 
-/// The remarks numbered in order, every secret-looking line cut out, then the task and the files
-/// edits may change.
+/// The remarks numbered in order, an outcome of edits with the edits rejected then, every
+/// secret-looking line cut out, then the task and the files edits may change.
 fn edit_request(discussion: &Discussion, editable: &[String]) -> String {
     let remarks = (1..)
         .zip(&discussion.remarks)
-        .map(|(number, remark)| format!("[{number}] {}", redact(&remark_line(remark))))
+        .map(|(number, remark)| format!("[{number}] {}", redact(&request_line(remark))))
         .collect::<Vec<_>>()
         .join("\n\n");
     let files = editable
@@ -589,6 +631,43 @@ fn edit_request(discussion: &Discussion, editable: &[String]) -> String {
     )
 }
 
+/// A remark as the edit model is told it: as the notebook is, and an outcome of edits followed by
+/// every edit rejected then, which the notebook is not told, its question having room for little.
+fn request_line(remark: &Remark) -> String {
+    let line = remark_line(remark);
+    if remark.rejected.is_empty() {
+        return line;
+    }
+    let rejected = remark
+        .rejected
+        .iter()
+        .map(|edit| {
+            format!(
+                "- `{}`: {}\n  Было:{}\n  Стало:{}",
+                edit.path,
+                edit.rationale,
+                indented(&edit.old_text),
+                indented(&edit.new_text)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{line}\nОтклонённые правки:\n{rejected}")
+}
+
+/// A fragment on lines of its own, each indented under its label, so none of them reads as the
+/// next item of the list; an empty one said in words.
+fn indented(fragment: &str) -> String {
+    let fragment = unified(fragment);
+    if fragment.is_empty() {
+        return " пусто — фрагмент убран".to_string();
+    }
+    fragment
+        .lines()
+        .map(|line| format!("\n    {line}"))
+        .collect()
+}
+
 const EDIT_TASK: &str = "В текущей папке — файлы проекта. Найди в них места, которых касаются \
                          договорённости этого обсуждения, и предложи правки. Одна правка — один \
                          файл и один непрерывный фрагмент: прежний фрагмент скопируй из файла \
@@ -596,15 +675,19 @@ const EDIT_TASK: &str = "В текущей папке — файлы проек�
                          новый фрагмент может быть пустым, если фрагмент надо убрать. Не создавай \
                          новых файлов и не удаляй существующие. Сохраняй язык файла, а \
                          обоснование пиши на русском и укажи номер реплики, на которой правка \
-                         основана. Строки «[строка вырезана: похожа на секрет]» не трогай. Если \
+                         основана. Строки «[строка вырезана: похожа на секрет]» не трогай. \
+                         Правки, отклонённые в прежних итогах правок, не предлагай снова, если \
+                         после них в обсуждении о них не договорились заново. Если \
                          договорённостей о правках нет, верни пустой список.";
 
 /// One suggestion checked: its path as checked (as typed when refused), the file it names with
-/// the SHA-256 of its bytes when it could be read, the diff and the state.
+/// the SHA-256 of its bytes when it could be read, the diff, where its fragment lies in the
+/// file's unified text when it is fit, and the state.
 struct Checked {
     path: String,
     file: Option<(String, String)>,
     diff: Vec<DiffBlock>,
+    place: Option<Range<usize>>,
     state: EditState,
 }
 
@@ -634,6 +717,7 @@ impl Run<'_> {
             path: path.to_string(),
             file: None,
             diff: line_diff(&old, &new),
+            place: None,
             state: EditState::Refused { reason },
         };
         let path = match draft_path::check(self.root, typed) {
@@ -682,10 +766,15 @@ impl Run<'_> {
                 )),
             ),
         };
+        let place = (state == EditState::Fit).then(|| {
+            let start = text.find(old.as_str()).unwrap_or_default();
+            start..start + old.len()
+        });
         Checked {
             file: Some((path.clone(), current.hash)),
             path,
             diff,
+            place,
             state,
         }
     }
