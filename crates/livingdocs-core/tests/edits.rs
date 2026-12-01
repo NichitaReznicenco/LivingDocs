@@ -33,6 +33,10 @@ const STORE: &str = "# Хранилище\n\nОбсуждение хранит �
                      Token: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
 const CRLF_PATH: &str = "docs/specs/crlf.md";
 const CRLF: &str = "# Окончания\r\n\r\nПервая строка.\r\nВторая строка.\r\nТретья строка.\r\n";
+const CONTEXT_PATH: &str = "CONTEXT.md";
+const CONTEXT: &str = "# Глоссарий\n\nПакет — единица компоновки.\n";
+/// A journal entry: packaged as history, which no layer is, so the model sees it but edits do not.
+const JOURNAL_PATH: &str = "docs/journal/2026-11-28/2026-11-28-note.md";
 const CODE_PATH: &str = "src/lib.rs";
 const CODE: &str = "pub fn core() {}\n";
 /// Ignored by git, so packaged nowhere.
@@ -52,11 +56,9 @@ struct Project {
 fn project(replies: Vec<Reply>) -> Project {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("LivingDocs");
-    write(
-        &root,
-        "CONTEXT.md",
-        "# Глоссарий\n\nПакет — единица компоновки.\n",
-    );
+    write(&root, CONTEXT_PATH, CONTEXT);
+    write(&root, "README.md", "# LivingDocs\n\nОбзор проекта.\n");
+    write(&root, JOURNAL_PATH, "# Сессия\n\nЗаписано по итогам дня.\n");
     write(
         &root,
         "docs/adr/0001-core.md",
@@ -424,6 +426,8 @@ fn the_request_numbers_every_remark_in_order_and_lists_the_files_edits_may_chang
         "Не создавай новых файлов и не удаляй",
         "Сохраняй язык файла",
         "обоснование пиши на русском",
+        "- CONTEXT.md",
+        "- README.md",
         "- docs/adr/0001-core.md",
         "- docs/client/F-001.md",
         "- docs/specs/crlf.md",
@@ -439,7 +443,7 @@ fn the_request_numbers_every_remark_in_order_and_lists_the_files_edits_may_chang
     }
     assert!(!request.contains(TOKEN), "{request}");
     for not_editable in [
-        "- CONTEXT.md",
+        "- docs/journal/",
         "- docs/client/originals/brief.md",
         "- tests/fixtures/sample.rs",
         "- src/generated.rs",
@@ -469,11 +473,7 @@ fn edits_outside_the_documentation_and_code_or_to_missing_files_are_refused_with
             "pub fn generated() -> u8 { 0 }",
         ),
         suggested("notes.txt", "Заметки вне allowlist.", "Заметки."),
-        suggested(
-            "CONTEXT.md",
-            "Пакет — единица компоновки.",
-            "Пакет — единица синхронизации.",
-        ),
+        suggested(JOURNAL_PATH, "Записано по итогам дня.", "Переписано."),
         suggested(".claude/settings.json", "{}", r#"{ "hooks": {} }"#),
         suggested("../outside.md", "Строка.", "Другая строка."),
         suggested("docs/specs/Store.md", "Повтор.", "Иначе."),
@@ -501,7 +501,7 @@ fn edits_outside_the_documentation_and_code_or_to_missing_files_are_refused_with
         ("tests/fixtures/sample.rs", "модель его не видела"),
         (GENERATED_PATH, "модель его не видела"),
         ("notes.txt", "модель его не видела"),
-        ("CONTEXT.md", "и файлы кода"),
+        (JOURNAL_PATH, "журнал разработки"),
         (".claude/settings.json", "точка в начале"),
         ("../outside.md", "без «..»"),
         ("docs/specs/Store.md", other_case),
@@ -523,6 +523,28 @@ fn edits_outside_the_documentation_and_code_or_to_missing_files_are_refused_with
             .map(|edit| edit.number)
             .collect::<Vec<_>>(),
         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
+}
+
+/// The glossary is a package of its own at the root, not a draftable place, yet edits reach it.
+#[test]
+fn an_edit_of_the_glossary_is_fit_and_written() {
+    let project = discussed_project();
+    let proposal = project.proposal(vec![suggested(
+        CONTEXT_PATH,
+        "Пакет — единица компоновки.",
+        "Пакет — единица компоновки и источник блокнота.",
+    )]);
+
+    assert_eq!(proposal.edits[0].state, EditState::Fit, "{proposal:?}");
+    assert_eq!(proposal.edits[0].layer, Some(Layer::TechDocs));
+
+    let written = project.write_edits(&proposal, &[1], &[]).unwrap();
+
+    assert_eq!(written.counts.written, 1, "{written:?}");
+    assert_eq!(
+        String::from_utf8(project.read(CONTEXT_PATH)).unwrap(),
+        "# Глоссарий\n\nПакет — единица компоновки и источник блокнота.\n"
     );
 }
 
@@ -1345,11 +1367,7 @@ fn a_forged_fit_edit_of_a_file_edits_may_not_change_drops_with_the_reason_of_the
             "pub fn generated() -> u8 { 0 }",
         ),
         suggested(".claude/settings.json", "{}", r#"{ "hooks": {} }"#),
-        suggested(
-            "CONTEXT.md",
-            "Пакет — единица компоновки.",
-            "Пакет — единица синхронизации.",
-        ),
+        suggested(JOURNAL_PATH, "Записано по итогам дня.", "Переписано."),
         suggested(
             STORE_PATH,
             "Черновик пишет блокнот.",
@@ -1369,7 +1387,7 @@ fn a_forged_fit_edit_of_a_file_edits_may_not_change_drops_with_the_reason_of_the
         (1, "модель его не видела"),
         (2, "модель его не видела"),
         (3, "точка в начале"),
-        (4, "и файлы кода"),
+        (4, "журнал разработки"),
     ] {
         let reason = dropped_reason(&written, number);
         assert!(reason.contains(words), "{number}: {reason}");
@@ -1385,8 +1403,8 @@ fn a_forged_fit_edit_of_a_file_edits_may_not_change_drops_with_the_reason_of_the
     );
     assert_eq!(project.read(GENERATED_PATH), b"pub fn generated() {}\n");
     assert_eq!(
-        project.read("CONTEXT.md"),
-        "# Глоссарий\n\nПакет — единица компоновки.\n".as_bytes()
+        project.read(JOURNAL_PATH),
+        "# Сессия\n\nЗаписано по итогам дня.\n".as_bytes()
     );
 }
 
