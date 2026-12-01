@@ -232,6 +232,7 @@ fn a_summary_is_kept_as_a_summary_remark_with_its_citations_and_no_question() {
             text: SUMMARY.into(),
             citations: summary.answer.citations.clone(),
             at: "2026-11-27T12:00:00+02:00".into(),
+            rejected: Vec::new(),
         }]
     );
 }

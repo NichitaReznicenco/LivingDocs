@@ -1702,6 +1702,7 @@ const PROPOSAL: EditProposal = {
         { kind: "removed", lines: ["Черновик пишет блокнот."] },
         { kind: "added", lines: ["Черновик пишет блокнот по тексту с диска."] },
       ],
+      overlaps: [],
       state: "fit",
     },
     {
@@ -1716,6 +1717,7 @@ const PROPOSAL: EditProposal = {
         { kind: "removed", lines: ["Фрагмент, которого в файле уже нет."] },
         { kind: "added", lines: ["Новый текст."] },
       ],
+      overlaps: [],
       state: "stale",
       reason: "прежнего фрагмента нет в файле — файл изменился или модель ошиблась",
     },
@@ -1731,6 +1733,7 @@ const PROPOSAL: EditProposal = {
         { kind: "removed", lines: ["Исходный текст заказчика."] },
         { kind: "added", lines: ["Исправленный текст заказчика."] },
       ],
+      overlaps: [],
       state: "refused",
       reason: "оригиналы заказчика в docs/client/originals не меняются",
     },
@@ -1895,9 +1898,29 @@ const SECOND_FIT: EditProposal["edits"][number] = {
     { kind: "removed", lines: ["REQ-001. Документ пишется по итогам обсуждения."] },
     { kind: "added", lines: ["REQ-001. Документ пишется после подтверждения."] },
   ],
+  overlaps: [],
   state: "fit",
 };
 const TO_DECIDE: EditProposal = { ...PROPOSAL, edits: [...PROPOSAL.edits, SECOND_FIT] };
+const ALTERNATIVE: EditProposal["edits"][number] = {
+  number: 5,
+  path: "docs/specs/store.md",
+  layer: "tech_docs",
+  old_text: "Черновик пишет блокнот.",
+  new_text: "Черновик пишет ядро.",
+  rationale: "Другой вариант той же договорённости",
+  remark: 2,
+  diff: [
+    { kind: "removed", lines: ["Черновик пишет блокнот."] },
+    { kind: "added", lines: ["Черновик пишет ядро."] },
+  ],
+  overlaps: [1],
+  state: "fit",
+};
+const WITH_OVERLAP: EditProposal = {
+  ...PROPOSAL,
+  edits: [{ ...PROPOSAL.edits[0], overlaps: [5] }, ...PROPOSAL.edits.slice(1), SECOND_FIT, ALTERNATIVE],
+};
 const WRITTEN: EditsWritten = {
   edits: [
     { number: 1, outcome: "written" },
@@ -1948,6 +1971,38 @@ describe("ChatPanel accepting and writing edits", () => {
     expect(writeAcceptedButton(dialog)).toBeEnabled();
     await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Не решено" }));
     expect(writeAcceptedButton(dialog)).toBeDisabled();
+  });
+
+  it("dims an edit overlapping an accepted one, keeping its choice, and gives the choice back when that is undone", async () => {
+    const calls = mockCommands({ discussion: () => kept, propose_edits: () => WITH_OVERLAP, write_edits: () => WRITTEN });
+    const user = renderPanel();
+    const dialog = await openEdits(user);
+    const radios = (number: number) => within(choiceOf(dialog, number)).getAllByRole("radio");
+    const item = (number: number) => within(dialog).getAllByRole("listitem")[number - 1];
+    expect(within(dialog).queryByText(/^Пересекается с правк/)).not.toBeInTheDocument();
+    await user.click(within(choiceOf(dialog, 5)).getByRole("radio", { name: "Отклонить" }));
+
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+
+    for (const radio of radios(5)) expect(radio).toBeDisabled();
+    expect(within(choiceOf(dialog, 5)).getByRole("radio", { name: "Отклонить" })).toBeChecked();
+    expect(within(item(5)).getByText("Пересекается с правкой 1")).toBeInTheDocument();
+    for (const radio of [...radios(1), ...radios(4)]) expect(radio).toBeEnabled();
+
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Не решено" }));
+
+    for (const radio of radios(5)) expect(radio).toBeEnabled();
+    expect(within(dialog).queryByText(/^Пересекается с правк/)).not.toBeInTheDocument();
+
+    await user.click(within(choiceOf(dialog, 5)).getByRole("radio", { name: "Принять" }));
+
+    for (const radio of radios(1)) expect(radio).toBeDisabled();
+    expect(within(item(1)).getByText("Пересекается с правкой 5")).toBeInTheDocument();
+    await user.click(writeAcceptedButton(dialog));
+    expect(calls).toContainEqual({
+      cmd: "write_edits",
+      args: { root: PROJECT, proposal: WITH_OVERLAP, accepted: [5], rejected: [] },
+    });
   });
 
   it("writes the accepted with the rejected named, then shows what became of each edit and the outcome in the feed", async () => {

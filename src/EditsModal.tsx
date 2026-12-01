@@ -19,25 +19,34 @@ function OutcomeView({ outcome }: { outcome: EditOutcome }) {
   return <p className={`edit-outcome edit-outcome-${outcome.outcome}`}>{OUTCOME_LABELS[outcome.outcome]}</p>;
 }
 
+/** «Пересекается с правкой 1» or «Пересекается с правками 1, 3». */
+function overlapNote(numbers: number[]): string {
+  return `Пересекается с ${numbers.length === 1 ? "правкой" : "правками"} ${numbers.join(", ")}`;
+}
+
 /**
  * One edit: its file and layer, its diff, why it was proposed and on which remark. Before the write a fit one offers
- * the choice and a stale or refused one says why; after it, each says what became of it.
+ * the choice, dimmed while an edit it overlaps is accepted, and a stale or refused one says why; after it, each says
+ * what became of it.
  */
 function EditView({
   edit,
   choice,
   onChoose,
   locked,
+  blockedBy,
   outcome,
 }: {
   edit: Edit;
   choice: Choice;
   onChoose: (choice: Choice) => void;
   locked: boolean;
+  blockedBy: number[];
   outcome: EditOutcome | undefined;
 }) {
+  const blocked = outcome === undefined && blockedBy.length > 0;
   return (
-    <li className={`edit edit-${edit.state}`}>
+    <li className={`edit edit-${edit.state}${blocked ? " edit-blocked" : ""}`}>
       <p className="edit-head">
         <span className="edit-number">{edit.number}.</span> <span className="modal-path">{edit.path}</span>
         {edit.layer !== null && <span className="draft-badge">{LAYER_NAMES[edit.layer]}</span>}
@@ -48,6 +57,7 @@ function EditView({
           {STATE_LABELS[edit.state]}: {edit.reason}
         </p>
       )}
+      {blocked && <p className="hint edit-problem">{overlapNote(blockedBy)}</p>}
       <DiffView blocks={edit.diff} />
       <p className="edit-rationale">
         {edit.rationale} · реплика {edit.remark}
@@ -61,7 +71,7 @@ function EditView({
                 name={`edit-${edit.number}`}
                 value={value}
                 checked={choice === value}
-                disabled={locked}
+                disabled={locked || blocked}
                 onChange={() => onChoose(value)}
               />{" "}
               {label}
@@ -83,7 +93,7 @@ function chosen(choices: Record<number, Choice>, wanted: Choice): number[] {
 
 /**
  * The edit model's edits over the window, with the warnings above them. Each fit edit is accepted, rejected or left
- * undecided; «Записать принятые» hands the choices to `onWrite` and then shows what became of every edit. «Закрыть»,
+ * undecided, and one overlapping an accepted edit keeps its choice dimmed until that is undone; «Записать принятые» hands the choices to `onWrite` and then shows what became of every edit. «Закрыть»,
  * Esc and the backdrop close the list, except while it is written, and focus goes back where it was.
  */
 export function EditsModal({
@@ -167,6 +177,7 @@ export function EditsModal({
                 choice={choices[edit.number] ?? "undecided"}
                 onChoose={(choice) => setChoices((current) => ({ ...current, [edit.number]: choice }))}
                 locked={writing}
+                blockedBy={edit.overlaps.filter((other) => choices[other] === "accepted")}
                 outcome={outcomes.get(edit.number)}
               />
             ))}

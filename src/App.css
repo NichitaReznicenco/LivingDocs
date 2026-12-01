@@ -1080,7 +1080,9 @@ button.tree-open:hover {
 }
 
 .edit-stale .diff-block,
-.edit-refused .diff-block {
+.edit-refused .diff-block,
+.edit-blocked .diff-block,
+.edit-blocked .edit-choice {
   opacity: 0.6;
 }
 

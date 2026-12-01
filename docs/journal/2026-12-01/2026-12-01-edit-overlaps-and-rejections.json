@@ -1,0 +1,166 @@
+{
+  "title": "Пересекающиеся правки и память об отклонённых",
+  "date": "2026-12-01",
+  "slug": "edit-overlaps-and-rejections",
+  "accent": { "light": "#6a4c93", "dark": "#b9a0dc" },
+  "refs": [
+    { "text": "Тикет 051", "status": "ok", "label": "done" },
+    { "text": "/code-review medium", "status": "ok", "label": "3 nit, 1 исправлен" },
+    { "text": "/verify", "status": "warn", "label": "не проводился" }
+  ],
+  "metrics": [
+    { "label": "Тесты Rust", "value": "552 → 554", "note": "cargo test --workspace -j 1" },
+    { "label": "Тесты окна", "value": "177 → 178", "note": "vitest" },
+    { "label": "Находки ревью", "value": "3", "note": "/code-review medium: все nit" }
+  ],
+  "summary": {
+    "outcomes": [
+      "У каждой правки — номера правок того же файла, чьи прежние фрагменты задевают общие символы; правки разных файлов и правки, которые лишь соседствуют в строке, не пересекаются.",
+      "Окно гасит правку, пересекающуюся с принятой: выбор недоступен и сохраняется, пометка «Пересекается с правкой N»; снятие принятия возвращает выбор.",
+      "Итог правок хранит отклонённые правки — путь, обоснование, прежний и новый фрагмент; правки без решения в нём не перечисляются.",
+      "Следующее «Предложить правки» передаёт модели отклонённые правки прежних прогонов и просит не предлагать их снова без новой договорённости; блокнот по-прежнему получает только строку итога.",
+      "Фейковая модель предлагает шестую правку — другой вариант первой строки, пересекающийся с правкой 1, для демо."
+    ],
+    "mockTheme": { "bg": "#1b1822", "ink": "#ebe6f2", "line": "#3a3346", "on": "#15121b" },
+    "mockups": [
+      {
+        "label": "Правка 1 принята",
+        "caption": "Правка 5 меняет ту же строку: её выбор погашен, пометка называет принятую правку.",
+        "html": "<div class=\"mock-card raised\"><span class=\"mock-row start\"><b class=\"mock-title\">1. docs/specs/store.md</b><span class=\"mock-pill fill\" style=\"--c:#5fa37a\">Принять</span></span><span class=\"mock-text\">Черновик пишет блокнот по тексту с диска.</span></div><div class=\"mock-card\"><span class=\"mock-row start\"><b class=\"mock-title\">5. docs/specs/store.md</b><span class=\"mock-pill\" style=\"--c:#8a8494\">Отклонить</span></span><span class=\"mock-tag\" style=\"--c:#c9a04b\">Пересекается с правкой 1</span><span class=\"mock-text\">Черновик пишет ядро.</span></div>"
+      }
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "npm run tauri dev", "note": "фейковый провайдер: фейковая модель даёт шесть правок, первая и шестая пересекаются" }
+    ],
+    "steps": [
+      "«Предложить правки» → у правки 1 «Принять»: правка 6 гаснет с пометкой «Пересекается с правкой 1».",
+      "У правки 1 «Не решено» — выбор правки 6 снова доступен.",
+      "Отклонить правку, записать принятые, снова «Предложить правки»: модель получает отклонённую правку в задании."
+    ],
+    "behavior": [
+      { "where": "Окно правок", "before": "можно принять обе правки одной строки — запись отказывает целиком", "after": "принятая гасит пересекающиеся, принять обе нельзя" },
+      { "where": "Итог правок", "before": "только числа и изменённые файлы", "after": "ещё и отклонённые правки, для следующего прогона" },
+      { "where": "Задание модели правок", "before": "отклонённое предлагалось снова каждый прогон", "after": "отклонённые перечислены с просьбой не предлагать их без новой договорённости" }
+    ],
+    "limits": [
+      "Погашенная правка держит прежний выбор: чтобы снять с неё «Отклонить», сначала снимается принятие пересекающейся.",
+      "Отклонённые прежних итогов повторяются в задании целиком и не схлопываются."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "new", "what": "Поле `Edit.overlaps`", "before": "предложение не знало о пересечениях", "after": "номера годных правок того же файла с общими символами фрагмента" },
+      { "scope": "arch", "kind": "new", "what": "`Remark.rejected: Vec<RejectedEdit>`", "before": "итог правок — только строка", "after": "итог несёт отклонённые; `serde(default, skip_serializing_if)`, старые записи читаются" },
+      { "scope": "code", "kind": "changed", "what": "Задание модели правок", "before": "реплики через `remark_line`", "after": "`request_line`: итог со списком отклонённых и просьба в `EDIT_TASK`" },
+      { "scope": "code", "kind": "changed", "what": "`EditsModal`", "before": "выбор у каждой годной правки всегда доступен", "after": "`blockedBy` гасит пересекающиеся с принятой" },
+      { "scope": "code", "kind": "changed", "what": "`FakeEditModel`", "before": "пять правок", "after": "шесть: в конце — пересекающаяся с первой" }
+    ],
+    "overview": [
+      "`propose_edits` запоминает для каждой годной правки место её фрагмента в объединённом тексте файла — том же, по которому `Run` проверяет годность, по одному чтению на файл. После проверки всех правок `overlapping` попарно сравнивает места правок одного файла по строгому пересечению — то же правило, что у проверки при записи.",
+      "Окно не считает пересечения само: правка гаснет, если среди её `overlaps` есть принятая. Запись по-прежнему перепроверяет пересечения по тексту с диска и отказывает целиком.",
+      "`write_accepted` переносит годные правки, отклонённые человеком, в `Remark.rejected` новой реплики-итога. Модель правок видит их через `request_line`, блокнот — через неизменный `remark_line`, поэтому вопрос блокноту с пределом 3500 знаков не растёт."
+    ],
+    "internals": [
+      {
+        "kind": "function",
+        "name": "overlapping",
+        "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "fn overlapping(places: &[(u32, String, Range<usize>)], number: u32) -> Vec<u32>",
+        "text": ["Места есть только у годных правок, поэтому устаревшие и отброшенные не пересекаются ни с чем. Сравнение строгое: фрагмент, кончающийся там, где начинается другой, не пересекается с ним — так же, как в `write_accepted`."],
+        "code": "places\n    .iter()\n    .filter(|(other, other_path, other_place)| {\n        *other != number\n            && other_path == path\n            && other_place.start < place.end\n            && place.start < other_place.end\n    })\n    .map(|(other, _, _)| *other)\n    .collect()",
+        "lang": "rust"
+      },
+      {
+        "kind": "function",
+        "name": "request_line",
+        "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "fn request_line(remark: &Remark) -> String",
+        "text": ["Реплика для модели правок: то же, что видит блокнот, плюс отклонённые правки итога. Каждая строка фрагмента идёт с отступом под меткой «Было:» или «Стало:» (`indented`), поэтому строка фрагмента вида ``- `x.md`:`` не читается следующим пунктом списка; пустой новый фрагмент назван словами."],
+        "code": "format!(\n    \"- `{}`: {}\\n  Было:{}\\n  Стало:{}\",\n    edit.path,\n    edit.rationale,\n    indented(&edit.old_text),\n    indented(&edit.new_text)\n)",
+        "lang": "rust"
+      },
+      {
+        "kind": "component",
+        "name": "EditView",
+        "where": "src/EditsModal.tsx",
+        "signature": "function EditView({ edit, choice, onChoose, locked, blockedBy, outcome }: { …; blockedBy: number[]; … })",
+        "text": ["`blockedBy` — принятые из `edit.overlaps`, считается в `EditsModal` при каждом выборе. Погашенная правка сохраняет свой выбор: отклонённая альтернатива уходит в записи как отклонённая."],
+        "code": "const blocked = outcome === undefined && blockedBy.length > 0;",
+        "lang": "tsx"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/edits.rs", "change": "места фрагментов и `overlapping`; отклонённые в итоге; `request_line`, `indented`, просьба в `EDIT_TASK`" },
+      { "path": "crates/livingdocs-core/src/discussion.rs", "change": "`RejectedEdit` и `Remark.rejected`" },
+      { "path": "crates/livingdocs-core/src/fake_edit_model.rs", "change": "шестая правка, пересекающаяся с первой" },
+      { "path": "crates/livingdocs-core/tests/edits.rs", "change": "тесты пересечений, отклонённых в итоге и в задании, страж вопроса блокноту, фейковая модель" },
+      { "path": "crates/livingdocs-core/tests/discussion.rs", "change": "`rejected` в литералах `Remark`" },
+      { "path": "crates/livingdocs-core/tests/discussion_draft.rs", "change": "`rejected` в литерале `Remark`" },
+      { "path": "crates/livingdocs-core/tests/discussion_summary.rs", "change": "`rejected` в литерале `Remark`" },
+      { "path": "src-tauri/src/commands.rs", "change": "JSON-формы: `overlaps` в предложении, `rejected` в реплике, пятая правка фейковой модели" },
+      { "path": "src/EditsModal.tsx", "change": "гашение пересекающихся с принятой и пометка" },
+      { "path": "src/api.ts", "change": "`Edit.overlaps`" },
+      { "path": "src/App.css", "change": "стиль `.edit-blocked`" },
+      { "path": "src/ChatPanel.test.tsx", "change": "`overlaps` в фикстурах, тест гашения и возврата выбора" },
+      { "path": "docs/user-guide.md", "change": "пересекающиеся правки и память об отклонённых" },
+      { "path": "CONTEXT.md", "change": "«Итог правок» — с отклонёнными правками" },
+      { "path": "docs/issues/051-edit-overlaps-and-rejections.md", "change": "«План», критерии отмечены, Status: done" }
+    ],
+    "decisions": [
+      { "title": "Пересечение — общие символы, а не общие строки", "why": "окно и проверка записи из 050 решают одинаково; правки разных частей одной строки записываются обе", "rejected": "пересечение по строкам, как в формулировке критерия: окно запрещало бы то, что запись умеет" },
+      { "title": "Отклонённые — отдельным полем реплики", "why": "строка итога в ленте и у блокнота не меняется, старые записи обсуждения читаются без миграции", "rejected": "дописывать отклонённые в `text`: лента и вопрос блокноту выросли бы" },
+      { "title": "Погашенная правка сохраняет выбор", "why": "по тикету выбор возвращается при снятии принятия; отклонённую альтернативу модель и не должна предлагать снова", "rejected": "оставлять «Не решено» доступным у погашенной (находка ревью)", "risk": "чтобы снять «Отклонить» с погашенной, сначала снимается принятие" },
+      { "title": "Пустой итог остаётся", "why": "«записано 0» правдиво, а итог теперь несёт отклонённые для следующего прогона", "rejected": "не писать итог или отказывать в записи, когда все принятые отпали" }
+    ],
+    "misses": [
+      {
+        "title": "Прогоны cargo остановлены по памяти",
+        "symptom": "Background command … was stopped because the system is running low on memory; error: linking with `link.exe` failed: exit code: 0xc0000142",
+        "cause": "`rust-analyzer` LSP-плагина сессии (≈1,2 ГБ) и WSL (`vmmem` ≈0,7–1 ГБ) при 6 ГБ RAM; WSL поднялся снова после `wsl --shutdown`",
+        "fix": "погашены `rust-analyzer`, EA, PowerToys, Radeon, SearchApp; `wsl --shutdown` перед полным прогоном",
+        "lesson": "перед `cargo test --workspace` проверять `vmmem` и `rust-analyzer`, а не только свободную память на старте"
+      },
+      {
+        "title": "perl не заменил литералы",
+        "symptom": "git diff --stat: изменён только файл тикета",
+        "cause": "файлы worktree — с CRLF, а шаблон искал `\\n`",
+        "fix": "литералы `Remark` дополнены через Edit"
+      }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace -j 1", "result": "554 / 0", "status": "ok" },
+      { "name": "npm test", "result": "178 / 178", "status": "ok" },
+      { "name": "cargo clippy -D warnings", "result": "чисто", "status": "ok" },
+      { "name": "cargo fmt --check", "result": "чисто", "status": "ok" },
+      { "name": "tsc --noEmit", "result": "0", "status": "ok" },
+      { "name": "/verify", "result": "не проводился", "status": "warn" }
+    ],
+    "gatesNote": "Полный прогон повторён после исправления по ревью; vitest и tsc — до него, исправление затронуло только `edits.rs`.",
+    "log": [
+      { "phase": "План", "text": "«План» в тикете; согласованы пересечение по символам, отдельное поле `rejected` и шестая правка фейковой модели в конце." },
+      { "phase": "Пересечения", "text": "RED `left: []`, затем места фрагментов в `Checked` и `overlapping` → 35/35." },
+      { "phase": "Память", "text": "RED по `rejected: []` и заданию; `write_accepted` и `request_line` → 36/36; страж вопроса блокноту проверен временной поломкой." },
+      { "phase": "Фейковая модель и Tauri", "text": "RED `left: 5, right: 6`, шестая правка; Tauri-тесты под новые JSON-формы → 6/6." },
+      { "phase": "Окно", "text": "RED `toBeDisabled`, затем `blockedBy` в `EditsModal` → 97/97, `tsc` 0." },
+      { "phase": "Ревью", "text": "`/code-review medium`: 3 nit; формат отклонённых в задании переведён на отступы (RED → GREEN), две находки оставлены с обоснованием." },
+      { "phase": "Проверка", "text": "Два прогона остановлены по памяти; после остановки WSL и `rust-analyzer` — 554 / 0." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "Демо 051 в живом окне", "text": "Гашение пересекающихся и отклонённые в задании не проверены в окне: `/verify` или CDP." },
+      { "title": "Повтор отклонённых в задании", "text": "Отклонённые всех прежних итогов идут в задание целиком, без схлопывания; оценить размер на живой проверке 052." },
+      { "title": "Следующий тикет", "text": "052 — живая проверка Claude Code или 053 — правки кода." }
+    ],
+    "closes": [
+      { "title": "Тикет 051", "date": "2026-11-29" },
+      { "title": "Пустой итог правок", "date": "2026-11-29" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/051-edit-overlaps-and-rejections.md" },
+      { "label": "Spec", "text": "docs/specs/edit-model.md" }
+    ]
+  }
+}

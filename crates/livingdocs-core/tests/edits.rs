@@ -10,7 +10,7 @@ use common::scripted_notebook::{Reply, Scripted};
 use common::{built_at, pdf_fixture, write};
 use livingdocs_core::analysis::Layer;
 use livingdocs_core::discussion::{
-    DiffBlock, DiffKind, DiscussionError, FileDiscussionStore, Remark, RemarkKind,
+    DiffBlock, DiffKind, DiscussionError, FileDiscussionStore, RejectedEdit, Remark, RemarkKind,
     ask_in_discussion, draft_document, read_discussion,
 };
 use livingdocs_core::edits::{
@@ -553,6 +553,68 @@ fn a_fragment_sent_with_lf_is_found_in_a_file_with_crlf() {
     assert_eq!(edit.state, EditState::Fit, "{edit:?}");
 }
 
+/// Fragments overlap when they share characters of the file, as the write checks them: two that
+/// only meet in one line, one ending where the other starts, do not.
+#[test]
+fn edits_of_one_file_sharing_characters_carry_each_others_numbers_and_others_none() {
+    let project = discussed_project();
+
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Обсуждение хранит приложение.\nЧерновик пишет блокнот.",
+            "Обсуждение и черновик — у приложения.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет ядро.",
+        ),
+        suggested(STORE_PATH, "Файл пишется", "Файл записывается"),
+        suggested(STORE_PATH, " атомарно.", " через временный файл."),
+        suggested(
+            F001_PATH,
+            "REQ-001. Документ пишется по итогам обсуждения.",
+            "REQ-001. Документ пишется после подтверждения.",
+        ),
+        suggested(STORE_PATH, "Повтор.", "Один раз."),
+        suggested(
+            CRLF_PATH,
+            "Первая строка.\nВторая строка.",
+            "Первая и вторая строки.",
+        ),
+        suggested(
+            CRLF_PATH,
+            "Вторая строка.\nТретья строка.",
+            "Вторая и третья строки.",
+        ),
+    ]);
+
+    let overlaps: Vec<(u32, &[u32])> = proposal
+        .edits
+        .iter()
+        .map(|edit| (edit.number, edit.overlaps.as_slice()))
+        .collect();
+    assert_eq!(
+        overlaps,
+        [
+            (1, &[2][..]),
+            (2, &[1][..]),
+            (3, &[][..]),
+            (4, &[][..]),
+            (5, &[][..]),
+            (6, &[][..]),
+            (7, &[8][..]),
+            (8, &[7][..]),
+        ]
+    );
+    assert!(
+        matches!(proposal.edits[5].state, EditState::Stale { .. }),
+        "{:?}",
+        proposal.edits[5]
+    );
+}
+
 #[test]
 fn a_fit_edit_carries_its_layer_remark_rationale_and_a_small_diff_with_neighbouring_lines() {
     let project = discussed_project();
@@ -595,6 +657,7 @@ fn a_fit_edit_carries_its_layer_remark_rationale_and_a_small_diff_with_neighbour
                 ),
                 block(DiffKind::Unchanged, &["Повтор.", "Повтор."]),
             ],
+            overlaps: Vec::new(),
             state: EditState::Fit,
         }
     );
@@ -758,9 +821,9 @@ fn a_damaged_discussion_is_refused_before_the_model_is_asked() {
 }
 
 /// Enough fit edits for a demo to accept one, reject one and leave one undecided, two of them in
-/// one file.
+/// one file, and one more at the end that overlaps the first.
 #[test]
-fn the_fake_model_proposes_three_fit_a_stale_and_an_originals_edit() {
+fn the_fake_model_proposes_three_fit_a_stale_an_originals_and_an_overlapping_edit() {
     let project = discussed_project();
 
     let proposal = project.propose(&FakeEditModel).unwrap();
@@ -770,7 +833,7 @@ fn the_fake_model_proposes_three_fit_a_stale_and_an_originals_edit() {
         .iter()
         .map(|edit| (edit.path.as_str(), &edit.state))
         .collect();
-    assert_eq!(states.len(), 5, "{states:?}");
+    assert_eq!(states.len(), 6, "{states:?}");
     assert_eq!(states[0], ("docs/adr/0001-core.md", &EditState::Fit));
     assert_eq!(states[1], ("docs/adr/0001-core.md", &EditState::Fit));
     assert_eq!(states[2], ("docs/client/F-001.md", &EditState::Fit));
@@ -788,6 +851,13 @@ fn the_fake_model_proposes_three_fit_a_stale_and_an_originals_edit() {
         ),
         "{states:?}"
     );
+    assert_eq!(states[5], ("docs/adr/0001-core.md", &EditState::Fit));
+    let overlaps: Vec<&[u32]> = proposal
+        .edits
+        .iter()
+        .map(|edit| edit.overlaps.as_slice())
+        .collect();
+    assert_eq!(overlaps, [&[6][..], &[], &[], &[], &[], &[1]]);
     let written = project.write_edits(&proposal, &[1, 2, 3], &[]).unwrap();
     assert_eq!(written.counts.written, 3, "{written:?}");
 }
@@ -984,8 +1054,11 @@ fn a_file_changed_elsewhere_since_the_run_is_written_with_a_warning_and_in_the_s
     );
 }
 
+/// The outcome names the rejected edit for the next run, and neither the undecided one nor the
+/// one dropped as stale.
 #[test]
-fn the_discussion_keeps_the_outcome_with_its_numbers_and_a_closed_list_leaves_none() {
+fn the_discussion_keeps_the_outcome_with_its_numbers_and_rejected_edits_and_a_closed_list_leaves_none()
+ {
     let project = discussed_project();
     let proposal = project.proposal(vec![
         suggested(
@@ -1030,8 +1103,69 @@ fn the_discussion_keeps_the_outcome_with_its_numbers_and_a_closed_list_leaves_no
             text: summary.to_string(),
             citations: Vec::new(),
             at: at().to_rfc3339(),
+            rejected: vec![RejectedEdit {
+                path: F001_PATH.to_string(),
+                rationale: "Договорились в обсуждении".to_string(),
+                old_text: "REQ-001. Документ пишется по итогам обсуждения.".to_string(),
+                new_text: "REQ-001. Документ пишется после подтверждения.".to_string(),
+            }],
         }
     );
+}
+
+#[test]
+fn the_next_request_lists_the_rejected_edits_of_the_run_before_and_asks_not_to_propose_them_again()
+{
+    let project = discussed_project();
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет блокнот по тексту с диска.",
+        ),
+        suggested(
+            CRLF_PATH,
+            "Первая строка.\nВторая строка.",
+            "Первая и вторая строки.",
+        ),
+        suggested(
+            ADR_PATH,
+            "Ядро на Rust, блокнот через notebooklm-py.",
+            "Ядро на Rust.",
+        ),
+        suggested(STORE_PATH, "Повтор.\nПовтор.", ""),
+    ]);
+    project.write_edits(&proposal, &[1], &[2, 4]).unwrap();
+    let model = Stub::new(Vec::new());
+
+    project.propose(&model).unwrap();
+
+    let request = model.seen().request;
+    let outcome = concat!(
+        "[3] Итог правок: предложено 4, записано 1, отклонено 2, отпало 0. Изменены файлы: ",
+        "`docs/specs/store.md`.\n",
+        "Отклонённые правки:\n",
+        "- `docs/specs/crlf.md`: Договорились в обсуждении\n",
+        "  Было:\n",
+        "    Первая строка.\n",
+        "    Вторая строка.\n",
+        "  Стало:\n",
+        "    Первая и вторая строки.\n",
+        "- `docs/specs/store.md`: Договорились в обсуждении\n",
+        "  Было:\n",
+        "    Повтор.\n",
+        "    Повтор.\n",
+        "  Стало: пусто — фрагмент убран\n\n",
+    );
+    assert!(request.contains(outcome), "{request}");
+    assert!(
+        request.contains(
+            "Правки, отклонённые в прежних итогах правок, не предлагай снова, если после них в \
+             обсуждении о них не договорились заново."
+        ),
+        "{request}"
+    );
+    assert!(!request.contains("Ядро на Rust"), "{request}");
 }
 
 #[test]
@@ -1161,12 +1295,19 @@ fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
         ("# Решение\n\nПравки записаны.\n", vec![]),
     ]);
     project.ask("Где живёт обсуждение?");
-    let proposal = project.proposal(vec![suggested(
-        STORE_PATH,
-        "Черновик пишет блокнот.",
-        "Черновик пишет ядро.",
-    )]);
-    let written = project.write_edits(&proposal, &[1], &[]).unwrap();
+    let proposal = project.proposal(vec![
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет ядро.",
+        ),
+        suggested(
+            F001_PATH,
+            "REQ-001. Документ пишется по итогам обсуждения.",
+            "REQ-001. Документ пишется после подтверждения.",
+        ),
+    ]);
+    let written = project.write_edits(&proposal, &[1], &[2]).unwrap();
 
     draft_document(
         &project.root,
@@ -1181,6 +1322,10 @@ fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
     let question = asked.last().unwrap();
     let mark = format!("\n\n{}\n\n", written.summary);
     assert!(question.contains(&mark), "{question}");
+    assert!(
+        !question.contains("после подтверждения"),
+        "the rejected fragments stay out of the notebook's question: {question}"
+    );
 }
 
 /// A package left out since the run takes its files out of what edits may change, as it would

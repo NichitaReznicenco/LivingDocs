@@ -36,13 +36,25 @@ pub struct Discussion {
     pub remarks: Vec<Remark>,
 }
 
-/// `citations` are empty for a question; `at` is RFC 3339.
+/// `citations` are empty for a question; `at` is RFC 3339; `rejected` are the edits an outcome of
+/// edits tells the next run of the edit model not to propose again, and are empty otherwise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remark {
     pub kind: RemarkKind,
     pub text: String,
     pub citations: Vec<Citation>,
     pub at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<RejectedEdit>,
+}
+
+/// An edit the person rejected, as the model proposed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedEdit {
+    pub path: String,
+    pub rationale: String,
+    pub old_text: String,
+    pub new_text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,12 +159,14 @@ pub fn ask_in_discussion(
         text: question.to_string(),
         citations: Vec::new(),
         at: at.clone(),
+        rejected: Vec::new(),
     });
     discussion.remarks.push(Remark {
         kind: RemarkKind::Answer,
         text: answer.answer.clone(),
         citations: answer.citations.clone(),
         at,
+        rejected: Vec::new(),
     });
     discussions.save(&key, &discussion)?;
     Ok(answer)
@@ -198,6 +212,7 @@ pub fn summarize_project(
         text: answer.answer.clone(),
         citations: answer.citations.clone(),
         at: at.to_rfc3339(),
+        rejected: Vec::new(),
     });
     discussions.save(&key, &discussion)?;
     Ok(ProjectSummary { answer, warnings })
@@ -538,6 +553,7 @@ pub fn write_draft(
         text: path.clone(),
         citations: Vec::new(),
         at: at.to_rfc3339(),
+        rejected: Vec::new(),
     });
     Ok(discussions.save(&key, &discussion)?)
 }

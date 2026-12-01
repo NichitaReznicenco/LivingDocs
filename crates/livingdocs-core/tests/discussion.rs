@@ -172,6 +172,7 @@ fn question(text: &str, at: &str) -> Remark {
         text: text.into(),
         citations: Vec::new(),
         at: at.into(),
+        rejected: Vec::new(),
     }
 }
 
@@ -181,6 +182,7 @@ fn answer(text: &str, at: &str) -> Remark {
         text: text.into(),
         citations: vec![decisions_citation()],
         at: at.into(),
+        rejected: Vec::new(),
     }
 }
 

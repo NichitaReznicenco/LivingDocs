@@ -308,7 +308,8 @@ export function writeDraft(root: string, draft: DocumentDraft): Promise<void> {
 
 /**
  * An edit as the app checked it: `remark` is the number of the remark it rests on, `layer` null for a path outside the
- * project's documentation; a stale or refused one says why in `reason`.
+ * project's documentation; a stale or refused one says why in `reason`. `overlaps` are the numbers of the fit edits of
+ * the same file sharing characters with this one's fragment, none of which can be accepted with it.
  */
 export type Edit = {
   number: number;
@@ -318,6 +319,7 @@ export type Edit = {
   new_text: string;
   rationale: string;
   remark: number;
+  overlaps: number[];
   diff: DiffBlock[];
 } & ({ state: "fit" } | { state: "stale"; reason: string } | { state: "refused"; reason: string });
 

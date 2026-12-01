@@ -764,6 +764,7 @@ fn writing_a_draft_creates_the_file_with_its_folders_and_marks_the_discussion() 
             text: "docs/client/requests/F-002.md".into(),
             citations: Vec::new(),
             at: "2026-11-27T12:00:00+02:00".into(),
+            rejected: Vec::new(),
         }
     );
 

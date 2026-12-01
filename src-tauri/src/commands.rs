@@ -1487,7 +1487,7 @@ mod tests {
         let proposal = serde_json::to_value(state.propose_edits(&root).unwrap()).unwrap();
 
         let edits = proposal["edits"].as_array().unwrap();
-        assert_eq!(edits.len(), 4, "{proposal}");
+        assert_eq!(edits.len(), 5, "{proposal}");
         assert_eq!(edits[0]["number"], 1);
         assert_eq!(edits[0]["path"], "docs/adr/0001-core.md");
         assert_eq!(edits[0]["layer"], "tech_docs");
@@ -1505,6 +1505,10 @@ mod tests {
         assert_eq!(edits[3]["path"], "docs/client/originals/brief.md");
         assert_eq!(edits[3]["state"], "refused");
         assert!(edits[3]["reason"].is_string(), "{proposal}");
+        assert_eq!(edits[4]["state"], "fit");
+        assert_eq!(edits[0]["overlaps"], json!([5]));
+        assert_eq!(edits[1]["overlaps"], json!([]));
+        assert_eq!(edits[4]["overlaps"], json!([1]));
         assert!(
             proposal["file_hashes"]["docs/adr/0001-core.md"].is_string(),
             "{proposal}"
@@ -1522,7 +1526,7 @@ mod tests {
 
         let written = state.write_edits(&root, &proposal, &[1], &[2]).unwrap();
 
-        let summary = "Итог правок: предложено 4, записано 1, отклонено 1, отпало 2. Изменены \
+        let summary = "Итог правок: предложено 5, записано 1, отклонено 1, отпало 2. Изменены \
                        файлы: `docs/adr/0001-core.md`.";
         assert_eq!(
             serde_json::to_value(&written).unwrap(),
@@ -1531,9 +1535,10 @@ mod tests {
                     { "number": 1, "outcome": "written" },
                     { "number": 2, "outcome": "rejected" },
                     { "number": 3, "outcome": "dropped", "reason": proposed["edits"][2]["reason"] },
-                    { "number": 4, "outcome": "dropped", "reason": proposed["edits"][3]["reason"] }
+                    { "number": 4, "outcome": "dropped", "reason": proposed["edits"][3]["reason"] },
+                    { "number": 5, "outcome": "undecided" }
                 ],
-                "counts": { "proposed": 4, "written": 1, "rejected": 1, "dropped": 2 },
+                "counts": { "proposed": 5, "written": 1, "rejected": 1, "dropped": 2 },
                 "summary": summary,
                 "warnings": []
             })
@@ -1545,7 +1550,18 @@ mod tests {
         let remarks = discussion_json(&state, &root)["remarks"].clone();
         assert_eq!(
             remarks[2],
-            json!({ "kind": "edits", "text": summary, "citations": [], "at": null })
+            json!({
+                "kind": "edits",
+                "text": summary,
+                "citations": [],
+                "at": null,
+                "rejected": [{
+                    "path": "docs/adr/0001-core.md",
+                    "rationale": "Договорились уточнить начало документа",
+                    "old_text": "Ядро на Rust.",
+                    "new_text": "Ядро на Rust. — по итогам обсуждения"
+                }]
+            })
         );
     }
 
