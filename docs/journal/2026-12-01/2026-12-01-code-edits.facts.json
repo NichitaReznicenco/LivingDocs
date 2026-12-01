@@ -1,0 +1,62 @@
+{
+  "project": "LivingDocs-053",
+  "since": "53f1d25",
+  "refs": [
+    {
+      "text": "feat/code-edits",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [],
+  "files": [
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 2,
+      "deletions": 2
+    },
+    {
+      "path": "crates/livingdocs-core/src/draft_path.rs",
+      "change": "",
+      "additions": 33,
+      "deletions": 9
+    },
+    {
+      "path": "crates/livingdocs-core/src/edits.rs",
+      "change": "",
+      "additions": 85,
+      "deletions": 46
+    },
+    {
+      "path": "crates/livingdocs-core/src/fake_edit_model.rs",
+      "change": "",
+      "additions": 34,
+      "deletions": 7
+    },
+    {
+      "path": "crates/livingdocs-core/tests/edits.rs",
+      "change": "",
+      "additions": 178,
+      "deletions": 14
+    },
+    {
+      "path": "docs/issues/053-code-edits.md",
+      "change": "",
+      "additions": 28,
+      "deletions": 5
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 9,
+      "deletions": 3
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 41,
+      "deletions": 0
+    }
+  ]
+}
