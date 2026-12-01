@@ -1811,7 +1811,7 @@ describe("ChatPanel edits from the discussion", () => {
   it("says why under the button when proposing is refused, and lets it be tried again", async () => {
     const refusal: CommandError = {
       kind: "edit_model",
-      message: "Нужен Claude Code: установите и войдите",
+      message: "Нужен Claude Code: установите и войдите. Ставили через npm — выполните «claude install»",
     };
     mockCommands({
       discussion: () => kept,

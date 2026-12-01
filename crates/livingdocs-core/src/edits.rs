@@ -45,7 +45,11 @@ pub struct SuggestedEdit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EditModelError {
-    #[error("Нужен Claude Code: установите и войдите")]
+    /// Only `claude.exe` is looked for: an npm install leaves a `claude.cmd`, and the edit schema
+    /// passed as an argument would go through cmd.exe's parsing.
+    #[error(
+        "Нужен Claude Code: установите и войдите. Ставили через npm — выполните «claude install»"
+    )]
     NotInstalled,
     #[error("Войдите в Claude Code")]
     NotSignedIn,

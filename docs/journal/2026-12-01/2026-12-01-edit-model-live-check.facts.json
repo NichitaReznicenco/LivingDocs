@@ -1,0 +1,68 @@
+{
+  "project": "LivingDocs-052",
+  "since": "9a5a8b0",
+  "refs": [
+    {
+      "text": "feat/edit-model-live-check",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/claude_code_edit_model.rs",
+      "change": "",
+      "additions": 6,
+      "deletions": 4
+    },
+    {
+      "path": "crates/livingdocs-core/src/edits.rs",
+      "change": "",
+      "additions": 5,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/claude_code_edit_model.rs",
+      "change": "",
+      "additions": 11,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/fixtures/claude_code/not-signed-in.json",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/issues/052-edit-model-live-check.md",
+      "change": "",
+      "additions": 38,
+      "deletions": 7
+    },
+    {
+      "path": "docs/specs/edit-model.md",
+      "change": "",
+      "additions": 13,
+      "deletions": 2
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 4,
+      "deletions": 1
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    }
+  ]
+}

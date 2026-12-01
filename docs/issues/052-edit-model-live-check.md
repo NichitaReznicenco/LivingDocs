@@ -1,6 +1,6 @@
 # 052: Модель правок на настоящем Claude Code
 
-Status: todo
+Status: done
 Spec: ../specs/edit-model.md
 Blocked by: 051-edit-overlaps-and-rejections.md, 049-claude-code-edit-model.md
 Touches: core/edits, docs/specs
@@ -25,9 +25,40 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] Изоляция `--safe-mode` и `--restricted` подтверждена вживую — или ADR пересмотрен.
-- [ ] ACC-04 подтверждён вживую: правки предложены, приняты и отклонены по одной, в проект попали только принятые.
-- [ ] Отклонённое не вернулось во втором прогоне.
-- [ ] Живые образцы «не установлен» и «вход не выполнен» в фикстурах.
-- [ ] Поведение с `ANTHROPIC_API_KEY` записано, решение принято.
-- [ ] Таймаут выставлен по замеру, в «Примечаниях» spec — откуда цифра.
+- [x] Изоляция `--safe-mode` и `--restricted` подтверждена вживую — или ADR пересмотрен.
+- [x] ACC-04 подтверждён вживую: правки предложены, приняты и отклонены по одной, в проект попали только принятые.
+- [x] Отклонённое не вернулось во втором прогоне.
+- [x] Живые образцы «не установлен» и «вход не выполнен» в фикстурах.
+- [x] Поведение с `ANTHROPIC_API_KEY` записано, решение принято.
+- [x] Таймаут выставлен по замеру, в «Примечаниях» spec — откуда цифра.
+
+## План
+
+- **Base:** `feat/edit-model-live-check` от `main` @ `9a5a8b0`, worktree `D:\LivingDocs-052`.
+- **Seams:** `ClaudeCodeEditModel::propose` через `EditRunner` с фикстурами (`tests/claude_code_edit_model.rs`); `claude_runner` на настоящем процессе. Живые прогоны — настоящий `claude` 2.1.333 (`C:\Users\rezni\.local\bin\claude.exe`).
+- **Зонды CLI:** скрипт в scratchpad, папка-зонд во временной папке. Из окружения зонда убраны переменные `CLAUDE*`/`ANTHROPIC*` текущей сессии, чтобы запуск был как из приложения. Следы смотрим объективно: `--debug-file` (какие `CLAUDE.md`, хуки, MCP, плагины загружены), `--output-format stream-json --verbose --include-hook-events` (событие `init`: tools, mcp_servers, plugins; события хуков), файлы-маркеры, которые пишут хук и MCP.
+- **Маркеры в папке-зонде:** `CLAUDE.md` с маркерным правилом; `.claude/settings.json` с хуками `SessionStart` и `UserPromptSubmit`, которые пишут `hook-trace.txt`; `.mcp.json` со stdio-сервером, чей запуск пишет `mcp-trace.txt`. Глобальные — настоящие из `~/.claude`: `CLAUDE.md` («Рефлекс скиллов»), хук `SessionStart` (`session-start-git.sh`), плагины, MCP. В `~/.claude` ничего не меняем.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Контрольный прогон зонда **без** `--safe-mode --restricted --strict-mcp-config`: доказать, что зонд видит настройки | scratchpad: `probe.sh`, `probe/` | debug-лог и `init` показывают проектный и глобальный `CLAUDE.md`, хуки, MCP; есть `hook-trace.txt` → след есть (иначе зонд слепой и шаг 2 ничего не доказывает) |
+| 2 | Прогон зонда с флагами адаптера (`-p --safe-mode --restricted --strict-mcp-config --tools Read,Grep,Glob --no-session-persistence --output-format json`) | те же | следов нет: ни `CLAUDE.md`, ни хуков, ни MCP, ни плагинов; в `init` только Read, Grep, Glob. След есть → стоп, пересмотр ADR 0007 |
+| 3 | `--setting-sources ""` поверх флагов шага 2: принимает ли CLI пустой список и меняет ли что-то | те же | решение «нужен / не нужен», запись в spec |
+| 4 | Образец «вход не выполнен»: точные аргументы адаптера с `CLAUDE_CONFIG_DIR` = пустая временная папка (вход пользователя не трогаем) | `tests/fixtures/claude_code/not-signed-in.json` | живой stdout/stderr/код выхода; фикстура заменена образцом; `cargo test -p livingdocs-core --test claude_code_edit_model signed_out_is_told_apart` → FAIL, если текст не содержит `Please run /login` |
+| 5 | Разбор входа по живому образцу | `src/claude_code_edit_model.rs` (`SIGN_IN_HINT`, `without_reply`) | тот же тест → PASS; `a_failure_that_merely_mentions_a_login_page_is_no_sign_in` → PASS |
+| 6 | Образец «не установлен»: `claude_runner` с `PATH` без `claude` → `RunStop::NotFound` (живой процесс) | `tests/claude_code_edit_model.rs` (`process`) | новый тест `claude_missing_from_path_is_not_found` → PASS сразу (поведение уже есть, тест закрепляет образец) |
+| 7 | `ANTHROPIC_API_KEY`: прогон с заведомо неверным ключом при выполненном входе, без снятия ключа | scratchpad | ошибка неверного ключа → ключ важнее подписки → решение 049 «убрать ключ из окружения процесса» подтверждено; иначе решение пересматривается |
+| 8 | Установка через npm (`claude.cmd`) — по решению ниже | по решению | по решению |
+| 9 | Прогон на LivingDocs через приложение: обсуждение из 3–5 реплик о двух-трёх файлах документации → правки → часть принята, часть отклонена → записаны только принятые → второй прогон без отклонённого | приложение из worktree; результат в `D:\LivingDocs` откатывается | ACC-04 вживую; `duration_ms` обоих прогонов |
+| 10 | Таймаут по замеру: `RUN_TIMEOUT` = замер × запас, округлённо | `src/claude_code_edit_model.rs` | `cargo test -p livingdocs-core --test claude_code_edit_model` → PASS |
+| 11 | Формулировки задания — если прогон 9 покажет промахи | `src/edits.rs` | `cargo test -p livingdocs-core --test edits` → PASS |
+| 12 | «Примечания» spec: время прогонов, образцы, наблюдения, решения по `--setting-sources`, ключу, `.cmd`; закрыть пункт об изоляции | `docs/specs/edit-model.md`, при необходимости `docs/adr/0007-…` | — |
+
+**Итоговая проверка:** `cargo test --workspace -j 1` через очередь → 0 failures; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo fmt --all -- --check`; `npm test` — если тронуто окно.
+
+**Отступления от плана:**
+- Шаги 4–5: живой образец совпал с заготовкой 049 по признаку `Please run /login` — RED не было, разбор не менялся; фикстура заменена образцом.
+- Шаг 6: `PATH` в тестовом процессе не меняется — параллельные тесты того же бинарника ищут `cmd` и `findstr` по нему. Тест запускает имя, которого на `PATH` нет, — поиск по `PATH` настоящий; прошёл сразу, закрепляет поведение.
+- Шаг 8 (решение: `.cmd` не ищем): подсказка «не установлен» дополнена советом `claude install`; RED — тест Tauri `real_edits_with_their_consent_go_on_to_claude_without_the_notebooks`.
+- Шаг 11: задание не менялось — модель один раз не предложила договорённость о `CONTEXT.md`; записано в «Примечания» spec.
+- Зонд изоляции перенесён из scratchpad в `%TEMP%`: из папки вида scratchpad CLI не грузит `CLAUDE.md`, контроль был бы слепым.

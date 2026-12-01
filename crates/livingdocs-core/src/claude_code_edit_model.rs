@@ -14,15 +14,17 @@ use crate::notebooklm_provider::CliOutput;
 
 /// Looked up on `PATH`; there is no setting for it.
 pub const CLAUDE_ON_PATH: &str = "claude";
-/// To be tuned by the live check; a run reads the mirror for minutes.
-const RUN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// About ten times the longest live run (ticket 052: 11–17 s for a three-agreement discussion on
+/// LivingDocs), so a larger discussion still fits and a hung run does not hold the window long.
+const RUN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 const MODEL: &str = "sonnet";
 const EFFORT: &str = "medium";
 const READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
-/// With a key in the environment the CLI may bill the key instead of the subscription.
+/// With a key in the environment the CLI bills the key, not the subscription, even when signed in
+/// (live check, ticket 052).
 const API_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 /// What a signed-out CLI tells, whole, so that a failure merely naming a `/login` page is not taken
-/// for it; a stand-in until the live check records a real sample.
+/// for it. Live: "Not logged in · Please run /login"; a bad key says "Fix external API key" instead.
 const SIGN_IN_HINT: &str = "Please run /login";
 /// The result's subtype when the model never fitted its answer to the schema.
 const GAVE_UP_ON_SCHEMA: &str = "error_max_structured_output_retries";
