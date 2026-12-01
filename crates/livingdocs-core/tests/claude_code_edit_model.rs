@@ -186,7 +186,7 @@ fn a_model_that_gave_up_on_the_schema_is_unreadable() {
     assert!(matches!(error, EditModelError::Unreadable(_)), "{error:?}");
 }
 
-/// The sample is a stand-in until the live check (ticket 052) records the real one.
+/// The live sample of claude 2.1.333 run with an empty config folder (ticket 052).
 #[test]
 fn signed_out_is_told_apart() {
     let error = propose_with(printed(&fixture("not-signed-in.json"), 1)).unwrap_err();
@@ -326,6 +326,16 @@ mod process {
             Duration::from_secs(5),
             Cancel::new(),
         );
+
+        let stopped = runner.run(&["-p"], here(), "");
+
+        assert!(matches!(stopped, Err(RunStop::NotFound)), "{stopped:?}");
+    }
+
+    /// As `claude` is looked up when it is not installed: by bare name, on `PATH`.
+    #[test]
+    fn a_program_missing_from_path_is_not_found() {
+        let runner = claude_runner("livingdocs-no-such-claude", Cancel::new());
 
         let stopped = runner.run(&["-p"], here(), "");
 

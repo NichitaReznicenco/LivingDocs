@@ -1631,7 +1631,10 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
-            json!({ "kind": "edit_model", "message": "Нужен Claude Code: установите и войдите" })
+            json!({
+                "kind": "edit_model",
+                "message": "Нужен Claude Code: установите и войдите. Ставили через npm — выполните «claude install»"
+            })
         );
     }
 
