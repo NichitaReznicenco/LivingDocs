@@ -33,6 +33,11 @@ const STORE: &str = "# Хранилище\n\nОбсуждение хранит �
                      Token: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
 const CRLF_PATH: &str = "docs/specs/crlf.md";
 const CRLF: &str = "# Окончания\r\n\r\nПервая строка.\r\nВторая строка.\r\nТретья строка.\r\n";
+const CODE_PATH: &str = "src/lib.rs";
+const CODE: &str = "pub fn core() {}\n";
+/// Ignored by git, so packaged nowhere.
+const GENERATED_PATH: &str = "src/generated.rs";
+const RUN_THE_TESTS: &str = "Изменён код — прогоните тесты.";
 
 /// A project synced with the fake notebook beside the app's data folder: documentation of every
 /// layer, code, and what must never reach the edit model.
@@ -74,8 +79,10 @@ fn project(replies: Vec<Reply>) -> Project {
     );
     write(&root, STORE_PATH, STORE);
     write(&root, CRLF_PATH, CRLF);
-    write(&root, "src/lib.rs", "pub fn core() {}\n");
+    write(&root, CODE_PATH, CODE);
     write(&root, "tests/fixtures/sample.rs", "pub fn sample() {}\n");
+    write(&root, ".gitignore", "src/generated.rs\n");
+    write(&root, GENERATED_PATH, "pub fn generated() {}\n");
     write(&root, ".env", &format!("GITHUB_TOKEN={TOKEN}\n"));
     write(&root, "notes.txt", "Заметки вне allowlist.\n");
     let data = dir.path().join("data");
@@ -293,6 +300,7 @@ fn the_mirror_holds_the_packaged_files_with_secret_lines_cut_out() {
         ".env",
         "notes.txt",
         "tests/fixtures/sample.rs",
+        GENERATED_PATH,
         "docs/client/brief.pdf",
     ] {
         assert!(
@@ -420,6 +428,7 @@ fn the_request_numbers_every_remark_in_order_and_lists_the_files_edits_may_chang
         "- docs/client/F-001.md",
         "- docs/specs/crlf.md",
         "- docs/specs/store.md",
+        "- src/lib.rs",
     ];
     let mut from = 0;
     for part in order {
@@ -431,8 +440,10 @@ fn the_request_numbers_every_remark_in_order_and_lists_the_files_edits_may_chang
     assert!(!request.contains(TOKEN), "{request}");
     for not_editable in [
         "- CONTEXT.md",
-        "- src/lib.rs",
         "- docs/client/originals/brief.md",
+        "- tests/fixtures/sample.rs",
+        "- src/generated.rs",
+        "- notes.txt",
     ] {
         assert!(
             !request.contains(not_editable),
@@ -442,16 +453,28 @@ fn the_request_numbers_every_remark_in_order_and_lists_the_files_edits_may_chang
 }
 
 #[test]
-fn edits_outside_the_documentation_or_to_missing_files_are_refused_with_a_reason() {
+fn edits_outside_the_documentation_and_code_or_to_missing_files_are_refused_with_a_reason() {
     let project = discussed_project();
     let stub = Stub::new(vec![
         suggested("docs/client/originals/brief.md", "Как пришёл.", "Иначе."),
         suggested("docs/specs/none.md", "Строка.", "Другая строка."),
         suggested(
-            "src/lib.rs",
-            "pub fn core() {}",
-            "pub fn core() -> u8 { 0 }",
+            "tests/fixtures/sample.rs",
+            "pub fn sample() {}",
+            "pub fn sample() -> u8 { 0 }",
         ),
+        suggested(
+            GENERATED_PATH,
+            "pub fn generated() {}",
+            "pub fn generated() -> u8 { 0 }",
+        ),
+        suggested("notes.txt", "Заметки вне allowlist.", "Заметки."),
+        suggested(
+            "CONTEXT.md",
+            "Пакет — единица компоновки.",
+            "Пакет — единица синхронизации.",
+        ),
+        suggested(".claude/settings.json", "{}", r#"{ "hooks": {} }"#),
         suggested("../outside.md", "Строка.", "Другая строка."),
         suggested("docs/specs/Store.md", "Повтор.", "Иначе."),
         suggested(STORE_PATH, "", "Новая строка."),
@@ -475,7 +498,11 @@ fn edits_outside_the_documentation_or_to_missing_files_are_refused_with_a_reason
     let expected_words = [
         ("docs/client/originals/brief.md", "оригиналы заказчика"),
         ("docs/specs/none.md", "файла нет"),
-        ("src/lib.rs", "только .md документации"),
+        ("tests/fixtures/sample.rs", "модель его не видела"),
+        (GENERATED_PATH, "модель его не видела"),
+        ("notes.txt", "модель его не видела"),
+        ("CONTEXT.md", "и файлы кода"),
+        (".claude/settings.json", "точка в начале"),
         ("../outside.md", "без «..»"),
         ("docs/specs/Store.md", other_case),
         (STORE_PATH, "пустой прежний фрагмент"),
@@ -495,7 +522,71 @@ fn edits_outside_the_documentation_or_to_missing_files_are_refused_with_a_reason
             .iter()
             .map(|edit| edit.number)
             .collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
+}
+
+#[test]
+fn an_edit_of_a_packaged_code_file_is_fit_with_the_code_layer() {
+    let edit = checked(suggested(
+        CODE_PATH,
+        "pub fn core() {}",
+        "pub fn core() -> u8 { 0 }",
+    ));
+
+    assert_eq!(edit.state, EditState::Fit, "{edit:?}");
+    assert_eq!(edit.layer, Some(Layer::Code));
+    assert_eq!(
+        edit.diff,
+        [
+            DiffBlock {
+                kind: DiffKind::Removed,
+                lines: vec!["pub fn core() {}".to_string()],
+            },
+            DiffBlock {
+                kind: DiffKind::Added,
+                lines: vec!["pub fn core() -> u8 { 0 }".to_string()],
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_written_code_edit_asks_to_run_the_tests_and_a_documentation_one_does_not() {
+    let store_edit = || {
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет ядро.",
+        )
+    };
+    let with_code = discussed_project();
+    let proposal = with_code.proposal(vec![
+        store_edit(),
+        suggested(CODE_PATH, "pub fn core() {}", "pub fn core() -> u8 { 0 }"),
+    ]);
+
+    let written = with_code.write_edits(&proposal, &[1, 2], &[]).unwrap();
+
+    assert_eq!(
+        String::from_utf8(with_code.read(CODE_PATH)).unwrap(),
+        "pub fn core() -> u8 { 0 }\n"
+    );
+    let summary = "Итог правок: предложено 2, записано 2, отклонено 0, отпало 0. Изменены файлы: \
+                   `docs/specs/store.md`, `src/lib.rs`. Изменён код — прогоните тесты.";
+    assert_eq!(written.summary, summary);
+    assert_eq!(with_code.remarks().last().unwrap().text, summary);
+
+    let docs_only = discussed_project();
+    let proposal = docs_only.proposal(vec![store_edit()]);
+
+    let written = docs_only.write_edits(&proposal, &[1], &[]).unwrap();
+
+    assert_eq!(written.counts.written, 1, "{written:?}");
+    assert!(
+        !written.summary.contains(RUN_THE_TESTS),
+        "{}",
+        written.summary
     );
 }
 
@@ -821,9 +912,9 @@ fn a_damaged_discussion_is_refused_before_the_model_is_asked() {
 }
 
 /// Enough fit edits for a demo to accept one, reject one and leave one undecided, two of them in
-/// one file, and one more at the end that overlaps the first.
+/// one file, one more that overlaps the first, and one of code at the end.
 #[test]
-fn the_fake_model_proposes_three_fit_a_stale_an_originals_and_an_overlapping_edit() {
+fn the_fake_model_proposes_three_fit_a_stale_an_originals_an_overlapping_and_a_code_edit() {
     let project = discussed_project();
 
     let proposal = project.propose(&FakeEditModel).unwrap();
@@ -833,7 +924,7 @@ fn the_fake_model_proposes_three_fit_a_stale_an_originals_and_an_overlapping_edi
         .iter()
         .map(|edit| (edit.path.as_str(), &edit.state))
         .collect();
-    assert_eq!(states.len(), 6, "{states:?}");
+    assert_eq!(states.len(), 7, "{states:?}");
     assert_eq!(states[0], ("docs/adr/0001-core.md", &EditState::Fit));
     assert_eq!(states[1], ("docs/adr/0001-core.md", &EditState::Fit));
     assert_eq!(states[2], ("docs/client/F-001.md", &EditState::Fit));
@@ -852,14 +943,25 @@ fn the_fake_model_proposes_three_fit_a_stale_an_originals_and_an_overlapping_edi
         "{states:?}"
     );
     assert_eq!(states[5], ("docs/adr/0001-core.md", &EditState::Fit));
+    assert_eq!(states[6], (CODE_PATH, &EditState::Fit));
+    assert_eq!(proposal.edits[6].layer, Some(Layer::Code));
     let overlaps: Vec<&[u32]> = proposal
         .edits
         .iter()
         .map(|edit| edit.overlaps.as_slice())
         .collect();
-    assert_eq!(overlaps, [&[6][..], &[], &[], &[], &[], &[1]]);
-    let written = project.write_edits(&proposal, &[1, 2, 3], &[]).unwrap();
-    assert_eq!(written.counts.written, 3, "{written:?}");
+    assert_eq!(overlaps, [&[6][..], &[], &[], &[], &[], &[1], &[]]);
+    let written = project.write_edits(&proposal, &[1, 2, 3, 7], &[]).unwrap();
+    assert_eq!(written.counts.written, 4, "{written:?}");
+    assert_eq!(
+        String::from_utf8(project.read(CODE_PATH)).unwrap(),
+        "pub fn core() {} // по итогам обсуждения\n"
+    );
+    assert!(
+        written.summary.ends_with(RUN_THE_TESTS),
+        "{}",
+        written.summary
+    );
 }
 
 const F001_PATH: &str = "docs/client/F-001.md";
@@ -1224,6 +1326,68 @@ fn a_forged_fit_edit_into_the_originals_is_dropped_not_written() {
         "# Бриф\n\nКак пришёл.\n".as_bytes()
     );
     assert_eq!(project.read(STORE_PATH), STORE.as_bytes());
+}
+
+/// The proposal comes back from the window: a file of code edits may not change, or a layer
+/// claimed for a document, is told by the packages as they are when written, not by the proposal.
+#[test]
+fn a_forged_fit_edit_of_a_file_edits_may_not_change_drops_with_the_reason_of_the_run() {
+    let project = discussed_project();
+    let mut proposal = project.proposal(vec![
+        suggested(
+            "tests/fixtures/sample.rs",
+            "pub fn sample() {}",
+            "pub fn sample() -> u8 { 0 }",
+        ),
+        suggested(
+            GENERATED_PATH,
+            "pub fn generated() {}",
+            "pub fn generated() -> u8 { 0 }",
+        ),
+        suggested(".claude/settings.json", "{}", r#"{ "hooks": {} }"#),
+        suggested(
+            "CONTEXT.md",
+            "Пакет — единица компоновки.",
+            "Пакет — единица синхронизации.",
+        ),
+        suggested(
+            STORE_PATH,
+            "Черновик пишет блокнот.",
+            "Черновик пишет ядро.",
+        ),
+    ]);
+    for edit in &mut proposal.edits {
+        edit.state = EditState::Fit;
+        edit.layer = Some(Layer::Code);
+    }
+
+    let written = project
+        .write_edits(&proposal, &[1, 2, 3, 4, 5], &[])
+        .unwrap();
+
+    for (number, words) in [
+        (1, "модель его не видела"),
+        (2, "модель его не видела"),
+        (3, "точка в начале"),
+        (4, "и файлы кода"),
+    ] {
+        let reason = dropped_reason(&written, number);
+        assert!(reason.contains(words), "{number}: {reason}");
+    }
+    assert_eq!(
+        written.summary,
+        "Итог правок: предложено 5, записано 1, отклонено 0, отпало 4. Изменены файлы: \
+         `docs/specs/store.md`."
+    );
+    assert_eq!(
+        project.read("tests/fixtures/sample.rs"),
+        b"pub fn sample() {}\n"
+    );
+    assert_eq!(project.read(GENERATED_PATH), b"pub fn generated() {}\n");
+    assert_eq!(
+        project.read("CONTEXT.md"),
+        "# Глоссарий\n\nПакет — единица компоновки.\n".as_bytes()
+    );
 }
 
 #[test]

@@ -2047,6 +2047,47 @@ describe("ChatPanel accepting and writing edits", () => {
     expect(screen.getByText(WRITTEN.summary)).toBeInTheDocument();
   });
 
+  it("lists an edit of code under the layer «код» and shows the outcome asking to run the tests", async () => {
+    const codeEdit: EditProposal["edits"][number] = {
+      number: 1,
+      path: "src/lib.rs",
+      layer: "code",
+      old_text: "pub fn core() {}",
+      new_text: "pub fn core() -> u8 { 0 }",
+      rationale: "Договорились, что ядро возвращает код",
+      remark: 2,
+      diff: [
+        { kind: "removed", lines: ["pub fn core() {}"] },
+        { kind: "added", lines: ["pub fn core() -> u8 { 0 }"] },
+      ],
+      overlaps: [],
+      state: "fit",
+    };
+    const summary =
+      "Итог правок: предложено 1, записано 1, отклонено 0, отпало 0. Изменены файлы: `src/lib.rs`. Изменён код — прогоните тесты.";
+    mockCommands({
+      discussion: () => kept,
+      propose_edits: () => ({ edits: [codeEdit], file_hashes: { "src/lib.rs": "ef56" }, warnings: [] }),
+      write_edits: () => ({
+        edits: [{ number: 1, outcome: "written" }],
+        counts: { proposed: 1, written: 1, rejected: 0, dropped: 0 },
+        summary,
+        warnings: [],
+      }),
+    });
+    const user = renderPanel();
+    const dialog = await openEdits(user);
+
+    const [item] = within(dialog).getAllByRole("listitem");
+    expect(within(item).getByText("src/lib.rs")).toBeInTheDocument();
+    expect(within(item).getByText("код")).toBeInTheDocument();
+
+    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(writeAcceptedButton(dialog));
+
+    expect(await within(dialog).findByText(summary)).toBeInTheDocument();
+  });
+
   it("marks an edit left undecided as such after the write", async () => {
     mockCommands({
       discussion: () => kept,

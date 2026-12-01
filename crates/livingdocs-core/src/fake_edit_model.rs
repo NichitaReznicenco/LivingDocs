@@ -1,7 +1,7 @@
 //! An edit model for demos and tests, without network: three edits the app takes — two lines of
 //! the mirror's first document and one of its second — then one gone stale, one into the client's
-//! originals, and another wording of the first line of the first document, which overlaps the
-//! first edit.
+//! originals, another wording of the first line of the first document, which overlaps the first
+//! edit, and, when the mirror has code with `//` comments, a comment on its first line.
 
 use std::fs;
 use std::path::Path;
@@ -57,8 +57,34 @@ impl EditModel for FakeEditModel {
                 remark: 1,
             });
         }
+        if let Some((code, lines)) = files(mirror, is_commented_code).first()
+            && let Some(line) = lines.first()
+        {
+            edits.push(SuggestedEdit {
+                path: code.clone(),
+                old_text: line.clone(),
+                new_text: format!("{line} // по итогам обсуждения"),
+                rationale: "Договорились отметить в коде итог обсуждения".to_string(),
+                remark: 1,
+            });
+        }
         Ok(edits)
     }
+}
+
+/// Code whose language comments a line with `//`, so the demo edit keeps it building.
+const LINE_COMMENT_EXTENSIONS: [&str; 9] =
+    ["rs", "ts", "tsx", "js", "jsx", "cs", "java", "go", "kt"];
+
+fn is_commented_code(path: &str) -> bool {
+    !path.starts_with(DOCS_PREFIX)
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| LINE_COMMENT_EXTENSIONS.contains(&extension))
+}
+
+fn is_document(path: &str) -> bool {
+    path.starts_with(DOCS_PREFIX) && !path.starts_with(ORIGINALS_PREFIX) && path.ends_with(".md")
 }
 
 fn clarified(path: &str, line: &str) -> SuggestedEdit {
@@ -74,16 +100,17 @@ fn clarified(path: &str, line: &str) -> SuggestedEdit {
 /// The Markdown files under `docs/`, by path, outside the client's originals, each with its
 /// non-empty lines.
 fn documents(mirror: &Path) -> Vec<(String, Vec<String>)> {
+    files(mirror, is_document)
+}
+
+/// The files of the mirror that `wanted` takes, by path, each with its non-empty lines.
+fn files(mirror: &Path, wanted: fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
     let mut files = Vec::new();
     collect(mirror, mirror, &mut files);
     files.sort();
     files
         .into_iter()
-        .filter(|path| {
-            path.starts_with(DOCS_PREFIX)
-                && !path.starts_with(ORIGINALS_PREFIX)
-                && path.ends_with(".md")
-        })
+        .filter(|path| wanted(path))
         .filter_map(|path| {
             let text = fs::read_to_string(mirror.join(&path)).ok()?;
             let lines: Vec<String> = text

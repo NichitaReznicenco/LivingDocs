@@ -60,20 +60,15 @@ pub(crate) fn checked(root: &Path, path: &str) -> Result<String, SyncError> {
 }
 
 pub(crate) fn check(root: &Path, path: &str) -> Result<String, PathProblem> {
-    let parts = relative_parts(path).ok_or(PathProblem::NotRelative)?;
-    if let Some(part) = parts.iter().find(|part| !plain_name(part)) {
-        return Err(PathProblem::BadName(part.to_string()));
-    }
-    let relative = parts.join("/");
+    let relative = plain_relative(path)?;
     if !relative.ends_with(MARKDOWN_EXTENSION) {
         return Err(PathProblem::NotMarkdown);
     }
-    let dir = parts[..parts.len() - 1].join("/");
-    let dir_any_case = dir.to_lowercase();
-    if dir_any_case == ORIGINALS_DIR || dir_any_case.starts_with(&format!("{ORIGINALS_DIR}/")) {
+    let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
+    if in_originals(dir) {
         return Err(PathProblem::Originals);
     }
-    let packaged = TECH_DOCS_DIRS.contains(&dir.as_str())
+    let packaged = TECH_DOCS_DIRS.contains(&dir)
         || dir == CLIENT_DIR
         || dir.starts_with(&format!("{CLIENT_DIR}/"));
     if !packaged {
@@ -83,6 +78,35 @@ pub(crate) fn check(root: &Path, path: &str) -> Result<String, PathProblem> {
         return Err(PathProblem::Linked);
     }
     Ok(relative)
+}
+
+/// `path` as typed, with `/` between its parts, once it names a file an edit may reach: of any
+/// kind and folder, but by a plain name, outside the client's originals and never through a link.
+/// Which files edits may change is told by the packages, not here.
+pub(crate) fn check_edit(root: &Path, path: &str) -> Result<String, PathProblem> {
+    let relative = plain_relative(path)?;
+    let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
+    if in_originals(dir) {
+        return Err(PathProblem::Originals);
+    }
+    if !stays_inside(root, &relative) {
+        return Err(PathProblem::Linked);
+    }
+    Ok(relative)
+}
+
+fn plain_relative(path: &str) -> Result<String, PathProblem> {
+    let parts = relative_parts(path).ok_or(PathProblem::NotRelative)?;
+    if let Some(part) = parts.iter().find(|part| !plain_name(part)) {
+        return Err(PathProblem::BadName(part.to_string()));
+    }
+    Ok(parts.join("/"))
+}
+
+/// In any case: the file system may ignore it.
+fn in_originals(dir: &str) -> bool {
+    let dir = dir.to_lowercase();
+    dir == ORIGINALS_DIR || dir.starts_with(&format!("{ORIGINALS_DIR}/"))
 }
 
 pub(crate) fn refusal(path: &str, reason: &str) -> SyncError {

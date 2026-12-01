@@ -1,6 +1,6 @@
 # 053: Правки кода
 
-Status: todo
+Status: done
 Spec: ../specs/edit-model.md
 Blocked by: 052-edit-model-live-check.md
 Touches: core/edits, ui/ChatPanel, docs/user-guide
@@ -20,7 +20,30 @@ Triage: ready-for-agent
 
 ## Критерии приёмки
 
-- [ ] Правка в файл пакета кода проходит проверку и записывается.
-- [ ] Правка в тестовую фикстуру, игнорируемый git файл и оригиналы — по-прежнему отброшена с причиной.
-- [ ] Итог при записанной правке кода несёт строку «Изменён код — прогоните тесты»; без правок кода — не несёт.
-- [ ] В списке правок слой «код».
+- [x] Правка в файл пакета кода проходит проверку и записывается.
+- [x] Правка в тестовую фикстуру, игнорируемый git файл и оригиналы — по-прежнему отброшена с причиной.
+- [x] Итог при записанной правке кода несёт строку «Изменён код — прогоните тесты»; без правок кода — не несёт.
+- [x] В списке правок слой «код».
+
+## План
+
+- **Base:** `feat/code-edits` от `main` `53f1d25`, worktree `D:\LivingDocs-053`.
+- **Seams:** `edits::propose_edits` и `edits::write_accepted` (заглушка `EditModel` в тесте и `FakeEditModel`); окно — `ChatPanel` через `mockIPC`. Внутренние функции отдельно не тестируются.
+
+**Решение по пути.** Путь правки проверяется общими правилами имени — относительный, без `..`, без точки в начале имени, не в `docs/client/originals/`, не через ссылку — и затем должен входить в множество **изменяемых** файлов: `.md` документации, как у черновика, плюс файлы пакетов кода. Файл, который модель видела в зеркале, но менять нельзя (`CONTEXT.md`, `README.md`), отбрасывается с причиной «правкам можно менять только .md документации… и файлы кода». Файл, которого в зеркале не было (тестовая фикстура, игнорируемый git, вне allowlist, из пропущенного пакета), отбрасывается с причиной «модель его не видела». Скрытые пути (`.claude/settings.json`) отбрасываются по имени, как и раньше. Итог при записанном файле со слоем «код» дописывает « Изменён код — прогоните тесты.»; слой определяется по пакетам на момент записи, а не по тому, что прислало окно.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | В `project()` тестов — `.gitignore` с `src/generated.rs` и сам файл; тест зеркала требует, чтобы его не было (охранный) | `crates/livingdocs-core/tests/edits.rs` | `cargo test -p livingdocs-core --test edits the_mirror_holds` → PASS сразу: компоновщик уже не берёт игнорируемое |
+| 2 | Задание перечисляет `- src/lib.rs` среди изменяемых и не перечисляет `CONTEXT.md`, оригиналы, фикстуру, `notes.txt`, `src/generated.rs` | `tests/edits.rs` (`the_request_numbers_…`) | `… --test edits the_request_numbers` → FAIL: `no "- src/lib.rs" after byte …` |
+| 3 | Правка в `src/lib.rs` годна, слой `Layer::Code`, маленький дифф | `tests/edits.rs` (новый `an_edit_of_a_packaged_code_file_is_fit_with_the_code_layer`) | `… --test edits an_edit_of_a_packaged_code_file` → FAIL: `Refused { reason: "правкам можно менять только .md …" }` |
+| 4 | Отказы с причиной: фикстура, `notes.txt`, `src/generated.rs` — «модель его не видела»; `CONTEXT.md` — «и файлы кода»; `.claude/settings.json` — «точка в начале»; оригиналы, `..`, нет файла, регистр, пустой фрагмент — как были | `tests/edits.rs` (`edits_outside_…` → `edits_outside_the_documentation_and_code_…`) | `… --test edits edits_outside` → FAIL: у фикстуры причина «только .md документации» |
+| 5 | Правила пути правки: `draft_path::check_edit` (имя, оригиналы, ссылка); `editable_in` = черновые `.md` ∪ файлы пакетов кода; две причины отказа по зеркалу; то же в повторной проверке при записи | `src/draft_path.rs`, `src/edits.rs` | шаги 2–4 → PASS; `cargo test -p livingdocs-core --test edits` → PASS |
+| 6 | Итог: принятые правки `src/lib.rs` и `docs/specs/store.md` записаны, `src/lib.rs` — литерал; итог и реплика обсуждения — литерал «… Изменены файлы: `docs/specs/store.md`, `src/lib.rs`. Изменён код — прогоните тесты.»; запись одной документации строки о тестах не несёт | `tests/edits.rs` (новый `a_written_code_edit_asks_to_run_the_tests_and_a_documentation_one_does_not`) | `… --test edits a_written_code_edit` → FAIL: итог без «Изменён код» |
+| 7 | Строка о тестах в `summary` по слою записанных файлов | `src/edits.rs` | шаг 6 → PASS |
+| 8 | Фейковая модель: седьмая правка — первая непустая строка первого файла кода с `//`-комментариями (`rs`, `ts`, `tsx`, `js`, `jsx`, `cs`, `java`, `go`, `kt`) получает « // по итогам обсуждения»; запись `[1, 2, 3, 7]` — 4 записаны, итог со строкой о тестах | `tests/edits.rs` (`the_fake_model_proposes_…`) | `… --test edits the_fake_model` → FAIL: `left: 6, right: 7` |
+| 9 | Седьмая правка в `FakeEditModel` | `src/fake_edit_model.rs` | шаг 8 → PASS; `cargo test -p livingdocs --lib` → PASS (в тестовом проекте Tauri кода нет, 5 правок остаются) |
+| 10 | Окно: правка `src/lib.rs` со слоем `code` показывает «код», итог со строкой о тестах виден после записи (охранный) | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → PASS сразу: окно берёт слой из `LAYER_NAMES` и итог из ядра |
+| 11 | Документация: руководство — правки кода (какие файлы, что закрыто, строка о тестах), «находит в документации» → «в документации и коде»; `CONTEXT.md` — «Модель правок»/«Правка», если там сказано «только документация»; `Status: done` | `docs/user-guide.md`, `CONTEXT.md`, этот тикет | чтение диффа |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace -j 1` (очередь) → 0 failures; `npx tsc --noEmit`; `npm test` → 0 failures. Живой прогон с договорённостью о коде на LivingDocs — по возможности, тратит лимит подписки, запускает человек.

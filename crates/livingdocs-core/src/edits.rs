@@ -20,7 +20,7 @@ use crate::discussion::{
     draftable_in, pdf_twin, read_discussion, remark_line,
 };
 use crate::document_file::{self, BYTE_ORDER_MARK, line_diff};
-use crate::draft_path::{self, PathProblem};
+use crate::draft_path;
 use crate::manifest::FileManifestStore;
 use crate::project_files::{PackageFiles, PackageStanding, project_files};
 use crate::secrets::{REDACTED_LINE, redact};
@@ -170,9 +170,8 @@ pub fn write_accepted(
     let key = project_key(root)?;
     discussions.load(&key)?;
     check_decisions(proposal, decisions)?;
-    let editable: BTreeSet<String> = draftable_in(root, &offered(root, manifests)?)
-        .into_iter()
-        .collect();
+    let packages = offered(root, manifests)?;
+    let reach = Reach::of(root, &packages);
     let mut fates: BTreeMap<u32, EditFate> = BTreeMap::new();
     let mut by_file: BTreeMap<String, Vec<&Edit>> = BTreeMap::new();
     for edit in &proposal.edits {
@@ -180,7 +179,7 @@ pub fn write_accepted(
             (EditState::Stale { reason } | EditState::Refused { reason }, _) => EditFate::Dropped {
                 reason: reason.clone(),
             },
-            (EditState::Fit, true) => match recheck(root, &editable, edit) {
+            (EditState::Fit, true) => match recheck(root, &reach, edit) {
                 Ok(path) => {
                     by_file.entry(path).or_default().push(edit);
                     continue;
@@ -277,7 +276,11 @@ pub fn write_accepted(
         .map(|(number, fate)| EditOutcome { number, fate })
         .collect();
     let counts = counts(&edits);
-    let summary = summary(&counts, &written_files);
+    let layers = layers(&packages);
+    let code_changed = written_files
+        .iter()
+        .any(|file| layers.get(file) == Some(&Layer::Code));
+    let summary = summary(&counts, &written_files, code_changed);
     let mut discussion = discussions.load(&key)?;
     discussion.remarks.push(Remark {
         kind: RemarkKind::Edits,
@@ -334,11 +337,9 @@ const NOTHING_ACCEPTED: &str = "Записывать нечего: не прин
 
 /// The checks of a proposed edit that do not need its file, made again against the project as it
 /// is now: the path as checked, or why the edit drops out.
-fn recheck(root: &Path, editable: &BTreeSet<String>, edit: &Edit) -> Result<String, String> {
-    let path = draft_path::check(root, &edit.path).map_err(|problem| edit_path_reason(&problem))?;
-    if !editable.contains(&path) {
-        return Err(NOT_OFFERED.to_string());
-    }
+fn recheck(root: &Path, reach: &Reach, edit: &Edit) -> Result<String, String> {
+    let path = draft_path::check_edit(root, &edit.path).map_err(|problem| problem.reason())?;
+    reach.may_change(&path)?;
     let old = unified(&edit.old_text);
     let new = unified(&edit.new_text);
     if old.is_empty() {
@@ -377,8 +378,9 @@ fn counts(edits: &[EditOutcome]) -> EditCounts {
     }
 }
 
-/// «Итог правок: предложено 4, записано 1, отклонено 1, отпало 1. Изменены файлы: `a.md`.»
-fn summary(counts: &EditCounts, files: &[String]) -> String {
+/// «Итог правок: предложено 4, записано 1, отклонено 1, отпало 1. Изменены файлы: `a.md`.», and
+/// a reminder to run the tests when code was written: the app never runs them.
+fn summary(counts: &EditCounts, files: &[String], code_changed: bool) -> String {
     let mut line = format!(
         "Итог правок: предложено {}, записано {}, отклонено {}, отпало {}.",
         counts.proposed, counts.written, counts.rejected, counts.dropped
@@ -387,8 +389,13 @@ fn summary(counts: &EditCounts, files: &[String]) -> String {
         let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect();
         line.push_str(&format!(" Изменены файлы: {}.", files.join(", ")));
     }
+    if code_changed {
+        line.push_str(RUN_THE_TESTS);
+    }
     line
 }
+
+const RUN_THE_TESTS: &str = " Изменён код — прогоните тесты.";
 
 /// A file's text as it lies, CRLF and all, searched as if every line ended in LF, and rewritten
 /// in place: only the fragments replaced change, so the endings of every other line stay, the new
@@ -477,10 +484,10 @@ impl<'a> FileText<'a> {
     }
 }
 
-/// Asks the edit model for edits of the documentation from the whole discussion and checks each
-/// against the project on disk. The discussion is read first, so an empty or damaged one costs no
-/// run; the mirror the model reads is gone once it has answered, however it answered. Writes
-/// nothing, neither to the project nor to the discussion.
+/// Asks the edit model for edits of the documentation and code from the whole discussion and
+/// checks each against the project on disk. The discussion is read first, so an empty or damaged
+/// one costs no run; the mirror the model reads is gone once it has answered, however it answered.
+/// Writes nothing, neither to the project nor to the discussion.
 pub fn propose_edits(
     root: &Path,
     model: &dyn EditModel,
@@ -492,8 +499,8 @@ pub fn propose_edits(
         return Err(SyncError::Refused(EMPTY_DISCUSSION.to_string()));
     }
     let packages = offered(root, manifests)?;
-    let editable = draftable_in(root, &packages);
-    let request = edit_request(&discussion, &editable);
+    let reach = Reach::of(root, &packages);
+    let request = edit_request(&discussion, &reach.editable);
     let suggested = {
         let mirror = mirror(root, &packages).map_err(SyncError::MirrorNotBuilt)?;
         model.propose(mirror.path(), &request)?
@@ -501,7 +508,7 @@ pub fn propose_edits(
     let layers = layers(&packages);
     let mut run = Run {
         root,
-        editable: editable.into_iter().collect(),
+        reach,
         remarks: discussion.remarks.len(),
         files: BTreeMap::new(),
     };
@@ -584,10 +591,7 @@ fn offered(root: &Path, manifests: &FileManifestStore) -> Result<Vec<PackageFile
 /// (`.claude/settings.json` with its hooks) would be read as the run's own. Removed when dropped.
 fn mirror(root: &Path, packages: &[PackageFiles]) -> io::Result<TempDir> {
     let mirror = tempfile::Builder::new().prefix(MIRROR_PREFIX).tempdir()?;
-    for file in packages.iter().flat_map(|package| &package.files) {
-        if is_pdf(file) || is_hidden(file) {
-            continue;
-        }
+    for file in mirrored(packages) {
         let Ok(text) = read_document(root, file) else {
             continue;
         };
@@ -601,6 +605,49 @@ fn mirror(root: &Path, packages: &[PackageFiles]) -> io::Result<TempDir> {
 }
 
 const MIRROR_PREFIX: &str = "livingdocs-mirror-";
+
+/// The files of the packages the mirror holds: neither PDFs nor anything under a hidden folder.
+fn mirrored(packages: &[PackageFiles]) -> impl Iterator<Item = &String> {
+    packages
+        .iter()
+        .flat_map(|package| &package.files)
+        .filter(|file| !is_pdf(file) && !is_hidden(file))
+}
+
+/// The files the model sees in the mirror, and those edits may change: the Markdown a document
+/// may be drafted into and the files of the code packages, each by a path an edit may take.
+struct Reach {
+    seen: BTreeSet<String>,
+    editable: BTreeSet<String>,
+}
+
+impl Reach {
+    fn of(root: &Path, packages: &[PackageFiles]) -> Self {
+        let code = packages
+            .iter()
+            .filter(|package| Layer::of(&package.name) == Some(Layer::Code))
+            .flat_map(|package| &package.files)
+            .filter_map(|file| draft_path::check_edit(root, file).ok());
+        Self {
+            seen: mirrored(packages).cloned().collect(),
+            editable: draftable_in(root, packages)
+                .into_iter()
+                .chain(code)
+                .collect(),
+        }
+    }
+
+    /// Whether edits may change `path`, or why not, told apart by whether the model saw it.
+    fn may_change(&self, path: &str) -> Result<(), String> {
+        if self.editable.contains(path) {
+            Ok(())
+        } else if self.seen.contains(path) {
+            Err(EDITS_ONLY.to_string())
+        } else {
+            Err(NOT_OFFERED.to_string())
+        }
+    }
+}
 
 /// `file` is a path with `/` relative to the project, as packages list it.
 fn is_hidden(file: &str) -> bool {
@@ -618,7 +665,7 @@ fn layers(packages: &[PackageFiles]) -> BTreeMap<String, Layer> {
 
 /// The remarks numbered in order, an outcome of edits with the edits rejected then, every
 /// secret-looking line cut out, then the task and the files edits may change.
-fn edit_request(discussion: &Discussion, editable: &[String]) -> String {
+fn edit_request(discussion: &Discussion, editable: &BTreeSet<String>) -> String {
     let remarks = (1..)
         .zip(&discussion.remarks)
         .map(|(number, remark)| format!("[{number}] {}", redact(&request_line(remark))))
@@ -695,13 +742,13 @@ struct Checked {
     state: EditState,
 }
 
-/// What every suggestion of one run is checked against: the files the model was offered, the
-/// number of remarks, and each file named so far as read once from disk — its text with CRLF
-/// unified and the SHA-256 of its bytes, or why it cannot be edited — so that every edit of one
-/// file is checked against one and the same text.
+/// What every suggestion of one run is checked against: the files the model saw in the mirror and
+/// those of them edits may change, the number of remarks, and each file named so far as read once
+/// from disk — its text with CRLF unified and the SHA-256 of its bytes, or why it cannot be
+/// edited — so that every edit of one file is checked against one and the same text.
 struct Run<'a> {
     root: &'a Path,
-    editable: BTreeSet<String>,
+    reach: Reach,
     remarks: usize,
     files: BTreeMap<String, Result<FileOnDisk, String>>,
 }
@@ -724,9 +771,9 @@ impl Run<'_> {
             place: None,
             state: EditState::Refused { reason },
         };
-        let path = match draft_path::check(self.root, typed) {
+        let path = match draft_path::check_edit(self.root, typed) {
             Ok(path) => path,
-            Err(problem) => return refused(typed, edit_path_reason(&problem)),
+            Err(problem) => return refused(typed, problem.reason()),
         };
         if old.is_empty() {
             return refused(&path, EMPTY_OLD_TEXT.to_string());
@@ -751,8 +798,8 @@ impl Run<'_> {
             Ok(current) => current,
             Err(reason) => return refused(&path, reason),
         };
-        if !self.editable.contains(&path) {
-            return refused(&path, NOT_OFFERED.to_string());
+        if let Err(reason) = self.reach.may_change(&path) {
+            return refused(&path, reason);
         }
         let text = &current.text;
         let stale = |reason: String| EditState::Stale { reason };
@@ -800,18 +847,10 @@ impl Run<'_> {
     }
 }
 
-/// The rules of a draft's path, worded for an edit: it never makes a file, so only where it may
-/// not go is told, not where a new document would.
-fn edit_path_reason(problem: &PathProblem) -> String {
-    match problem {
-        PathProblem::NotMarkdown | PathProblem::NotPackaged => EDITS_DOCS_ONLY.to_string(),
-        other => other.reason(),
-    }
-}
-
-const EDITS_DOCS_ONLY: &str = "правкам можно менять только .md документации заказчика и \
-                               технической документации (docs/*.md, docs/adr, docs/specs, \
-                               docs/issues, docs/client)";
+/// For a file the model saw but edits may not change, such as `CONTEXT.md`.
+const EDITS_ONLY: &str = "правкам можно менять только .md документации заказчика и технической \
+                          документации (docs/*.md, docs/adr, docs/specs, docs/issues, \
+                          docs/client) и файлы кода";
 const EMPTY_OLD_TEXT: &str =
     "пустой прежний фрагмент: правка должна менять то, что уже есть в файле";
 const NO_FILE: &str = "файла нет в проекте — правки не создают файлов";

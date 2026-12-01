@@ -1,0 +1,165 @@
+{
+  "title": "Правки кода: второй срез модели правок (тикет 053)",
+  "date": "2026-12-01",
+  "slug": "code-edits",
+  "refs": [
+    { "text": "Тикет 053", "status": "ok", "label": "done" },
+    { "text": "feat/code-edits", "status": "info", "label": "не закоммичено на момент журнала" },
+    { "text": "/review 53f1d25", "status": "ok", "label": "Standards + Spec, находки исправлены" }
+  ],
+  "metrics": [
+    { "label": "cargo test", "value": "555 → 558", "note": "--workspace -j 1" },
+    { "label": "vitest", "value": "178 → 179", "note": "npm test" },
+    { "label": "tests/edits.rs", "value": "37 → 39" }
+  ],
+  "summary": {
+    "outcomes": [
+      "Модель правок может предлагать правки в файлы пакетов кода, а не только в `.md` документации.",
+      "Тестовые фикстуры, игнорируемые git файлы, файлы вне allowlist, скрытые папки (`.claude/settings.json`), ссылки и оригиналы заказчика по-прежнему отбрасываются с причиной — и при прогоне, и при записи.",
+      "Причина отказа различает «модель видела файл, но менять его нельзя» (`CONTEXT.md`) и «модель его не видела» (фикстура, игнорируемое).",
+      "Итог правок с записанным кодом заканчивается строкой «Изменён код — прогоните тесты.»; слой берётся из пакетов на момент записи.",
+      "Фейковая модель дописывает седьмую правку — комментарий `//` в первую строку первого файла кода — для демо без сети.",
+      "Руководство пользователя описывает, куда правкам можно; таймаут прогона исправлен в нём с 5 на 3 минуты."
+    ]
+  },
+  "guide": {
+    "run": [
+      { "cmd": "cargo test -p livingdocs-core --test edits", "note": "правила пути, итог, фейковая модель — 39 тестов" },
+      { "cmd": "npx vitest run src/ChatPanel.test.tsx", "note": "слой «код» в списке правок" }
+    ],
+    "steps": [
+      "В обсуждении договориться о поведении, которое затрагивает код, и нажать «Предложить правки».",
+      "Правка в файл кода приходит со слоем «код»; принять её и нажать «Записать принятые».",
+      "Итог в окне и в ленте заканчивается строкой «Изменён код — прогоните тесты.» — тесты запускает человек."
+    ],
+    "behavior": [
+      { "where": "Правка в `src/lib.rs`", "before": "отброшена: «только .md документации»", "after": "годна, слой «код», записывается" },
+      { "where": "Правка в `CONTEXT.md`", "before": "«только .md документации»", "after": "«только .md документации … и файлы кода»" },
+      { "where": "Правка в фикстуру или игнорируемый git файл", "before": "«только .md документации»", "after": "«модель его не видела»" },
+      { "where": "Итог с записанным кодом", "before": "без напоминания", "after": "« Изменён код — прогоните тесты.» в конце" }
+    ],
+    "limits": [
+      "`CONTEXT.md` и `README.md` в корне правкам по-прежнему закрыты — отдельная заявка.",
+      "Живой прогон с договорённостью о коде на LivingDocs не проводился: тратит лимит подписки."
+    ]
+  },
+  "tech": {
+    "changes": [
+      { "scope": "arch", "kind": "changed", "what": "Правило пути правки", "before": "правила черновика: только `.md` в папках документации", "after": "`check_edit` (простое имя, не оригиналы, не ссылка) + членство в изменяемых файлах" },
+      { "scope": "arch", "kind": "new", "what": "Тип `Reach` в `edits.rs`", "before": "множество изменяемых файлов и отдельная причина отказа в двух местах", "after": "увиденные и изменяемые файлы с одним методом `may_change` для прогона и записи" },
+      { "scope": "code", "kind": "changed", "what": "Итог правок", "before": "числа и изменённые файлы", "after": "плюс « Изменён код — прогоните тесты.» по слою записанных файлов" },
+      { "scope": "code", "kind": "refactor", "what": "`draft_path`", "before": "проверка имени внутри `check`", "after": "`plain_relative` и `in_originals` общие для `check` и `check_edit`" },
+      { "scope": "code", "kind": "changed", "what": "`FakeEditModel`", "before": "6 правок по документации", "after": "7-я правка в первый файл кода с `//`-комментариями" },
+      { "scope": "code", "kind": "new", "what": "Тесты второго среза", "before": "", "after": "код годен со слоем, отказы по зеркалу, строка о тестах, подделанные правки при записи, слой «код» в окне" }
+    ],
+    "overview": [
+      "Изменяемые файлы выводятся из пакетов, которые получает блокнот: `.md`, куда можно оформить документ (`draftable_in`), плюс файлы пакетов кода, прошедшие `draft_path::check_edit`. Компоновщик уже отсекает фикстуры (`SKIPPED_DIRS`), игнорируемое git и всё вне allowlist, поэтому новой поверхности нет — allowlist один.",
+      "`.claude/settings.json` лежит в пакетах кода, но `check_edit` через `plain_name` отказывает любой части пути с точкой в начале: правка не может положить хук в настройки инструмента.",
+      "Предложение возвращается из окна, поэтому `write_accepted` заново строит `Reach` по текущим пакетам и слой файла — по `layers(&packages)`, а не по `edit.layer` из предложения."
+    ],
+    "internals": [
+      {
+        "kind": "type", "name": "Reach", "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "struct Reach { seen: BTreeSet<String>, editable: BTreeSet<String> }",
+        "text": [
+          "`seen` — файлы зеркала (`mirrored`: без PDF и скрытых), `editable` — черновые `.md` и файлы пакетов кода. `may_change` даёт одну причину отказа и при прогоне (`Run::check`), и при повторной проверке записи (`recheck`).",
+          "До ревью эти две проверки расходились: при записи `CONTEXT.md` получал «модель его не видела», хотя модель его видела."
+        ],
+        "code": "fn may_change(&self, path: &str) -> Result<(), String> {\n    if self.editable.contains(path) {\n        Ok(())\n    } else if self.seen.contains(path) {\n        Err(EDITS_ONLY.to_string())\n    } else {\n        Err(NOT_OFFERED.to_string())\n    }\n}",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "check_edit", "where": "crates/livingdocs-core/src/draft_path.rs",
+        "signature": "pub(crate) fn check_edit(root: &Path, path: &str) -> Result<String, PathProblem>",
+        "text": [
+          "Общие правила имени без требований черновика к `.md` и папке: относительный путь без `..`, простые имена, не `docs/client/originals` (без учёта регистра), не через ссылку. Какие файлы менять можно, решают пакеты, а не эта функция."
+        ],
+        "code": "let relative = plain_relative(path)?;\nlet dir = relative.rsplit_once('/').map_or(\"\", |(dir, _)| dir);\nif in_originals(dir) {\n    return Err(PathProblem::Originals);\n}\nif !stays_inside(root, &relative) {\n    return Err(PathProblem::Linked);\n}\nOk(relative)",
+        "lang": "rust"
+      },
+      {
+        "kind": "function", "name": "summary", "where": "crates/livingdocs-core/src/edits.rs",
+        "signature": "fn summary(counts: &EditCounts, files: &[String], code_changed: bool) -> String",
+        "text": [
+          "`code_changed` считается в `write_accepted` только по реально записанным файлам (`written_files`) и слою из пакетов на момент записи. Строка попадает и в окно, и в реплику обсуждения."
+        ],
+        "code": "let layers = layers(&packages);\nlet code_changed = written_files\n    .iter()\n    .any(|file| layers.get(file) == Some(&Layer::Code));\nlet summary = summary(&counts, &written_files, code_changed);",
+        "lang": "rust"
+      }
+    ],
+    "files": [
+      { "path": "crates/livingdocs-core/src/draft_path.rs", "change": "`check_edit`, общие `plain_relative` и `in_originals`" },
+      { "path": "crates/livingdocs-core/src/edits.rs", "change": "`Reach`, `mirrored`, причины `EDITS_ONLY`/`NOT_OFFERED`, строка о тестах в итоге" },
+      { "path": "crates/livingdocs-core/src/fake_edit_model.rs", "change": "седьмая правка в файл кода, общий отбор файлов зеркала" },
+      { "path": "crates/livingdocs-core/tests/edits.rs", "change": "`.gitignore` в тестовом проекте, тесты второго среза и подделанных правок при записи" },
+      { "path": "src/ChatPanel.test.tsx", "change": "охранный тест: слой «код» и итог со строкой о тестах" },
+      { "path": "CONTEXT.md", "change": "«Модель правок» и «Итог правок» — код и строка о тестах" },
+      { "path": "docs/user-guide.md", "change": "куда правкам можно, строка о тестах, таймаут 3 минуты, правка кода у фейковой модели" },
+      { "path": "docs/issues/053-code-edits.md", "change": "«План», критерии отмечены, `Status: done`" }
+    ],
+    "decisions": [
+      {
+        "title": "Изменяемые файлы — из пакетов, а не по шаблону папок",
+        "why": "Фикстуры, игнорируемое git и allowlist расширений уже решает компоновщик; второй allowlist разошёлся бы с ним (история 53–54 spec).",
+        "rejected": "Отдельный список разрешённых папок и расширений для правок кода."
+      },
+      {
+        "title": "Две причины отказа по зеркалу",
+        "why": "По причине видно, ошиблась ли модель с файлом, который видела, или назвала файл, которого не видела.",
+        "rejected": "Одна причина «только .md документации и код» для всех неизменяемых файлов."
+      },
+      {
+        "title": "Слой для строки о тестах — по пакетам на момент записи",
+        "why": "Предложение возвращается из окна и не заслуживает доверия, как и сама модель.",
+        "rejected": "Брать `edit.layer` из присланного предложения."
+      },
+      {
+        "title": "`CONTEXT.md` и `README.md` в корне не открывать в этом тикете",
+        "why": "Меняет и правила черновика; решение владельца — отдельная заявка.",
+        "rejected": "Добавить корневые `.md` в изменяемые только для правок."
+      }
+    ],
+    "misses": [
+      {
+        "title": "Причина отказа при записи расходилась с прогоном",
+        "symptom": "4: этот файл не попал в блокнот, и модель его не видела",
+        "cause": "`recheck` при записи всегда отдавал `NOT_OFFERED`, а `Run::check` различал увиденные файлы.",
+        "fix": "Тип `Reach` с `may_change` для обоих мест; тест на подделанные годные правки при записи.",
+        "lesson": "Одно правило в двух функциях — повод свести его в одну, даже если вторая срабатывает только на подделке."
+      }
+    ],
+    "gates": [
+      { "name": "cargo test --workspace -j 1", "result": "558 / 558", "status": "ok", "scope": "053" },
+      { "name": "cargo test --test edits", "result": "39 / 39", "status": "ok" },
+      { "name": "cargo clippy -D warnings", "result": "0 предупреждений", "status": "ok" },
+      { "name": "cargo fmt --check", "result": "чисто", "status": "ok" },
+      { "name": "npm test", "result": "179 / 179", "status": "ok" },
+      { "name": "tsc --noEmit", "result": "0 ошибок", "status": "ok" },
+      { "name": "/review (opus)", "result": "Standards 2 + 7 запахов, Spec 3 Minor", "status": "warn", "scope": "поведение исправлено, рефакторинг — отдельным ♻️" }
+    ],
+    "gatesNote": "Охранные тесты (зеркало без `src/generated.rs`, слой «код» в окне, отказы при записи для фикстуры и скрытых путей) прошли сразу: правило уже было верным, тест фиксирует его.",
+    "log": [
+      { "phase": "Подготовка", "text": "Worktree `D:\\LivingDocs-053`, `npm ci`, baseline `cargo test --workspace` зелёный." },
+      { "phase": "План", "text": "«План» в тикете согласован; таймаут в руководстве — в этом тикете, корневые `.md` — отдельно." },
+      { "phase": "RED", "text": "Задание без `src/lib.rs`, правка кода отброшена, фикстура с причиной «только .md» — 3 падения." },
+      { "phase": "GREEN", "text": "`check_edit` и изменяемые файлы из пакетов кода; затем строка о тестах; затем седьмая правка фейковой модели." },
+      { "phase": "Документация", "text": "Руководство, `CONTEXT.md`, тикет." },
+      { "phase": "Ревью", "text": "`/review` на opus по двум осям; литерал в тесте, `Reach` и тест подделанных правок при записи." }
+    ]
+  },
+  "next": {
+    "open": [
+      { "title": "♻️ по ревью 053", "text": "Повтор `dir` + `in_originals` в `draft_path`, имя `EDITS_ONLY`, `documents()` как Middle Man, комментарий «In any case» — отдельным коммитом." },
+      { "title": "Корневые `.md` для правок", "text": "`CONTEXT.md` и `README.md` не входят в изменяемые — отсюда договорённость о `CONTEXT.md`, не предложенная на живой проверке 052; отдельная заявка." },
+      { "title": "Живая правка кода", "text": "Прогон модели правок с договорённостью о коде на LivingDocs не проводился." }
+    ],
+    "closes": [
+      { "title": "Следующий тикет", "date": "2026-12-01" }
+    ],
+    "links": [
+      { "label": "Тикет", "text": "docs/issues/053-code-edits.md" },
+      { "label": "Spec", "text": "docs/specs/edit-model.md" },
+      { "label": "ADR", "text": "docs/adr/0007-edit-model-claude-code-read-only-mirror.md" }
+    ]
+  }
+}
