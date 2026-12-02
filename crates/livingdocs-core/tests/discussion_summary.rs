@@ -143,6 +143,18 @@ impl Project {
         .unwrap();
     }
 
+    fn draft(&self, provider: &Scripted) {
+        draft_document(
+            &self.root,
+            "docs/decision.md",
+            provider,
+            &self.manifests,
+            &self.discussions,
+            &mut |_| {},
+        )
+        .unwrap();
+    }
+
     fn manifest(&self) -> Manifest {
         self.manifests
             .load(&project_key(&self.root).unwrap())
@@ -778,23 +790,17 @@ fn a_document_drafted_after_a_summary_is_asked_with_the_summary_among_the_remark
     let project = synced_project(&provider);
     project.summarize(&provider).unwrap();
 
-    draft_document(
-        &project.root,
-        "docs/decision.md",
-        &provider,
-        &project.manifests,
-        &project.discussions,
-    )
-    .unwrap();
+    project.draft(&provider);
 
-    let asked = provider.asked();
-    assert_eq!(asked.len(), 2, "{asked:?}");
-    assert_contains(&asked[1], "Сводка: ## Что просили");
-    assert!(!asked[1].contains("[1]"), "{}", asked[1]);
+    let materials = the_materials(&provider).content;
+    assert_contains(&materials, "Сводка: ## Что просили");
+    assert!(!materials.contains("[1]"), "{materials}");
 }
 
+/// The one source of the materials now holds the discussion: the report goes, and the summary
+/// after the draft uploads it again.
 #[test]
-fn a_document_drafted_after_a_summary_with_a_report_is_asked_by_the_packages_alone() {
+fn a_document_drafted_after_a_summary_with_a_report_replaces_the_report_in_the_materials() {
     let provider = Scripted::new(vec![summary_reply(), ("# Решение\n", vec![])]);
     let project = synced_project(&provider);
     write(
@@ -803,19 +809,28 @@ fn a_document_drafted_after_a_summary_with_a_report_is_asked_by_the_packages_alo
         &report("2026-11-08T03:46:00+02:00"),
     );
     project.summarize(&provider).unwrap();
+    let report_materials = the_materials(&provider);
 
-    draft_document(
-        &project.root,
-        "docs/decision.md",
-        &provider,
-        &project.manifests,
-        &project.discussions,
-    )
-    .unwrap();
+    project.draft(&provider);
 
+    let added = materials_added(&provider);
+    assert_eq!(added.len(), 2, "{added:?}");
+    let discussion_materials = &added[1];
+    assert_contains(&discussion_materials.content, "Сводка: ## Что просили");
+    assert!(
+        !discussion_materials
+            .content
+            .contains("Последний отчёт о несоответствиях"),
+        "{}",
+        discussion_materials.content
+    );
+    assert_eq!(provider.deleted(), vec![report_materials.id]);
+    let mut expected = project.package_sources();
+    expected.push(discussion_materials.id.0.clone());
+    expected.sort();
     let asked = provider.asked_sources();
     assert_eq!(asked.len(), 2, "{asked:?}");
-    assert_eq!(sorted(asked[1].clone()), project.package_sources());
+    assert_eq!(sorted(asked[1].clone()), expected);
 }
 
 #[test]

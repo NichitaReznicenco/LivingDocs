@@ -1497,17 +1497,25 @@ fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
         &project.provider,
         &project.manifests,
         &project.discussions,
+        &mut |_| {},
     )
     .unwrap();
 
+    let added = project.provider.added();
+    let materials = &added
+        .iter()
+        .rfind(|added| added.title == "Материалы обсуждения")
+        .expect("the draft uploads the discussion materials")
+        .content;
+    let mark = format!("\n\n{}\n", written.summary);
+    assert!(materials.contains(&mark), "{materials}");
     let asked = project.provider.asked();
-    let question = asked.last().unwrap();
-    let mark = format!("\n\n{}\n\n", written.summary);
-    assert!(question.contains(&mark), "{question}");
-    assert!(
-        !question.contains("после подтверждения"),
-        "the rejected fragments stay out of the notebook's question: {question}"
-    );
+    for told in [materials, asked.last().unwrap()] {
+        assert!(
+            !told.contains("после подтверждения"),
+            "the rejected fragments stay out of the notebook: {told}"
+        );
+    }
 }
 
 /// A package left out since the run takes its files out of what edits may change, as it would

@@ -84,11 +84,12 @@ pub struct AppState {
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
     editing: Mutex<Option<RunningEdits>>,
-    /// The step of each project's summary running now, for the window waiting on it to ask.
+    /// The step of each project's summary or draft running now, for the window waiting on it to
+    /// ask.
     discussion_steps: Mutex<HashMap<PathBuf, DiscussionStep>>,
 }
 
-/// Tells the step of a project's summary and forgets it when the summary ends, however it ends.
+/// Tells the step of a project's summary or draft and forgets it when that ends, however it ends.
 struct DiscussionStepMark<'a> {
     steps: &'a Mutex<HashMap<PathBuf, DiscussionStep>>,
     project: PathBuf,
@@ -497,14 +498,18 @@ impl AppState {
         discussion::new_discussion(root, &discussions).map_err(CommandError::from)
     }
 
-    /// Sends the discussion and the project's quotes, so it passes the consent gate before the
-    /// provider is asked anything; no sync lock, as for a question.
+    /// Sends the discussion and the document's text, so it passes the consent gate before the
+    /// provider is asked anything; no sync lock, as for a question. Its step is kept for
+    /// `discussion_step` until it ends.
     fn draft_document(&self, root: &Path, path: &str) -> Result<DocumentDraft, CommandError> {
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
-            discussion::draft_document(root, path, provider, manifests, &discussions)
-                .map_err(CommandError::from)
+            let mark = self.mark_discussion_step(core_sync::project_key(root)?);
+            discussion::draft_document(root, path, provider, manifests, &discussions, &mut |step| {
+                mark.step(step)
+            })
+            .map_err(CommandError::from)
         })
     }
 
@@ -1087,8 +1092,8 @@ pub async fn new_discussion(
         .map_err(CommandError::internal)?
 }
 
-/// The step of this project's summary running now, `null` while none runs; the window asks it
-/// while it waits for the summary.
+/// The step of this project's summary or draft running now, `null` while none runs; the window
+/// asks it while it waits for either.
 #[tauri::command]
 pub async fn discussion_step(
     root: String,
@@ -3088,7 +3093,8 @@ mod tests {
         let text = text.as_str().unwrap();
         assert!(
             text.starts_with(
-                "Фейковый блокнот: ответ найден в «Глоссарий домена».\n\n## Источники\n\n- [1] "
+                "Фейковый блокнот: ответ найден в «Материалы обсуждения», «Глоссарий домена».\
+                 \n\n## Источники\n\n- [2] "
             ),
             "{text}"
         );
@@ -3271,6 +3277,31 @@ mod tests {
         .unwrap();
 
         state.summarize_project(&root).unwrap();
+
+        let notebook = state.fake.notebooks()[0].id.clone();
+        let titles: Vec<String> = state
+            .fake
+            .list_sources(&notebook)
+            .unwrap()
+            .into_iter()
+            .map(|source| source.title)
+            .collect();
+        assert!(
+            titles.contains(&"Материалы обсуждения".to_string()),
+            "{titles:?}"
+        );
+        assert_eq!(state.discussion_step(&root), None);
+    }
+
+    #[test]
+    fn a_draft_on_the_fake_provider_puts_the_discussion_into_the_materials() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+
+        state.draft_document(&root, "docs/decision.md").unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state

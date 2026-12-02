@@ -4,14 +4,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
-use common::scripted_notebook::{Reply, Scripted};
+use common::scripted_notebook::{Added, Reply, Scripted};
 use common::{built_at, commit_all, init_repo, pdf_fixture, write};
 use livingdocs_core::discussion::{
-    DiffBlock, DiffKind, DocumentDraft, FileDiscussionStore, Remark, RemarkKind, ask_in_discussion,
-    draft_document, draftable_documents, read_discussion, write_draft,
+    DiffBlock, DiffKind, DiscussionStep, DocumentDraft, FileDiscussionStore, Remark, RemarkKind,
+    ask_in_discussion, draft_document, draftable_documents, read_discussion, write_draft,
 };
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::sync::{SyncError, sync_project};
+use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
 /// A synced project beside the app's data folder, with a glossary, a decision, the client's
 /// brief and code.
@@ -73,7 +73,7 @@ fn answer(text: &'static str) -> Reply {
 /// Byte offset of `part` in `text`, or a failure showing both.
 fn offset(text: &str, part: &str) -> usize {
     text.find(part)
-        .unwrap_or_else(|| panic!("no {part:?} in the request:\n{text}"))
+        .unwrap_or_else(|| panic!("no {part:?} in:\n{text}"))
 }
 
 impl Project {
@@ -94,14 +94,71 @@ impl Project {
     }
 
     fn draft(&self, path: &str, provider: &Scripted) -> Result<DocumentDraft, SyncError> {
-        draft_document(
+        self.draft_noting_steps(path, provider).0
+    }
+
+    /// The draft and the steps it told, in order.
+    fn draft_noting_steps(
+        &self,
+        path: &str,
+        provider: &Scripted,
+    ) -> (Result<DocumentDraft, SyncError>, Vec<DiscussionStep>) {
+        let mut steps = Vec::new();
+        let draft = draft_document(
             &self.root,
             path,
             provider,
             &self.manifests,
             &self.discussions,
-        )
+            &mut |step| steps.push(step),
+        );
+        (draft, steps)
     }
+
+    /// The sources of the project's packages, as the manifest has them, in order of their ids.
+    fn package_sources(&self) -> Vec<String> {
+        let manifest = self
+            .manifests
+            .load(&project_key(&self.root).unwrap())
+            .unwrap();
+        let mut ids: Vec<String> = manifest
+            .packages
+            .values()
+            .map(|entry| entry.source_id.0.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
+const MATERIALS: &str = "Материалы обсуждения";
+/// `MAX_QUESTION_CHARS`: what one question to the notebook may carry.
+const QUESTION_LIMIT: usize = 3_500;
+
+/// The materials the notebook was given, in order.
+fn materials_added(provider: &Scripted) -> Vec<Added> {
+    provider
+        .added()
+        .into_iter()
+        .filter(|added| added.title == MATERIALS)
+        .collect()
+}
+
+/// The text of the last materials the notebook was given.
+fn last_materials(provider: &Scripted) -> String {
+    materials_added(provider)
+        .pop()
+        .expect("no discussion materials were uploaded")
+        .content
+}
+
+/// The last question asked: short, and pointing at the discussion materials.
+fn short_question(provider: &Scripted) -> String {
+    let question = provider.asked().pop().unwrap();
+    let length = question.chars().count();
+    assert!(length < QUESTION_LIMIT, "{length} chars:\n{question}");
+    assert!(question.contains("«Материалы обсуждения»"), "{question}");
+    question
 }
 
 /// The drafting of `path` is refused with a message naming it, before the notebook is asked.
@@ -117,6 +174,19 @@ fn assert_refused(project: &Project, path: &str, provider: &Scripted) {
         "{path}: {:?}",
         provider.asked()
     );
+}
+
+#[test]
+fn a_draft_before_any_sync_is_not_synced_and_neither_uploads_nor_asks() {
+    let provider = Scripted::new(vec![]);
+    let project = project();
+
+    let (draft, steps) = project.draft_noting_steps("docs/decision.md", &provider);
+
+    assert!(matches!(draft, Err(SyncError::NotSynced)), "{draft:?}");
+    assert!(provider.added().is_empty(), "{:?}", provider.added());
+    assert!(provider.asked().is_empty(), "{:?}", provider.asked());
+    assert_eq!(steps, Vec::<DiscussionStep>::new());
 }
 
 #[test]
@@ -203,7 +273,7 @@ fn project_with_store(provider: &Scripted, on_disk: &str) -> Project {
 }
 
 #[test]
-fn rewriting_a_document_sends_its_text_from_disk_after_the_remarks() {
+fn rewriting_a_document_puts_the_remarks_and_its_text_from_disk_into_the_materials() {
     let provider = Scripted::new(vec![
         answer("Обсуждение хранит приложение [1]."),
         (STORE_DRAFT, vec![]),
@@ -213,23 +283,44 @@ fn rewriting_a_document_sends_its_text_from_disk_after_the_remarks() {
 
     let draft = project.draft(STORE_PATH, &provider).unwrap();
 
-    let request = &provider.asked()[1];
+    let materials = last_materials(&provider);
     let order = [
+        "# Материалы обсуждения\n\n## Обсуждение\n\n",
         "Вопрос: Где живёт обсуждение?",
         "Ответ: Обсуждение хранит приложение.",
-        "Перепиши документ `docs/specs/store.md` целиком",
+        "## Текущий текст документа `docs/specs/store.md`\n\n",
         "Черновик пишет блокнот.\n\n## Запись\n\nФайл пишется атомарно.",
     ];
-    let offsets: Vec<usize> = order.iter().map(|part| offset(request, part)).collect();
-    assert!(offsets.is_sorted(), "{offsets:?} in:\n{request}");
+    let offsets: Vec<usize> = order.iter().map(|part| offset(&materials, part)).collect();
+    assert!(offsets.is_sorted(), "{offsets:?} in:\n{materials}");
     assert!(
-        !request.contains("Устаревшая строка из блокнота."),
-        "{request}"
+        !materials.contains("Устаревшая строка из блокнота."),
+        "{materials}"
     );
-    assert!(request.contains("Сохрани язык документа"), "{request}");
-    assert!(!request.contains("Пиши на русском"), "{request}");
-    assert!(request.contains("Раздел «Источники» не пиши"), "{request}");
-    assert!(!request.contains("Напиши новый документ"), "{request}");
+    let question = short_question(&provider);
+    assert!(
+        question.contains("Перепиши документ `docs/specs/store.md` целиком"),
+        "{question}"
+    );
+    assert!(question.contains("текущий текст документа"), "{question}");
+    assert!(!question.contains("Где живёт обсуждение?"), "{question}");
+    assert!(!question.contains("Файл пишется атомарно."), "{question}");
+    assert!(question.contains("Сохрани язык документа"), "{question}");
+    assert!(!question.contains("Пиши на русском"), "{question}");
+    assert!(
+        question.contains("Раздел «Источники» не пиши"),
+        "{question}"
+    );
+    assert!(!question.contains("Напиши новый документ"), "{question}");
+    let mut expected = project.package_sources();
+    expected.push(materials_added(&provider)[0].id.0.clone());
+    expected.sort();
+    let mut asked: Vec<String> = provider.asked_sources()[1]
+        .iter()
+        .map(|id| id.0.clone())
+        .collect();
+    asked.sort();
+    assert_eq!(asked, expected);
     assert_eq!(draft.path, STORE_PATH);
     assert_eq!(draft.text, STORE_DRAFT);
     assert!(draft.base_hash.is_some());
@@ -244,12 +335,13 @@ fn a_secret_in_the_document_does_not_reach_the_notebook_and_is_warned_of() {
 
     let draft = project.draft(STORE_PATH, &provider).unwrap();
 
-    let request = &provider.asked()[1];
-    assert!(!request.contains(TOKEN), "{request}");
+    let materials = last_materials(&provider);
+    assert!(!materials.contains(TOKEN), "{materials}");
     assert!(
-        request.contains("[строка вырезана: похожа на секрет]"),
-        "{request}"
+        materials.contains("[строка вырезана: похожа на секрет]"),
+        "{materials}"
     );
+    assert!(!short_question(&provider).contains(TOKEN));
     assert_eq!(
         draft.warnings,
         vec![
@@ -412,9 +504,9 @@ fn the_old_sources_neither_reach_the_notebook_nor_stay_twice_in_the_draft() {
 
     let draft = project.draft(STORE_PATH, &provider).unwrap();
 
-    let request = &provider.asked()[1];
-    assert!(!request.contains("0001-core.md:3-3"), "{request}");
-    assert!(request.contains("Файл пишется атомарно."), "{request}");
+    let materials = last_materials(&provider);
+    assert!(!materials.contains("0001-core.md:3-3"), "{materials}");
+    assert!(materials.contains("Файл пишется атомарно."), "{materials}");
     assert_eq!(
         draft.text,
         "# Хранилище\n\nОбсуждение хранит приложение.\n\n## Источники\n\n\
@@ -491,17 +583,16 @@ fn a_byte_order_mark_makes_no_difference_in_the_diff() {
 }
 
 #[test]
-fn a_document_too_long_for_one_request_is_refused_without_asking() {
-    let provider = Scripted::new(vec![]);
-    let project = project_with_store(&provider, &"Длинная строка документа.\n".repeat(5_000));
+fn a_document_far_longer_than_a_question_is_drafted_through_the_materials() {
+    let long = "Длинная строка документа.\n".repeat(5_000);
+    let provider = Scripted::new(vec![(STORE_DRAFT, vec![])]);
+    let project = project_with_store(&provider, &long);
 
-    match project.draft(STORE_PATH, &provider) {
-        Err(SyncError::Refused(message)) => {
-            assert!(message.contains("в новый файл"), "{message}")
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-    assert!(provider.asked().is_empty());
+    let draft = project.draft(STORE_PATH, &provider).unwrap();
+
+    assert_eq!(draft.text, STORE_DRAFT);
+    assert!(last_materials(&provider).contains(&long));
+    short_question(&provider);
 }
 
 #[cfg(windows)]
@@ -540,7 +631,7 @@ fn a_link_and_a_path_through_a_linked_folder_are_refused() {
 }
 
 #[test]
-fn the_request_holds_every_remark_in_order_without_old_footnotes_and_asks_for_the_new_document() {
+fn the_materials_of_a_new_document_hold_every_remark_in_order_without_old_footnotes_alone() {
     let provider = Scripted::new(vec![
         answer("Обсуждение хранит приложение [1]."),
         answer("Да, и после перезапуска тоже [1]."),
@@ -552,24 +643,26 @@ fn the_request_holds_every_remark_in_order_without_old_footnotes_and_asks_for_th
 
     project.draft("docs/decision.md", &provider).unwrap();
 
-    let asked = provider.asked();
-    assert_eq!(asked.len(), 3);
-    let request = &asked[2];
-    let order = [
-        "Вопрос: Где живёт обсуждение?",
-        "Ответ: Обсуждение хранит приложение.",
-        "Вопрос: Переживёт ли оно перезапуск?",
-        "Ответ: Да, и после перезапуска тоже.",
-        "Напиши новый документ `docs/decision.md`",
-    ];
-    let offsets: Vec<usize> = order.iter().map(|part| offset(request, part)).collect();
-    assert!(offsets.is_sorted(), "{offsets:?} in:\n{request}");
-    assert!(
-        request.contains("только текстом документа в Markdown"),
-        "{request}"
+    assert_eq!(provider.asked().len(), 3);
+    assert_eq!(
+        last_materials(&provider),
+        "# Материалы обсуждения\n\n## Обсуждение\n\n\
+         Вопрос: Где живёт обсуждение?\n\n\
+         Ответ: Обсуждение хранит приложение.\n\n\
+         Вопрос: Переживёт ли оно перезапуск?\n\n\
+         Ответ: Да, и после перезапуска тоже.\n"
     );
-    assert!(request.contains("на русском"), "{request}");
-    assert!(!request.contains("[1]"), "{request}");
+    let question = short_question(&provider);
+    assert!(
+        question.contains("Напиши новый документ `docs/decision.md`"),
+        "{question}"
+    );
+    assert!(
+        question.contains("только текстом документа в Markdown"),
+        "{question}"
+    );
+    assert!(question.contains("на русском"), "{question}");
+    assert!(!question.contains("текущий текст"), "{question}");
 }
 
 #[test]
@@ -580,29 +673,130 @@ fn a_secret_in_a_remark_does_not_reach_the_notebook_with_the_request() {
 
     project.draft("docs/decision.md", &provider).unwrap();
 
-    let request = &provider.asked()[1];
-    assert!(!request.contains(TOKEN), "{request}");
+    let materials = last_materials(&provider);
+    assert!(!materials.contains(TOKEN), "{materials}");
     assert!(
-        request.contains("[строка вырезана: похожа на секрет]"),
-        "{request}"
+        materials.contains("[строка вырезана: похожа на секрет]"),
+        "{materials}"
     );
+    assert!(!short_question(&provider).contains(TOKEN));
 }
 
 #[test]
-fn a_request_over_the_limit_is_refused_without_asking_the_notebook() {
-    let provider = Scripted::new(vec![answer("Принято [1]."), answer("Принято [1].")]);
+fn a_discussion_far_longer_than_a_question_is_drafted_through_the_materials() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        answer("Принято [1]."),
+        answer(DRAFT),
+    ]);
     let project = synced_project(&provider);
     let within_the_limit_alone = "Длинная реплика. ".repeat(200);
     project.ask(&within_the_limit_alone, &provider);
     project.ask(&within_the_limit_alone, &provider);
 
-    match project.draft("docs/decision.md", &provider) {
-        Err(SyncError::Refused(message)) => {
-            assert!(message.contains("«Новое обсуждение»"), "{message}")
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-    assert_eq!(provider.asked().len(), 2);
+    project.draft("docs/decision.md", &provider).unwrap();
+
+    let materials = last_materials(&provider);
+    assert_eq!(
+        materials
+            .matches(&format!("Вопрос: {within_the_limit_alone}"))
+            .count(),
+        2,
+        "{materials}"
+    );
+    short_question(&provider);
+}
+
+#[test]
+fn drafting_again_uploads_the_materials_only_after_a_new_remark_or_an_edit_of_the_file() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        (STORE_DRAFT, vec![]),
+        (STORE_DRAFT, vec![]),
+        (STORE_DRAFT, vec![]),
+        answer("Принято [1]."),
+        (STORE_DRAFT, vec![]),
+    ]);
+    let project = project_with_store(&provider, STORE);
+    project.ask("Где живёт обсуждение?", &provider);
+    project.draft(STORE_PATH, &provider).unwrap();
+
+    project.draft(STORE_PATH, &provider).unwrap();
+    assert_eq!(materials_added(&provider).len(), 1);
+
+    write(&project.root, STORE_PATH, &format!("{STORE}\nПравка.\n"));
+    project.draft(STORE_PATH, &provider).unwrap();
+    project.ask("А после перезапуска?", &provider);
+    project.draft(STORE_PATH, &provider).unwrap();
+
+    let added = materials_added(&provider);
+    assert_eq!(added.len(), 3, "{added:?}");
+    assert!(added[1].content.contains("Правка."), "{}", added[1].content);
+    assert!(
+        added[2].content.contains("Вопрос: А после перезапуска?"),
+        "{}",
+        added[2].content
+    );
+    assert_eq!(
+        provider.deleted(),
+        vec![added[0].id.clone(), added[1].id.clone()]
+    );
+}
+
+#[test]
+fn a_draft_tells_the_upload_of_the_materials_then_the_question() {
+    let provider = Scripted::new(vec![answer("Принято [1]."), answer(DRAFT), answer(DRAFT)]);
+    let project = synced_project(&provider);
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let (first, uploading) = project.draft_noting_steps("docs/decision.md", &provider);
+    let (again, reused) = project.draft_noting_steps("docs/decision.md", &provider);
+
+    first.unwrap();
+    again.unwrap();
+    assert_eq!(
+        uploading,
+        vec![DiscussionStep::Materials, DiscussionStep::Asking]
+    );
+    assert_eq!(reused, vec![DiscussionStep::Asking]);
+}
+
+#[test]
+fn footnotes_on_the_materials_stay_out_of_the_sources() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        (
+            "# Решение\n\nПо обсуждению [1]. Обсуждение хранит приложение [2].\n",
+            vec![
+                (1, MATERIALS, "Вопрос: Где живёт обсуждение?"),
+                (2, GLOSSARY, KEPT_BY_APP),
+            ],
+        ),
+    ]);
+    let project = synced_project(&provider);
+
+    assert_eq!(
+        drafted(&project, &provider).text,
+        "# Решение\n\nПо обсуждению. Обсуждение хранит приложение.\n\n## Источники\n\n\
+         - [2] `CONTEXT.md:4-4` — техническая документация\n"
+    );
+}
+
+#[test]
+fn a_draft_citing_the_materials_alone_has_no_sources() {
+    let provider = Scripted::new(vec![
+        answer("Принято [1]."),
+        (
+            "# Решение\n\nПо обсуждению [1].\n",
+            vec![(1, MATERIALS, "Вопрос: Где живёт обсуждение?")],
+        ),
+    ]);
+    let project = synced_project(&provider);
+
+    assert_eq!(
+        drafted(&project, &provider).text,
+        "# Решение\n\nПо обсуждению.\n"
+    );
 }
 
 const DECISIONS: &str = "Архитектурные решения";
@@ -771,14 +965,14 @@ fn writing_a_draft_creates_the_file_with_its_folders_and_marks_the_discussion() 
     );
 
     project.draft("docs/decision.md", &provider).unwrap();
-    let request = &provider.asked()[1];
+    let materials = last_materials(&provider);
     assert!(
-        offset(request, "Ответ: Принято.")
+        offset(&materials, "Ответ: Принято.")
             < offset(
-                request,
+                &materials,
                 "Оформлен документ `docs/client/requests/F-002.md`."
             ),
-        "{request}"
+        "{materials}"
     );
 }
 

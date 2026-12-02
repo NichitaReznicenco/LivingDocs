@@ -23,7 +23,7 @@ use crate::manifest::{FileManifestStore, Manifest};
 use crate::materials::{self, MATERIALS_TITLE};
 use crate::package::parse_built_at;
 use crate::project_files::{PackageFiles, project_files};
-use crate::provider::{Answer, NotebookProvider, Reference};
+use crate::provider::{Answer, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::secrets::{REDACTED_LINE, redact};
 use crate::store_file::{project_key_name, write_json_atomically};
@@ -138,6 +138,11 @@ pub fn read_discussion(
     Ok(discussions.load(&project_key(root)?)?)
 }
 
+/// What one question to the notebook may carry. Measured live (046): the server rejects a question
+/// past a token-like threshold, first reached by English prose at ~4,500 characters; this keeps a
+/// margin for code and identifiers.
+const MAX_QUESTION_CHARS: usize = 3_500;
+
 /// The record is read before the notebook is asked, so a damaged one costs no question, and read
 /// again once it has answered: what another instance of the app kept or cleared in the meantime
 /// stays. The question and its answer are kept only once the notebook has answered. The
@@ -181,8 +186,8 @@ pub fn ask_in_discussion(
     Ok(answer)
 }
 
-/// What a summary is doing now, told as it begins: uploading the discussion materials, then
-/// waiting for the notebook's answer.
+/// What a summary or a draft is doing now, told as it begins: uploading the discussion
+/// materials, then waiting for the notebook's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscussionStep {
@@ -354,53 +359,44 @@ pub struct DocumentDraft {
     pub warnings: Vec<String>,
 }
 
-/// What one question to the notebook may carry. Measured live (046): the server rejects a question
-/// past a token-like threshold, first reached by English prose at ~4,500 characters; this keeps a
-/// margin for code and identifiers.
-const MAX_QUESTION_CHARS: usize = 3_500;
-
-/// Asks the notebook to write the document at `path` from the whole discussion, its remarks in
-/// order with every secret-looking line cut out: a new one, or the file already there rewritten
-/// whole from its text on disk, which may be newer than the notebook's copy. Asked by the
-/// project's packages alone, so the summary's materials never reach a draft. Nothing is asked for
-/// a path the document may not go to or for a request over the limit.
+/// Asks the notebook to write the document at `path` from the whole discussion: a new one, or the
+/// file already there rewritten whole from its text on disk, which may be newer than the
+/// notebook's copy. The remarks in order and that text go into the discussion materials, every
+/// secret-looking line cut out, and the question only points at them, so a discussion or a
+/// document of any length fits. Asked by the project's packages and the materials; footnotes on
+/// the materials leave no source. Nothing is uploaded or asked for a path the document may not go
+/// to. `on_step` hears of the upload of the materials, when there is one, and of the question.
 pub fn draft_document(
     root: &Path,
     path: &str,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
     discussions: &FileDiscussionStore,
+    on_step: &mut dyn FnMut(DiscussionStep),
 ) -> Result<DocumentDraft, SyncError> {
     let key = project_key(root)?;
     let typed = path;
     let path = draft_path::checked(root, typed)?;
     let current = document_file::read(&root.join(&path), typed)?;
     let current_text = current.as_ref().map(|current| current.text.as_str());
-    let request = draft_request(&discussions.load(&key)?, &path, current_text);
-    let length = request.chars().count();
-    if length > MAX_QUESTION_CHARS {
-        let (what, remedy) = match current {
-            Some(_) => (
-                "Обсуждение вместе с текстом документа",
-                "оформите итог в новый файл или сократите документ",
-            ),
-            None => ("Обсуждение", "оформите документ короче"),
-        };
-        return Err(SyncError::Refused(format!(
-            "{what} не помещается в один вопрос блокноту: {length} знаков из \
-             {MAX_QUESTION_CHARS} — начните «Новое обсуждение» или {remedy}"
-        )));
-    }
+    let content = draft_materials(&discussions.load(&key)?, &path, current_text);
+    let materials = materials::ensure(&key, &content, provider, manifests, &mut || {
+        on_step(DiscussionStep::Materials)
+    })?;
     let manifest = manifests.load(&key)?;
     let notebook = synced_notebook(&manifest)?;
+    let mut sources = chat::package_sources(&manifest);
+    sources.push(materials.clone());
+    let question = draft_question(&path, current_text.is_some());
+    on_step(DiscussionStep::Asking);
     let answer = provider
-        .ask(notebook, &request, &chat::package_sources(&manifest))
+        .ask(notebook, &question, &sources)
         .map_err(|error| lost_notebook(error, &manifest, provider))?;
     let answer = Answer {
         text: without_sources(&answer.text),
         references: answer.references,
     };
-    let text = with_sources(root, &answer, &manifest)?;
+    let text = with_sources(root, &answer, &materials, &manifest)?;
     let mut warnings = Vec::new();
     if let Some(twin) = pdf_twin(root, &path) {
         warnings.push(format!(
@@ -501,10 +497,16 @@ const STALE_NOTEBOOK: &str = "Блокнот отстаёт от проекта:
                               новые коммиты, черновик может их не знать — нажмите \
                               «Синхронизировать» и оформите заново";
 
-/// The answer without its footnotes and, when it had any, with a section of sources after it:
-/// a line per footnote, in order of appearance, with the exact lines of its quote, or with its
-/// package alone when the quote is found nowhere.
-fn with_sources(root: &Path, answer: &Answer, manifest: &Manifest) -> Result<String, SyncError> {
+/// The answer without its footnotes and, when it had any on the project, with a section of
+/// sources after it: a line per footnote, in order of appearance, with the exact lines of its
+/// quote, or with its package alone when the quote is found nowhere. A footnote on the
+/// `materials` alone leaves the text and gets no line: they are the discussion, not the project.
+fn with_sources(
+    root: &Path,
+    answer: &Answer,
+    materials: &SourceId,
+    manifest: &Manifest,
+) -> Result<String, SyncError> {
     let last = answer
         .references
         .iter()
@@ -517,9 +519,15 @@ fn with_sources(root: &Path, answer: &Answer, manifest: &Manifest) -> Result<Str
         return Ok(text);
     }
     let catalog = Catalog::load(root)?;
+    let project_references: Vec<Reference> = answer
+        .references
+        .iter()
+        .filter(|reference| reference.source_id != *materials)
+        .cloned()
+        .collect();
     let sources: Vec<String> = numbers
         .into_iter()
-        .filter_map(|number| source_line(number, &answer.references, manifest, &catalog))
+        .filter_map(|number| source_line(number, &project_references, manifest, &catalog))
         .collect();
     if sources.is_empty() {
         return Ok(text);
@@ -596,10 +604,11 @@ pub fn write_draft(
 
 const CHANGED_SINCE_DRAFTING: &str = "файл изменился после оформления — оформите заново";
 
-/// The remarks in order, then the task, and the document's current text after it when there is
-/// one. Old answers lose their footnotes: the notebook would see numbers without the references
-/// they stood for.
-fn draft_request(discussion: &Discussion, path: &str, current: Option<&str>) -> String {
+/// The materials a draft stands on: the remarks in order, then the document's current text under
+/// its path when there is one, without its old sources; every secret-looking line cut out, since
+/// the web version shows the materials. Old answers lose their footnotes: the notebook would see
+/// numbers without the references they stood for.
+fn draft_materials(discussion: &Discussion, path: &str, current: Option<&str>) -> String {
     let remarks = discussion
         .remarks
         .iter()
@@ -610,22 +619,36 @@ fn draft_request(discussion: &Discussion, path: &str, current: Option<&str>) -> 
     } else {
         redact(&remarks.join("\n\n"))
     };
-    let task = match current {
-        None => format!(
-            "Напиши новый документ `{path}` с учётом договорённостей этого обсуждения. Ответь \
-             только текстом документа в Markdown, без вступления и заключения. Пиши на русском. \
-             {GROUNDING}"
-        ),
-        Some(text) => format!(
+    let mut materials = format!("# {MATERIALS_TITLE}\n\n## Обсуждение\n\n{remarks}\n");
+    if let Some(text) = current {
+        materials.push_str(&format!(
+            "\n## Текущий текст документа `{path}`\n\n{}",
+            redact(&without_sources(text))
+        ));
+    }
+    materials
+}
+
+/// The task, pointing at the discussion materials for the remarks and, when the document is
+/// rewritten, for its current text.
+fn draft_question(path: &str, rewrite: bool) -> String {
+    let discussion =
+        format!("Обсуждение проекта, реплики по порядку, лежит в источнике «{MATERIALS_TITLE}».");
+    if rewrite {
+        format!(
             "Перепиши документ `{path}` целиком с учётом договорённостей этого обсуждения. \
+             {discussion} Там же — текущий текст документа с диска, он новее копии в блокноте. \
              Ответь только новым текстом документа в Markdown, без вступления и заключения. \
              Сохрани язык документа. {GROUNDING} Раздел «Источники» не пиши, а старый убери: \
-             приложение соберёт его заново по сноскам. Ниже — текущий текст документа с диска, \
-             он новее копии в блокноте.\n\n{}",
-            redact(&without_sources(text))
-        ),
-    };
-    format!("Ниже — обсуждение проекта, реплики по порядку.\n\n{remarks}\n\n{task}")
+             приложение соберёт его заново по сноскам."
+        )
+    } else {
+        format!(
+            "Напиши новый документ `{path}` с учётом договорённостей этого обсуждения. \
+             {discussion} Ответь только текстом документа в Markdown, без вступления и \
+             заключения. Пиши на русском. {GROUNDING}"
+        )
+    }
 }
 
 /// A remark as a model is told it, secrets and all: an answer without its footnotes, whose

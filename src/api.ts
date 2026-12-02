@@ -279,10 +279,10 @@ export function summarizeProject(root: string): Promise<ProjectSummary> {
   return invoke<ProjectSummary>("summarize_project", { root });
 }
 
-/** What the project's summary is doing now: uploading the discussion materials or waiting for the answer. */
+/** What the project's summary or draft is doing now: uploading the discussion materials or waiting for the answer. */
 export type DiscussionStep = "materials" | "asking";
 
-/** The step of the project's summary running now, null while none runs. */
+/** The step of the project's summary or draft running now, null while none runs. */
 export function discussionStep(root: string): Promise<DiscussionStep | null> {
   return invoke<DiscussionStep | null>("discussion_step", { root });
 }
@@ -302,7 +302,10 @@ export type DocumentDraft = {
   warnings: string[];
 };
 
-/** Asks the notebook to write the document at `path` from the whole discussion: a new one, or the file there rewritten. */
+/**
+ * Asks the notebook to write the document at `path` from the whole discussion: a new one, or the file there rewritten.
+ * The discussion and the file's text go into the discussion materials first.
+ */
 export function draftDocument(root: string, path: string): Promise<DocumentDraft> {
   return invoke<DocumentDraft>("draft_document", { root, path });
 }

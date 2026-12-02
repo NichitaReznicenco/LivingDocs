@@ -1,0 +1,86 @@
+{
+  "project": "LivingDocs-057",
+  "since": "43d13d3",
+  "refs": [
+    {
+      "text": "feat/draft-through-materials",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/discussion.rs",
+      "change": "",
+      "additions": 70,
+      "deletions": 47
+    },
+    {
+      "path": "crates/livingdocs-core/src/materials.rs",
+      "change": "",
+      "additions": 3,
+      "deletions": 3
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion_draft.rs",
+      "change": "",
+      "additions": 263,
+      "deletions": 69
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion_summary.rs",
+      "change": "",
+      "additions": 37,
+      "deletions": 22
+    },
+    {
+      "path": "crates/livingdocs-core/tests/edits.rs",
+      "change": "",
+      "additions": 15,
+      "deletions": 7
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 3,
+      "deletions": 3
+    },
+    {
+      "path": "docs/issues/057-draft-through-materials.md",
+      "change": "",
+      "additions": 36,
+      "deletions": 9
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 3,
+      "deletions": 3
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 40,
+      "deletions": 9
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 49,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 13,
+      "deletions": 5
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 6,
+      "deletions": 3
+    }
+  ]
+}
