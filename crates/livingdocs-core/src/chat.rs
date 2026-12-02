@@ -173,7 +173,7 @@ fn cite(manifest: &Manifest, reference: &Reference) -> Citation {
 /// text, that hold the quote; without lines when they hold it nowhere.
 fn cite_report(report: &ReportMaterials, text: Option<&str>, reference: &Reference) -> Citation {
     let lines = text
-        .and_then(|text| document::markdown_lines(text, &reference.cited_text))
+        .and_then(|text| document::quoted_lines_in_markdown(text, &reference.cited_text))
         .map(|(from, to)| CitedLineSpan { from, to });
     Citation {
         number: reference.number,

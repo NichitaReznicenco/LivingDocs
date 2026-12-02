@@ -16,6 +16,7 @@ import {
   askInDiscussion,
   cancelEdits,
   discussionStep,
+  DocumentView,
   draftDocument,
   draftableDocuments,
   EditProposal,
@@ -31,7 +32,6 @@ import {
   summarizeProject,
   writeDraft,
   writeEdits,
-  DocumentView,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";

@@ -89,9 +89,9 @@ fn line_span(text: &str, start: usize, end: usize) -> (usize, usize) {
     (line_at(start), line_at(end))
 }
 
-/// First and last line, 1-based, of the fragment of a Markdown `text` that holds `cited`, found
-/// as in a package's Markdown file.
-pub(crate) fn markdown_lines(text: &str, cited: &str) -> Option<(usize, usize)> {
+/// First and last line, 1-based, of the fragment of a Markdown `text` outside the catalog, such as
+/// a mismatch report, that holds `cited`, found as in a package's Markdown file.
+pub(crate) fn quoted_lines_in_markdown(text: &str, cited: &str) -> Option<(usize, usize)> {
     let (start, end) = locate(text, true, cited)?;
     Some(line_span(text, start, end))
 }
@@ -346,9 +346,9 @@ pub fn open_citation(
     Ok(unmarked(file, catalog.read(file)?))
 }
 
-/// A Markdown file of `kind` holding `text`, with the fragment that holds `cited` marked, found as
-/// in a package's Markdown file; the whole text unmarked when it holds it nowhere.
-pub(crate) fn markdown_view(path: &str, kind: ViewKind, text: String, cited: &str) -> DocumentView {
+/// The mismatch report at `path` holding `text`, with the fragment that holds `cited` marked, found
+/// as in a package's Markdown file; the whole text unmarked when it holds it nowhere.
+pub(crate) fn report_view(path: &str, text: String, cited: &str) -> DocumentView {
     let (before, marked, after) = match locate(&text, true, cited) {
         Some((start, end)) => (
             text[..start].to_string(),
@@ -359,7 +359,7 @@ pub(crate) fn markdown_view(path: &str, kind: ViewKind, text: String, cited: &st
     };
     DocumentView {
         path: path.to_string(),
-        kind,
+        kind: ViewKind::Report,
         page: None,
         before,
         marked,

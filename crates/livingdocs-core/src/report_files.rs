@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
 use crate::citing;
 use crate::composer::stays_inside;
-use crate::document::{self, DocumentView, ViewKind};
+use crate::document::{self, DocumentView};
 use crate::git::{OUTSIDE_GIT, UNCOMMITTED_SUFFIX};
 use crate::store_file::write_new;
 use crate::sync::{SyncError, project_key};
@@ -236,12 +236,7 @@ pub fn open_report_citation(
 ) -> Result<DocumentView, SyncError> {
     project_key(root)?;
     let text = report_markdown(root, path)?;
-    Ok(document::markdown_view(
-        path,
-        ViewKind::Report,
-        text,
-        cited_text,
-    ))
+    Ok(document::report_view(path, text, cited_text))
 }
 
 /// The text of the report's Markdown file at `path`, relative to the project: only a name a report
