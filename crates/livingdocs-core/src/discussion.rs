@@ -138,6 +138,11 @@ pub fn read_discussion(
     Ok(discussions.load(&project_key(root)?)?)
 }
 
+/// What one question to the notebook may carry. Measured live (046): the server rejects a question
+/// past a token-like threshold, first reached by English prose at ~4,500 characters; this keeps a
+/// margin for code and identifiers.
+const MAX_QUESTION_CHARS: usize = 3_500;
+
 /// The record is read before the notebook is asked, so a damaged one costs no question, and read
 /// again once it has answered: what another instance of the app kept or cleared in the meantime
 /// stays. The question and its answer are kept only once the notebook has answered. The
@@ -354,11 +359,6 @@ pub struct DocumentDraft {
     pub warnings: Vec<String>,
 }
 
-/// What one question to the notebook may carry. Measured live (046): the server rejects a question
-/// past a token-like threshold, first reached by English prose at ~4,500 characters; this keeps a
-/// margin for code and identifiers.
-const MAX_QUESTION_CHARS: usize = 3_500;
-
 /// Asks the notebook to write the document at `path` from the whole discussion: a new one, or the
 /// file already there rewritten whole from its text on disk, which may be newer than the
 /// notebook's copy. The remarks in order and that text go into the discussion materials, every
@@ -519,7 +519,7 @@ fn with_sources(
         return Ok(text);
     }
     let catalog = Catalog::load(root)?;
-    let of_project: Vec<Reference> = answer
+    let project_references: Vec<Reference> = answer
         .references
         .iter()
         .filter(|reference| reference.source_id != *materials)
@@ -527,7 +527,7 @@ fn with_sources(
         .collect();
     let sources: Vec<String> = numbers
         .into_iter()
-        .filter_map(|number| source_line(number, &of_project, manifest, &catalog))
+        .filter_map(|number| source_line(number, &project_references, manifest, &catalog))
         .collect();
     if sources.is_empty() {
         return Ok(text);
