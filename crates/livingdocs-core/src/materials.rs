@@ -1,6 +1,6 @@
-//! Discussion materials: one source of the project's notebook holding the long text a summary
-//! stands on, so the question itself stays within what the notebook accepts. Syncs leave it be:
-//! its title is no package's.
+//! Discussion materials: one source of the project's notebook holding the long text a summary or
+//! a draft stands on, so the question itself stays within what the notebook accepts. Syncs leave
+//! it be: its title is no package's.
 
 use std::path::Path;
 

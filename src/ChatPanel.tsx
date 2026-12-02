@@ -500,6 +500,7 @@ export function ChatPanel({
   const [confirmingNew, setConfirmingNew] = useState(false);
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
   const [drafting, setDrafting] = useState(false);
+  const [draftWait, setDraftWait] = useState(DRAFT_WAIT);
   const [shownDraft, setShownDraft] = useState<ShownDraft | null>(null);
   const [draftable, setDraftable] = useState<Draftable>({ state: "loading" });
   /** The folder edits are being proposed for: its run neither shows nor holds anything in another folder. */
@@ -743,7 +744,9 @@ export function ChatPanel({
     if (!canSummarize) return;
     const askedFor = project;
     await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async (id) => {
-      const stopWatching = watchSummaryStep(id, askedFor);
+      const stopWatching = watchDiscussionStep(askedFor, (preparing) =>
+        setWait(id, preparing ? MATERIALS_WAIT : SUMMARY_WAIT),
+      );
       try {
         const summary = await summarizeProject(askedFor);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
@@ -755,14 +758,14 @@ export function ChatPanel({
     rereadIfDeferred(askedFor);
   }
 
-  /** Shows, as the pending summary's wait, whether it uploads the discussion materials or waits for the answer. */
-  function watchSummaryStep(id: number, folder: string): () => void {
+  /** Tells `onStep`, until stopped, whether the folder's summary or draft uploads the discussion materials now. */
+  function watchDiscussionStep(folder: string, onStep: (preparing: boolean) => void): () => void {
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     function pollStep() {
       discussionStep(folder)
         .then((step) => {
-          if (!stopped) setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT);
+          if (!stopped) onStep(step === "materials");
         })
         .catch(() => {})
         .finally(() => {
@@ -848,7 +851,11 @@ export function ChatPanel({
     if (path === "") return;
     const draftedFor = project;
     setDrafting(true);
+    setDraftWait(DRAFT_WAIT);
     setDraftForm({ path: draftForm.path, failure: null });
+    const stopWatching = watchDiscussionStep(draftedFor, (preparing) =>
+      setDraftWait(preparing ? MATERIALS_WAIT : DRAFT_WAIT),
+    );
     try {
       const draft = await draftDocument(draftedFor, path);
       if (shownProject.current !== draftedFor) return;
@@ -859,6 +866,7 @@ export function ChatPanel({
         setDraftForm((form) => form && { ...form, failure: errorMessage(failure) });
       }
     } finally {
+      stopWatching();
       setDrafting(false);
     }
   }
@@ -1166,7 +1174,7 @@ export function ChatPanel({
           </p>
           {drafting && (
             <p role="status" className="chat-wait">
-              {DRAFT_WAIT}
+              {draftWait}
             </p>
           )}
           {draftForm.failure !== null && (

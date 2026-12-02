@@ -1631,6 +1631,55 @@ describe("ChatPanel discussion while a document is drafted", () => {
     await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
     expect(newDiscussionButton()).toBeDisabled();
   });
+
+  it("shows the materials being prepared while the draft uploads them, then the wait for the document", async () => {
+    vi.useFakeTimers();
+    try {
+      let step: "materials" | "asking" | null = null;
+      let release: (draft: DocumentDraft) => void = () => {};
+      const calls = mockCommands({
+        draft_document: () => new Promise<DocumentDraft>((resolve) => (release = resolve)),
+        discussion_step: () => step,
+      });
+      render(<ChatPanel root={PROJECT} provider="fake" />);
+      await act(async () => {});
+
+      fireEvent.click(draftButton());
+      await act(async () => {});
+      fireEvent.change(draftPath(), { target: { value: "docs/decision.md" } });
+      fireEvent.click(screen.getByRole("button", { name: "Оформить" }));
+      await act(async () => {});
+      expect(screen.getByText("Блокнот пишет документ…")).toBeInTheDocument();
+
+      step = "materials";
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(screen.getByText("Готовлю материалы для блокнота…")).toBeInTheDocument();
+      expect(screen.queryByText("Блокнот пишет документ…")).not.toBeInTheDocument();
+
+      step = "asking";
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(screen.getByText("Блокнот пишет документ…")).toBeInTheDocument();
+      expect(screen.queryByText("Готовлю материалы для блокнота…")).not.toBeInTheDocument();
+      expect(calls).toContainEqual({ cmd: "discussion_step", args: { root: PROJECT } });
+
+      step = null;
+      await act(async () => release(DRAFT));
+      const polls = calls.filter((call) => call.cmd === "discussion_step").length;
+      await act(async () => {
+        vi.advanceTimersByTime(3_000);
+      });
+      expect(calls.filter((call) => call.cmd === "discussion_step")).toHaveLength(polls);
+      expect(screen.getByRole("dialog", { name: "Черновик: docs/decision.md" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 const SUMMARY_WAIT = "Блокнот составляет сводку…";
