@@ -86,6 +86,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::project_files,
             commands::open_file,
             commands::open_citation,
+            commands::open_report_citation,
             commands::last_background_sync,
             commands::discussion,
             commands::ask_in_discussion,

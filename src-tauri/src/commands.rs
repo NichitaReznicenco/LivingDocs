@@ -1348,6 +1348,22 @@ pub async fn open_citation(
     .map_err(CommandError::from)
 }
 
+/// The mismatch report a summary's footnote leads to; `path` is checked again in the core, since
+/// it comes from the window.
+#[tauri::command]
+pub async fn open_report_citation(
+    root: String,
+    path: String,
+    cited_text: String,
+) -> Result<DocumentView, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        report_files::open_report_citation(Path::new(&root), &path, &cited_text)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
 #[tauri::command]
 pub async fn project_files(
     root: String,

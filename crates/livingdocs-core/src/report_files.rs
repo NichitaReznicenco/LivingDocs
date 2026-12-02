@@ -11,9 +11,10 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
 use crate::citing;
 use crate::composer::stays_inside;
+use crate::document::{self, DocumentView, ViewKind};
 use crate::git::{OUTSIDE_GIT, UNCOMMITTED_SUFFIX};
 use crate::store_file::write_new;
-use crate::sync::SyncError;
+use crate::sync::{SyncError, project_key};
 
 pub const REPORTS_DIR: &str = "docs/mismatches";
 /// A report is named by the minute its analysis started: "2026-11-08-0346".
@@ -223,6 +224,51 @@ pub fn latest_report(root: &Path) -> Result<Option<SavedReport>, SyncError> {
         path: format!("{REPORTS_DIR}/{stem}.md"),
         report,
     }))
+}
+
+/// Opens the report's Markdown file at `path`, as saved, with the fragment holding `cited_text`
+/// marked; the whole report unmarked when it no longer holds it. A path that names no saved
+/// report, or is reached through a link, is refused.
+pub fn open_report_citation(
+    root: &Path,
+    path: &str,
+    cited_text: &str,
+) -> Result<DocumentView, SyncError> {
+    project_key(root)?;
+    let text = report_markdown(root, path)?;
+    Ok(document::markdown_view(
+        path,
+        ViewKind::Report,
+        text,
+        cited_text,
+    ))
+}
+
+/// The text of the report's Markdown file at `path`, relative to the project: only a name a report
+/// is saved under in `REPORTS_DIR`, reached through no link, since the path may come from the
+/// window.
+pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncError> {
+    let is_report = path
+        .strip_prefix(REPORTS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|name| name.strip_suffix(".md"))
+        .and_then(report_order)
+        .is_some();
+    if !is_report {
+        return Err(unreadable(
+            path.to_string(),
+            "это не отчёт о несоответствиях",
+        ));
+    }
+    if !stays_inside(root, path) {
+        return Err(unreadable(
+            path.to_string(),
+            "это ссылка за пределы проекта",
+        ));
+    }
+    let text =
+        fs::read_to_string(root.join(path)).map_err(|error| unreadable(path.to_string(), error))?;
+    Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
 fn unreadable(path: String, reason: impl std::fmt::Display) -> SyncError {

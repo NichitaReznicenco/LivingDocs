@@ -458,11 +458,13 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* Documentation vs code: one colour per side, used by footnotes, badges and the tree. */
+/* Documentation vs code: one colour per side, used by footnotes, badges and the tree; the mismatch report a summary
+   cites has its own. */
 :root {
   --docs: #8250df;
   --client: #bc4c00;
   --code: #0969da;
+  --report: #0e7c86;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -470,6 +472,7 @@ body {
     --docs: #ab7df8;
     --client: #f0883e;
     --code: #4493f8;
+    --report: #39c5cf;
   }
 }
 
@@ -493,6 +496,10 @@ body {
 
 .kind-badge--code {
   background: var(--code);
+}
+
+.kind-badge--report {
+  background: var(--report);
 }
 
 .footnotes {
@@ -525,6 +532,10 @@ body {
   color: var(--code);
 }
 
+.footnote--report {
+  color: var(--report);
+}
+
 .footnote--outside {
   color: var(--muted);
   cursor: default;
@@ -549,6 +560,11 @@ body {
 .footnote--code:hover,
 .footnote--code:focus-visible {
   background: var(--code);
+}
+
+.footnote--report:hover,
+.footnote--report:focus-visible {
+  background: var(--report);
 }
 
 .chat-compare {
@@ -576,6 +592,11 @@ body {
 
 .citation--code {
   border-left: 3px solid var(--code);
+  padding-left: 6px;
+}
+
+.citation--report {
+  border-left: 3px solid var(--report);
   padding-left: 6px;
 }
 

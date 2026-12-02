@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::analysis::{MismatchReport, SavedReport};
-use crate::chat::{self, ChatAnswer, Citation};
+use crate::chat::{self, ChatAnswer, Citation, ReportMaterials};
 use crate::citing;
 use crate::composer::is_pdf;
 use crate::document::Catalog;
@@ -206,9 +206,10 @@ pub struct ProjectSummary {
 /// Asks the notebook the prepared question of the summary by the project's packages and, when
 /// there is a mismatch report, by the discussion materials holding the latest one, every
 /// secret-looking line cut out; the question only points at them, so a report of any length fits.
-/// Without a report the materials are left as they are and not asked by. Neither analyses nor
-/// syncs. The discussion is read before asking and again after, as for a question. `on_step`
-/// hears of the upload of the materials, when there is one, and of the question.
+/// Without a report the materials are left as they are and not asked by; their footnotes lead to
+/// the report's file. Neither analyses nor syncs. The discussion is read before asking and again
+/// after, as for a question. `on_step` hears of the upload of the materials, when there is one,
+/// and of the question.
 pub fn summarize_project(
     root: &Path,
     provider: &dyn NotebookProvider,
@@ -222,19 +223,22 @@ pub fn summarize_project(
     let manifest = manifests.load(&key)?;
     let latest = report_files::latest_report(root)?;
     let warnings = behind_warnings(root, manifests, &manifest)?;
-    let materials = match &latest {
+    let report = match &latest {
         None => None,
-        Some(saved) => Some(materials::ensure(
-            &key,
-            &report_materials(saved),
-            provider,
-            manifests,
-            &mut || on_step(DiscussionStep::Materials),
-        )?),
+        Some(saved) => Some(ReportMaterials {
+            source: materials::ensure(
+                &key,
+                &report_materials(saved),
+                provider,
+                manifests,
+                &mut || on_step(DiscussionStep::Materials),
+            )?,
+            path: saved.path.clone(),
+        }),
     };
     let question = summary_question(latest.as_ref(), &manifest);
     on_step(DiscussionStep::Asking);
-    let answer = chat::ask_project_with(root, &question, materials, provider, manifests)?;
+    let answer = chat::ask_project_with(root, &question, report, provider, manifests)?;
     let mut discussion = discussions.load(&key)?;
     discussion.remarks.push(Remark {
         kind: RemarkKind::Summary,

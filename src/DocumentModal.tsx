@@ -1,13 +1,17 @@
 import { useEffect, useRef } from "react";
 
 import { DocumentView } from "./api";
-import { KIND_NAMES } from "./kinds";
+import { SOURCE_NAMES } from "./kinds";
 
 /** What the dialog shows: the file once it is read, or why it could not be. `cited` is the citation it was opened from. */
 export type Opened =
   | { state: "loading"; title: string; cited: string | null }
   | { state: "shown"; view: DocumentView; cited: string | null }
   | { state: "failed"; title: string; message: string };
+
+const MISSED_IN_FILE = "Файл изменился после синхронизации — фрагмент не найден.";
+/** The report is quoted from the discussion materials, not from a sync. */
+const MISSED_IN_REPORT = "Цитата не найдена в отчёте.";
 
 /** The file's path, with the page when one page of a PDF is shown. */
 function viewTitle(view: DocumentView): string {
@@ -50,7 +54,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
           <div>
             <p className="modal-path">{title}</p>
             {opened.state === "shown" && (
-              <span className={`kind-badge kind-badge--${opened.view.kind}`}>{KIND_NAMES[opened.view.kind]}</span>
+              <span className={`kind-badge kind-badge--${opened.view.kind}`}>{SOURCE_NAMES[opened.view.kind]}</span>
             )}
           </div>
           <button ref={closeButton} type="button" className="modal-close" onClick={onClose}>
@@ -67,7 +71,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
           <>
             {opened.cited !== null && opened.view.marked === null && (
               <div className="modal-missed">
-                <p>Файл изменился после синхронизации — фрагмент не найден. Блокнот цитировал:</p>
+                <p>{opened.view.kind === "report" ? MISSED_IN_REPORT : MISSED_IN_FILE} Блокнот цитировал:</p>
                 <blockquote>{opened.cited}</blockquote>
               </div>
             )}
