@@ -140,7 +140,8 @@ pub fn read_discussion(
 /// The record is read before the notebook is asked, so a damaged one costs no question, and read
 /// again once it has answered: what another instance of the app kept or cleared in the meantime
 /// stays. The question and its answer are kept only once the notebook has answered. The
-/// notebook's own conversation is left as it is: no new one, no conversation id.
+/// notebook's own conversation is left as it is: no new one, no conversation id. A question over
+/// the limit is refused before anything else, since the notebook would reject it anyway.
 pub fn ask_in_discussion(
     root: &Path,
     question: &str,
@@ -149,6 +150,13 @@ pub fn ask_in_discussion(
     discussions: &FileDiscussionStore,
     at: DateTime<FixedOffset>,
 ) -> Result<ChatAnswer, SyncError> {
+    let length = question.chars().count();
+    if length > MAX_QUESTION_CHARS {
+        return Err(SyncError::Refused(format!(
+            "Вопрос слишком длинный для блокнота: {length} знаков из {MAX_QUESTION_CHARS} — \
+             сократите его"
+        )));
+    }
     let key = project_key(root)?;
     discussions.load(&key)?;
     let answer = chat::ask_project(root, question, provider, manifests)?;

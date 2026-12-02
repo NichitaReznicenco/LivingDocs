@@ -722,9 +722,16 @@ export function ChatPanel({
     setQuestion("");
     const askedFor = project;
     await start("question", asked, QUESTION_WAIT, async () => {
-      const answer = await askInDiscussion(askedFor, asked);
-      answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
-      return { state: "answered", answer };
+      try {
+        const answer = await askInDiscussion(askedFor, asked);
+        answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+        return { state: "answered", answer };
+      } catch (failure) {
+        if (isCommandError(failure, "refused") && shownProject.current === askedFor) {
+          setQuestion((typed) => (typed === "" ? asked : typed));
+        }
+        throw failure;
+      }
     });
     rereadIfDeferred(askedFor);
   }
