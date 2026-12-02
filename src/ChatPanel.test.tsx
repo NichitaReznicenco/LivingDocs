@@ -304,6 +304,7 @@ const NOTHING_SAVED_OR_RUNNING: Handlers = {
   analysis_state: () => IDLE,
   discussion: () => NO_DISCUSSION,
   draftable_documents: () => [],
+  discussion_step: () => null,
 };
 
 function mockCommands(handlers: Handlers) {
@@ -1633,10 +1634,58 @@ describe("ChatPanel discussion while a document is drafted", () => {
 });
 
 const SUMMARY_WAIT = "Блокнот составляет сводку…";
+const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
 const summaryButton = () => screen.getByRole("button", { name: "Сводка" });
 const summaryMark = () => screen.queryByText("Сводка", { selector: ".chat-question" });
 
 describe("ChatPanel project summary", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows the materials being prepared while the summary uploads them, then the wait for the answer", async () => {
+    vi.useFakeTimers();
+    let step: "materials" | "asking" | null = null;
+    let finish: (summary: ProjectSummary) => void = () => {};
+    const calls = mockCommands({
+      summarize_project: () => new Promise<ProjectSummary>((resolve) => (finish = resolve)),
+      discussion_step: () => step,
+    });
+    render(<ChatPanel root={PROJECT} provider="fake" />);
+    await act(async () => {});
+
+    fireEvent.click(summaryButton());
+    await act(async () => {});
+    expect(screen.getByText(SUMMARY_WAIT)).toBeInTheDocument();
+
+    step = "materials";
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await act(async () => {});
+    expect(screen.getByText(MATERIALS_WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(SUMMARY_WAIT)).not.toBeInTheDocument();
+
+    step = "asking";
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await act(async () => {});
+    expect(screen.getByText(SUMMARY_WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(MATERIALS_WAIT)).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "discussion_step", args: { root: PROJECT } });
+
+    step = null;
+    await act(async () => finish({ answer: decision, warnings: [] }));
+    const polls = calls.filter((call) => call.cmd === "discussion_step").length;
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(calls.filter((call) => call.cmd === "discussion_step")).toHaveLength(polls);
+    expect(screen.queryByText(SUMMARY_WAIT)).not.toBeInTheDocument();
+    expect(summaryMark()).toBeInTheDocument();
+  });
+
   it("asks for the summary and shows it marked «Сводка» with its footnotes", async () => {
     let release: (summary: ProjectSummary) => void = () => {};
     const calls = mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });

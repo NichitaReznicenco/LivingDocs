@@ -271,9 +271,20 @@ export function newDiscussion(root: string): Promise<void> {
 /** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
 export type ProjectSummary = { answer: ChatAnswer; warnings: string[] };
 
-/** Asks the notebook for the summary of the project with the latest mismatch report in it, and keeps the answer. */
+/**
+ * Asks the notebook for the summary of the project, the latest mismatch report put into the discussion materials
+ * first, and keeps the answer.
+ */
 export function summarizeProject(root: string): Promise<ProjectSummary> {
   return invoke<ProjectSummary>("summarize_project", { root });
+}
+
+/** What the project's summary is doing now: uploading the discussion materials or waiting for the answer. */
+export type DiscussionStep = "materials" | "asking";
+
+/** The step of the project's summary running now, null while none runs. */
+export function discussionStep(root: string): Promise<DiscussionStep | null> {
+  return invoke<DiscussionStep | null>("discussion_step", { root });
 }
 
 /** Consecutive lines, without their endings, that a draft keeps, drops or brings. */

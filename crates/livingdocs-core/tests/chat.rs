@@ -99,6 +99,7 @@ fn citations_of_a_sample_answer_name_the_package_commit_and_build_date() {
             last_sync: Some(LastSync {
                 commit: Some("9c1e5d2".into()),
             }),
+            materials: None,
         },
     );
     let runner = ScriptedRunner::replying([ok("10-ask-citations")]);
@@ -177,6 +178,7 @@ fn notebook_the_provider_no_longer_has_asks_to_sync_again() {
                 entry("fake-source-2", "9c1e5d2", "2026-11-09 10:00 +02:00"),
             )]),
             last_sync: None,
+            materials: None,
         },
     );
     let restarted_fake = FakeProvider::new();
@@ -244,7 +246,7 @@ fn question_about_the_rust_core_cites_the_decision_and_its_commit() {
 }
 
 #[test]
-fn citation_of_a_source_added_outside_sync_has_no_package() {
+fn a_source_added_outside_sync_is_left_out_of_the_question() {
     let provider = FakeProvider::new();
     let (_project, root, _app, store, commit) = synced_project_with_decision(&provider);
     let notebook = provider.notebooks()[0].id.clone();
@@ -260,18 +262,15 @@ fn citation_of_a_source_added_outside_sync_has_no_package() {
 
     assert_eq!(
         rows(&answer),
-        vec![
-            row(
-                1,
-                "Архитектурные решения",
-                &commit,
-                "2026-11-08 03:46 +02:00"
-            ),
-            (2, None, None, None),
-        ]
+        vec![row(
+            1,
+            "Архитектурные решения",
+            &commit,
+            "2026-11-08 03:46 +02:00"
+        )]
     );
     let kinds: Vec<Option<PackageKind>> = answer.citations.iter().map(|c| c.kind).collect();
-    assert_eq!(kinds, vec![Some(PackageKind::Docs), None]);
+    assert_eq!(kinds, vec![Some(PackageKind::Docs)]);
 }
 
 #[test]
@@ -399,6 +398,7 @@ fn citation_of_a_part_of_the_client_documentation_is_of_the_client_kind() {
                 entry(&source.0, "9c1e5d2", "2026-11-16 10:00 +02:00"),
             )]),
             last_sync: Some(LastSync { commit: None }),
+            materials: None,
         },
     );
 
@@ -433,6 +433,7 @@ fn synced_under(
                 entry("fake-source-2", "9c1e5d2", "2026-11-09 10:00 +02:00"),
             )]),
             last_sync: None,
+            materials: None,
         },
     );
     (project, root, app, store)

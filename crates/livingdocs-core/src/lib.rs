@@ -16,6 +16,7 @@ pub mod fake_provider;
 pub mod git;
 mod job;
 pub mod manifest;
+mod materials;
 pub mod media;
 pub mod notebooklm_provider;
 pub mod package;

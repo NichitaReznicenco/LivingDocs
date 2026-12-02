@@ -20,6 +20,16 @@ pub struct Manifest {
     /// Package name → what is in the notebook for it.
     pub packages: BTreeMap<String, PackageEntry>,
     pub last_sync: Option<LastSync>,
+    /// The discussion materials in the notebook; `None` until a summary first needs them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<MaterialsEntry>,
+}
+
+/// The source holding the discussion materials and the hash of the text it was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialsEntry {
+    pub source_id: SourceId,
+    pub content_hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

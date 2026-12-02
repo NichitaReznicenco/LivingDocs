@@ -2,18 +2,19 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use chrono::{DateTime, FixedOffset};
-use common::scripted_notebook::{Reply, Scripted};
+use common::scripted_notebook::{Added, Reply, Scripted};
 use common::{built_at, commit_all, init_repo, write};
 use livingdocs_core::discussion::{
-    DiscussionError, FileDiscussionStore, ProjectSummary, Remark, RemarkKind, draft_document,
-    read_discussion, summarize_project,
+    DiscussionError, DiscussionStep, FileDiscussionStore, ProjectSummary, Remark, RemarkKind,
+    ask_in_discussion, draft_document, read_discussion, summarize_project,
 };
-use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::manifest::{FileManifestStore, Manifest};
 use livingdocs_core::package::PackageKind;
-use livingdocs_core::provider::ProviderError;
-use livingdocs_core::sync::{SyncError, sync_project};
+use livingdocs_core::provider::{NotebookId, NotebookProvider, ProviderError, SourceId};
+use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
 /// A project beside the app's data folder, with a glossary, a decision, the client's brief and
 /// code.
@@ -65,6 +66,12 @@ const SUMMARY: &str = "## Что просили\n\nДокумент по ито�
 /// Looks like a GitHub token to the redaction, as one pasted into a mismatch would.
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 const REPORT_JSON: &str = "docs/mismatches/2026-11-08-0346.json";
+const LATER_REPORT_JSON: &str = "docs/mismatches/2026-11-09-1000.json";
+const MATERIALS: &str = "Материалы обсуждения";
+const MATERIALS_HEAD: &str =
+    "# Материалы обсуждения\n\n## Последний отчёт о несоответствиях\n\n# Отчёт о несоответствиях\n";
+/// `MAX_QUESTION_CHARS`: what one question to the notebook may carry.
+const QUESTION_LIMIT: usize = 3_500;
 
 fn at() -> DateTime<FixedOffset> {
     DateTime::parse_from_rfc3339("2026-11-27T12:00:00+02:00").unwrap()
@@ -96,13 +103,24 @@ impl Project {
     }
 
     fn summarize(&self, provider: &Scripted) -> Result<ProjectSummary, SyncError> {
-        summarize_project(
+        self.summarize_noting_steps(provider).0
+    }
+
+    /// The summary and the steps it told, in order.
+    fn summarize_noting_steps(
+        &self,
+        provider: &Scripted,
+    ) -> (Result<ProjectSummary, SyncError>, Vec<DiscussionStep>) {
+        let mut steps = Vec::new();
+        let summary = summarize_project(
             &self.root,
             provider,
             &self.manifests,
             &self.discussions,
             at(),
-        )
+            &mut |step| steps.push(step),
+        );
+        (summary, steps)
     }
 
     /// The one question the summary asked the notebook.
@@ -112,17 +130,68 @@ impl Project {
         assert_eq!(asked.len(), 1, "{asked:?}");
         asked.into_iter().next().unwrap()
     }
+
+    fn ask(&self, provider: &Scripted, question: &str) {
+        ask_in_discussion(
+            &self.root,
+            question,
+            provider,
+            &self.manifests,
+            &self.discussions,
+            at(),
+        )
+        .unwrap();
+    }
+
+    fn manifest(&self) -> Manifest {
+        self.manifests
+            .load(&project_key(&self.root).unwrap())
+            .unwrap()
+    }
+
+    fn notebook(&self) -> NotebookId {
+        self.manifest().notebook.unwrap()
+    }
+
+    /// The sources of the project's packages, as the manifest has them, in order of their ids.
+    fn package_sources(&self) -> Vec<String> {
+        sorted(
+            self.manifest()
+                .packages
+                .values()
+                .map(|entry| entry.source_id.clone()),
+        )
+    }
 }
 
-fn assert_contains(question: &str, part: &str) {
-    assert!(
-        question.contains(part),
-        "no {part:?} in the question:\n{question}"
-    );
+fn sorted(ids: impl IntoIterator<Item = SourceId>) -> Vec<String> {
+    let mut ids: Vec<String> = ids.into_iter().map(|id| id.0).collect();
+    ids.sort();
+    ids
+}
+
+/// The materials the notebook was given, in order.
+fn materials_added(provider: &Scripted) -> Vec<Added> {
+    provider
+        .added()
+        .into_iter()
+        .filter(|added| added.title == MATERIALS)
+        .collect()
+}
+
+/// The one upload of the materials there was.
+fn the_materials(provider: &Scripted) -> Added {
+    let added = materials_added(provider);
+    assert_eq!(added.len(), 1, "{added:?}");
+    added.into_iter().next().unwrap()
+}
+
+fn assert_contains(text: &str, part: &str) {
+    assert!(text.contains(part), "no {part:?} in:\n{text}");
 }
 
 #[test]
-fn the_summary_asks_for_four_sections_in_russian_and_carries_the_latest_report() {
+fn the_summary_puts_the_latest_report_into_the_materials_and_asks_a_short_question_about_them() {
     let provider = Scripted::new(vec![summary_reply()]);
     let project = synced_project(&provider);
     write(
@@ -141,9 +210,22 @@ fn the_summary_asks_for_four_sections_in_russian_and_carries_the_latest_report()
     ] {
         assert_contains(&question, section);
     }
-    for part in [
-        "на русском",
+    assert_contains(&question, "на русском");
+    assert_contains(
+        &question,
         "документацию заказчика, техническую документацию и код",
+    );
+    assert_contains(&question, "«Материалы обсуждения»");
+    assert!(question.chars().count() < QUESTION_LIMIT, "{question}");
+    assert!(!question.contains("REQ-001"), "{question}");
+    assert!(!question.contains("не было"), "{question}");
+    assert!(
+        !question.contains("раньше последней синхронизации"),
+        "{question}"
+    );
+    let materials = the_materials(&provider).content;
+    assert!(materials.starts_with(MATERIALS_HEAD), "{materials}");
+    for part in [
         "### 1. Требование без реализации",
         "Слои: документация заказчика ↔ техническая документация",
         "REQ-001 не описан в решениях [1].",
@@ -151,17 +233,16 @@ fn the_summary_asks_for_four_sections_in_russian_and_carries_the_latest_report()
         "Техническая документация ↔ код",
         "Несоответствий нет.",
     ] {
-        assert_contains(&question, part);
+        assert_contains(&materials, part);
     }
-    assert!(!question.contains("не было"), "{question}");
-    assert!(
-        !question.contains("раньше последней синхронизации"),
-        "{question}"
+    assert_eq!(
+        project.manifest().materials.unwrap().source_id,
+        the_materials(&provider).id
     );
 }
 
 #[test]
-fn without_a_report_the_summary_says_no_analysis_was_made_and_advises_one() {
+fn without_a_report_the_summary_says_no_analysis_was_made_and_leaves_the_materials_alone() {
     let provider = Scripted::new(vec![summary_reply()]);
     let project = synced_project(&provider);
 
@@ -170,6 +251,16 @@ fn without_a_report_the_summary_says_no_analysis_was_made_and_advises_one() {
     assert_contains(&question, "Анализа несоответствий ещё не было");
     assert_contains(&question, "«Найти несоответствия»");
     assert_contains(&question, "## Что расходится");
+    assert_eq!(materials_added(&provider), vec![]);
+    assert_eq!(project.manifest().materials, None);
+    assert_eq!(
+        provider
+            .asked_sources()
+            .into_iter()
+            .map(sorted)
+            .collect::<Vec<_>>(),
+        vec![project.package_sources()]
+    );
 }
 
 #[test]
@@ -190,11 +281,15 @@ fn a_report_older_than_the_last_sync_comes_with_a_caveat_naming_its_date() {
          синхронизации",
     );
     assert_contains(&question, "«Найти несоответствия»");
-    assert_contains(&question, "REQ-001 не описан в решениях [1].");
+    assert_contains(&question, "«Материалы обсуждения»");
+    assert_contains(
+        &the_materials(&provider).content,
+        "REQ-001 не описан в решениях [1].",
+    );
 }
 
 #[test]
-fn a_secret_in_the_report_does_not_reach_the_notebook() {
+fn a_secret_in_the_report_does_not_reach_the_materials() {
     let provider = Scripted::new(vec![summary_reply()]);
     let project = synced_project(&provider);
     write(
@@ -205,8 +300,345 @@ fn a_secret_in_the_report_does_not_reach_the_notebook() {
 
     let question = project.summary_question(&provider);
 
+    let materials = the_materials(&provider).content;
+    assert!(!materials.contains(TOKEN), "{materials}");
+    assert_contains(&materials, "### 2. Слои говорят разное");
     assert!(!question.contains(TOKEN), "{question}");
-    assert_contains(&question, "### 2. Слои говорят разное");
+}
+
+#[test]
+fn a_report_longer_than_one_question_goes_whole_into_the_materials() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    let long = format!("{}конец отчёта", "а".repeat(10_000));
+    write(
+        &project.root,
+        REPORT_JSON,
+        &format!(
+            r#"{{"started_at":"2026-11-08T03:46:00+02:00","commit":null,"pairs":[
+                {{"left":"client","right":"code","state":"checked","items":[
+                    {{"number":1,"kind":null,"text":"{long}","places":[]}}]}}]}}"#
+        ),
+    );
+
+    let question = project.summary_question(&provider);
+
+    assert!(question.chars().count() < QUESTION_LIMIT, "{question}");
+    assert_contains(&the_materials(&provider).content, &long);
+}
+
+#[test]
+fn a_second_summary_on_the_same_report_uploads_nothing_and_asks_by_the_same_materials() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+    let deleted_before = provider.deleted();
+
+    project.summarize(&provider).unwrap();
+
+    let materials = the_materials(&provider);
+    assert_eq!(provider.deleted(), deleted_before);
+    let mut expected = project.package_sources();
+    expected.push(materials.id.0.clone());
+    expected.sort();
+    assert_eq!(
+        provider
+            .asked_sources()
+            .into_iter()
+            .map(sorted)
+            .collect::<Vec<_>>(),
+        vec![expected.clone(), expected]
+    );
+}
+
+#[test]
+fn a_new_report_replaces_the_materials_and_the_old_source_is_deleted() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+    write(
+        &project.root,
+        LATER_REPORT_JSON,
+        &report("2026-11-09T10:00:00+02:00"),
+    );
+
+    project.summarize(&provider).unwrap();
+
+    let added = materials_added(&provider);
+    assert_eq!(added.len(), 2, "{added:?}");
+    assert_contains(&added[1].content, "- Запуск: 2026-11-09 10:00 +02:00");
+    assert!(
+        provider.deleted().contains(&added[0].id),
+        "{:?}",
+        provider.deleted()
+    );
+    let live: Vec<SourceId> = provider
+        .live(&project.notebook())
+        .into_iter()
+        .filter(|source| source.title == MATERIALS)
+        .map(|source| source.id)
+        .collect();
+    assert_eq!(live, vec![added[1].id.clone()]);
+    assert_eq!(project.manifest().materials.unwrap().source_id, added[1].id);
+}
+
+#[test]
+fn materials_gone_from_the_notebook_are_uploaded_again_though_the_report_is_the_same() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+    let first = the_materials(&provider);
+    provider.remove_by_hand(&project.notebook(), &first.id);
+
+    project.summarize(&provider).unwrap();
+
+    let added = materials_added(&provider);
+    assert_eq!(added.len(), 2, "{added:?}");
+    assert_eq!(added[1].content, first.content);
+    assert_eq!(project.manifest().materials.unwrap().source_id, added[1].id);
+}
+
+#[test]
+fn materials_left_by_an_interrupted_run_are_deleted_when_the_materials_are_uploaded() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    let stray = provider
+        .add_source(
+            &project.notebook(),
+            MATERIALS,
+            "# Материалы обсуждения\n\nстарые\n",
+        )
+        .unwrap();
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+
+    project.summarize(&provider).unwrap();
+
+    assert!(
+        provider.deleted().contains(&stray),
+        "{:?}",
+        provider.deleted()
+    );
+    let live: Vec<String> = provider
+        .live(&project.notebook())
+        .into_iter()
+        .filter(|source| source.title == MATERIALS)
+        .map(|source| source.id.0)
+        .collect();
+    assert_eq!(
+        live,
+        vec![project.manifest().materials.unwrap().source_id.0]
+    );
+}
+
+#[test]
+fn materials_left_over_are_deleted_even_when_the_recorded_ones_are_kept() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+    let kept = the_materials(&provider);
+    let stray = provider
+        .add_source(
+            &project.notebook(),
+            MATERIALS,
+            "# Материалы обсуждения\n\nстарые\n",
+        )
+        .unwrap();
+
+    project.summarize(&provider).unwrap();
+
+    assert!(
+        provider.deleted().contains(&stray),
+        "{:?}",
+        provider.deleted()
+    );
+    let live: Vec<SourceId> = provider
+        .live(&project.notebook())
+        .into_iter()
+        .filter(|source| source.title == MATERIALS)
+        .map(|source| source.id)
+        .collect();
+    assert_eq!(live, vec![kept.id]);
+    assert_eq!(
+        materials_added(&provider).len(),
+        2,
+        "the stray and the kept"
+    );
+}
+
+/// The notebook of `inner`, running `alongside` once, the first time it is given a package: as
+/// a summary of the same project would, while a sync runs.
+struct Alongside<'a> {
+    inner: &'a Scripted,
+    alongside: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
+}
+
+impl NotebookProvider for Alongside<'_> {
+    fn create_notebook(&self, title: &str) -> Result<NotebookId, ProviderError> {
+        self.inner.create_notebook(title)
+    }
+
+    fn add_source(
+        &self,
+        notebook: &NotebookId,
+        title: &str,
+        content: &str,
+    ) -> Result<SourceId, ProviderError> {
+        let id = self.inner.add_source(notebook, title, content)?;
+        if let Some(run) = self.alongside.lock().unwrap().take() {
+            run();
+        }
+        Ok(id)
+    }
+
+    fn list_sources(
+        &self,
+        notebook: &NotebookId,
+    ) -> Result<Vec<livingdocs_core::provider::SourceInfo>, ProviderError> {
+        self.inner.list_sources(notebook)
+    }
+
+    fn delete_source(&self, notebook: &NotebookId, source: &SourceId) -> Result<(), ProviderError> {
+        self.inner.delete_source(notebook, source)
+    }
+
+    fn ask(
+        &self,
+        notebook: &NotebookId,
+        question: &str,
+        sources: &[SourceId],
+    ) -> Result<livingdocs_core::provider::Answer, ProviderError> {
+        self.inner.ask(notebook, question, sources)
+    }
+}
+
+#[test]
+fn materials_recorded_by_a_summary_while_a_sync_runs_stay_recorded() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    write(
+        &project.root,
+        "CONTEXT.md",
+        "# Глоссарий\n\nПакет — единица компоновки.\nМатериалы кладёт сводка.\n",
+    );
+    let syncing = Alongside {
+        inner: &provider,
+        alongside: Mutex::new(Some(Box::new(|| {
+            project.summarize(&provider).unwrap();
+        }))),
+    };
+
+    sync_project(&project.root, &syncing, &project.manifests, built_at()).unwrap();
+
+    let materials = the_materials(&provider);
+    assert_eq!(
+        project.manifest().materials.map(|entry| entry.source_id),
+        Some(materials.id)
+    );
+}
+
+#[test]
+fn a_question_in_the_chat_is_asked_by_the_packages_alone_even_with_materials_there() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+
+    project.ask(&provider, "Что такое пакет?");
+
+    let asked = provider.asked_sources();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(sorted(asked[1].clone()), project.package_sources());
+}
+
+#[test]
+fn a_sync_after_the_materials_were_uploaded_keeps_them() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+    let materials = the_materials(&provider);
+    write(
+        &project.root,
+        "CONTEXT.md",
+        "# Глоссарий\n\nПакет — единица компоновки.\nМатериалы кладёт сводка.\n",
+    );
+
+    project.sync(&provider);
+
+    assert!(
+        !provider.deleted().contains(&materials.id),
+        "{:?}",
+        provider.deleted()
+    );
+    assert!(
+        provider
+            .live(&project.notebook())
+            .iter()
+            .any(|source| source.id == materials.id),
+    );
+    assert_eq!(
+        project.manifest().materials.unwrap().source_id,
+        materials.id
+    );
+}
+
+#[test]
+fn the_summary_tells_the_materials_step_only_when_it_uploads_them() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+
+    let (_, without_report) = project.summarize_noting_steps(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    let (_, uploading) = project.summarize_noting_steps(&provider);
+    let (_, same_report) = project.summarize_noting_steps(&provider);
+
+    assert_eq!(without_report, vec![DiscussionStep::Asking]);
+    assert_eq!(
+        uploading,
+        vec![DiscussionStep::Materials, DiscussionStep::Asking]
+    );
+    assert_eq!(same_report, vec![DiscussionStep::Asking]);
 }
 
 #[test]
@@ -257,14 +689,20 @@ fn a_summary_the_notebook_did_not_answer_is_not_kept() {
 }
 
 #[test]
-fn a_summary_before_any_sync_asks_to_sync_first_and_asks_nothing() {
+fn a_summary_before_any_sync_asks_to_sync_first_and_sends_nothing() {
     let provider = Scripted::new(vec![]);
     let project = project();
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
 
     let error = project.summarize(&provider).unwrap_err();
 
     assert!(matches!(error, SyncError::NotSynced), "{error:?}");
     assert!(provider.asked().is_empty(), "{:?}", provider.asked());
+    assert_eq!(provider.added(), vec![]);
 }
 
 #[test]
@@ -294,10 +732,11 @@ fn a_damaged_discussion_stops_the_summary_before_asking() {
 }
 
 #[test]
-fn an_unreadable_report_stops_the_summary_naming_its_file_before_asking() {
+fn an_unreadable_report_stops_the_summary_naming_its_file_before_sending_anything() {
     let provider = Scripted::new(vec![]);
     let project = synced_project(&provider);
     write(&project.root, REPORT_JSON, "{ обрыв");
+    let added_by_sync = provider.added().len();
 
     let error = project.summarize(&provider).unwrap_err();
 
@@ -306,6 +745,7 @@ fn an_unreadable_report_stops_the_summary_naming_its_file_before_asking() {
         "{error:?}"
     );
     assert!(provider.asked().is_empty(), "{:?}", provider.asked());
+    assert_eq!(provider.added().len(), added_by_sync);
 }
 
 #[test]
@@ -354,6 +794,31 @@ fn a_document_drafted_after_a_summary_is_asked_with_the_summary_among_the_remark
 }
 
 #[test]
+fn a_document_drafted_after_a_summary_with_a_report_is_asked_by_the_packages_alone() {
+    let provider = Scripted::new(vec![summary_reply(), ("# Решение\n", vec![])]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        REPORT_JSON,
+        &report("2026-11-08T03:46:00+02:00"),
+    );
+    project.summarize(&provider).unwrap();
+
+    draft_document(
+        &project.root,
+        "docs/decision.md",
+        &provider,
+        &project.manifests,
+        &project.discussions,
+    )
+    .unwrap();
+
+    let asked = provider.asked_sources();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(sorted(asked[1].clone()), project.package_sources());
+}
+
+#[test]
 fn a_notebook_synced_on_a_later_commit_than_the_one_checked_out_is_marked_without_a_count() {
     let provider = Scripted::new(vec![summary_reply()]);
     let project = project();
@@ -373,34 +838,4 @@ fn a_notebook_synced_on_a_later_commit_than_the_one_checked_out_is_marked_withou
                 .to_string()
         ]
     );
-}
-
-#[test]
-fn a_report_too_large_for_one_question_is_refused_before_asking() {
-    let provider = Scripted::new(vec![]);
-    let project = synced_project(&provider);
-    let long = "а".repeat(3_500);
-    write(
-        &project.root,
-        REPORT_JSON,
-        &format!(
-            r#"{{"started_at":"2026-11-08T03:46:00+02:00","commit":null,"pairs":[
-                {{"left":"client","right":"code","state":"checked","items":[
-                    {{"number":1,"kind":null,"text":"{long}","places":[]}}]}}]}}"#
-        ),
-    );
-
-    let error = project.summarize(&provider).unwrap_err();
-
-    match error {
-        SyncError::Refused(message) => {
-            assert!(message.contains("из 3500"), "{message}");
-            assert!(
-                message.contains("docs/mismatches/2026-11-08-0346.md"),
-                "{message}"
-            );
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-    assert!(provider.asked().is_empty(), "{:?}", provider.asked());
 }

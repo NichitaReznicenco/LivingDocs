@@ -134,6 +134,7 @@ impl App {
                 },
             )]),
             last_sync: None,
+            materials: None,
         };
         self.manifests
             .save(&fs::canonicalize(&root).unwrap(), &manifest)

@@ -20,6 +20,7 @@ pub use crate::document_file::{DiffBlock, DiffKind};
 use crate::draft_path;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
+use crate::materials::{self, MATERIALS_TITLE};
 use crate::package::parse_built_at;
 use crate::project_files::{PackageFiles, project_files};
 use crate::provider::{Answer, NotebookProvider, Reference};
@@ -180,6 +181,15 @@ pub fn ask_in_discussion(
     Ok(answer)
 }
 
+/// What a summary is doing now, told as it begins: uploading the discussion materials, then
+/// waiting for the notebook's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscussionStep {
+    Materials,
+    Asking,
+}
+
 /// The notebook's summary of the project and what the window shows beside it (a notebook
 /// behind the project).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -188,32 +198,38 @@ pub struct ProjectSummary {
     pub warnings: Vec<String>,
 }
 
-/// Asks the notebook the prepared question of the summary with the latest mismatch report in it,
-/// every secret-looking line cut out, since reports never reach the notebook. Neither analyses nor
-/// syncs. The discussion is read before asking and again after, as for a question.
+/// Asks the notebook the prepared question of the summary by the project's packages and, when
+/// there is a mismatch report, by the discussion materials holding the latest one, every
+/// secret-looking line cut out; the question only points at them, so a report of any length fits.
+/// Without a report the materials are left as they are and not asked by. Neither analyses nor
+/// syncs. The discussion is read before asking and again after, as for a question. `on_step`
+/// hears of the upload of the materials, when there is one, and of the question.
 pub fn summarize_project(
     root: &Path,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
     discussions: &FileDiscussionStore,
     at: DateTime<FixedOffset>,
+    on_step: &mut dyn FnMut(DiscussionStep),
 ) -> Result<ProjectSummary, SyncError> {
     let key = project_key(root)?;
     discussions.load(&key)?;
     let manifest = manifests.load(&key)?;
     let latest = report_files::latest_report(root)?;
-    let question = summary_question(latest.as_ref(), &manifest);
-    let length = question.chars().count();
-    if let Some(saved) = latest.filter(|_| length > MAX_QUESTION_CHARS) {
-        return Err(SyncError::Refused(format!(
-            "Последний отчёт о несоответствиях не помещается в один вопрос блокноту: {length} \
-             знаков из {MAX_QUESTION_CHARS} — откройте {} или спросите в чате о нужной части \
-             отчёта",
-            saved.path
-        )));
-    }
     let warnings = behind_warnings(root, manifests, &manifest)?;
-    let answer = chat::ask_project(root, &question, provider, manifests)?;
+    let materials = match &latest {
+        None => None,
+        Some(saved) => Some(materials::ensure(
+            &key,
+            &report_materials(saved),
+            provider,
+            manifests,
+            &mut || on_step(DiscussionStep::Materials),
+        )?),
+    };
+    let question = summary_question(latest.as_ref(), &manifest);
+    on_step(DiscussionStep::Asking);
+    let answer = chat::ask_project_with(root, &question, materials, provider, manifests)?;
     let mut discussion = discussions.load(&key)?;
     discussion.remarks.push(Remark {
         kind: RemarkKind::Summary,
@@ -273,24 +289,35 @@ const NO_ANALYSIS: &str = "Анализа несоответствий ещё н
                            нет. В разделе «Что расходится» так и скажи и посоветуй нажать \
                            «Найти несоответствия».";
 
-/// The task, then what the section on mismatches stands on: the report as people read it, with a
-/// caveat when it is older than what the notebook holds now, or the word that there is none.
+/// The materials a summary stands on, in the form tried on the live notebook: the report as
+/// people read it, every secret-looking line cut out, since the web version shows the materials.
+fn report_materials(saved: &SavedReport) -> String {
+    format!(
+        "# {MATERIALS_TITLE}\n\n## Последний отчёт о несоответствиях\n\n{}",
+        redact(&report_files::saved_markdown(&saved.report))
+    )
+}
+
+/// The task, then what the section on mismatches stands on: the report in the discussion
+/// materials, with a caveat when it is older than what the notebook holds now, or the word that
+/// there is none.
 fn summary_question(latest: Option<&SavedReport>, manifest: &Manifest) -> String {
     let Some(saved) = latest else {
         return format!("{SUMMARY_TASK}\n\n{NO_ANALYSIS}");
     };
-    let report = redact(&report_files::saved_markdown(&saved.report));
     let lead = match started_before_last_build(&saved.report, manifest) {
         Some(started) => format!(
             "Последний отчёт о несоответствиях составлен {started}, раньше последней \
-             синхронизации: проект с тех пор менялся. В разделе «Что расходится» опирайся на \
-             этот отчёт, но предупреди, что он мог устареть, и посоветуй запустить «Найти \
-             несоответствия» заново."
+             синхронизации: проект с тех пор менялся. Он лежит в источнике «{MATERIALS_TITLE}». \
+             В разделе «Что расходится» опирайся на этот отчёт, но предупреди, что он мог \
+             устареть, и посоветуй запустить «Найти несоответствия» заново."
         ),
-        None => "В разделе «Что расходится» опирайся на последний отчёт о несоответствиях ниже."
-            .to_string(),
+        None => format!(
+            "Последний отчёт о несоответствиях лежит в источнике «{MATERIALS_TITLE}». В разделе \
+             «Что расходится» опирайся на этот отчёт."
+        ),
     };
-    format!("{SUMMARY_TASK}\n\n{lead}\n\n{report}")
+    format!("{SUMMARY_TASK}\n\n{lead}")
 }
 
 /// "2026-11-07 10:00 +02:00", as the report's own start is worded, when some package in the
@@ -334,7 +361,8 @@ const MAX_QUESTION_CHARS: usize = 3_500;
 
 /// Asks the notebook to write the document at `path` from the whole discussion, its remarks in
 /// order with every secret-looking line cut out: a new one, or the file already there rewritten
-/// whole from its text on disk, which may be newer than the notebook's copy. Nothing is asked for
+/// whole from its text on disk, which may be newer than the notebook's copy. Asked by the
+/// project's packages alone, so the summary's materials never reach a draft. Nothing is asked for
 /// a path the document may not go to or for a request over the limit.
 pub fn draft_document(
     root: &Path,
@@ -366,7 +394,7 @@ pub fn draft_document(
     let manifest = manifests.load(&key)?;
     let notebook = synced_notebook(&manifest)?;
     let answer = provider
-        .ask(notebook, &request, &[])
+        .ask(notebook, &request, &chat::package_sources(&manifest))
         .map_err(|error| lost_notebook(error, &manifest, provider))?;
     let answer = Answer {
         text: without_sources(&answer.text),
