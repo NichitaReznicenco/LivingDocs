@@ -13,7 +13,7 @@ use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
-    self, Discussion, DocumentDraft, FileDiscussionStore, ProjectSummary,
+    self, Discussion, DiscussionStep, DocumentDraft, FileDiscussionStore, ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
@@ -84,6 +84,26 @@ pub struct AppState {
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
     editing: Mutex<Option<RunningEdits>>,
+    /// The step of each project's summary running now, for the window waiting on it to ask.
+    discussion_steps: Mutex<HashMap<PathBuf, DiscussionStep>>,
+}
+
+/// Tells the step of a project's summary and forgets it when the summary ends, however it ends.
+struct DiscussionStepMark<'a> {
+    steps: &'a Mutex<HashMap<PathBuf, DiscussionStep>>,
+    project: PathBuf,
+}
+
+impl DiscussionStepMark<'_> {
+    fn step(&self, step: DiscussionStep) {
+        lock(self.steps).insert(self.project.clone(), step);
+    }
+}
+
+impl Drop for DiscussionStepMark<'_> {
+    fn drop(&mut self) {
+        lock(self.steps).remove(&self.project);
+    }
 }
 
 /// The project the edit model runs for and the way to cancel it.
@@ -227,6 +247,7 @@ impl AppState {
             analyses: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
+            discussion_steps: Mutex::default(),
         }
     }
 
@@ -488,15 +509,36 @@ impl AppState {
     }
 
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
-    /// asked anything; no sync lock, as for a question.
+    /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
+    /// until it ends.
     fn summarize_project(&self, root: &Path) -> Result<ProjectSummary, CommandError> {
         let at = chrono::Local::now().fixed_offset();
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
-            discussion::summarize_project(root, provider, manifests, &discussions, at)
-                .map_err(CommandError::from)
+            let mark = self.mark_discussion_step(core_sync::project_key(root)?);
+            discussion::summarize_project(
+                root,
+                provider,
+                manifests,
+                &discussions,
+                at,
+                &mut |step| mark.step(step),
+            )
+            .map_err(CommandError::from)
         })
+    }
+
+    fn mark_discussion_step(&self, project: PathBuf) -> DiscussionStepMark<'_> {
+        DiscussionStepMark {
+            steps: &self.discussion_steps,
+            project,
+        }
+    }
+
+    fn discussion_step(&self, root: &Path) -> Option<DiscussionStep> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.discussion_steps).get(&key).copied()
     }
 
     /// Sends nothing, so it needs no consent.
@@ -1043,6 +1085,19 @@ pub async fn new_discussion(
     tauri::async_runtime::spawn_blocking(move || state.new_discussion(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// The step of this project's summary running now, `null` while none runs; the window asks it
+/// while it waits for the summary.
+#[tauri::command]
+pub async fn discussion_step(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<DiscussionStep>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.discussion_step(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
 }
 
 /// The notebook's summary of the project, kept in the discussion.
@@ -3179,6 +3234,57 @@ mod tests {
         assert_eq!(remarks.as_array().unwrap().len(), 1, "{remarks}");
         assert_eq!(remarks[0]["kind"], json!("summary"));
         assert_eq!(remarks[0]["text"], json!(answer));
+    }
+
+    #[test]
+    fn summary_step_is_told_for_its_project_while_it_runs_and_forgotten_after() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let shown = |root: &Path| serde_json::to_value(state.discussion_step(root)).unwrap();
+        assert_eq!(shown(&root), json!(null));
+
+        let mark = state.mark_discussion_step(core_sync::project_key(&root).unwrap());
+        mark.step(DiscussionStep::Materials);
+        assert_eq!(shown(&root), json!("materials"));
+        assert_eq!(shown(&other), json!(null));
+        mark.step(DiscussionStep::Asking);
+        assert_eq!(shown(&root), json!("asking"));
+        drop(mark);
+
+        assert_eq!(shown(&root), json!(null));
+    }
+
+    #[test]
+    fn a_summary_with_a_report_on_the_fake_provider_puts_it_into_the_materials() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        fs::create_dir_all(root.join("docs/mismatches")).unwrap();
+        fs::write(
+            root.join("docs/mismatches/2026-11-08-0346.json"),
+            r#"{"started_at":"2026-11-08T03:46:00+02:00","commit":null,"pairs":[
+                {"left":"client","right":"code","state":"no_mismatches"}]}"#,
+        )
+        .unwrap();
+
+        state.summarize_project(&root).unwrap();
+
+        let notebook = state.fake.notebooks()[0].id.clone();
+        let titles: Vec<String> = state
+            .fake
+            .list_sources(&notebook)
+            .unwrap()
+            .into_iter()
+            .map(|source| source.title)
+            .collect();
+        assert!(
+            titles.contains(&"Материалы обсуждения".to_string()),
+            "{titles:?}"
+        );
+        assert_eq!(state.discussion_step(&root), None);
     }
 
     #[test]

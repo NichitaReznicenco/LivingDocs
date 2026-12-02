@@ -1,7 +1,8 @@
 //! Reconciler: compares the manifest with the notebook's live sources and applies the writes.
 //!
 //! The manifest is saved after every provider write, and the live source list is compared with
-//! it first, so a sync cut short at any write is finished by the next one.
+//! it first, so a sync cut short at any write is finished by the next one. The discussion
+//! materials are left as the store has them at each save.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -252,7 +253,10 @@ impl<'a> Reconciler<'a> {
         Ok(notebook)
     }
 
-    fn save(&self) -> Result<(), SyncError> {
+    /// Keeps the discussion materials as the store has them now: the sync never changes them, and
+    /// a summary may record new ones while it runs.
+    fn save(&mut self) -> Result<(), SyncError> {
+        self.manifest.materials = self.store.load(self.key)?.materials;
         Ok(self.store.save(self.key, &self.manifest)?)
     }
 }

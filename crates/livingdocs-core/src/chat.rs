@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::Catalog;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::PackageKind;
-use crate::provider::{NotebookProvider, Reference};
+use crate::provider::{NotebookProvider, Reference, SourceId};
 use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -36,18 +36,33 @@ pub struct CitedPage {
     pub page: u32,
 }
 
-/// Commit and date come from the manifest, not from `cited_text`: the package header is
-/// quoted only when a citation happens to start at the top of the source.
+/// Asked by the sources of the project's packages alone: neither the discussion materials nor
+/// sources a person added in the web version. Commit and date come from the manifest, not from
+/// `cited_text`: the package header is quoted only when a citation happens to start at the top
+/// of the source.
 pub fn ask_project(
     root: &Path,
     question: &str,
     provider: &dyn NotebookProvider,
     store: &FileManifestStore,
 ) -> Result<ChatAnswer, SyncError> {
+    ask_project_with(root, question, None, provider, store)
+}
+
+/// As `ask_project`, with the discussion materials' source among the sources when given.
+pub(crate) fn ask_project_with(
+    root: &Path,
+    question: &str,
+    materials: Option<SourceId>,
+    provider: &dyn NotebookProvider,
+    store: &FileManifestStore,
+) -> Result<ChatAnswer, SyncError> {
     let manifest = store.load(&project_key(root)?)?;
     let notebook = synced_notebook(&manifest)?;
+    let mut sources = package_sources(&manifest);
+    sources.extend(materials);
     let answer = provider
-        .ask(notebook, question, &[])
+        .ask(notebook, question, &sources)
         .map_err(|error| lost_notebook(error, &manifest, provider))?;
     let citations = answer
         .references
@@ -58,6 +73,16 @@ pub fn ask_project(
         answer: answer.text,
         citations: with_pdf_pages(root, citations),
     })
+}
+
+/// The sources of the project's packages, as the manifest has them: a question narrowed to them
+/// leaves out the discussion materials and sources a person added in the web version.
+pub(crate) fn package_sources(manifest: &Manifest) -> Vec<SourceId> {
+    manifest
+        .packages
+        .values()
+        .map(|entry| entry.source_id.clone())
+        .collect()
 }
 
 /// Composes the catalog only when the answer cites the client's documentation, the one package

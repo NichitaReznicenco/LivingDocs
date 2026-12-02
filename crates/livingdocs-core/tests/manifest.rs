@@ -23,6 +23,7 @@ fn synced_manifest() -> Manifest {
         last_sync: Some(LastSync {
             commit: Some("f27ae44".into()),
         }),
+        materials: None,
     }
 }
 

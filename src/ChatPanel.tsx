@@ -14,6 +14,7 @@ import {
   analyzeProject,
   askInDiscussion,
   cancelEdits,
+  discussionStep,
   draftDocument,
   draftableDocuments,
   EditProposal,
@@ -74,6 +75,7 @@ const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? �
 const QUESTION_WAIT = "Блокнот думает…";
 const SUMMARY_LABEL = "Сводка";
 const SUMMARY_WAIT = "Блокнот составляет сводку…";
+const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
 const SUMMARY_NO_CONSENT_ID = "summary-no-consent";
 const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
@@ -88,7 +90,7 @@ const EDITS_COST = "Расходует лимит подписки Claude";
 const EDITS_NO_CONSENT_ID = "edits-no-consent";
 const EDITS_NO_CONSENT =
   "Правки недоступны: отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)» под папкой проекта.";
-const ANALYSIS_POLL_MS = 1000;
+const STEP_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** Worded as the commit label of a package built from uncommitted edits. */
 const UNCOMMITTED_MARK = " + незакоммиченные правки";
@@ -630,10 +632,10 @@ export function ChatPanel({
             showLatest(project);
             return;
           }
-          poll = setTimeout(pollStep, ANALYSIS_POLL_MS);
+          poll = setTimeout(pollStep, STEP_POLL_MS);
         })
         .catch(() => {
-          if (!cancelled) poll = setTimeout(pollStep, ANALYSIS_POLL_MS);
+          if (!cancelled) poll = setTimeout(pollStep, STEP_POLL_MS);
         });
     }
     pollStep();
@@ -700,8 +702,8 @@ export function ChatPanel({
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
 
-  /** Adds a pending turn and settles it with what `run` brings. */
-  async function start(kind: Turn["kind"], shown: string, wait: string, run: () => Promise<Outcome>) {
+  /** Adds a pending turn and settles it with what `run`, told the turn's id, brings. */
+  async function start(kind: Turn["kind"], shown: string, wait: string, run: (id: number) => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
     setTurns((current) => [
@@ -709,7 +711,7 @@ export function ChatPanel({
       { id, kind, project, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" },
     ]);
     try {
-      settle(id, await run());
+      settle(id, await run(id));
     } catch (failure) {
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
@@ -740,12 +742,44 @@ export function ChatPanel({
   async function summarize() {
     if (!canSummarize) return;
     const askedFor = project;
-    await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async () => {
-      const summary = await summarizeProject(askedFor);
-      answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
-      return { state: "answered", answer: summary.answer, warnings: summary.warnings };
+    await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async (id) => {
+      const stopWatching = watchSummaryStep(id, askedFor);
+      try {
+        const summary = await summarizeProject(askedFor);
+        answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+        return { state: "answered", answer: summary.answer, warnings: summary.warnings };
+      } finally {
+        stopWatching();
+      }
     });
     rereadIfDeferred(askedFor);
+  }
+
+  /** Shows, as the pending summary's wait, whether it uploads the discussion materials or waits for the answer. */
+  function watchSummaryStep(id: number, folder: string): () => void {
+    let stopped = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function pollStep() {
+      discussionStep(folder)
+        .then((step) => {
+          if (!stopped) setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!stopped) poll = setTimeout(pollStep, STEP_POLL_MS);
+        });
+    }
+    pollStep();
+    return () => {
+      stopped = true;
+      clearTimeout(poll);
+    };
+  }
+
+  function setWait(id: number, wait: string) {
+    setTurns((current) =>
+      current.map((turn) => (turn.id === id && turn.state === "pending" && turn.wait !== wait ? { ...turn, wait } : turn)),
+    );
   }
 
   function rereadIfDeferred(folder: string) {
