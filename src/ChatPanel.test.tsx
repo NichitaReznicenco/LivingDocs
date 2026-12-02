@@ -114,6 +114,33 @@ describe("ChatPanel", () => {
     expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
   });
 
+  it("shows a refused question's reason and gives the question back to the box to shorten it", async () => {
+    const reason = "Вопрос слишком длинный для блокнота: 3501 знаков из 3500 — сократите его";
+    mockAsk(() => {
+      const error: CommandError = { kind: "refused", message: reason };
+      throw error;
+    });
+    const user = renderPanel();
+
+    await ask(user, "Почему ядро на Rust?");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(questionBox()).toHaveValue("Почему ядро на Rust?");
+  });
+
+  it("leaves the box empty after a question the notebook failed to answer", async () => {
+    mockAsk(() => {
+      const error: CommandError = { kind: "provider", message: "Блокнот недоступен: нет связи с Gemini Notebook" };
+      throw error;
+    });
+    const user = renderPanel();
+
+    await ask(user, "Почему ядро на Rust?");
+
+    await screen.findByRole("alert");
+    expect(questionBox()).toHaveValue("");
+  });
+
   it("asks to sync first when the project was never synced", async () => {
     mockAsk(() => {
       const error: CommandError = {

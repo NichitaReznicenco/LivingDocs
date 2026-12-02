@@ -325,6 +325,68 @@ fn a_question_the_notebook_did_not_answer_is_not_kept() {
 }
 
 #[test]
+fn a_question_over_the_limit_is_refused_with_its_length_asks_nothing_and_is_not_kept() {
+    let app = app();
+    let root = app.synced_project("LivingDocs");
+    let store = app.discussions("fake");
+    ask(
+        &app,
+        &root,
+        "Почему ядро на Rust?",
+        &Notebook::answering(ANSWER),
+        &store,
+        FIRST_AT,
+    )
+    .unwrap();
+    let notebook = Notebook::answering(ANSWER);
+
+    let error = ask(
+        &app,
+        &root,
+        &"я".repeat(3_501),
+        &notebook,
+        &store,
+        SECOND_AT,
+    )
+    .unwrap_err();
+
+    let SyncError::Refused(reason) = &error else {
+        panic!("{error:?}");
+    };
+    for told in ["3501", "3500", "сократите"] {
+        assert!(reason.contains(told), "{reason}");
+    }
+    assert!(notebook.asked().is_empty());
+    assert_eq!(
+        read_discussion(&root, &store).unwrap().remarks,
+        vec![
+            question("Почему ядро на Rust?", FIRST_AT),
+            answer(ANSWER, FIRST_AT),
+        ]
+    );
+}
+
+#[test]
+fn a_question_at_the_limit_goes_to_the_notebook() {
+    let app = app();
+    let root = app.synced_project("LivingDocs");
+    let notebook = Notebook::answering(ANSWER);
+    let at_the_limit = "я".repeat(3_500);
+
+    ask(
+        &app,
+        &root,
+        &at_the_limit,
+        &notebook,
+        &app.discussions("fake"),
+        FIRST_AT,
+    )
+    .unwrap();
+
+    assert_eq!(notebook.asked(), vec![at_the_limit]);
+}
+
+#[test]
 fn a_question_before_any_sync_is_not_kept() {
     let app = app();
     let root = app.projects.join("NeverSynced");

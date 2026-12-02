@@ -590,9 +590,11 @@ fn a_secret_in_a_remark_does_not_reach_the_notebook_with_the_request() {
 
 #[test]
 fn a_request_over_the_limit_is_refused_without_asking_the_notebook() {
-    let provider = Scripted::new(vec![answer("Принято [1].")]);
+    let provider = Scripted::new(vec![answer("Принято [1]."), answer("Принято [1].")]);
     let project = synced_project(&provider);
-    project.ask(&"Длинная реплика. ".repeat(7_000), &provider);
+    let within_the_limit_alone = "Длинная реплика. ".repeat(200);
+    project.ask(&within_the_limit_alone, &provider);
+    project.ask(&within_the_limit_alone, &provider);
 
     match project.draft("docs/decision.md", &provider) {
         Err(SyncError::Refused(message)) => {
@@ -600,7 +602,7 @@ fn a_request_over_the_limit_is_refused_without_asking_the_notebook() {
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
-    assert_eq!(provider.asked().len(), 1);
+    assert_eq!(provider.asked().len(), 2);
 }
 
 const DECISIONS: &str = "Архитектурные решения";
