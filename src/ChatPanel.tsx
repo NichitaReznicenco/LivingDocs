@@ -3,6 +3,7 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import {
   ChatAnswer,
   Citation,
+  CitedReport,
   CommandError,
   Discussion,
   PackageKind,
@@ -15,6 +16,7 @@ import {
   askInDiscussion,
   cancelEdits,
   discussionStep,
+  DocumentView,
   draftDocument,
   draftableDocuments,
   EditProposal,
@@ -23,8 +25,10 @@ import {
   latestReport,
   newDiscussion,
   openCitation,
+  openReportCitation,
   proposeEdits,
   readDiscussion,
+  SourceKind,
   summarizeProject,
   writeDraft,
   writeEdits,
@@ -33,7 +37,14 @@ import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
-import { KIND_NAMES, LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
+import {
+  KIND_NAMES,
+  LAYER_MISSING,
+  LAYER_NAMES,
+  MISMATCH_KIND_NAMES,
+  SOURCE_NAMES,
+  UNKNOWN_MISMATCH_KIND,
+} from "./kinds";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer; warnings?: string[] }
@@ -128,14 +139,19 @@ function footnoteNumbers(reference: string, last: number): number[] {
 
 type OpenCitation = (citation: Citation) => void;
 
+/** Whose word a citation is: a package's kind, the mismatch report, or null for a source outside the project. */
+function citedKind(citation: Citation): SourceKind | null {
+  return citation.report ? "report" : citation.kind;
+}
+
 function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitation }) {
-  const kind = citation.kind;
+  const kind = citedKind(citation);
   if (kind === null) return <span className="footnote footnote--outside">[{citation.number}]</span>;
   return (
     <button
       type="button"
       className={`footnote footnote--${kind}`}
-      aria-label={`Сноска ${citation.number}: ${KIND_NAMES[kind]}`}
+      aria-label={`Сноска ${citation.number}: ${SOURCE_NAMES[kind]}`}
       title={`${citedSource(citation)} — открыть`}
       onClick={() => onOpen(citation)}
     >
@@ -172,15 +188,31 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
   );
 }
 
-/** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
+/** "docs/mismatches/2026-11-08-0346.md:9-10", or the report's path alone when it no longer holds the quote. */
+function reportPlace(report: CitedReport): string {
+  return report.lines === null ? report.path : `${report.path}:${report.lines.from}-${report.lines.to}`;
+}
+
+/**
+ * The package a citation comes from, "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF, or the place in the
+ * mismatch report.
+ */
 function citedSource(citation: Citation): string | null {
+  if (citation.report) return reportPlace(citation.report);
   if (citation.page === null) return citation.package;
   const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
   return `${fileName}, стр. ${citation.page.page}`;
 }
 
-/** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
+/**
+ * "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00", or "[2] docs/mismatches/….md:9-10" for the
+ * mismatch report, which has no build.
+ */
 function citationLabel(citation: Citation): string {
+  if (citation.report) {
+    const exact = citation.report.lines === null ? " — без точных строк" : "";
+    return `[${citation.number}] ${reportPlace(citation.report)}${exact}`;
+  }
   if (citation.package === null) return `[${citation.number}] источник вне проекта`;
   return [
     `[${citation.number}] ${citedSource(citation)}`,
@@ -214,10 +246,10 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
-            const kind = citation.kind;
+            const kind = citedKind(citation);
             return (
               <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
-                {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
+                {kind && <span className={`kind-badge kind-badge--${kind}`}>{SOURCE_NAMES[kind]}</span>}
                 {kind ? (
                   <button type="button" className="citation-label citation-open" onClick={() => onOpen(citation)}>
                     {citationLabel(citation)}
@@ -943,19 +975,26 @@ export function ChatPanel({
     });
   }
 
-  async function openSource(pkg: string, cited: string) {
+  /** Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. */
+  async function openView(title: string, cited: string, open: () => Promise<DocumentView>) {
     const id = ++lastOpen.current;
-    setOpened({ state: "loading", title: pkg, cited });
+    setOpened({ state: "loading", title, cited });
     try {
-      const view = await openCitation(project, pkg, cited);
+      const view = await open();
       if (id === lastOpen.current) setOpened({ state: "shown", view, cited });
     } catch (failure) {
-      if (id === lastOpen.current) setOpened({ state: "failed", title: pkg, message: errorMessage(failure) });
+      if (id === lastOpen.current) setOpened({ state: "failed", title, message: errorMessage(failure) });
     }
   }
 
+  function openSource(pkg: string, cited: string) {
+    void openView(pkg, cited, () => openCitation(project, pkg, cited));
+  }
+
   function openCited(citation: Citation) {
-    if (citation.package !== null) void openSource(citation.package, citation.cited_text);
+    const { report, package: pkg, cited_text: cited } = citation;
+    if (report) void openView(report.path, cited, () => openReportCitation(project, report.path, cited));
+    else if (pkg !== null) openSource(pkg, cited);
   }
 
   function closeDocument() {

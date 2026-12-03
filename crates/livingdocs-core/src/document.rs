@@ -33,11 +33,31 @@ const ANCHOR_CHARS: usize = 40;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocumentView {
     pub path: String,
-    pub kind: PackageKind,
+    pub kind: ViewKind,
     pub page: Option<u32>,
     pub before: String,
     pub marked: Option<String>,
     pub after: String,
+}
+
+/// Whose word an opened file is: a package's kind, or the mismatch report a summary cited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewKind {
+    Docs,
+    Client,
+    Code,
+    Report,
+}
+
+impl From<PackageKind> for ViewKind {
+    fn from(kind: PackageKind) -> Self {
+        match kind {
+            PackageKind::Docs => Self::Docs,
+            PackageKind::Client => Self::Client,
+            PackageKind::Code => Self::Code,
+        }
+    }
 }
 
 /// A catalog file with the package it goes to the notebook in.
@@ -60,9 +80,20 @@ impl Found {
     /// First and last line of the fragment, 1-based; `end` is exclusive and never a line break,
     /// since a fragment ends on a letter, a digit or a link's closing parenthesis.
     pub(crate) fn lines(&self) -> (usize, usize) {
-        let line_at = |at: usize| self.file_text[..at].matches('\n').count() + 1;
-        (line_at(self.start), line_at(self.end))
+        line_span(&self.file_text, self.start, self.end)
     }
+}
+
+fn line_span(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let line_at = |at: usize| text[..at].matches('\n').count() + 1;
+    (line_at(start), line_at(end))
+}
+
+/// First and last line, 1-based, of the fragment of a Markdown `text` outside the catalog, such as
+/// a mismatch report, that holds `cited`, found as in a package's Markdown file.
+pub(crate) fn quoted_lines_in_markdown(text: &str, cited: &str) -> Option<(usize, usize)> {
+    let (start, end) = locate(text, true, cited)?;
+    Some(line_span(text, start, end))
 }
 
 /// Every file of every ready package, the way a sync would compose them now; composed once and
@@ -152,7 +183,7 @@ impl<'a> Catalog<'a> {
                 if part.page.is_some_and(|page| piece.page != Some(page)) {
                     continue;
                 }
-                if let Some((start, end)) = locate(&piece, part.text) {
+                if let Some((start, end)) = locate(&piece.text, piece.markdown, part.text) {
                     return Ok(Some(Found {
                         path: file.path.clone(),
                         page: piece.page,
@@ -301,7 +332,7 @@ pub fn open_citation(
     if let Some(found) = catalog.find(package, cited_text)? {
         return Ok(DocumentView {
             path: found.path,
-            kind: PackageKind::of(package),
+            kind: PackageKind::of(package).into(),
             page: found.page,
             before: found.file_text[..found.start].to_string(),
             marked: Some(found.file_text[found.start..found.end].to_string()),
@@ -315,6 +346,27 @@ pub fn open_citation(
     Ok(unmarked(file, catalog.read(file)?))
 }
 
+/// The mismatch report at `path` holding `text`, with the fragment that holds `cited` marked, found
+/// as in a package's Markdown file; the whole text unmarked when it holds it nowhere.
+pub(crate) fn report_view(path: &str, text: String, cited: &str) -> DocumentView {
+    let (before, marked, after) = match locate(&text, true, cited) {
+        Some((start, end)) => (
+            text[..start].to_string(),
+            Some(text[start..end].to_string()),
+            text[end..].to_string(),
+        ),
+        None => (text, None, String::new()),
+    };
+    DocumentView {
+        path: path.to_string(),
+        kind: ViewKind::Report,
+        page: None,
+        before,
+        marked,
+        after,
+    }
+}
+
 /// The whole file; a PDF page by page, each page under its number.
 fn unmarked(file: &CatalogFile, pieces: Vec<Piece>) -> DocumentView {
     let text = pieces
@@ -326,7 +378,7 @@ fn unmarked(file: &CatalogFile, pieces: Vec<Piece>) -> DocumentView {
         .collect::<Vec<_>>()
         .join("\n");
     DocumentView {
-        kind: PackageKind::of(&file.package),
+        kind: PackageKind::of(&file.package).into(),
         page: None,
         path: file.path.clone(),
         before: text,
@@ -335,22 +387,22 @@ fn unmarked(file: &CatalogFile, pieces: Vec<Piece>) -> DocumentView {
     }
 }
 
-/// Byte range in the piece's text of the fragment whose letters and digits are those of `cited`.
+/// Byte range in `text` of the fragment whose letters and digits are those of `cited`.
 /// Markdown not found so is searched again with link addresses skipped, since the notebook
 /// quotes a link by its text; a link the fragment cuts is taken whole.
-fn locate(piece: &Piece, cited: &str) -> Option<(usize, usize)> {
-    let (haystack, spans) = letters_and_digits(&piece.text);
+fn locate(text: &str, markdown: bool, cited: &str) -> Option<(usize, usize)> {
+    let (haystack, spans) = letters_and_digits(text);
     let found = matched(&haystack, &spans, cited);
-    if !piece.markdown {
+    if !markdown {
         return found;
     }
-    let links = markdown_links(&piece.text);
+    let links = markdown_links(text);
     let (start, end) = found.or_else(|| {
         let addresses: Vec<Range<usize>> = links
             .iter()
             .flat_map(|link| link.addresses.iter().cloned())
             .collect();
-        let (haystack, spans) = letters_and_digits_outside(&piece.text, &addresses);
+        let (haystack, spans) = letters_and_digits_outside(text, &addresses);
         matched(&haystack, &spans, cited)
     })?;
     Some(widened(start, end, &links))

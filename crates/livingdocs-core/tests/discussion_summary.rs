@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use chrono::{DateTime, FixedOffset};
 use common::scripted_notebook::{Added, Reply, Scripted};
 use common::{built_at, commit_all, init_repo, write};
+use livingdocs_core::chat::{Citation, CitedLineSpan, CitedReport};
 use livingdocs_core::discussion::{
     DiscussionError, DiscussionStep, FileDiscussionStore, ProjectSummary, Remark, RemarkKind,
     ask_in_discussion, draft_document, read_discussion, summarize_project,
@@ -679,6 +680,115 @@ fn a_summary_is_kept_as_a_summary_remark_with_its_citations_and_no_question() {
             rejected: Vec::new(),
         }]
     );
+}
+
+const REPORT_MD: &str = "docs/mismatches/2026-11-08-0346.md";
+/// The report's Markdown file as people read it, the first mismatch's text broken over lines 9
+/// and 10.
+const REPORT_MD_TEXT: &str = "# Отчёт о несоответствиях\n\n- Запуск: 2026-11-08 03:46 +02:00\n\n\
+                              ## Документация заказчика ↔ техническая документация\n\n\
+                              ### 1. Требование без реализации\n\nREQ-001 не описан\n\
+                              в решениях [1].\n";
+const REPORT_QUOTE: &str = "REQ-001 не описан в решениях";
+
+/// A summary leaning on the glossary [1] and on the report in the discussion materials [2].
+fn summary_on_the_report_reply() -> Reply {
+    (
+        "## Что расходится\n\nREQ-001 не описан в решениях [2]. Обсуждение хранит приложение [1].\n",
+        vec![(1, GLOSSARY, KEPT_BY_APP), (2, MATERIALS, REPORT_QUOTE)],
+    )
+}
+
+impl Project {
+    /// The report of `report()` saved as the analysis saves it, its Markdown file holding
+    /// `markdown`.
+    fn save_report(&self, markdown: &str) {
+        write(
+            &self.root,
+            REPORT_JSON,
+            &report("2026-11-08T03:46:00+02:00"),
+        );
+        write(&self.root, REPORT_MD, markdown);
+    }
+}
+
+fn report_citation(lines: Option<CitedLineSpan>) -> Citation {
+    Citation {
+        number: 2,
+        package: None,
+        kind: None,
+        commit: None,
+        built_at: None,
+        cited_text: REPORT_QUOTE.into(),
+        page: None,
+        report: Some(CitedReport {
+            path: REPORT_MD.into(),
+            lines,
+        }),
+    }
+}
+
+#[test]
+fn a_summary_footnote_on_the_materials_leads_to_the_lines_of_the_report_file() {
+    let provider = Scripted::new(vec![summary_on_the_report_reply()]);
+    let project = synced_project(&provider);
+    project.save_report(REPORT_MD_TEXT);
+
+    let summary = project.summarize(&provider).unwrap();
+
+    let cited = &summary.answer.citations;
+    assert_eq!(cited.len(), 2, "{cited:?}");
+    assert_eq!(cited[0].package.as_deref(), Some(GLOSSARY));
+    assert_eq!(cited[0].kind, Some(PackageKind::Docs));
+    assert_eq!(cited[0].report, None);
+    assert_eq!(
+        cited[1],
+        report_citation(Some(CitedLineSpan { from: 9, to: 10 }))
+    );
+    let data = project.root.parent().unwrap().join("data");
+    let read_anew = FileDiscussionStore::new(data.join("discussions"));
+    let remarks = read_discussion(&project.root, &read_anew).unwrap().remarks;
+    assert_eq!(remarks.len(), 1, "{remarks:?}");
+    assert_eq!(remarks[0].citations, *cited);
+}
+
+#[test]
+fn a_quote_the_report_file_does_not_hold_leaves_a_footnote_on_the_report_without_lines() {
+    let provider = Scripted::new(vec![
+        summary_on_the_report_reply(),
+        summary_on_the_report_reply(),
+    ]);
+    let project = synced_project(&provider);
+    project.save_report("# Отчёт о несоответствиях\n\nНесоответствий нет.\n");
+
+    let changed = project.summarize(&provider).unwrap();
+    fs::remove_file(project.root.join(REPORT_MD)).unwrap();
+    let gone = project.summarize(&provider).unwrap();
+
+    assert_eq!(changed.answer.citations[1], report_citation(None));
+    assert_eq!(gone.answer.citations[1], report_citation(None));
+}
+
+#[test]
+fn a_footnote_on_the_report_keeps_its_file_and_lines_in_json_and_one_on_a_package_has_none() {
+    let provider = Scripted::new(vec![summary_on_the_report_reply()]);
+    let project = synced_project(&provider);
+    project.save_report(REPORT_MD_TEXT);
+
+    let cited = project.summarize(&provider).unwrap().answer.citations;
+
+    assert_eq!(
+        serde_json::to_value(&cited[1]).unwrap()["report"],
+        serde_json::json!({ "path": REPORT_MD, "lines": { "from": 9, "to": 10 } })
+    );
+    let on_a_package = serde_json::to_value(&cited[0]).unwrap();
+    assert!(on_a_package.get("report").is_none(), "{on_a_package}");
+    let kept_before: Citation = serde_json::from_value(serde_json::json!({
+        "number": 1, "package": GLOSSARY, "kind": "docs", "commit": null, "built_at": null,
+        "cited_text": KEPT_BY_APP, "page": null
+    }))
+    .unwrap();
+    assert_eq!(kept_before.report, None);
 }
 
 #[test]

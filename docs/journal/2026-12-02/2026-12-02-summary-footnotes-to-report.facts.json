@@ -1,0 +1,122 @@
+{
+  "project": "LivingDocs-058",
+  "since": "73e3cdf",
+  "refs": [
+    {
+      "text": "feat/summary-footnotes-to-report",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [],
+  "files": [
+    {
+      "path": "crates/livingdocs-core/src/chat.rs",
+      "change": "",
+      "additions": 72,
+      "deletions": 9
+    },
+    {
+      "path": "crates/livingdocs-core/src/discussion.rs",
+      "change": "",
+      "additions": 17,
+      "deletions": 13
+    },
+    {
+      "path": "crates/livingdocs-core/src/document.rs",
+      "change": "",
+      "additions": 64,
+      "deletions": 12
+    },
+    {
+      "path": "crates/livingdocs-core/src/report_files.rs",
+      "change": "",
+      "additions": 47,
+      "deletions": 1
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/discussion_summary.rs",
+      "change": "",
+      "additions": 110,
+      "deletions": 0
+    },
+    {
+      "path": "crates/livingdocs-core/tests/open_document.rs",
+      "change": "",
+      "additions": 105,
+      "deletions": 12
+    },
+    {
+      "path": "docs/architecture.md",
+      "change": "",
+      "additions": 5,
+      "deletions": 5
+    },
+    {
+      "path": "docs/issues/058-summary-footnotes-to-report.md",
+      "change": "",
+      "additions": 34,
+      "deletions": 7
+    },
+    {
+      "path": "docs/user-guide.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "change": "",
+      "additions": 16,
+      "deletions": 0
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "change": "",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "src/App.css",
+      "change": "",
+      "additions": 22,
+      "deletions": 1
+    },
+    {
+      "path": "src/ChatPanel.test.tsx",
+      "change": "",
+      "additions": 90,
+      "deletions": 0
+    },
+    {
+      "path": "src/ChatPanel.tsx",
+      "change": "",
+      "additions": 51,
+      "deletions": 12
+    },
+    {
+      "path": "src/DocumentModal.tsx",
+      "change": "",
+      "additions": 7,
+      "deletions": 3
+    },
+    {
+      "path": "src/api.ts",
+      "change": "",
+      "additions": 18,
+      "deletions": 2
+    },
+    {
+      "path": "src/kinds.ts",
+      "change": "",
+      "additions": 4,
+      "deletions": 1
+    }
+  ]
+}

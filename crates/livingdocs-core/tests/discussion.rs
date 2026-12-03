@@ -164,6 +164,7 @@ fn decisions_citation() -> Citation {
         built_at: Some("2026-11-09 10:00 +02:00".into()),
         cited_text: CITED.into(),
         page: None,
+        report: None,
     }
 }
 

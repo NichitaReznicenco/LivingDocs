@@ -39,8 +39,15 @@ export type Settings = {
 export type CitedPage = { path: string; page: number };
 
 /**
+ * The mismatch report's Markdown file a summary's citation of the discussion materials quotes, with the lines of the
+ * quote, 1-based and inclusive; `lines` is null when the file does not hold it.
+ */
+export type CitedReport = { path: string; lines: { from: number; to: number } | null };
+
+/**
  * `package`, `kind`, `commit` and `built_at` are null for a source the manifest does not know;
- * `page` is set only when the quote is found on a page of a client PDF.
+ * `page` is set only when the quote is found on a page of a client PDF; `report` only for a summary's citation of
+ * the discussion materials, absent otherwise.
  */
 export type Citation = {
   number: number;
@@ -50,6 +57,7 @@ export type Citation = {
   built_at: string | null;
   cited_text: string;
   page: CitedPage | null;
+  report?: CitedReport;
 };
 
 export type ChatAnswer = {
@@ -72,10 +80,13 @@ export type Remark = {
 /** The project's chat as the app keeps it, so it outlives the window. */
 export type Discussion = { remarks: Remark[] };
 
+/** Whose word an opened file is: a package's kind, or the mismatch report a summary cited. */
+export type SourceKind = PackageKind | "report";
+
 /** A project file as the notebook got it, split around the marked fragment; `marked` is null when nothing is marked. */
 export type DocumentView = {
   path: string;
-  kind: PackageKind;
+  kind: SourceKind;
   /** The PDF page shown alone; null for other files and for a whole PDF shown page by page. */
   page: number | null;
   before: string;
@@ -157,6 +168,11 @@ export function latestReport(root: string): Promise<SavedReport | null> {
 
 export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
+}
+
+/** Opens the mismatch report a summary's footnote leads to, with the quote marked when it still holds it. */
+export function openReportCitation(root: string, path: string, citedText: string): Promise<DocumentView> {
+  return invoke<DocumentView>("open_report_citation", { root, path, citedText });
 }
 
 export function openFile(root: string, path: string): Promise<DocumentView> {

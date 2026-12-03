@@ -1,4 +1,4 @@
-import { Layer, MismatchKind, PackageKind } from "./api";
+import { Layer, MismatchKind, PackageKind, SourceKind } from "./api";
 
 /** How a package's kind is named wherever the window shows it in full. */
 export const KIND_NAMES: Record<PackageKind, string> = {
@@ -6,6 +6,9 @@ export const KIND_NAMES: Record<PackageKind, string> = {
   docs: "документация",
   code: "код",
 };
+
+/** The same for whatever a footnote or an opened file may come from, the mismatch report included. */
+export const SOURCE_NAMES: Record<SourceKind, string> = { ...KIND_NAMES, report: "отчёт о несоответствиях" };
 
 /** Short enough for a row of the file tree. */
 export const KIND_MARKS: Record<PackageKind, string> = { client: "заказчик", docs: "док", code: "код" };

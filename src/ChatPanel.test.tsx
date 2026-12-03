@@ -1684,6 +1684,31 @@ describe("ChatPanel discussion while a document is drafted", () => {
 
 const SUMMARY_WAIT = "Блокнот составляет сводку…";
 const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
+const REPORT_MD = "docs/mismatches/2026-11-08-0346.md";
+const REPORT_QUOTE = "REQ-001 не описан в решениях";
+const REPORT_LINES = { from: 9, to: 10 };
+const REPORT_FOOTNOTE = "Сноска 2: отчёт о несоответствиях";
+
+/** A summary leaning on a decision [1] and on the latest report in the discussion materials [2]. */
+function onTheReport(lines: { from: number; to: number } | null): ChatAnswer {
+  return {
+    answer: "REQ-001 не описан в решениях [2]. Ядро на Rust по выбору автора [1].",
+    citations: [
+      decision.citations[0],
+      {
+        number: 2,
+        package: null,
+        kind: null,
+        commit: null,
+        built_at: null,
+        cited_text: REPORT_QUOTE,
+        page: null,
+        report: { path: REPORT_MD, lines },
+      },
+    ],
+  };
+}
+
 const summaryButton = () => screen.getByRole("button", { name: "Сводка" });
 const summaryMark = () => screen.queryByText("Сводка", { selector: ".chat-question" });
 
@@ -1799,6 +1824,71 @@ describe("ChatPanel project summary", () => {
     expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
     expect(summaryMark()).toBeInTheDocument();
     expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+  });
+
+  it("leads a footnote on the report to its lines and opens the report with the quote marked", async () => {
+    const calls = mockCommands({
+      summarize_project: () => ({ answer: onTheReport(REPORT_LINES), warnings: [] }),
+      open_report_citation: () => ({
+        path: REPORT_MD,
+        kind: "report",
+        page: null,
+        before: "### 1. Требование без реализации\n\n",
+        marked: "REQ-001 не описан\nв решениях",
+        after: " [1].\n",
+      }),
+    });
+    const user = renderPanel();
+
+    await user.click(summaryButton());
+
+    const footnote = (await screen.findAllByRole("button", { name: REPORT_FOOTNOTE }))[0];
+    expect(footnote).toHaveClass("footnote--report");
+    expect(footnote).toHaveAttribute("title", `${REPORT_MD}:9-10 — открыть`);
+    const label = screen.getByRole("button", { name: `[2] ${REPORT_MD}:9-10` });
+    expect(within(label.closest("li")!).getByText("отчёт о несоответствиях")).toHaveClass("kind-badge--report");
+    expect(screen.getByRole("button", { name: "Сноска 1: документация" })).toBeInTheDocument();
+
+    await user.click(footnote);
+
+    const dialog = await screen.findByRole("dialog", { name: REPORT_MD });
+    expect(calls).toContainEqual({
+      cmd: "open_report_citation",
+      args: { root: PROJECT, path: REPORT_MD, citedText: REPORT_QUOTE },
+    });
+    expect(calls.some((call) => call.cmd === "open_citation")).toBe(false);
+    expect(dialog.querySelector("mark")).toHaveTextContent("REQ-001 не описан в решениях");
+    expect(within(dialog).getByText("отчёт о несоответствиях")).toHaveClass("kind-badge--report");
+  });
+
+  it("signs a footnote on the report the report no longer holds as without exact lines, and still opens the report", async () => {
+    const calls = mockCommands({
+      summarize_project: () => ({ answer: onTheReport(null), warnings: [] }),
+      open_report_citation: () => ({ path: REPORT_MD, kind: "report", page: null, before: "# Отчёт\n", marked: null, after: "" }),
+    });
+    const user = renderPanel();
+
+    await user.click(summaryButton());
+
+    const footnote = (await screen.findAllByRole("button", { name: REPORT_FOOTNOTE }))[0];
+    expect(footnote).toHaveAttribute("title", `${REPORT_MD} — открыть`);
+    await user.click(screen.getByRole("button", { name: `[2] ${REPORT_MD} — без точных строк` }));
+
+    const dialog = await screen.findByRole("dialog", { name: REPORT_MD });
+    expect(within(dialog).getByText(/Цитата не найдена в отчёте/)).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "open_report_citation",
+      args: { root: PROJECT, path: REPORT_MD, citedText: REPORT_QUOTE },
+    });
+  });
+
+  it("shows the footnote on the report of a summary kept in the discussion after the window is opened again", async () => {
+    const kept = onTheReport(REPORT_LINES);
+    mockCommands({ discussion: () => ({ remarks: [{ kind: "summary", text: kept.answer, citations: kept.citations, at: FIRST_AT }] }) });
+    renderPanel();
+
+    const footnote = (await screen.findAllByRole("button", { name: REPORT_FOOTNOTE }))[0];
+    expect(footnote).toHaveAttribute("title", `${REPORT_MD}:9-10 — открыть`);
   });
 
   it("keeps the summary off without consent and says why", () => {
