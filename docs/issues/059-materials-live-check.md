@@ -1,8 +1,8 @@
 # 059: Материалы обсуждения на настоящем блокноте
 
-Status: blocked — ACC-03 ждёт тикета 060 (прогон 2026-12-05, итоги — в «Примечаниях» spec)
+Status: blocked — ACC-03 ждёт тикета 061: оформление по разделам (ADR 0009), живая проверка — в его приёмке (прогон 2026-12-05, итоги — в «Примечаниях» spec)
 Spec: ../specs/summary-and-discussion.md
-Blocked by: 055-chat-question-limit.md, 058-summary-footnotes-to-report.md, 057-draft-through-materials.md, 060-draft-response-size-cap.md
+Blocked by: 055-chat-question-limit.md, 058-summary-footnotes-to-report.md, 057-draft-through-materials.md, 060-draft-response-size-cap.md, 061-draft-section-by-section.md
 Touches: docs/specs
 Type: HITL — нужен вход в Gemini Notebook и квота аккаунта
 Triage: ready-for-agent
@@ -21,7 +21,7 @@ Triage: ready-for-agent
 ## Критерии приёмки
 
 - [x] ACC-02 подтверждён вживую: сводка из четырёх разделов, «Что расходится» опирается на настоящий отчёт, сноски на отчёт открывают его строки. (2026-12-05: 5 из 7 пунктов отчёта, оба пропущенных — про медиа в коде.)
-- [ ] ACC-03 подтверждён вживую на документе длиннее предела вопроса: черновик `docs/user-guide.md` после обсуждения из 3–5 реплик, дифф без потерь. (2026-12-05: `user-guide.md` и `how-it-works.md` — отказ `notebooklm-py` «RPC response exceeded 268435456 bytes»; тикет 060.)
+- [ ] ACC-03 подтверждён вживую на документе длиннее предела вопроса: черновик `docs/user-guide.md` после обсуждения из 3–5 реплик, дифф без потерь. (2026-12-05: `user-guide.md` и `how-it-works.md` — отказ `notebooklm-py` «RPC response exceeded 268435456 bytes»; причина разобрана в 060, решение — ADR 0009, реализация и проверка — тикет 061.)
 - [x] Повторная сводка не загружает материалы.
 - [x] Итоги прогона и время — в «Примечаниях» spec.
 
