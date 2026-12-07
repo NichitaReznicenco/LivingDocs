@@ -18,6 +18,7 @@ use crate::document::Catalog;
 use crate::document_file;
 pub use crate::document_file::{DiffBlock, DiffKind};
 use crate::draft_path;
+use crate::draft_plan::{self, DocumentPlan};
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::materials::{self, MATERIALS_TITLE};
@@ -187,12 +188,16 @@ pub fn ask_in_discussion(
 }
 
 /// What a summary or a draft is doing now, told as it begins: uploading the discussion
-/// materials, then waiting for the notebook's answer.
+/// materials, then waiting for the notebook's answer: the summary's one, or the plan of a draft,
+/// the intro of the file on disk and each section of the plan, `number` of `of` counted from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscussionStep {
     Materials,
     Asking,
+    Planning,
+    Intro,
+    Section { number: usize, of: usize },
 }
 
 /// The notebook's summary of the project and what the window shows beside it (a notebook
@@ -364,12 +369,15 @@ pub struct DocumentDraft {
 }
 
 /// Asks the notebook to write the document at `path` from the whole discussion: a new one, or the
-/// file already there rewritten whole from its text on disk, which may be newer than the
-/// notebook's copy. The remarks in order and that text go into the discussion materials, every
-/// secret-looking line cut out, and the question only points at them, so a discussion or a
-/// document of any length fits. Asked by the project's packages and the materials; footnotes on
-/// the materials leave no source. Nothing is uploaded or asked for a path the document may not go
-/// to. `on_step` hears of the upload of the materials, when there is one, and of the question.
+/// file already there rewritten from its text on disk, which may be newer than the notebook's
+/// copy. The remarks in order and that text go into the discussion materials, every
+/// secret-looking line cut out, and the questions only point at them, so a discussion or a
+/// document of any length fits. Written section by section (ADR 0009), since a whole document
+/// does not fit one answer: the plan first, then the intro the file on disk has, then each
+/// section of the plan, each asked by the project's packages and the materials. Any failure fails
+/// the draft whole. Footnotes on the materials leave no source. Nothing is uploaded or asked for a
+/// path the document may not go to. `on_step` hears of the upload of the materials, when there is
+/// one, of the plan and of each part.
 pub fn draft_document(
     root: &Path,
     path: &str,
@@ -391,16 +399,63 @@ pub fn draft_document(
     let notebook = synced_notebook(&manifest)?;
     let mut sources = chat::package_sources(&manifest);
     sources.push(materials.clone());
-    let question = draft_question(&path, current_text.is_some());
-    on_step(DiscussionStep::Asking);
-    let answer = provider
-        .ask(notebook, &question, &sources)
-        .map_err(|error| lost_notebook(error, &manifest, provider))?;
-    let answer = Answer {
-        text: without_sources(&answer.text),
-        references: answer.references,
+    let ask = |question: &str| {
+        provider
+            .ask(notebook, question, &sources)
+            .map_err(|error| lost_notebook(error, &manifest, provider))
     };
-    let text = with_sources(root, &answer, &materials, &manifest)?;
+    let on_disk = current_text.map(without_sources);
+    let request = DraftRequest {
+        path: &path,
+        rewrite: current_text.is_some(),
+        sections_on_disk: on_disk
+            .as_deref()
+            .map(draft_plan::sections_of)
+            .unwrap_or_default(),
+    };
+    on_step(DiscussionStep::Planning);
+    let plan = DocumentPlan::read(&ask(&request.plan_question())?.text).ok_or_else(|| {
+        SyncError::DraftNotComposed(format!(
+            "Блокнот не составил план документа `{path}`: в ответе нет заголовков разделов \
+             `## …` — оформите заново"
+        ))
+    })?;
+    let sections = plan.sections.len();
+    if sections > MAX_SECTIONS {
+        return Err(SyncError::DraftNotComposed(format!(
+            "Разделов в плане документа `{path}`: {sections}, а можно не больше {MAX_SECTIONS} — \
+             на каждый ушёл бы вопрос блокноту; оформите заново"
+        )));
+    }
+    let parts = document_parts(&plan, on_disk.as_deref());
+    let questions = request.part_questions(&plan, &parts)?;
+    let mut answers = Vec::with_capacity(questions.len());
+    let mut number = 0;
+    for (part, question) in parts.iter().zip(&questions) {
+        on_step(match part {
+            Part::Intro => DiscussionStep::Intro,
+            Part::Section(_) => {
+                number += 1;
+                DiscussionStep::Section {
+                    number,
+                    of: sections,
+                }
+            }
+        });
+        answers.push(ask(question)?);
+    }
+    let title = plan
+        .title
+        .clone()
+        .or_else(|| on_disk.as_deref().and_then(draft_plan::title_of));
+    let text = assembled(
+        root,
+        title.as_deref(),
+        &parts,
+        &answers,
+        &materials,
+        &manifest,
+    )?;
     let mut warnings = Vec::new();
     if let Some(twin) = pdf_twin(root, &path) {
         warnings.push(format!(
@@ -501,69 +556,111 @@ const STALE_NOTEBOOK: &str = "Блокнот отстаёт от проекта:
                               новые коммиты, черновик может их не знать — нажмите \
                               «Синхронизировать» и оформите заново";
 
-/// The answer without its footnotes and, when it had any on the project, with a section of
-/// sources after it: a line per footnote, in order of appearance, with the exact lines of its
-/// quote, or with its package alone when the quote is found nowhere. A footnote on the
-/// `materials` alone leaves the text and gets no line: they are the discussion, not the project.
-fn with_sources(
+/// A part of the document asked for on its own: the intro of the file on disk, before its first
+/// section, or a section of the plan.
+enum Part<'p> {
+    Intro,
+    Section(&'p str),
+}
+
+/// The intro first when the file on disk has one, then the sections of the plan in order.
+fn document_parts<'p>(plan: &'p DocumentPlan, on_disk: Option<&str>) -> Vec<Part<'p>> {
+    let intro = on_disk
+        .is_some_and(draft_plan::has_intro)
+        .then_some(Part::Intro);
+    intro
+        .into_iter()
+        .chain(plan.sections.iter().map(|section| Part::Section(section)))
+        .collect()
+}
+
+/// The parts' answers in order under the document's title: each section under its heading, the
+/// footnotes cut out, and one section of sources after them all: a line per footnote on the
+/// project, numbered anew from 1 in order of appearance, a line cited again kept once. A footnote
+/// on the `materials` alone leaves the text and gets no line: they are the discussion, not the
+/// project.
+fn assembled(
     root: &Path,
-    answer: &Answer,
+    title: Option<&str>,
+    parts: &[Part<'_>],
+    answers: &[Answer],
     materials: &SourceId,
     manifest: &Manifest,
 ) -> Result<String, SyncError> {
-    let last = answer
-        .references
-        .iter()
-        .map(|r| r.number)
-        .max()
-        .unwrap_or(0);
-    let numbers = citing::prose_footnotes(&answer.text, last);
-    let text = citing::without_footnotes_to(&answer.text, last);
-    if numbers.is_empty() {
+    let mut blocks: Vec<String> = title
+        .map(|title| format!("# {title}"))
+        .into_iter()
+        .collect();
+    let mut cited = Vec::new();
+    for (part, answer) in parts.iter().zip(answers) {
+        let last = answer
+            .references
+            .iter()
+            .map(|r| r.number)
+            .max()
+            .unwrap_or(0);
+        let body = draft_plan::section_body(&without_sources(&answer.text));
+        let project_references: Vec<&Reference> = answer
+            .references
+            .iter()
+            .filter(|reference| reference.source_id != *materials)
+            .collect();
+        for number in citing::prose_footnotes(&body, last) {
+            let references: Vec<&Reference> = project_references
+                .iter()
+                .copied()
+                .filter(|r| r.number == number)
+                .collect();
+            if !references.is_empty() {
+                cited.push(references);
+            }
+        }
+        let body = citing::without_footnotes_to(&body, last);
+        let body = body.trim();
+        match part {
+            Part::Intro if body.is_empty() => {}
+            Part::Intro => blocks.push(body.to_string()),
+            Part::Section(heading) if body.is_empty() => blocks.push(format!("## {heading}")),
+            Part::Section(heading) => blocks.push(format!("## {heading}\n\n{body}")),
+        }
+    }
+    let text = format!("{}\n", blocks.join("\n\n"));
+    if cited.is_empty() {
         return Ok(text);
     }
     let catalog = Catalog::load(root)?;
-    let project_references: Vec<Reference> = answer
-        .references
+    let mut sources: Vec<String> = Vec::new();
+    for source in cited
         .iter()
-        .filter(|reference| reference.source_id != *materials)
-        .cloned()
-        .collect();
-    let sources: Vec<String> = numbers
-        .into_iter()
-        .filter_map(|number| source_line(number, &project_references, manifest, &catalog))
-        .collect();
-    if sources.is_empty() {
-        return Ok(text);
+        .map(|references| cited_source(references, manifest, &catalog))
+    {
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
     }
+    let lines: Vec<String> = sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| format!("- [{}] {source}", index + 1))
+        .collect();
     Ok(format!(
         "{}\n\n## Источники\n\n{}\n",
         text.trim_end(),
-        sources.join("\n")
+        lines.join("\n")
     ))
 }
 
-/// `- [1] `CONTEXT.md:4-4` — техническая документация`, or `- [4] Глоссарий домена — без точных
-/// строк`; none for a number no reference has.
-fn source_line(
-    number: u32,
-    references: &[Reference],
-    manifest: &Manifest,
-    catalog: &Catalog,
-) -> Option<String> {
-    let cited: Vec<&Reference> = references.iter().filter(|r| r.number == number).collect();
-    if let Some(lines) = cited
+/// `` `CONTEXT.md:4-4` — техническая документация ``, or `Глоссарий домена — без точных строк`,
+/// for the references of one footnote, none of them empty.
+fn cited_source(references: &[&Reference], manifest: &Manifest, catalog: &Catalog) -> String {
+    if let Some(lines) = references
         .iter()
         .find_map(|reference| citing::cited_lines(reference, manifest, catalog))
     {
-        return Some(format!(
-            "- [{number}] `{}` — {}",
-            lines.label(),
-            lines.layer.name()
-        ));
+        return format!("`{}` — {}", lines.label(), lines.layer.name());
     }
-    let package = citing::cited_package(cited.first()?, manifest).unwrap_or(OUTSIDE_PROJECT);
-    Some(format!("- [{number}] {package} — без точных строк"))
+    let package = citing::cited_package(references[0], manifest).unwrap_or(OUTSIDE_PROJECT);
+    format!("{package} — без точных строк")
 }
 
 const OUTSIDE_PROJECT: &str = "источник вне проекта";
@@ -633,26 +730,143 @@ fn draft_materials(discussion: &Discussion, path: &str, current: Option<&str>) -
     materials
 }
 
-/// The task, pointing at the discussion materials for the remarks and, when the document is
-/// rewritten, for its current text.
-fn draft_question(path: &str, rewrite: bool) -> String {
-    let discussion =
-        format!("Обсуждение проекта, реплики по порядку, лежит в источнике «{MATERIALS_TITLE}».");
-    if rewrite {
+/// The questions of a draft, each pointing at the discussion materials for the remarks and, when
+/// the document is rewritten, for its current text. Worded as writing a section, never as a
+/// document of some length: asked for that, the notebook puts the document in its Studio and
+/// answers with a note (060).
+struct DraftRequest<'p> {
+    path: &'p str,
+    rewrite: bool,
+    /// The `## ` sections of the file on disk: one of them is rewritten, any other written anew.
+    sections_on_disk: Vec<String>,
+}
+
+/// The length a part is asked to keep within, so its answer stays far below the CLI's limit on a
+/// streamed answer (ADR 0009).
+const PART_CHARS: usize = 5_000;
+
+/// The sections a plan may have: each costs a question of the account's quota and about a
+/// minute, and a failure late in the draft loses all of them.
+const MAX_SECTIONS: usize = 20;
+
+impl DraftRequest<'_> {
+    fn plan_question(&self) -> String {
+        let path = self.path;
+        let task = if self.rewrite {
+            format!(
+                "Составь план документа `{path}`, переписанного с учётом договорённостей этого \
+                 обсуждения. {} Там же — текущий текст документа с диска, он новее копии в \
+                 блокноте: опирайся на его разделы.",
+                discussion_in_materials()
+            )
+        } else {
+            format!(
+                "Составь план нового документа `{path}` с учётом договорённостей этого \
+                 обсуждения. {}",
+                discussion_in_materials()
+            )
+        };
         format!(
-            "Перепиши документ `{path}` целиком с учётом договорённостей этого обсуждения. \
-             {discussion} Там же — текущий текст документа с диска, он новее копии в блокноте. \
-             Ответь только новым текстом документа в Markdown, без вступления и заключения. \
-             Сохрани язык документа. {GROUNDING} Раздел «Источники» не пиши, а старый убери: \
-             приложение соберёт его заново по сноскам."
-        )
-    } else {
-        format!(
-            "Напиши новый документ `{path}` с учётом договорённостей этого обсуждения. \
-             {discussion} Ответь только текстом документа в Markdown, без вступления и \
-             заключения. Пиши на русском. {GROUNDING}"
+            "{task} {} Без текста разделов, вступления и заключения; раздела «Источники» в плане \
+             нет. {}",
+            draft_plan::PLAN_REPLY,
+            self.language()
         )
     }
+
+    /// The question of every part in order; none when one of them is too long to ask, which only
+    /// a plan of very many headings makes.
+    fn part_questions(
+        &self,
+        plan: &DocumentPlan,
+        parts: &[Part<'_>],
+    ) -> Result<Vec<String>, SyncError> {
+        let questions: Vec<String> = parts
+            .iter()
+            .map(|part| self.part_question(plan, part))
+            .collect();
+        if let Some(length) = questions
+            .iter()
+            .map(|question| question.chars().count())
+            .find(|&length| length > MAX_QUESTION_CHARS)
+        {
+            return Err(SyncError::DraftNotComposed(format!(
+                "План документа `{}` слишком длинный для вопроса блокноту: вопрос раздела — \
+                 {length} знаков из {MAX_QUESTION_CHARS} — оформите заново",
+                self.path
+            )));
+        }
+        Ok(questions)
+    }
+
+    fn part_question(&self, plan: &DocumentPlan, part: &Part<'_>) -> String {
+        let path = self.path;
+        let (task, reply) = match (part, self.rewrite) {
+            (Part::Intro, _) => (
+                format!(
+                    "Перепиши вступление документа `{path}` — текст между заголовком документа и \
+                     первым разделом — с учётом договорённостей этого обсуждения."
+                ),
+                "только текстом вступления в Markdown, без заголовков",
+            ),
+            (Part::Section(heading), true)
+                if self
+                    .sections_on_disk
+                    .iter()
+                    .any(|section| section == heading) =>
+            {
+                (
+                    format!(
+                        "Перепиши раздел «{heading}» документа `{path}` с учётом договорённостей \
+                         этого обсуждения."
+                    ),
+                    SECTION_REPLY,
+                )
+            }
+            (Part::Section(heading), true) => (
+                format!(
+                    "Напиши новый раздел «{heading}» документа `{path}` с учётом договорённостей \
+                     этого обсуждения."
+                ),
+                SECTION_REPLY,
+            ),
+            (Part::Section(heading), false) => (
+                format!(
+                    "Напиши раздел «{heading}» нового документа `{path}` с учётом договорённостей \
+                     этого обсуждения."
+                ),
+                SECTION_REPLY,
+            ),
+        };
+        let on_disk = if self.rewrite {
+            " Там же — текущий текст документа с диска, он новее копии в блокноте."
+        } else {
+            ""
+        };
+        format!(
+            "{task} {}{on_disk} План документа:\n\n{}\n\nОтветь {reply}, не длиннее \
+             {PART_CHARS} знаков. {} {GROUNDING} Раздел «Источники» не пиши: приложение соберёт \
+             его по сноскам.",
+            discussion_in_materials(),
+            plan.outline(),
+            self.language()
+        )
+    }
+
+    fn language(&self) -> &'static str {
+        if self.rewrite {
+            "Сохрани язык документа."
+        } else {
+            "Пиши на русском."
+        }
+    }
+}
+
+const SECTION_REPLY: &str = "только текстом этого раздела в Markdown, без его заголовка, \
+                             вступления и заключения; подразделы — заголовками `###`";
+
+fn discussion_in_materials() -> String {
+    format!("Обсуждение проекта, реплики по порядку, лежит в источнике «{MATERIALS_TITLE}».")
 }
 
 /// A remark as a model is told it, secrets and all: an answer without its footnotes, whose

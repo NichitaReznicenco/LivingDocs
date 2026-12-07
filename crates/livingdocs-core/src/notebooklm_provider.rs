@@ -286,7 +286,10 @@ struct SignedIn {
 struct AskedReference {
     citation_number: u32,
     source_id: String,
-    cited_text: String,
+    /// Null for a fragment without text blocks, such as a table: the reference keeps its source
+    /// with no quote, so it leads to its package without exact lines.
+    #[serde(default)]
+    cited_text: Option<String>,
 }
 
 impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
@@ -395,7 +398,7 @@ impl<R: CliRunner> NotebookProvider for NotebookLmProvider<R> {
                 .map(|r| Reference {
                     number: r.citation_number,
                     source_id: SourceId(r.source_id),
-                    cited_text: r.cited_text,
+                    cited_text: r.cited_text.unwrap_or_default(),
                 })
                 .collect(),
         })

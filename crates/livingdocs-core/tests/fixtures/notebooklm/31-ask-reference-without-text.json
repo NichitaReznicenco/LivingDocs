@@ -1,0 +1,42 @@
+{
+  "answer": "### Права человека и неприкосновенность файлов\n* **Принцип Human-in-the-Loop (OUT-01)**: никакие файлы в проекте не изменяются без явного подтверждения пользователем [1].\n* Расход вопросов по шагам сведён в таблицу руководства [2].",
+  "conversation_id": "5d1c7a2e-0f4b-4a53-9b0e-0c6f0d9a1e11",
+  "turn_number": 7,
+  "is_follow_up": true,
+  "references": [
+    {
+      "source_id": "2737cbdc-8fdc-465a-8f01-b5b63585e7a9",
+      "citation_number": 1,
+      "cited_text": "Ни один файл не меняется без подтверждения пользователя.",
+      "start_char": 120,
+      "end_char": 176,
+      "chunk_id": "6a0b51f3-6d2c-4c8e-8f0e-1f3c2b7d9a01",
+      "passage_id": null,
+      "answer_start_char": 120,
+      "answer_end_char": 176,
+      "score": 1,
+      "fragment_start_char": 120,
+      "fragment_end_char": 176,
+      "answer_anchor_start": 160,
+      "answer_anchor_end": 160
+    },
+    {
+      "source_id": "ecf1f2ab-07be-4162-a939-646210cf0296",
+      "citation_number": 2,
+      "cited_text": null,
+      "start_char": null,
+      "end_char": null,
+      "chunk_id": "9f4e2d10-3b7a-4f61-a2c5-7e8d6b0c4f22",
+      "passage_id": null,
+      "answer_start_char": null,
+      "answer_end_char": null,
+      "score": 1,
+      "fragment_start_char": null,
+      "fragment_end_char": null,
+      "answer_anchor_start": 224,
+      "answer_anchor_end": 224
+    }
+  ],
+  "turn_key": "turn-7",
+  "next_steps": []
+}
