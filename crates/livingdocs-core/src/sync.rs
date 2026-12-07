@@ -142,6 +142,10 @@ pub enum SyncError {
     /// A document the discussion is not let to draft or write, and why.
     #[error("{0}")]
     Refused(String),
+    /// The notebook's answers make no document: a plan without sections, or one too long to ask
+    /// for each of them.
+    #[error("{0}")]
+    DraftNotComposed(String),
     #[error("Документ {path} не записан: {reason}")]
     DocumentNotWritten { path: String, reason: String },
     #[error("{0}")]

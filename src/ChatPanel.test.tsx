@@ -8,6 +8,7 @@ import type {
   ChatAnswer,
   CommandError,
   Discussion,
+  DiscussionStep,
   DocumentDraft,
   EditProposal,
   EditsWritten,
@@ -1632,10 +1633,10 @@ describe("ChatPanel discussion while a document is drafted", () => {
     expect(newDiscussionButton()).toBeDisabled();
   });
 
-  it("shows the materials being prepared while the draft uploads them, then the wait for the document", async () => {
+  it("shows the materials being prepared, then the plan, then the section the notebook writes", async () => {
     vi.useFakeTimers();
     try {
-      let step: "materials" | "asking" | null = null;
+      let step: DiscussionStep | null = null;
       let release: (draft: DocumentDraft) => void = () => {};
       const calls = mockCommands({
         draft_document: () => new Promise<DocumentDraft>((resolve) => (release = resolve)),
@@ -1659,13 +1660,28 @@ describe("ChatPanel discussion while a document is drafted", () => {
       expect(screen.getByText("Готовлю материалы для блокнота…")).toBeInTheDocument();
       expect(screen.queryByText("Блокнот пишет документ…")).not.toBeInTheDocument();
 
-      step = "asking";
+      step = "planning";
       await act(async () => {
         vi.advanceTimersByTime(1_000);
       });
       await act(async () => {});
-      expect(screen.getByText("Блокнот пишет документ…")).toBeInTheDocument();
+      expect(screen.getByText("Блокнот составляет план…")).toBeInTheDocument();
       expect(screen.queryByText("Готовлю материалы для блокнота…")).not.toBeInTheDocument();
+
+      step = "intro";
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(screen.getByText("Блокнот пишет вступление…")).toBeInTheDocument();
+
+      step = { section: { number: 2, of: 5 } };
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      await act(async () => {});
+      expect(screen.getByText("Блокнот пишет раздел 2 из 5…")).toBeInTheDocument();
+      expect(screen.queryByText("Блокнот составляет план…")).not.toBeInTheDocument();
       expect(calls).toContainEqual({ cmd: "discussion_step", args: { root: PROJECT } });
 
       step = null;

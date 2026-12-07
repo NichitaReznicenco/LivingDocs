@@ -10,6 +10,7 @@ pub mod discussion;
 pub mod document;
 mod document_file;
 mod draft_path;
+mod draft_plan;
 pub mod edits;
 pub mod fake_edit_model;
 pub mod fake_provider;

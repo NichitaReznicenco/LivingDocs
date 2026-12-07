@@ -940,7 +940,7 @@ impl From<SyncError> for CommandError {
             | SyncError::NotebookAccessDenied => ErrorKind::Provider,
             SyncError::Manifest(_) => ErrorKind::Manifest,
             SyncError::NotSynced => ErrorKind::NotSynced,
-            SyncError::Refused(_) => ErrorKind::Refused,
+            SyncError::Refused(_) | SyncError::DraftNotComposed(_) => ErrorKind::Refused,
             SyncError::EditModel(_) => ErrorKind::EditModel,
             SyncError::Discussion(_)
             | SyncError::DocumentNotWritten { .. }
@@ -3109,8 +3109,9 @@ mod tests {
         let text = text.as_str().unwrap();
         assert!(
             text.starts_with(
-                "Фейковый блокнот: ответ найден в «Материалы обсуждения», «Глоссарий домена».\
-                 \n\n## Источники\n\n- [2] "
+                "# Черновик фейкового блокнота\n\n## Итог обсуждения\n\n\
+                 Фейковый блокнот: ответ найден в «Материалы обсуждения», «Глоссарий домена».\
+                 \n\n## Источники\n\n- [1] "
             ),
             "{text}"
         );
@@ -3223,6 +3224,13 @@ mod tests {
                 "message": "docs/decision.md: файл изменился после оформления — оформите заново"
             })
         );
+        assert_eq!(
+            serde_json::to_value(CommandError::from(SyncError::DraftNotComposed(
+                "Блокнот не составил план".into()
+            )))
+            .unwrap(),
+            json!({ "kind": "refused", "message": "Блокнот не составил план" })
+        );
     }
 
     #[test]
@@ -3273,6 +3281,12 @@ mod tests {
         assert_eq!(shown(&other), json!(null));
         mark.step(DiscussionStep::Asking);
         assert_eq!(shown(&root), json!("asking"));
+        mark.step(DiscussionStep::Planning);
+        assert_eq!(shown(&root), json!("planning"));
+        mark.step(DiscussionStep::Intro);
+        assert_eq!(shown(&root), json!("intro"));
+        mark.step(DiscussionStep::Section { number: 2, of: 5 });
+        assert_eq!(shown(&root), json!({ "section": { "number": 2, "of": 5 } }));
         drop(mark);
 
         assert_eq!(shown(&root), json!(null));

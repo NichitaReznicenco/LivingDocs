@@ -18,12 +18,13 @@ pub struct Added {
 }
 
 /// The fake notebook, synced for real, answering every question with the next prepared reply,
-/// or failing every one, and keeping the questions it was asked with the sources each was
-/// narrowed to, and the sources it was given and lost.
+/// or failing every one from some question on, and keeping the questions it was asked with the
+/// sources each was narrowed to, and the sources it was given and lost.
 pub struct Scripted {
     fake: FakeProvider,
     replies: Mutex<VecDeque<Reply>>,
-    failing: bool,
+    /// The questions answered before every next one fails.
+    failing_from: Option<usize>,
     asked: Mutex<Vec<(String, Vec<SourceId>)>>,
     added: Mutex<Vec<Added>>,
     deleted: Mutex<Vec<SourceId>>,
@@ -34,7 +35,7 @@ impl Scripted {
         Self {
             fake: FakeProvider::new(),
             replies: Mutex::new(replies.into()),
-            failing: false,
+            failing_from: None,
             asked: Mutex::default(),
             added: Mutex::default(),
             deleted: Mutex::default(),
@@ -42,9 +43,14 @@ impl Scripted {
     }
 
     pub fn failing() -> Self {
+        Self::failing_from(0, vec![])
+    }
+
+    /// Answers the first `answered` questions with `replies`, then fails every one.
+    pub fn failing_from(answered: usize, replies: Vec<Reply>) -> Self {
         Self {
-            failing: true,
-            ..Self::new(vec![])
+            failing_from: Some(answered),
+            ..Self::new(replies)
         }
     }
 
@@ -122,11 +128,15 @@ impl NotebookProvider for Scripted {
         question: &str,
         sources: &[SourceId],
     ) -> Result<Answer, ProviderError> {
-        self.asked
-            .lock()
-            .unwrap()
-            .push((question.to_string(), sources.to_vec()));
-        if self.failing {
+        let asked_before = {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push((question.to_string(), sources.to_vec()));
+            asked.len() - 1
+        };
+        if self
+            .failing_from
+            .is_some_and(|answered| asked_before >= answered)
+        {
             return Err(ProviderError::Network("connection reset".into()));
         }
         let known = self.fake.list_sources(notebook)?;

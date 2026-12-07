@@ -896,7 +896,11 @@ fn a_notebook_behind_the_project_is_marked_with_the_commits_it_lacks() {
 
 #[test]
 fn a_document_drafted_after_a_summary_is_asked_with_the_summary_among_the_remarks() {
-    let provider = Scripted::new(vec![summary_reply(), ("# Решение\n", vec![])]);
+    let provider = Scripted::new(vec![
+        summary_reply(),
+        ("# Решение\n## Итог\n", vec![]),
+        ("Итог.", vec![]),
+    ]);
     let project = synced_project(&provider);
     project.summarize(&provider).unwrap();
 
@@ -911,7 +915,11 @@ fn a_document_drafted_after_a_summary_is_asked_with_the_summary_among_the_remark
 /// after the draft uploads it again.
 #[test]
 fn a_document_drafted_after_a_summary_with_a_report_replaces_the_report_in_the_materials() {
-    let provider = Scripted::new(vec![summary_reply(), ("# Решение\n", vec![])]);
+    let provider = Scripted::new(vec![
+        summary_reply(),
+        ("# Решение\n## Итог\n", vec![]),
+        ("Итог.", vec![]),
+    ]);
     let project = synced_project(&provider);
     write(
         &project.root,
@@ -939,8 +947,10 @@ fn a_document_drafted_after_a_summary_with_a_report_replaces_the_report_in_the_m
     expected.push(discussion_materials.id.0.clone());
     expected.sort();
     let asked = provider.asked_sources();
-    assert_eq!(asked.len(), 2, "{asked:?}");
-    assert_eq!(sorted(asked[1].clone()), expected);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    for sources in &asked[1..] {
+        assert_eq!(sorted(sources.clone()), expected);
+    }
 }
 
 #[test]

@@ -16,6 +16,7 @@ import {
   askInDiscussion,
   cancelEdits,
   discussionStep,
+  DiscussionStep,
   DocumentView,
   draftDocument,
   draftableDocuments,
@@ -93,6 +94,18 @@ const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
 const DRAFT_NO_CONSENT_ID = "draft-no-consent";
 const DRAFT_WAIT = "Блокнот пишет документ…";
+const PLAN_WAIT = "Блокнот составляет план…";
+const INTRO_WAIT = "Блокнот пишет вступление…";
+
+/** What the window waits for at the step of a draft: the materials, the plan, the intro, then each section. */
+function draftWaitAt(step: DiscussionStep | null): string {
+  if (step === "materials") return MATERIALS_WAIT;
+  if (step === "planning") return PLAN_WAIT;
+  if (step === "intro") return INTRO_WAIT;
+  if (step !== null && typeof step === "object") return `Блокнот пишет раздел ${step.section.number} из ${step.section.of}…`;
+  return DRAFT_WAIT;
+}
+
 const EDITS_LABEL = "Предложить правки";
 const EDITS_EMPTY_ID = "edits-empty";
 const EDITS_WAIT = "Модель правок ищет правки…";
@@ -776,8 +789,8 @@ export function ChatPanel({
     if (!canSummarize) return;
     const askedFor = project;
     await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async (id) => {
-      const stopWatching = watchDiscussionStep(askedFor, (preparing) =>
-        setWait(id, preparing ? MATERIALS_WAIT : SUMMARY_WAIT),
+      const stopWatching = watchDiscussionStep(askedFor, (step) =>
+        setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT),
       );
       try {
         const summary = await summarizeProject(askedFor);
@@ -790,14 +803,14 @@ export function ChatPanel({
     rereadIfDeferred(askedFor);
   }
 
-  /** Tells `onStep`, until stopped, whether the folder's summary or draft uploads the discussion materials now. */
-  function watchDiscussionStep(folder: string, onStep: (preparing: boolean) => void): () => void {
+  /** Tells `onStep`, until stopped, the step of the folder's summary or draft now, null while none is told. */
+  function watchDiscussionStep(folder: string, onStep: (step: DiscussionStep | null) => void): () => void {
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     function pollStep() {
       discussionStep(folder)
         .then((step) => {
-          if (!stopped) onStep(step === "materials");
+          if (!stopped) onStep(step);
         })
         .catch(() => {})
         .finally(() => {
@@ -885,9 +898,7 @@ export function ChatPanel({
     setDrafting(true);
     setDraftWait(DRAFT_WAIT);
     setDraftForm({ path: draftForm.path, failure: null });
-    const stopWatching = watchDiscussionStep(draftedFor, (preparing) =>
-      setDraftWait(preparing ? MATERIALS_WAIT : DRAFT_WAIT),
-    );
+    const stopWatching = watchDiscussionStep(draftedFor, (step) => setDraftWait(draftWaitAt(step)));
     try {
       const draft = await draftDocument(draftedFor, path);
       if (shownProject.current !== draftedFor) return;

@@ -1474,7 +1474,8 @@ fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
             "Обсуждение хранит приложение [1].",
             vec![(1, "Глоссарий домена", "Пакет — единица компоновки.")],
         ),
-        ("# Решение\n\nПравки записаны.\n", vec![]),
+        ("# Решение\n\n## Правки\n", vec![]),
+        ("Правки записаны.", vec![]),
     ]);
     project.ask("Где живёт обсуждение?");
     let proposal = project.proposal(vec![
@@ -1510,7 +1511,8 @@ fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
     let mark = format!("\n\n{}\n", written.summary);
     assert!(materials.contains(&mark), "{materials}");
     let asked = project.provider.asked();
-    for told in [materials, asked.last().unwrap()] {
+    let draft_questions = &asked[asked.len() - 2..];
+    for told in std::iter::once(materials).chain(draft_questions) {
         assert!(
             !told.contains("после подтверждения"),
             "the rejected fragments stay out of the notebook: {told}"

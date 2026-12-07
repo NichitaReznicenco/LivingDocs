@@ -295,8 +295,17 @@ export function summarizeProject(root: string): Promise<ProjectSummary> {
   return invoke<ProjectSummary>("summarize_project", { root });
 }
 
-/** What the project's summary or draft is doing now: uploading the discussion materials or waiting for the answer. */
-export type DiscussionStep = "materials" | "asking";
+/**
+ * What the project's summary or draft is doing now: uploading the discussion materials, waiting for the summary,
+ * for the plan of the draft, for the intro of the file on disk or for section `number` of the plan's `of`, counted
+ * from 1.
+ */
+export type DiscussionStep =
+  | "materials"
+  | "asking"
+  | "planning"
+  | "intro"
+  | { section: { number: number; of: number } };
 
 /** The step of the project's summary or draft running now, null while none runs. */
 export function discussionStep(root: string): Promise<DiscussionStep | null> {

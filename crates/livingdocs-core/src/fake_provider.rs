@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::draft_plan::PLAN_REPLY;
 use crate::provider::{
     Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
     SourceId, SourceInfo,
@@ -14,6 +15,9 @@ const MIN_QUESTION_WORD_CHARS: usize = 4;
 const MAX_CITED_SOURCES: usize = 3;
 
 const NO_ANSWER: &str = "В источниках проекта нет ответа на этот вопрос.";
+
+/// The plan of every document drafted here: one section, which the next question asks for.
+const PREPARED_PLAN: &str = "# Черновик фейкового блокнота\n\n## Итог обсуждения\n";
 
 const PREPARED_INFOGRAPHIC: &[u8] = include_bytes!("../assets/fake-infographic.png");
 
@@ -192,6 +196,12 @@ impl NotebookProvider for FakeProvider {
     ) -> Result<Answer, ProviderError> {
         let mut state = self.lock();
         let notebook = state.notebook_mut(notebook)?;
+        if question.contains(PLAN_REPLY) {
+            return Ok(Answer {
+                text: PREPARED_PLAN.into(),
+                references: Vec::new(),
+            });
+        }
         let words = question_words(question);
         let mut hits: Vec<(usize, &Source, &str)> = notebook
             .sources
