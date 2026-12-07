@@ -1,0 +1,26 @@
+{
+  "project": "LivingDocs-059",
+  "since": "20a09e7",
+  "refs": [
+    {
+      "text": "docs/close-materials-live-check",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [],
+  "files": [
+    {
+      "path": "docs/issues/059-materials-live-check.md",
+      "change": "",
+      "additions": 8,
+      "deletions": 2
+    },
+    {
+      "path": "docs/specs/summary-and-discussion.md",
+      "change": "",
+      "additions": 14,
+      "deletions": 1
+    }
+  ]
+}
