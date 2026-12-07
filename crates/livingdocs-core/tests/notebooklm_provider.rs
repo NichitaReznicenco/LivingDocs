@@ -392,6 +392,40 @@ fn ask_sends_the_question_on_stdin_and_reads_every_reference() {
     );
 }
 
+/// notebooklm-py leaves `cited_text` null for a fragment without text blocks, such as a table:
+/// the answer stands, the reference keeps its source with no quote.
+#[test]
+fn a_reference_without_cited_text_keeps_the_answer_and_an_empty_quote() {
+    let runner = ScriptedRunner::replying([ok("31-ask-reference-without-text")]);
+    let provider = NotebookLmProvider::new(&runner);
+
+    let answer = provider
+        .ask(&notebook(), "Перепиши раздел «Ограничения».", &[])
+        .unwrap();
+
+    assert!(
+        answer.text.starts_with("### Права человека"),
+        "{}",
+        answer.text
+    );
+    let cited: Vec<(u32, &str, &str)> = answer
+        .references
+        .iter()
+        .map(|r| (r.number, r.source_id.0.as_str(), r.cited_text.as_str()))
+        .collect();
+    assert_eq!(
+        cited,
+        vec![
+            (
+                1,
+                GLOSSARY_SOURCE,
+                "Ни один файл не меняется без подтверждения пользователя."
+            ),
+            (2, DECISIONS_SOURCE, ""),
+        ]
+    );
+}
+
 #[test]
 fn ask_limited_to_sources_passes_each_as_an_option() {
     let runner = ScriptedRunner::replying([ok("10-ask-citations")]);
