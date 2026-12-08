@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -187,6 +187,53 @@ describe("MediaPanel", () => {
     renderPanel("  ");
 
     expect(await generateButton()).toBeDisabled();
+  });
+
+  describe("opening the infographic large", () => {
+    const keptImage = () => mockMedia(() => image, { onState: () => ({ infographic: image, generating: null }) });
+    const openButton = () => screen.findByRole("button", { name: "Открыть инфографику крупно" });
+
+    const largeImage = () => within(screen.getByRole("dialog")).getByRole("img", { name: "Инфографика проекта LivingDocs" });
+
+    it("opens only the image over the window, without any buttons, and Esc closes it", async () => {
+      keptImage();
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await openButton());
+
+      expect(largeImage()).toHaveAttribute("src", image.data_url);
+      expect(within(screen.getByRole("dialog")).queryAllByRole("button")).toHaveLength(0);
+
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(await openButton()).toHaveFocus();
+    });
+
+    it("closes on a click beside the image", async () => {
+      keptImage();
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await openButton());
+
+      fireEvent.click(screen.getByRole("dialog"));
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("switches between fitting the window and the natural size on a click on the image", async () => {
+      keptImage();
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await openButton());
+
+      await user.click(largeImage());
+      expect(screen.getByRole("dialog")).toHaveClass("image-modal--natural");
+
+      await user.click(largeImage());
+      expect(screen.getByRole("dialog")).not.toHaveClass("image-modal--natural");
+    });
   });
 
   describe("after the window opens again", () => {
