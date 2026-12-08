@@ -15,6 +15,7 @@ import {
   mediaSupported,
 } from "./api";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
+import { ImageModal } from "./ImageModal";
 
 /** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
 type Run =
@@ -121,6 +122,7 @@ export function MediaPanel({
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
   const [kept, setKept] = useState<KeptMedia>(NOTHING_KEPT);
+  const [zoomed, setZoomed] = useState(false);
   const runsStarted = useRef(0);
   const target = useRef({ root: "", provider });
   const generating = run.state === "generating";
@@ -173,6 +175,8 @@ export function MediaPanel({
       clearTimeout(poll);
     };
   }, [supported, provider, requestedRoot]);
+
+  useEffect(() => setZoomed(false), [provider, requestedRoot]);
 
   if (!supported) return null;
 
@@ -236,13 +240,28 @@ export function MediaPanel({
         ))}
       {shownImage && (
         <figure className="media-result">
-          <img
-            src={shownImage.item.data_url}
-            alt={`Инфографика проекта ${shownImage.project}`}
-            onError={() =>
-              setKept((current) => (current.infographic === shownImage ? withKept(current, "infographic", null) : current))
-            }
-          />
+          <button
+            type="button"
+            className="media-zoom"
+            aria-label="Открыть инфографику крупно"
+            title="Открыть крупно"
+            onClick={() => setZoomed(true)}
+          >
+            <img
+              src={shownImage.item.data_url}
+              alt={`Инфографика проекта ${shownImage.project}`}
+              onError={() =>
+                setKept((current) => (current.infographic === shownImage ? withKept(current, "infographic", null) : current))
+              }
+            />
+          </button>
+          {zoomed && (
+            <ImageModal
+              src={shownImage.item.data_url}
+              alt={`Инфографика проекта ${shownImage.project}`}
+              onClose={() => setZoomed(false)}
+            />
+          )}
           <figcaption>
             <SavedAs path={shownImage.item.path} /> · <span>сделана {formatMadeAt(shownImage.item.made_at)}</span>
           </figcaption>
