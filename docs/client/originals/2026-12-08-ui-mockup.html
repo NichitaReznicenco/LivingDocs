@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LivingDocs — макет с вариантами</title>
+<meta name="claude:search" content="Интерактивный макет окна настольного приложения LivingDocs: слева список чатов и дерево файлов проекта с подсветкой найденного, в центре чат с блокнотом проекта, справа панель создания сводки, сверки, документа и медиа. Кнопка «Варианты» переключает пять вариантов правой панели и три вида фильтра файлов. Тёмная и светлая тема, похоже на ChatGPT или NotebookLM.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm desktop tool, one accent
+   IDEA: the real app window, with a design-review switcher
+   PICTURE: the full three-pane window itself
+   COLOUR and TYPE: deep navy or warm paper, green action; IBM Plex Sans, Fraunces wordmark
+   LAYOUT: chats/files | chat | create; panes collapse */
+html,body{height:100%;overflow:hidden}
+
+body{margin:0}
+.ld button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0}
+.ld .hv:hover{background:var(--hover)}
+.ld .lift{transition:border-color .15s,transform .15s,background .15s}
+.ld .lift:hover{border-color:var(--fg3);transform:translateY(-1px)}
+.ld .row{transition:background .2s}
+.ld :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ld input::placeholder{color:var(--fg3)}
+.ld .spin{animation:ldspin 1s linear infinite}
+.ld .bar{animation:ldbar 1.4s ease-in-out infinite}
+@keyframes ldspin{to{transform:rotate(360deg)}}
+@keyframes ldGrowL{from{width:60px;opacity:.35}}
+@keyframes ldShrinkL{to{width:60px;opacity:.35}}
+@keyframes ldGrowR{from{width:60px;opacity:.35}}
+@keyframes ldShrinkR{to{width:60px;opacity:.35}}
+@keyframes ldRailIn{from{opacity:0;transform:scale(.96)}}
+@keyframes ldbar{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+@media (prefers-reduced-motion:reduce){.ld .spin,.ld .bar,.ld aside,.ld nav{animation:none!important}.ld .lift:hover{transform:none}}
+
+</style>
+</head>
+<body>
+<div id="app"></div>
+<template id="tpl">
+<div class="ld" style="{{rootStyle}}; height:100vh; min-height:640px; display:flex; background:var(--bg); color:var(--fg); font:14px/1.55 'IBM Plex Sans','Segoe UI',system-ui,sans-serif; position:relative; overflow:hidden">
+
+  <sc-if value="{{leftOpen}}" hint-placeholder-val="{{ true }}">
+    <aside aria-label="Чаты и файлы" style="{{leftAnim}} width:280px; flex:none; overflow:hidden; display:flex; flex-direction:column; border-right:1px solid var(--border); background:var(--surface)">
+      <div style="height:60px; flex:none; display:flex; align-items:center; gap:8px; padding:0 10px 0 18px">
+        <span style="flex:1; font:600 22px/1 Fraunces,Georgia,serif; letter-spacing:-0.02em">Living<span style="font-style:italic; font-weight:500; color:var(--fg2)">Docs</span></span>
+        <button class="hv" aria-label="Свернуть левую панель" onClick="{{toggleLeft}}" style="width:36px; height:36px; border-radius:8px; display:grid; place-items:center; color:var(--fg3)">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 10l-2 2 2 2"/></svg>
+        </button>
+      </div>
+      <div style="padding:0 12px 10px; display:flex; flex-direction:column; gap:10px">
+        <div role="tablist" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:2px; padding:3px; border-radius:10px; background:var(--hover)">
+          <button role="tab" onClick="{{tabChats}}" style="height:32px; border-radius:8px; font-size:13px; {{tabChatsStyle}}">Чаты</button>
+          <button role="tab" onClick="{{tabFiles}}" style="height:32px; border-radius:8px; font-size:13px; display:flex; align-items:center; justify-content:center; gap:6px; {{tabFilesStyle}}">Файлы<sc-if value="{{hlAny}}" hint-placeholder-val="{{ true }}"><span style="min-width:18px; height:18px; padding:0 5px; border-radius:9px; font:600 11px/18px 'JetBrains Mono',monospace; background:var(--accent); color:var(--onAccent)">{{hlCount}}</span></sc-if></button>
+        </div>
+        <sc-if value="{{isChats}}" hint-placeholder-val="{{ true }}">
+          <button class="hv" onClick="{{newChat}}" style="height:40px; display:flex; align-items:center; gap:10px; padding:0 12px; border:1px solid var(--border); border-radius:10px; font-weight:500">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Новый чат
+          </button>
+        </sc-if>
+        <sc-if value="{{isFiles}}" hint-placeholder-val="{{ false }}">
+          <div style="display:flex; align-items:center; gap:6px; position:relative">
+            <div style="flex:1; min-width:0; height:34px; display:flex; align-items:center; gap:8px; padding:0 10px; border:1px solid var(--border); border-radius:10px; color:var(--fg3)">
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <label for="ld-find" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0)">Найти файл</label>
+              <input id="ld-find" value="{{find}}" onChange="{{onFind}}" placeholder="Поиск" style="flex:1; min-width:0; border:0; outline:none; background:transparent; color:var(--fg); font:13px inherit">
+            </div>
+            <sc-if value="{{fMenu}}" hint-placeholder-val="{{ false }}">
+              <button class="hv" aria-label="Фильтр" title="Фильтр" onClick="{{toggleFilterMenu}}" style="height:34px; flex:none; padding:0 9px; border:1px solid var(--border); border-radius:10px; display:flex; align-items:center; gap:6px; color:var(--fg2)">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
+                <sc-if value="{{filterActive}}" hint-placeholder-val="{{ true }}"><span style="min-width:16px; height:16px; padding:0 4px; border-radius:8px; font:600 10.5px/16px 'JetBrains Mono',monospace; background:var(--accent); color:var(--onAccent)">{{filterCount}}</span></sc-if>
+              </button>
+            </sc-if>
+            <button class="hv" aria-label="Слои" title="Слои" onClick="{{toggleLayersMenu}}" style="height:34px; flex:none; padding:0 9px; border:1px solid var(--border); border-radius:10px; display:flex; align-items:center; gap:6px; color:var(--fg2)">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>
+              <span style="{{layersCountStyle}}">{{layersShown}}/{{layersTotal}}</span>
+            </button>
+            <sc-if value="{{layersMenuOpen}}" hint-placeholder-val="{{ false }}">
+              <div role="dialog" aria-label="Слои" style="position:absolute; top:40px; right:0; z-index:5; width:250px; padding:6px; border:1px solid var(--border); border-radius:12px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.35); display:flex; flex-direction:column">
+                <sc-for list="{{layerToggles}}" as="lt" hint-placeholder-count="3">
+                  <button class="hv" role="checkbox" aria-checked="{{lt.on}}" onClick="{{lt.toggle}}" style="min-height:38px; display:flex; align-items:center; gap:10px; padding:0 8px; border-radius:8px; text-align:left; font-size:13px">
+                    <span style="{{lt.box}}"><sc-if value="{{lt.on}}" hint-placeholder-val="{{ true }}"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg></sc-if></span>
+                    <span style="flex:1; white-space:nowrap">{{lt.title}}</span>
+                  </button>
+                </sc-for>
+              </div>
+            </sc-if>
+            <button aria-pressed="{{hlOn}}" aria-label="Подсветка найденного" title="{{hlTitle}}" onClick="{{toggleHl}}" style="{{hlBtnStyle}}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg></button>
+            <sc-if value="{{filterMenuOpen}}" hint-placeholder-val="{{ false }}">
+              <div role="dialog" aria-label="Фильтр файлов" style="position:absolute; top:40px; right:0; z-index:5; width:220px; padding:8px; border:1px solid var(--border); border-radius:12px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.35); display:flex; flex-direction:column; gap:2px">
+                <div style="font-size:11px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); padding:4px 8px">Показать</div>
+                <sc-for list="{{scopes}}" as="sc" hint-placeholder-count="3">
+                  <button class="hv" onClick="{{sc.pick}}" style="min-height:34px; display:flex; align-items:center; gap:10px; padding:0 8px; border-radius:8px; text-align:left; font-size:13px">
+                    <span style="{{sc.radio}}"></span><span style="flex:1">{{sc.name}}</span><span style="font:11px 'JetBrains Mono',monospace; color:var(--fg3)">{{sc.n}}</span>
+                  </button>
+                </sc-for>
+                <div style="font-size:11px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); padding:8px 8px 4px">Слои</div>
+                <sc-for list="{{layerToggles}}" as="lt" hint-placeholder-count="3">
+                  <button class="hv" onClick="{{lt.toggle}}" style="min-height:34px; display:flex; align-items:center; gap:10px; padding:0 8px; border-radius:8px; text-align:left; font-size:13px">
+                    <span style="{{lt.box}}"></span><span style="{{lt.dot}}"></span>{{lt.name}}
+                  </button>
+                </sc-for>
+              </div>
+            </sc-if>
+          </div>
+          <sc-if value="{{fChips}}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex; gap:6px">
+              <sc-for list="{{scopes}}" as="sc" hint-placeholder-count="3">
+                <button onClick="{{sc.pick}}" style="{{sc.chip}}">{{sc.short}}<sc-if value="{{sc.hasN}}" hint-placeholder-val="{{ false }}"><span style="opacity:.7">{{sc.n}}</span></sc-if></button>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{fSegment}}" hint-placeholder-val="{{ false }}">
+            <div role="radiogroup" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:2px; padding:3px; border-radius:10px; background:var(--hover)">
+              <sc-for list="{{scopes}}" as="sc" hint-placeholder-count="3">
+                <button role="radio" onClick="{{sc.pick}}" style="height:28px; border-radius:7px; font-size:12.5px; white-space:nowrap; {{sc.seg}}">{{sc.short}}</button>
+              </sc-for>
+            </div>
+          </sc-if>
+        </sc-if>
+      </div>
+
+      <nav style="flex:1; overflow:auto; padding:0 8px 8px">
+        <sc-if value="{{isChats}}" hint-placeholder-val="{{ true }}">
+          <sc-for list="{{groups}}" as="gr" hint-placeholder-count="2">
+            <div style="font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); padding:12px 10px 6px">{{gr.name}}</div>
+            <sc-for list="{{gr.chats}}" as="c" hint-placeholder-count="3">
+              <button class="hv" onClick="{{c.open}}" style="width:100%; min-height:40px; display:flex; align-items:center; padding:0 10px; border-radius:8px; text-align:left; {{c.style}}">
+                <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{c.title}}</span>
+              </button>
+            </sc-for>
+          </sc-for>
+        </sc-if>
+        <sc-if value="{{isFiles}}" hint-placeholder-val="{{ false }}">
+          <sc-for list="{{tree}}" as="n" hint-placeholder-count="8">
+            <button class="hv row" onClick="{{n.click}}" style="{{n.style}}">
+              <sc-for list="{{n.guides}}" as="g" hint-placeholder-count="2"><span aria-hidden="true" style="{{g}}"></span></sc-for>
+              <sc-if value="{{n.dir}}" hint-placeholder-val="{{ true }}">
+                <svg aria-hidden="true" style="{{n.chev}}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" style="color:var(--fg3); flex:none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              </sc-if>
+              <sc-if value="{{n.file}}" hint-placeholder-val="{{ false }}">
+                <span style="{{n.fdot}}"></span>
+              </sc-if>
+              <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{n.name}}</span>
+              <sc-if value="{{n.hasMark}}" hint-placeholder-val="{{ false }}"><span style="{{n.markStyle}}">{{n.mark}}</span></sc-if>
+            </button>
+          </sc-for>
+          <sc-if value="{{treeEmpty}}" hint-placeholder-val="{{ false }}">
+            <div style="padding:16px 10px; font-size:13px; color:var(--fg3)">Под фильтр ничего не попало.</div>
+          </sc-if>
+        </sc-if>
+      </nav>
+
+      <div style="border-top:1px solid var(--border); padding:10px 12px; display:flex; align-items:center; gap:4px">
+        <button class="hv" onClick="{{toggleSettings}}" aria-label="Профиль и настройки" style="flex:1; min-width:0; height:48px; display:flex; align-items:center; gap:10px; padding:0 8px; border-radius:12px; text-align:left">
+          <span style="width:32px; height:32px; flex:none; border-radius:50%; display:grid; place-items:center; background:linear-gradient(135deg, var(--client), var(--docs)); color:#fff">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+          </span>
+          <span style="flex:1; min-width:0"><span style="display:block; font-weight:500">Мой профиль</span><span style="display:flex; align-items:center; gap:5px; font-size:11.5px; color:var(--fg3)"><span style="width:6px; height:6px; border-radius:50%; background:var(--accent)"></span>аккаунты подключены</span></span>
+        </button>
+        <button class="hv" aria-label="{{themeQuickLabel}}" title="{{themeQuickLabel}}" onClick="{{themeQuick}}" style="width:44px; height:44px; flex:none; border-radius:12px; display:grid; place-items:center; color:var(--fg2)">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{themeQuickIcon}}"/></svg>
+        </button>
+      </div>
+    </aside>
+  </sc-if>
+  <sc-if value="{{leftClosed}}" hint-placeholder-val="{{ false }}">
+    <nav aria-label="Свёрнутая левая панель" style="{{railAnimL}} width:60px; flex:none; display:flex; flex-direction:column; align-items:center; gap:6px; padding:12px 0; border-right:1px solid var(--border); background:var(--surface)">
+      <button class="hv" aria-label="Развернуть левую панель" onClick="{{toggleLeft}}" style="width:44px; height:44px; border-radius:10px; display:grid; place-items:center; color:var(--fg2)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M13 10l2 2-2 2"/></svg></button>
+      <button class="hv" aria-label="Новый чат" onClick="{{newChat}}" style="width:44px; height:44px; border-radius:10px; display:grid; place-items:center; color:var(--fg2)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="hv" aria-label="Файлы проекта" onClick="{{openFilesFromRail}}" style="width:44px; height:44px; border-radius:10px; display:grid; place-items:center; color:var(--fg2); position:relative"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><sc-if value="{{hlAny}}" hint-placeholder-val="{{ true }}"><span style="position:absolute; top:8px; right:8px; width:8px; height:8px; border-radius:50%; background:var(--accent)"></span></sc-if></button>
+      <div style="flex:1"></div>
+      <button class="hv" aria-label="Настройки проекта" onClick="{{toggleSettings}}" style="width:44px; height:44px; border-radius:10px; display:grid; place-items:center; color:var(--fg2)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+    </nav>
+  </sc-if>
+
+  <div style="flex:1; min-width:0; display:flex; flex-direction:column">
+    <header style="height:60px; flex:none; display:flex; align-items:center; gap:14px; padding:0 24px; border-bottom:1px solid var(--border); position:relative">
+      <h1 style="margin:0; font-size:15px; font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{chatTitle}}</h1>
+      <span title="LivingDocs сам отправляет изменённые документы и код в блокнот, чтобы ответы опирались на свежую версию проекта" style="display:inline-flex; align-items:center; gap:8px; font-size:12.5px; color:var(--fg3); white-space:nowrap">
+        <sc-if value="{{syncing}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg></sc-if>
+        <sc-if value="{{synced}}" hint-placeholder-val="{{ true }}"><span style="width:7px; height:7px; border-radius:50%; background:var(--accent)"></span></sc-if>{{syncText}}
+      </span>
+    </header>
+
+    <main style="flex:1; min-height:0; overflow:auto; padding:32px 24px">
+      <div style="max-width:700px; margin:0 auto; display:flex; flex-direction:column; gap:22px">
+        <sc-if value="{{isEmpty}}" hint-placeholder-val="{{ false }}">
+          <div style="padding-top:10vh; display:flex; flex-direction:column; gap:16px">
+            <h2 style="margin:0; font:600 30px/1.2 Fraunces,Georgia,serif; letter-spacing:-0.01em">О чём поговорим?</h2>
+            <p style="margin:0; color:var(--fg2)">Я отвечаю по документам заказчика, технической документации и коду этого проекта. Найденные файлы подсвечу в дереве слева.</p>
+            <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px">
+              <sc-for list="{{suggestions}}" as="s" hint-placeholder-count="4">
+                <button class="hv" onClick="{{s.go}}" style="text-align:left; padding:14px 16px; border:1px solid var(--border); border-radius:12px; color:var(--fg2)">{{s.text}}</button>
+              </sc-for>
+            </div>
+          </div>
+        </sc-if>
+        <sc-for list="{{feed}}" as="m" hint-placeholder-count="2">
+          <sc-if value="{{m.isQ}}" hint-placeholder-val="{{ true }}">
+            <div style="align-self:flex-end; max-width:75%; padding:10px 14px; border-radius:14px 14px 4px 14px; background:var(--hover)">{{m.text}}</div>
+          </sc-if>
+          <sc-if value="{{m.isA}}" hint-placeholder-val="{{ false }}">
+            <div>
+              <p style="margin:0 0 10px">{{m.text}}</p>
+              <div style="display:flex; gap:6px; flex-wrap:wrap">
+                <sc-for list="{{m.srcs}}" as="r" hint-placeholder-count="3">
+                  <button class="hv" onClick="{{r.show}}" title="Показать в дереве" style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--fg2); padding:3px 10px; border-radius:999px; border:1px solid var(--border)"><span style="{{r.dot}}"></span>{{r.label}}</button>
+                </sc-for>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{m.isRun}}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex; align-items:center; gap:10px; color:var(--fg2); font-size:13px"><svg aria-hidden="true" class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>{{m.text}}</div>
+          </sc-if>
+          <sc-if value="{{m.isCard}}" hint-placeholder-val="{{ false }}">
+            <div style="border:1px solid var(--border); border-radius:14px; background:var(--card); padding:14px 16px; display:flex; gap:14px; align-items:center">
+              <span style="{{m.badge}}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{m.path}}"/></svg></span>
+              <div style="flex:1; min-width:0"><div style="font-weight:600">{{m.title}}</div><div style="font-size:13px; color:var(--fg2)">{{m.text}}</div></div>
+              <button class="hv" style="height:36px; padding:0 14px; border:1px solid var(--border); border-radius:8px; font-size:13px">Открыть</button>
+            </div>
+          </sc-if>
+          <sc-if value="{{m.isConsent}}" hint-placeholder-val="{{ false }}">
+            <div style="border:1px solid var(--border); border-radius:14px; background:var(--card); padding:16px; display:flex; flex-direction:column; gap:10px">
+              <div style="font-weight:600">Разрешить Claude Code читать проект?</div>
+              <div style="font-size:13px; color:var(--fg2)">Правки предлагает Claude Code по вашей подписке. Для этого он читает документы и код проекта — без паролей и токенов. Разрешение сохранится для этого проекта.</div>
+              <div style="display:flex; gap:8px">
+                <button onClick="{{allowClaude}}" style="height:36px; padding:0 14px; border-radius:8px; background:var(--accent); color:var(--onAccent); font-weight:600">Разрешить и продолжить</button>
+                <button class="hv" onClick="{{dismissConsent}}" style="height:36px; padding:0 14px; border-radius:8px; border:1px solid var(--border)">Не сейчас</button>
+              </div>
+            </div>
+          </sc-if>
+        </sc-for>
+      </div>
+    </main>
+
+    <footer style="flex:none; padding:8px 24px 20px">
+      <div style="max-width:700px; margin:0 auto; display:flex; flex-direction:column; gap:8px">
+        <sc-if value="{{canEdit}}" hint-placeholder-val="{{ true }}">
+          <div><button class="hv" onClick="{{proposeEdits}}" style="height:32px; padding:0 12px; border-radius:999px; border:1px solid var(--border); font-size:13px; color:var(--fg2); display:inline-flex; align-items:center; gap:7px"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>Внести договорённости в проект</button></div>
+        </sc-if>
+        <div style="display:flex; align-items:center; gap:8px; padding:8px 8px 8px 16px; border:1px solid var(--border); border-radius:14px; background:var(--card)">
+          <label for="ld-ask" style="position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0)">Вопрос о проекте</label>
+          <input id="ld-ask" value="{{draft}}" onChange="{{onDraft}}" onKeyDown="{{onKey}}" placeholder="Спросите о проекте…" style="flex:1; min-width:0; height:40px; border:0; outline:none; background:transparent; color:var(--fg); font:inherit">
+          <button aria-label="Спросить" onClick="{{send}}" style="width:40px; height:40px; border-radius:10px; display:grid; place-items:center; background:var(--accent); color:var(--onAccent)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg></button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <sc-if value="{{rightOpen}}" hint-placeholder-val="{{ true }}">
+    <aside aria-label="Создать" style="{{rightAnim}} width:340px; flex:none; display:flex; flex-direction:column; border-left:1px solid var(--border); background:var(--surface); overflow:auto">
+      <div style="height:60px; flex:none; display:flex; align-items:center; gap:8px; padding:0 10px 0 20px">
+        <h2 style="margin:0; font-size:15px; font-weight:600; flex:1">{{rightTitle}}</h2>
+        <button class="hv" aria-label="Свернуть правую панель" onClick="{{toggleRight}}" style="width:36px; height:36px; border-radius:8px; display:grid; place-items:center; color:var(--fg3)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M9 10l2 2-2 2"/></svg></button>
+      </div>
+
+      <sc-if value="{{rTimeline}}" hint-placeholder-val="{{ true }}">
+        <div style="padding:0 10px 12px; display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:2px; border-bottom:1px solid var(--border)">
+          <sc-for list="{{allItems}}" as="t" hint-placeholder-count="6">
+            <button class="hv" onClick="{{t.run}}" title="{{t.name}}" style="display:flex; flex-direction:column; align-items:center; gap:6px; padding:6px 0; border-radius:10px; font-size:11px; color:var(--fg2); {{t.dim}}">
+              <span style="{{t.badgeSm}}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{t.path}}"/></svg></span>{{t.tiny}}
+            </button>
+          </sc-for>
+        </div>
+        <sc-if value="{{busyAny}}" hint-placeholder-val="{{ false }}">
+          <div style="margin:14px 14px 0; border:1px solid var(--border); border-radius:14px; background:var(--card); padding:12px 14px; display:flex; flex-direction:column; gap:8px">
+            <div style="display:flex; align-items:center; gap:8px"><span style="{{busyDot}}"></span><span style="font-weight:600; flex:1">{{busyName}} создаётся</span></div>
+            <div style="height:4px; border-radius:2px; background:var(--hover); overflow:hidden"><span class="bar" style="{{busyBar}}"></span></div>
+          </div>
+        </sc-if>
+        <div style="padding:6px 14px 20px">
+          <sc-for list="{{madeDays}}" as="dd" hint-placeholder-count="2">
+            <div style="font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); padding:14px 4px 8px">{{dd.name}}</div>
+            <div style="display:flex; flex-direction:column; gap:8px">
+              <sc-for list="{{dd.items}}" as="d" hint-placeholder-count="2">
+                <div style="display:flex; gap:12px; align-items:center; border:1px solid var(--border); border-radius:12px; background:var(--card); padding:10px 12px">
+                  <span style="{{d.badge}}"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{d.path}}"/></svg></span>
+                  <span style="flex:1; min-width:0"><span style="display:block; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{{d.name}}</span><span style="display:block; font-size:12px; color:var(--fg3)">{{d.when}}</span></span>
+                </div>
+              </sc-for>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+
+    </aside>
+  </sc-if>
+  <sc-if value="{{rightClosed}}" hint-placeholder-val="{{ false }}">
+    <nav aria-label="Свёрнутая панель создания" style="{{railAnimR}} width:60px; flex:none; display:flex; flex-direction:column; align-items:center; gap:6px; padding:12px 0; border-left:1px solid var(--border); background:var(--surface)">
+      <button class="hv" aria-label="Развернуть панель создания" onClick="{{toggleRight}}" style="width:44px; height:44px; border-radius:10px; display:grid; place-items:center; color:var(--fg2)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M11 10l-2 2 2 2"/></svg></button>
+      <div style="width:24px; height:1px; background:var(--border); margin:4px 0"></div>
+      <sc-for list="{{railItems}}" as="t" hint-placeholder-count="6">
+        <button class="hv" aria-label="{{t.name}}" title="{{t.name}}" onClick="{{t.run}}" style="width:44px; height:44px; border-radius:10px; display:grid; place-items:center">
+          <span style="{{t.badge}}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{t.path}}"/></svg></span>
+        </button>
+      </sc-for>
+    </nav>
+  </sc-if>
+
+  <sc-if value="{{settingsOpen}}" hint-placeholder-val="{{ false }}">
+    <button aria-label="Закрыть настройки" onClick="{{toggleSettings}}" style="position:absolute; inset:0; z-index:4; cursor:default"></button>
+    <div role="dialog" aria-label="Профиль и настройки" style="position:absolute; left:12px; bottom:72px; z-index:5; width:min(360px, calc(100% - 24px)); max-height:calc(100% - 96px); overflow:auto; background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:16px; box-shadow:0 18px 48px rgba(0,0,0,.35)">
+      <div role="tablist" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:2px; padding:3px; border-radius:10px; background:var(--hover)">
+        <button role="tab" onClick="{{setTabApp}}" style="height:32px; border-radius:8px; font-size:13px; {{setTabAppStyle}}">Приложение</button>
+        <button role="tab" onClick="{{setTabProject}}" style="height:32px; border-radius:8px; font-size:13px; {{setTabProjectStyle}}">Проект</button>
+      </div>
+
+      <sc-if value="{{setIsApp}}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex; align-items:center; gap:12px">
+          <span style="width:44px; height:44px; flex:none; border-radius:50%; display:grid; place-items:center; background:linear-gradient(135deg, var(--client), var(--docs)); color:#fff"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+          <span style="flex:1"><span style="display:block; font-weight:600">Мой профиль</span><span style="display:block; font-size:12px; color:var(--fg3)">Профиль хранится на этом компьютере</span></span>
+        </div>
+        <div>
+          <div style="font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); margin-bottom:6px">Аккаунты</div>
+          <div style="display:flex; flex-direction:column; gap:6px">
+            <sc-for list="{{accounts}}" as="ac" hint-placeholder-count="2">
+              <div style="display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid var(--border); border-radius:12px; background:var(--card)">
+                <span style="{{ac.badge}}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{ac.icon}}"/></svg></span>
+                <span style="flex:1; min-width:0"><span style="display:block; font-weight:500">{{ac.name}}</span><span style="display:flex; align-items:center; gap:5px; font-size:12px; color:var(--fg3)"><span style="{{ac.dot}}"></span>{{ac.state}}</span></span>
+                <button class="hv" onClick="{{ac.act}}" style="height:32px; padding:0 10px; border-radius:8px; border:1px solid var(--border); font-size:12.5px">{{ac.btn}}</button>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+        <div>
+          <div style="font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); margin-bottom:6px">Тема</div>
+          <div role="radiogroup" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:2px; padding:3px; border-radius:10px; background:var(--hover)">
+            <sc-for list="{{themes}}" as="th" hint-placeholder-count="3">
+              <button role="radio" onClick="{{th.pick}}" style="height:34px; border-radius:8px; display:flex; align-items:center; justify-content:center; gap:6px; font-size:12.5px; {{th.style}}"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{{th.icon}}"/></svg>{{th.short}}</button>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px">
+          <div style="font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3)">Поведение</div>
+          <sc-for list="{{prefs}}" as="pf" hint-placeholder-count="3">
+            <button onClick="{{pf.toggle}}" style="display:flex; align-items:center; gap:12px; padding:8px 4px; text-align:left">
+              <span style="flex:1"><span style="display:block">{{pf.name}}</span><span style="display:block; font-size:12px; color:var(--fg3)">{{pf.sub}}</span></span>
+              <span style="{{pf.track}}"><span style="{{pf.knob}}"></span></span>
+            </button>
+          </sc-for>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--fg3)"><span>LivingDocs 0.1.0</span><span>Язык интерфейса: русский</span></div>
+      </sc-if>
+
+      <sc-if value="{{setIsProject}}" hint-placeholder-val="{{ false }}">
+        <div>
+          <div style="font-weight:600">LivingDocs</div>
+          <div style="font:12px/1.5 'JetBrains Mono',Consolas,monospace; color:var(--fg2); word-break:break-all">D:\projects\7. My-projects\5. Nikita\LivingDocs</div>
+          <button class="hv" style="margin-top:8px; height:34px; padding:0 12px; border-radius:8px; border:1px solid var(--border); font-size:13px">Открыть другую папку…</button>
+        </div>
+        <div>
+          <div style="font-size:11.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--fg3); margin-bottom:6px">Можно отправлять файлы проекта</div>
+          <div style="display:flex; flex-direction:column; gap:6px">
+            <sc-for list="{{consents}}" as="c" hint-placeholder-count="2">
+              <button onClick="{{c.toggle}}" style="display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid var(--border); border-radius:12px; background:var(--card); text-align:left">
+                <span style="flex:1"><span style="display:block; font-weight:500">{{c.name}}</span><span style="display:block; font-size:12px; color:var(--fg3)">{{c.sub}}</span></span>
+                <span style="{{c.track}}"><span style="{{c.knob}}"></span></span>
+              </button>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{editsOpen}}" hint-placeholder-val="{{ false }}">
+    <div style="position:absolute; inset:0; background:rgba(0,0,0,.45); z-index:6; display:grid; place-items:center; padding:20px">
+      <div role="dialog" aria-label="Предложенные правки" style="width:min(680px, 100%); max-height:90%; overflow:auto; background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:20px; display:flex; flex-direction:column; gap:12px">
+        <div style="display:flex; align-items:center"><h2 style="margin:0; font-size:17px; font-weight:600; flex:1">Правки по итогам чата</h2><span style="font-size:12.5px; color:var(--fg3)">Claude Code</span></div>
+        <sc-for list="{{edits}}" as="e" hint-placeholder-count="3">
+          <div style="border:1px solid var(--border); border-radius:12px; background:var(--card); padding:12px 14px; display:flex; flex-direction:column; gap:8px">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap"><span style="font:12.5px 'JetBrains Mono',Consolas,monospace">{{e.file}}</span><span style="font-size:12px; color:var(--fg3)">{{e.why}}</span></div>
+            <div style="font:12.5px/1.6 'JetBrains Mono',Consolas,monospace; border-radius:8px; overflow:hidden">
+              <div style="padding:4px 10px; background:rgba(248,113,113,.14)">− {{e.old}}</div>
+              <div style="padding:4px 10px; background:rgba(34,197,94,.14)">+ {{e.nw}}</div>
+            </div>
+            <div style="display:flex; gap:8px">
+              <button onClick="{{e.accept}}" style="height:34px; padding:0 14px; border-radius:8px; font-size:13px; {{e.accStyle}}">Принять</button>
+              <button onClick="{{e.reject}}" style="height:34px; padding:0 14px; border-radius:8px; font-size:13px; {{e.rejStyle}}">Отклонить</button>
+            </div>
+          </div>
+        </sc-for>
+        <div style="display:flex; gap:8px; justify-content:flex-end; padding-top:4px">
+          <button class="hv" onClick="{{closeEdits}}" style="height:38px; padding:0 16px; border-radius:8px; border:1px solid var(--border)">Закрыть</button>
+          <button onClick="{{writeEdits}}" style="height:38px; padding:0 16px; border-radius:8px; font-weight:600; {{writeStyle}}">{{writeLabel}}</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</template>
+<script>
+{
+  class DCLogic {
+    constructor(props) { this.props = props || {}; this.state = {}; }
+    setState(patch) { Object.assign(this.state, typeof patch === 'function' ? patch(this.state) : patch); schedule(); }
+    forceUpdate() { schedule(); }
+  }
+  window.DCLogic = DCLogic;
+  
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      theme: null, sync: 'running', draft: '', settings: false, editsOpen: false,
+      edits: { 1: null, 2: null, 3: null }, consent: { gemini: true, claude: false },
+      busy: null, active: 'c1', seq: 4, left: true, right: true, tab: 'files', view: 'tree', find: '', scope: 'all', layers: { client: true, docs: true, code: true }, focus: null, open: {},
+      media: { info: 'сегодня, 17:40', pod: 'вчера, 20:27 · 18 мин', vid: null },
+      variant: { right: 'timeline', filter: 'segment' }, hlOn: true, layersMenu: false, anim: { left: null, right: null }, setTab: 'app', prefs: { notify: true, autosync: true, reopen: true }, variantsOpen: false, filterMenu: false, rTab: 'create',
+      made: [{ type: 'info', name: 'Инфографика проекта', when: 'сегодня, 17:40', today: true }, { type: 'pod', name: 'Подкаст · 18 мин', when: 'вчера, 20:27', today: false }, { type: 'report', name: 'Сверка · 2 расхождения', when: 'вчера, 18:10', today: false }, { type: 'sum', name: 'Сводка проекта', when: 'вчера, 17:55', today: false }],
+      chats: [
+        { id: 'c1', title: 'Оформление документа и заявка', group: 'Сегодня', feed: [{ k: 'q', text: 'Совпадает ли оформление документа с заявкой?' }, { k: 'a', id: 'doc' }] },
+        { id: 'c2', title: 'Как работает синхронизация', group: 'Сегодня', feed: [{ k: 'q', text: 'Как работает синхронизация?' }, { k: 'a', id: 'sync' }] },
+        { id: 'c3', title: 'Приёмка ACC-01…04', group: 'Вчера', feed: [{ k: 'q', text: 'Что осталось для приёмки?' }, { k: 'a', id: 'gen' }] },
+        { id: 'c4', title: 'Почему ядро на Rust', group: 'На прошлой неделе', feed: [{ k: 'q', text: 'Почему ядро на Rust?' }, { k: 'a', id: 'gen' }] }
+      ]
+    };
+    this.timers = [];
+  }
+  componentDidMount() { this.later(() => this.setState({ sync: 'fresh' }), 1600); }
+  slide(side) {
+    this.tok = this.tok || {};
+    const my = this.tok[side] = (this.tok[side] || 0) + 1;
+    const live = () => this.tok[side] === my;
+    const open = this.state[side] && this.state.anim[side] !== 'close';
+    const set = (v) => this.setState({ anim: Object.assign({}, this.state.anim, { [side]: v }) });
+    if (open) {
+      set('close');
+      this.later(() => { if (live()) { this.setState({ [side]: false }); set('rail'); } }, 170);
+    } else {
+      this.setState({ [side]: true }); set('open');
+    }
+    this.later(() => { if (live()) set(null); }, 420);
+  }
+  componentWillUnmount() { this.timers.forEach(clearTimeout); }
+  later(fn, ms) { this.timers.push(setTimeout(fn, ms)); }
+  setFeed(fn, title) {
+    this.setState({ chats: this.state.chats.map((c) => c.id === this.state.active ? Object.assign({}, c, { feed: fn(c.feed), title: title && c.feed.length === 0 ? title : c.title }) : c) });
+  }
+  push(items, title) { this.setFeed((f) => f.concat(items), title); }
+  replaceLast(item) { this.setFeed((f) => f.slice(0, -1).concat([item])); }
+  ask(text) {
+    if (!text.trim()) return;
+    const id = /синхрон/i.test(text) ? 'sync' : /оформлен|документ/i.test(text) ? 'doc' : 'gen';
+    this.setState({ draft: '', focus: null });
+    this.push([{ k: 'q', text }, { k: 'run', text: 'Ищу ответ в проекте…' }], text.length > 40 ? text.slice(0, 40) + '…' : text);
+    this.later(() => { this.replaceLast({ k: 'a', id }); this.setState({ tab: 'files' }); }, 900);
+  }
+  create(type) {
+    if (this.state.busy) return;
+    const C = { sum: ['Сводка проекта', 'Читаю проект…', 'Что просили, что сделано, что расходится и что дальше.'],
+      report: ['Сверка слоёв', 'Сверяю заказчика, документацию и код…', '2 расхождения, оба в коде. Точные строки внутри.'],
+      doc: ['Документ из чата', 'Пишу раздел 3 из 8…', 'docs/user-guide.md · 8 разделов · +42 −17 строк'] }[type];
+    this.setState({ busy: type });
+    if (C) {
+      this.push([{ k: 'run', text: C[1] }], C[0]);
+      this.later(() => { this.replaceLast({ k: 'card', type, title: C[0], text: C[2] }); this.setState({ busy: null, made: [{ type, name: C[0], when: 'только что', today: true }].concat(this.state.made) }); }, 1600);
+    } else {
+      this.later(() => this.setState({ busy: null, media: Object.assign({}, this.state.media, { [type]: 'только что' }), made: [{ type, name: { info: 'Инфографика', pod: 'Подкаст', vid: 'Видео' }[type] + ' проекта', when: 'только что', today: true }].concat(this.state.made) }), 2600);
+    }
+  }
+  proposeEdits() {
+    if (!this.state.consent.claude) { this.push([{ k: 'consent' }]); return; }
+    this.push([{ k: 'run', text: 'Claude Code ищет, что поменять… · 0:12' }]);
+    this.later(() => { this.replaceLast({ k: 'card', type: 'edit', title: '3 правки', text: 'Две в документации, одна в коде. Примите нужные.' }); this.setState({ editsOpen: true, edits: { 1: null, 2: null, 3: null } }); }, 1200);
+  }
+
+  renderVals() {
+    const s = this.state;
+    const themeSel = s.theme ?? this.props.theme ?? 'dark';
+    const sysDark = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)').matches : true;
+    const dark = themeSel === 'system' ? sysDark : themeSel === 'dark';
+    const T = dark
+      ? { bg: '#0d1324', surface: '#111a2d', card: '#172036', hover: '#1f2a44', border: '#2a3654', fg: '#e8edf6', fg2: '#aab5ca', fg3: '#8792aa', accent: '#22c55e', onAccent: '#06210f', focus: '#93c5fd', client: '#60a5fa', docs: '#a78bfa', code: '#fbbf24', cover: '#1b2540' }
+      : { bg: '#f7f7f4', surface: '#ffffff', card: '#ffffff', hover: '#f0f0ec', border: '#e3e3dd', fg: '#16181d', fg2: '#4a4f59', fg3: '#5f6570', accent: '#15803d', onAccent: '#ffffff', focus: '#2563eb', client: '#2563eb', docs: '#7c3aed', code: '#a16207', cover: '#f1f0ea' };
+    const rootStyle = Object.keys(T).map((k) => '--' + k + ':' + T[k]).join(';');
+    const dot = (c) => 'width:8px; height:8px; flex:none; border-radius:2px; background:var(--' + c + ')';
+    const HUE = { sum: '#38bdf8', report: '#f59e0b', doc: '#a78bfa', info: '#34d399', pod: '#f472b6', vid: '#fb7185', edit: '#22c55e' };
+    const ICON = {
+      sum: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+      report: 'M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10',
+      doc: 'M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M9 13h6M9 17h4',
+      info: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM21 15l-5-5L5 21',
+      pod: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10a7 7 0 0 0 14 0M12 17v5',
+      vid: 'M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM16 10l6-3v10l-6-3',
+      edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'
+    };
+    const badge = (type, size) => 'width:' + size + 'px; height:' + size + 'px; flex:none; border-radius:' + (size > 34 ? 11 : 9) + 'px; display:grid; place-items:center; color:' + HUE[type] + '; background:' + HUE[type] + '24';
+    const F = {
+      f2: 'docs/client/features/F-002-summary-and-discussion.md', pj: 'docs/client/project.md', a2: 'docs/adr/0002-app-side-manifest.md', a9: 'docs/adr/0009-document-drafted-section-by-section.md',
+      draft: 'crates/livingdocs-core/src/draft.rs', sec: 'crates/livingdocs-core/src/secrets.rs', sync: 'crates/livingdocs-core/src/sync.rs', comp: 'crates/livingdocs-core/src/composer.rs'
+    };
+    const ANS = {
+      doc: ['Да. Заказчик просит обновлённый документ после обсуждения, ADR 0009 описывает оформление по разделам, и код делает то же самое.', [['F-002 · ACC-03', 'client', F.f2], ['ADR 0009', 'docs', F.a9], ['draft.rs:120-164', 'code', F.draft]]],
+      sync: ['LivingDocs сам отправляет в блокнот только изменившиеся документы и код: после каждого ответа Claude Code и перед сверкой. Пароли и токены вырезаются до отправки.', [['ADR 0002', 'docs', F.a2], ['sync.rs:40-96', 'code', F.sync], ['secrets.rs:12-48', 'code', F.sec]]],
+      gen: ['По источникам проекта: требование описано в заявке, реализация — в ядре. Расхождений по этому вопросу не видно.', [['project.md', 'client', F.pj], ['composer.rs', 'code', F.comp]]]
+    };
+    const chat = s.chats.find((c) => c.id === s.active);
+    const lastA = chat.feed.slice().reverse().find((m) => m.k === 'a');
+    const hl = lastA ? (ANS[lastA.id] || ANS.gen)[1].map((r) => r[2]) : [];
+    const showIn = (path) => this.setState({ left: true, tab: 'files', focus: path });
+    const feed = chat.feed.map((m) => {
+      const o = { isQ: m.k === 'q', isA: m.k === 'a', isRun: m.k === 'run', isCard: m.k === 'card', isConsent: m.k === 'consent', text: m.text, title: m.title, srcs: [], badge: '', path: '' };
+      if (o.isA) { const a = ANS[m.id] || ANS.gen; o.text = a[0]; o.srcs = a[1].map((r) => ({ label: r[0], dot: dot(r[1]), show: () => showIn(r[2]) })); }
+      if (o.isCard) { o.badge = badge(m.type, 40); o.path = ICON[m.type]; }
+      return o;
+    });
+
+    const FILES = [
+      ['README.md', 'docs'], ['CONTEXT.md', 'docs'],
+      ['docs/client/project.md', 'client'], ['docs/client/features/F-001-mismatch-analysis.md', 'client'], ['docs/client/features/F-002-summary-and-discussion.md', 'client'], ['docs/client/features/F-003-edit-model.md', 'client'],
+      ['docs/adr/0001-rust-core-notebooklm-cli.md', 'docs'], ['docs/adr/0002-app-side-manifest.md', 'docs'], ['docs/adr/0009-document-drafted-section-by-section.md', 'docs'],
+      ['docs/specs/summary-and-discussion.md', 'docs'], ['docs/user-guide.md', 'docs'],
+      ['crates/livingdocs-core/src/composer.rs', 'code'], ['crates/livingdocs-core/src/draft.rs', 'code'], ['crates/livingdocs-core/src/secrets.rs', 'code'], ['crates/livingdocs-core/src/sync.rs', 'code'],
+      ['src/ChatPanel.tsx', 'code'], ['src/MediaPanel.tsx', 'code']
+    ];
+    const CHANGED = ['docs/user-guide.md', 'docs/specs/summary-and-discussion.md'];
+    const q = s.find.trim().toLowerCase();
+    const keep = (f) => s.layers[f[1]] && (!q || f[0].toLowerCase().includes(q)) &&
+      (s.scope === 'all' || (s.scope === 'answer' ? hl.includes(f[0]) : CHANGED.includes(f[0])));
+    const shown = FILES.filter(keep);
+    const filtering = !!q || s.scope !== 'all';
+    const dirs = {};
+    const folderMode = s.view === 'folders';
+    shown.forEach((f) => { const parts = f[0].split('/');
+      if (folderMode) dirs[parts.length > 1 ? parts.slice(0, -1).join('/') : '/'] = true;
+      else for (let i = 1; i < parts.length; i++) dirs[parts.slice(0, i).join('/')] = true; });
+    const entries = Object.keys(dirs).map((d) => ({ path: d, dir: true })).concat(shown.map((f) => ({ path: folderMode ? (f[0].indexOf('/') < 0 ? '/' : f[0].split('/').slice(0, -1).join('/')) + '/' + f[0].split('/').pop() : f[0], real: f[0], dir: false, layer: f[1] })));
+    if (folderMode) {
+      const order = Object.keys(dirs).sort((a, b) => a === '/' ? -1 : b === '/' ? 1 : a < b ? -1 : 1);
+      const files = entries.filter((e) => !e.dir);
+      entries.length = 0;
+      order.forEach((d) => { entries.push({ path: d, dir: true }); files.filter((f) => f.path.slice(0, f.path.lastIndexOf('/')) === d || (d === '/' && f.path.lastIndexOf('/') === 0)).forEach((f) => entries.push(f)); });
+    } else entries.sort((a, b) => {
+      const pa = a.path.split('/'), pb = b.path.split('/');
+      for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+        if (pa[i] !== pb[i]) {
+          const ad = i < pa.length - 1 || a.dir, bd = i < pb.length - 1 || b.dir;
+          if (ad !== bd) return ad ? -1 : 1;
+          return pa[i] < pb[i] ? -1 : 1;
+        }
+      }
+      return pa.length - pb.length;
+    });
+    const hlv = s.hlOn ? hl : [];
+    const hlIn = (d) => folderMode ? hlv.filter((p) => (p.indexOf('/') < 0 ? '/' : p.split('/').slice(0, -1).join('/')) === d).length : hlv.filter((p) => p.indexOf(d + '/') === 0).length;
+    const isOpen = (d) => { if (folderMode) return s.open['f:' + d] ?? true; const v = s.open[d]; if (v !== undefined) return v; return filtering || hlIn(d) > 0 || (s.focus && s.focus.indexOf(d + '/') === 0) || d.split('/').length < 2; };
+    const visible = (e) => { if (folderMode) return e.dir || isOpen(e.path.slice(0, e.path.lastIndexOf('/')) || '/'); const parts = e.path.split('/'); for (let i = 1; i < parts.length; i++) if (!isOpen(parts.slice(0, i).join('/'))) return false; return true; };
+    const vis = entries.filter(visible);
+    const parentOf = (p) => p.indexOf('/') < 0 ? '' : p.slice(0, p.lastIndexOf('/'));
+    const rowIdx = {}, lastOf = {};
+    vis.forEach((e, i) => { rowIdx[e.path] = i; lastOf[parentOf(e.path)] = i; });
+    const targets = s.hlOn ? hl.concat(s.focus && !hl.includes(s.focus) ? [s.focus] : []) : [];
+    const tree = vis.map((e) => {
+      const depth = folderMode ? (e.dir ? 0 : 1) : e.path.split('/').length - 1;
+      const name = folderMode && e.dir ? (e.path === '/' ? 'корень проекта' : e.path) : e.path.split('/').pop();
+      const real = e.real || e.path;
+      const isHl = !e.dir && hlv.includes(real);
+      const isFocus = !e.dir && s.focus === real;
+      const n = hlv.indexOf(real) + 1;
+      const cnt = e.dir ? hlIn(e.path) : 0;
+      const openKey = folderMode ? 'f:' + e.path : e.path;
+      const parts = e.path.split('/');
+      const guides = [];
+      if (!folderMode && depth > 0) {
+        const me = rowIdx[e.path];
+        const line = (on) => on ? 'color-mix(in srgb, var(--accent) 80%, transparent)' : 'var(--fg3); opacity:.45';
+        const hotAll = (i) => { const p = parts.slice(0, i + 1).join('/'); return targets.filter((t) => t.indexOf(p + '/') === 0).map((t) => rowIdx[t.split('/').slice(0, i + 2).join('/')]).filter((v) => v !== undefined); };
+        const hot = (i) => Math.max(-1, ...hotAll(i));
+        for (let i = 0; i < depth - 1; i++) {
+          const child = parts.slice(0, i + 2).join('/');
+          if (lastOf[parentOf(child)] === rowIdx[child]) continue;
+          guides.push('position:absolute; top:0; bottom:0; left:' + (8 + i * 14 + 6) + 'px; width:1px; background:' + line(me < hot(i)));
+        }
+        const x = 8 + (depth - 1) * 14 + 6;
+        const last = lastOf[parentOf(e.path)] === me;
+        const h = hot(depth - 1);
+        guides.push('position:absolute; top:0; height:50%; left:' + x + 'px; width:1px; background:' + line(me <= h));
+        if (!last) guides.push('position:absolute; top:50%; bottom:0; left:' + x + 'px; width:1px; background:' + line(me < h));
+        guides.push('position:absolute; top:50%; left:' + x + 'px; width:' + (e.dir ? 7 : 20) + 'px; height:1px; background:' + line(hotAll(depth - 1).includes(me)));
+      }
+      const bg = isFocus ? 'background:color-mix(in srgb, var(--accent) 24%, transparent); box-shadow:inset 0 0 0 1px var(--accent)' : isHl ? 'background:color-mix(in srgb, var(--accent) 12%, transparent)' : '';
+      return {
+        name, guides, dir: e.dir, file: !e.dir, hasMark: isHl || cnt > 0, mark: isHl ? String(n) : String(cnt),
+        markStyle: isHl ? 'min-width:18px; height:18px; padding:0 5px; border-radius:5px; font:600 11px/18px \'JetBrains Mono\',monospace; text-align:center; background:var(--accent); color:var(--onAccent)'
+          : 'width:6px; height:6px; border-radius:50%; background:var(--accent); font-size:0',
+        chev: 'flex:none; color:var(--fg3); transition:transform .15s; transform:rotate(' + (isOpen(e.path) ? 90 : 0) + 'deg)',
+        fdot: 'width:5px; height:5px; flex:none; border-radius:50%; margin-left:18px; background:var(--fg3); opacity:.7',
+        style: 'position:relative; width:100%; min-height:28px; display:flex; align-items:center; gap:7px; padding:0 8px 0 ' + (8 + depth * 14) + 'px; border-radius:7px; text-align:left; font-size:13px; ' + (e.dir ? 'color:var(--fg2); font-weight:500; ' + (folderMode ? 'font-family:\'JetBrains Mono\',Consolas,monospace; font-size:12px; margin-top:6px; ' : '') :'font-family:\'JetBrains Mono\',Consolas,monospace; font-size:12.5px; color:' + (isHl ? 'var(--fg)' : 'var(--fg2)') + '; ') + bg,
+        click: e.dir ? () => this.setState({ open: Object.assign({}, s.open, { [openKey]: !isOpen(e.path) }) }) : () => this.setState({ focus: real })
+      };
+    });
+
+    const groups = ['Сегодня', 'Вчера', 'На прошлой неделе'].map((g) => ({ name: g, chats: s.chats.filter((c) => c.group === g).map((c) => ({
+      title: c.title, open: () => this.setState({ active: c.id, focus: null }),
+      style: c.id === s.active ? 'background:var(--hover); color:var(--fg); font-weight:500' : 'color:var(--fg2)' })) })).filter((g) => g.chats.length);
+    const seg = (on) => on ? 'background:var(--card); color:var(--fg); font-weight:500; box-shadow:0 1px 2px rgba(0,0,0,.2)' : 'color:var(--fg2)';
+    const TEXT = [['sum', 'Сводка', 'Что просили, что сделано, что расходится и что дальше', '1 вопрос'], ['report', 'Сверка слоёв', 'Где заказчик, документация и код говорят разное', '3 вопроса'], ['doc', 'Документ из чата', 'Итог разговора — новым .md или правкой старого', 'N+1']];
+    const textItems = TEXT.map((t) => ({ name: t[1], desc: s.busy === t[0] ? 'Создаётся…' : t[2], cost: t[3], path: ICON[t[0]], badge: badge(t[0], 38),
+      running: s.busy === t[0], barStyle: 'display:block; height:100%; width:40%; background:' + HUE[t[0]],
+      dim: s.busy && s.busy !== t[0] ? 'opacity:.5; cursor:not-allowed' : '', run: () => this.create(t[0]) }));
+    const MEDIA = [['info', 'Инфографика', '2–3 мин'], ['pod', 'Подкаст', '10–30 мин'], ['vid', 'Видео', '5–15 мин']];
+    const mediaItems = MEDIA.map((m) => {
+      const done = s.media[m[0]]; const run = s.busy === m[0];
+      return { name: m[1], isInfo: m[0] === 'info', isPod: m[0] === 'pod', isVid: m[0] === 'vid', running: run,
+        sub: run ? 'Создаётся · обычно ' + m[2] : done ? 'Готово · ' + done : 'Ещё не создано · ' + m[2],
+        btn: run ? 'Идёт…' : done ? (m[0] === 'info' ? 'Открыть' : 'Смотреть') : 'Создать',
+        btnStyle: (s.busy && !run ? 'opacity:.5; cursor:not-allowed; ' : '') + (!done && !run ? 'background:var(--accent); color:var(--onAccent); border-color:transparent; font-weight:600' : ''),
+        coverStyle: 'height:96px; display:grid; place-items:center; background:' + (m[0] === 'vid' ? 'linear-gradient(135deg,#1e293b,#0f172a)' : 'var(--cover)') + (done || run ? '' : '; opacity:.55'),
+        barStyle: 'display:block; height:100%; width:40%; background:' + HUE[m[0]],
+        run: () => { if (!done) this.create(m[0]); } };
+    });
+    const wave = [10, 18, 28, 16, 34, 22, 40, 26, 14, 30, 38, 20, 12, 26, 36, 18, 30, 24, 14, 32, 20, 10, 18, 8].map((h) => 'width:4px; height:' + h + 'px; border-radius:2px; background:' + HUE.pod + '; opacity:.8');
+    const railItems = TEXT.concat(MEDIA).map((t) => ({ name: t[1], path: ICON[t[0]], badge: badge(t[0], 32), run: () => this.create(t[0]) }));
+    const consents = [['gemini', 'Gemini Notebook', 'Ответы, сводка, сверка, документ, медиа'], ['claude', 'Claude Code', 'Правки в документации и коде']].map((c) => {
+      const on = s.consent[c[0]];
+      return { name: c[1], sub: c[2], toggle: () => this.setState({ consent: Object.assign({}, s.consent, { [c[0]]: !on }) }),
+        track: 'width:38px; height:22px; flex:none; border-radius:11px; position:relative; background:' + (on ? 'var(--accent)' : 'var(--border)'),
+        knob: 'position:absolute; top:3px; left:' + (on ? '19px' : '3px') + '; width:16px; height:16px; border-radius:50%; background:#fff' };
+    });
+    const THEME_ICON = { light: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', dark: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z', system: 'M3 5h18v11H3zM8 20h8M12 16v4' };
+    const themes = [['light', 'Светлая', 'Светлая'], ['dark', 'Тёмная', 'Тёмная'], ['system', 'Как в системе', 'Система']].map((t) => ({ name: t[1], short: t[2], icon: THEME_ICON[t[0]], style: seg(themeSel === t[0]), pick: () => this.setState({ theme: t[0] }) }));
+    const scopes = [['all', 'Все файлы', 'Все', ''], ['answer', 'В последнем ответе', 'В ответе', hl.length], ['changed', 'Изменённые', 'Изменены', CHANGED.length]].map((c) => {
+      const on = s.scope === c[0];
+      return { name: c[1], short: c[2], n: c[3] === '' ? '' : String(c[3]), hasN: c[3] !== '', pick: () => this.setState({ scope: c[0] }),
+        chip: 'height:28px; padding:0 10px; border-radius:999px; font-size:12.5px; display:inline-flex; align-items:center; gap:5px; white-space:nowrap; ' + (on ? 'background:var(--fg); color:var(--bg)' : 'border:1px solid var(--border); color:var(--fg2)'),
+        seg: seg(on), radio: 'width:14px; height:14px; flex:none; border-radius:50%; box-sizing:border-box; border:' + (on ? '4px solid var(--accent)' : '1.5px solid var(--fg3)') };
+    });
+    const layerToggles = [['client', 'заказчик'], ['docs', 'док'], ['code', 'код']].map((c) => {
+      const on = s.layers[c[0]];
+      return { name: c[1], on, label: (on ? 'Скрыть слой: ' : 'Показать слой: ') + c[1],
+        pill: 'width:28px; height:28px; border-radius:7px; display:grid; place-items:center; ' + (on ? 'background:var(--card); box-shadow:0 1px 2px rgba(0,0,0,.2)' : ''),
+        chipDot: 'width:10px; height:10px; border-radius:3px; background:var(--' + c[0] + '); ' + (on ? '' : 'opacity:.25'), dot: dot(c[0]) + (on ? '' : '; opacity:.3'), toggle: () => this.setState({ layers: Object.assign({}, s.layers, { [c[0]]: !on }) }),
+        title: { client: 'Документация заказчика', docs: 'Техническая документация', code: 'Код' }[c[0]],
+        box: 'width:18px; height:18px; flex:none; border-radius:5px; box-sizing:border-box; display:grid; place-items:center; ' + (on ? 'background:var(--' + c[0] + '); border:0' : 'border:1.5px solid var(--' + c[0] + '); opacity:.8'),
+        tag: 'font-size:11px; padding:1px 6px; border-radius:5px; color:var(--' + c[0] + '); background:color-mix(in srgb, var(--' + c[0] + ') 14%, transparent)',
+        legend: 'height:26px; padding:0 8px; border-radius:6px; display:inline-flex; align-items:center; gap:6px; font-size:12px; ' + (on ? 'color:var(--fg2)' : 'color:var(--fg3); text-decoration:line-through') };
+    });
+    const filterCount = (s.scope !== 'all' ? 1 : 0) + Object.values(s.layers).filter((v) => !v).length;
+    const RV = [['sections', 'Секции', 'Текст и медиа с превью — текущий вариант'], ['gallery', 'Галерея', 'Плитки 3×2 и галерея готового с превью'], ['timeline', 'Лента', 'Ряд иконок, ниже лента созданного по дням'], ['context', 'По чату', 'Сама предлагает 1–2 действия по смыслу чата'], ['tabs', 'Вкладки', 'Создать / Готово, горячие клавиши, плеер внизу']];
+    const FV = [['chips', 'Чипсы', 'Одна строка чипсов, слои — в легенде внизу'], ['segment', 'Сегменты', 'Переключатель из трёх, слои — в легенде'], ['menu', 'Меню', 'Кнопка «Фильтр» со счётчиком, всё в выпадающем окне']];
+    const vopt = (key, list) => list.map((o) => ({ name: o[1], hint: o[2], pick: () => this.setState({ variant: Object.assign({}, s.variant, { [key]: o[0] }), filterMenu: false }),
+      style: 'height:30px; padding:0 12px; border-radius:999px; font-size:12.5px; ' + (s.variant[key] === o[0] ? 'background:#f472b6; color:#1a0b14; font-weight:600' : 'border:1px solid var(--border); color:var(--fg2)') }));
+    const variantGroups = [
+      { name: 'Правая панель', opts: vopt('right', RV), hint: RV.find((o) => o[0] === s.variant.right)[2] }
+    ];
+    const ALL = TEXT.map((t) => [t[0], t[1], t[3]]).concat(MEDIA.map((m) => [m[0], m[1], m[2]]));
+    const SHORT = { sum: 'Сводка', report: 'Сверка', doc: 'Документ', info: 'Инфографика', pod: 'Подкаст', vid: 'Видео' };
+    const TINY = { sum: 'Сводка', report: 'Сверка', doc: 'Док', info: 'Инфо', pod: 'Подкаст', vid: 'Видео' };
+    const allItems = ALL.map((t, i) => ({ name: t[1], short: SHORT[t[0]], tiny: TINY[t[0]], time: t[2], key: 'Ctrl ' + (i + 1), path: ICON[t[0]], badge: badge(t[0], 38), badgeSm: badge(t[0], 32),
+      running: s.busy === t[0], barStyle: 'display:block; height:100%; width:40%; background:' + HUE[t[0]],
+      dim: s.busy && s.busy !== t[0] ? 'opacity:.5; cursor:not-allowed' : '', run: () => this.create(t[0]) }));
+    const made = s.made.map((d) => ({ name: d.name, when: d.when, path: ICON[d.type], badge: badge(d.type, 32),
+      bigBadge: badge(d.type, 44), cover: 'height:84px; display:grid; place-items:center; background:var(--cover)' }));
+    const madeDays = [['Сегодня', true], ['Раньше', false]].map((g) => ({ name: g[0], items: made.filter((m, i) => s.made[i].today === g[1]) })).filter((g) => g.items.length);
+    const SMART = [['doc', 'Оформить итог в руководство', 'В чате договорились об изменениях — их можно записать в docs/user-guide.md.', 'Оформить документ', '9 вопросов · ~8 мин'], ['report', 'Сверить слои заново', 'Последняя сверка была вчера, с тех пор 4 новых коммита.', 'Сверить', '3 вопроса · ~2 мин']];
+    const smart = SMART.map((m) => ({ title: m[1], why: m[2], cta: m[3], cost: m[4], path: ICON[m[0]], badge: badge(m[0], 40), run: () => this.create(m[0]) }));
+    const MORE = ['sum', 'info', 'pod', 'vid'];
+    const moreState = { sum: s.busy === 'sum' ? 'идёт' : '', info: s.media.info ? 'есть' : 'нет', pod: s.media.pod ? 'есть' : 'нет', vid: s.media.vid ? 'есть' : 'нет' };
+    const moreItems = MORE.map((k) => Object.assign({}, allItems[ALL.findIndex((t) => t[0] === k)], { state: moreState[k] }));
+    const busyType = s.busy;
+    const sw = (on) => ({ track: 'width:36px; height:20px; flex:none; border-radius:10px; position:relative; background:' + (on ? 'var(--accent)' : 'var(--border)'),
+      knob: 'position:absolute; top:2px; left:' + (on ? '18px' : '2px') + '; width:16px; height:16px; border-radius:50%; background:#fff' });
+    const prefs = [['notify', 'Уведомлять, когда готово', 'Подкаст, видео и сверка — системным уведомлением'], ['autosync', 'Обновлять знания сам', 'При открытии проекта и после ответа Claude Code'], ['reopen', 'Открывать последний проект', 'При запуске приложения']]
+      .map((x) => Object.assign({ name: x[1], sub: x[2], toggle: () => this.setState({ prefs: Object.assign({}, s.prefs, { [x[0]]: !s.prefs[x[0]] }) }) }, sw(s.prefs[x[0]])));
+    const accounts = [['Gemini Notebook', 'вход выполнен', 'Сменить', '#34d399', 'M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z'], ['Claude Code', 'подписка подключена', 'Сменить', '#f59e0b', 'M4 17l6-6-6-6M12 19h8']]
+      .map((x) => ({ name: x[0], state: x[1], btn: x[2], act: () => {}, icon: x[4], dot: 'width:6px; height:6px; border-radius:50%; background:var(--accent)',
+        badge: 'width:32px; height:32px; flex:none; border-radius:9px; display:grid; place-items:center; color:' + x[3] + '; background:' + x[3] + '24' }));
+
+    const EDITS = [
+      { id: 1, file: 'docs/user-guide.md', why: 'из реплики 4', old: 'Вопрос длиннее 3500 знаков…', nw: 'Вопрос длиннее 3500 знаков (≈ страница)…' },
+      { id: 2, file: 'src/ChatPanel.tsx', why: 'из реплики 6', old: 'placeholder="Вопрос"', nw: 'placeholder="Спросите о проекте…"' },
+      { id: 3, file: 'docs/adr/0010-chat-list.md', why: 'из реплики 7', old: '(новый файл)', nw: '# Несколько чатов в проекте' }
+    ];
+    const accepted = Object.values(s.edits).filter((d) => d === 'ok').length;
+    const edits = EDITS.map((e) => ({ file: e.file, why: e.why, old: e.old, nw: e.nw,
+      accStyle: s.edits[e.id] === 'ok' ? 'background:var(--accent); color:var(--onAccent); font-weight:600' : 'border:1px solid var(--border)',
+      rejStyle: s.edits[e.id] === 'no' ? 'background:var(--hover); border:1px solid var(--fg3)' : 'border:1px solid var(--border)',
+      accept: () => this.setState({ edits: Object.assign({}, this.state.edits, { [e.id]: 'ok' }) }),
+      reject: () => this.setState({ edits: Object.assign({}, this.state.edits, { [e.id]: 'no' }) }) }));
+    return {
+      rootStyle, groups, feed, tree, textItems, mediaItems, wave, railItems, consents, themes, edits,
+      leftOpen: s.left, leftClosed: !s.left, rightOpen: s.right, rightClosed: !s.right,
+      toggleLeft: () => this.slide('left'), toggleRight: () => this.slide('right'),
+      leftAnim: s.anim.left === 'open' ? 'animation:ldGrowL .24s cubic-bezier(.2,.8,.2,1);' : s.anim.left === 'close' ? 'animation:ldShrinkL .18s ease-in forwards;' : '',
+      rightAnim: s.anim.right === 'open' ? 'animation:ldGrowR .24s cubic-bezier(.2,.8,.2,1);' : s.anim.right === 'close' ? 'animation:ldShrinkR .18s ease-in forwards;' : '',
+      railAnimL: s.anim.left === 'rail' ? 'animation:ldRailIn .2s ease-out;' : '',
+      railAnimR: s.anim.right === 'rail' ? 'animation:ldRailIn .2s ease-out;' : '',
+      isChats: s.tab === 'chats', isFiles: s.tab === 'files',
+      tabChats: () => this.setState({ tab: 'chats' }), tabFiles: () => this.setState({ tab: 'files' }),
+      tabChatsStyle: seg(s.tab === 'chats'), tabFilesStyle: seg(s.tab === 'files'),
+      openFilesFromRail: () => { this.setState({ tab: 'files' }); if (!s.left) this.slide('left'); },
+      hlAny: hl.length > 0, hlCount: hl.length,
+      prefs, accounts,
+      layersMenuOpen: s.layersMenu, toggleLayersMenu: () => this.setState({ layersMenu: !s.layersMenu }),
+      layersShown: Object.values(s.layers).filter(Boolean).length, layersHidden: Object.values(s.layers).some((v) => !v), layersTotal: Object.keys(s.layers).length,
+      layersCountStyle: 'font:600 11px \'JetBrains Mono\',monospace; ' + (Object.values(s.layers).some((v) => !v) ? 'color:var(--fg)' : 'color:var(--fg3)'),
+      themeQuick: () => this.setState({ theme: dark ? 'light' : 'dark' }),
+      themeQuickLabel: dark ? 'Светлая тема' : 'Тёмная тема',
+      themeQuickIcon: dark ? THEME_ICON.light : THEME_ICON.dark,
+      hlOn: s.hlOn, toggleHl: () => this.setState({ hlOn: !s.hlOn }),
+      hlTitle: s.hlOn ? 'Подсветка найденного включена' : 'Подсветка найденного выключена',
+      hlBtnStyle: 'width:34px; height:34px; flex:none; border-radius:10px; display:grid; place-items:center; ' + (s.hlOn ? 'background:color-mix(in srgb, var(--accent) 18%, transparent); color:var(--accent); border:1px solid color-mix(in srgb, var(--accent) 45%, transparent)' : 'border:1px solid var(--border); color:var(--fg3)'),
+      setIsApp: s.setTab === 'app', setIsProject: s.setTab === 'project',
+      setTabApp: () => this.setState({ setTab: 'app' }), setTabProject: () => this.setState({ setTab: 'project' }),
+      setTabAppStyle: seg(s.setTab === 'app'), setTabProjectStyle: seg(s.setTab === 'project'),
+      scopes, layerToggles, variantGroups, allItems, made, madeDays, smart, moreItems,
+      fChips: s.variant.filter === 'chips', fSegment: s.variant.filter === 'segment', fMenu: s.variant.filter === 'menu',
+      filterActive: filterCount > 0, filterCount, filterMenuOpen: s.filterMenu && s.variant.filter === 'menu',
+      toggleFilterMenu: () => this.setState({ filterMenu: !s.filterMenu }),
+      treeEmpty: tree.length === 0,
+      variantsOpen: s.variantsOpen, toggleVariants: () => this.setState({ variantsOpen: !s.variantsOpen }),
+      rSections: s.variant.right === 'sections', rGallery: s.variant.right === 'gallery', rTimeline: s.variant.right === 'timeline', rContext: s.variant.right === 'context', rTabs: s.variant.right === 'tabs',
+      rightTitle: { sections: 'Создать', gallery: 'Студия', timeline: 'Создать', context: 'Что можно сделать', tabs: 'Студия' }[s.variant.right],
+      dockPlayer: s.variant.right === 'tabs' || s.variant.right === 'context',
+      rTabIsCreate: s.rTab === 'create', rTabIsDone: s.rTab === 'done', madeCount: s.made.length,
+      rTabCreate: () => this.setState({ rTab: 'create' }), rTabDone: () => this.setState({ rTab: 'done' }),
+      rTabCreateStyle: seg(s.rTab === 'create'), rTabDoneStyle: seg(s.rTab === 'done'),
+      busyAny: !!busyType, busyName: busyType ? { sum: 'Сводка', report: 'Сверка', doc: 'Документ', info: 'Инфографика', pod: 'Подкаст', vid: 'Видео' }[busyType] : '',
+      busyDot: 'width:8px; height:8px; border-radius:50%; background:' + (busyType ? HUE[busyType] : 'transparent'),
+      busyBar: 'display:block; height:100%; width:40%; border-radius:2px; background:' + (busyType ? HUE[busyType] : 'transparent'),
+      find: s.find, onFind: (e) => this.setState({ find: e.target.value }),
+      viewTree: () => this.setState({ view: 'tree' }), viewFolders: () => this.setState({ view: 'folders' }),
+      viewTreeStyle: seg(s.view === 'tree'), viewFoldersStyle: seg(s.view === 'folders'),
+      chatTitle: chat.title, isEmpty: chat.feed.length === 0, canEdit: chat.feed.length >= 2,
+      syncing: s.sync === 'running', synced: s.sync !== 'running',
+      syncText: s.sync === 'running' ? 'Обновляю знания о проекте…' : 'Знания актуальны · 19:05',
+      newChat: () => { const id = 'c' + (s.seq + 1); this.setState({ seq: s.seq + 1, active: id, tab: 'chats', focus: null, chats: [{ id, title: 'Новый чат', group: 'Сегодня', feed: [] }].concat(s.chats) }); },
+      suggestions: ['Что сейчас с проектом?', 'Как работает синхронизация?', 'Какие требования заказчика не реализованы?', 'Совпадает ли оформление документа с заявкой?'].map((t) => ({ text: t, go: () => this.ask(t) })),
+      draft: s.draft, onDraft: (e) => this.setState({ draft: e.target.value }),
+      onKey: (e) => { if (e.key === 'Enter') this.ask(s.draft); }, send: () => this.ask(s.draft),
+      proposeEdits: () => this.proposeEdits(),
+      allowClaude: () => { this.setState({ consent: Object.assign({}, s.consent, { claude: true }) }); this.setFeed((f) => f.filter((m) => m.k !== 'consent')); this.later(() => this.proposeEdits(), 50); },
+      dismissConsent: () => this.setFeed((f) => f.filter((m) => m.k !== 'consent')),
+      settingsOpen: s.settings, toggleSettings: () => this.setState({ settings: !s.settings }),
+      editsOpen: s.editsOpen, closeEdits: () => this.setState({ editsOpen: false }),
+      writeLabel: accepted ? 'Записать принятые (' + accepted + ')' : 'Записать принятые',
+      writeStyle: accepted ? 'background:var(--accent); color:var(--onAccent)' : 'background:var(--hover); color:var(--fg3); cursor:not-allowed',
+      writeEdits: () => { if (!accepted) return; const rej = Object.values(s.edits).filter((d) => d === 'no').length;
+        this.setState({ editsOpen: false }); this.push([{ k: 'card', type: 'edit', title: 'Записано правок: ' + accepted, text: 'Отклонено: ' + rej + '. Изменён код — прогоните тесты.' }]); }
+    };
+  }
+}
+
+  const tpl = document.getElementById('tpl').content;
+  const root = document.getElementById('app');
+  const comp = new Component({});
+  let queued = false;
+  function schedule() { if (!queued) { queued = true; queueMicrotask(() => { queued = false; render(); }); } }
+
+  const lookup = (path, scope) => {
+    path = path.trim();
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    const parts = path.split('.');
+    let v;
+    for (let i = scope.length - 1; i >= 0; i--) if (parts[0] in scope[i]) { v = scope[i][parts[0]]; break; }
+    for (let i = 1; i < parts.length && v != null; i++) v = v[parts[i]];
+    return v;
+  };
+  const whole = /^\{\{([^}]+)\}\}$/;
+  const interp = (str, scope) => str.replace(/\{\{([^}]+)\}\}/g, (_, p) => { const v = lookup(p, scope); return v == null ? '' : String(v); });
+  const EVENTS = { onclick: 'click', onchange: 'input', onkeydown: 'keydown' };
+
+  function build(node, scope, parent) {
+    if (node.nodeType === 3) { parent.appendChild(document.createTextNode(interp(node.nodeValue, scope))); return; }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sc-if') {
+      if (lookup(node.getAttribute('value').match(whole)[1], scope)) node.childNodes.forEach((c) => build(c, scope, parent));
+      return;
+    }
+    if (tag === 'sc-for') {
+      const list = lookup(node.getAttribute('list').match(whole)[1], scope) || [];
+      const as = node.getAttribute('as');
+      list.forEach((item, i) => { const s = scope.concat([{ [as]: item, $index: i }]); node.childNodes.forEach((c) => build(c, s, parent)); });
+      return;
+    }
+    const el = node.namespaceURI === 'http://www.w3.org/2000/svg' ? document.createElementNS(node.namespaceURI, node.tagName) : document.createElement(tag);
+    for (const a of node.attributes) {
+      if (a.name.startsWith('hint-')) continue;
+      const m = a.value.match(whole);
+      if (EVENTS[a.name]) { const fn = m && lookup(m[1], scope); if (typeof fn === 'function') el.addEventListener(EVENTS[a.name], fn); continue; }
+      if (a.name === 'value' && tag === 'input') { el.value = interp(a.value, scope); continue; }
+      el.setAttribute(a.name, interp(a.value, scope));
+    }
+    node.childNodes.forEach((c) => build(c, scope, el));
+    parent.appendChild(el);
+  }
+
+  const pathOf = (el) => { const p = []; while (el && el !== root) { p.unshift([...el.parentNode.children].indexOf(el)); el = el.parentNode; } return p; };
+  const atPath = (p) => { let el = root; for (const i of p) { el = el && el.children[i]; } return el; };
+
+  function render() {
+    const scrolls = [];
+    root.querySelectorAll('*').forEach((el) => { if (el.scrollTop > 0) scrolls.push([pathOf(el), el.scrollTop]); });
+    const act = document.activeElement;
+    const focusId = act && act.id && root.contains(act) ? act.id : null;
+    const caret = focusId && act.selectionStart != null ? act.selectionStart : null;
+    const vals = comp.renderVals();
+    const frag = document.createDocumentFragment();
+    tpl.childNodes.forEach((c) => build(c, [vals], frag));
+    root.replaceChildren(frag);
+    scrolls.forEach(([p, t]) => { const el = atPath(p); if (el) el.scrollTop = t; });
+    if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); if (caret != null && el.setSelectionRange) el.setSelectionRange(caret, caret); } }
+  }
+  render();
+  if (comp.componentDidMount) comp.componentDidMount();
+}
+</script>
+</body>
+</html>
