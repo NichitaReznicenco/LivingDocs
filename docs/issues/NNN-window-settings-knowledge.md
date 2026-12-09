@@ -1,7 +1,6 @@
 # NNN: Окно, настройки и знания, которые обновляются сами
 
-Status: in progress
-Claimed by: feat/new-interface
+Status: done — 57c97f0
 Spec: ../specs/new-interface.md
 Blocked by: —
 Touches: ui/shell, ui/settings, ui/theme, ui/consent, core/sync, core/consent, tauri/sync, cli
