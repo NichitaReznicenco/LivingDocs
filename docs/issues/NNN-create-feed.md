@@ -1,7 +1,6 @@
 # NNN: Лента «Создать»
 
-Status: in progress
-Claimed by: feat/new-interface
+Status: done — 6ccc8e9
 Spec: ../specs/new-interface.md
 Blocked by: NNN-chats-and-answer-sources.md
 Touches: core/media, core/summary, core/feed, ui/feed
