@@ -18,6 +18,7 @@ import {
   openFile,
   projectFeed,
 } from "./api";
+import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
@@ -30,6 +31,7 @@ type Run =
   | { state: "failed"; message: string; notSynced: boolean };
 
 type KindInfo = {
+  action: ActionKind;
   short: string;
   full: string;
   running: string;
@@ -42,14 +44,29 @@ const RFC3339_MOMENT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
 const MEDIA: Record<MediaKind, KindInfo> = {
   infographic: {
+    action: "info",
     short: "Инфо",
     full: "Инфографика",
     running: "Инфографика генерируется",
     usually: "обычно 2–3 минуты",
     generate: generateInfographic,
   },
-  podcast: { short: "Подкаст", full: "Подкаст", running: "Подкаст генерируется", usually: "обычно 10–30 минут", generate: generatePodcast },
-  video: { short: "Видео", full: "Видео", running: "Видео генерируется", usually: "обычно 5–15 минут", generate: generateVideo },
+  podcast: {
+    action: "pod",
+    short: "Подкаст",
+    full: "Подкаст",
+    running: "Подкаст генерируется",
+    usually: "обычно 10–30 минут",
+    generate: generatePodcast,
+  },
+  video: {
+    action: "vid",
+    short: "Видео",
+    full: "Видео",
+    running: "Видео генерируется",
+    usually: "обычно 5–15 минут",
+    generate: generateVideo,
+  },
 };
 
 const KIND_NAMES: Record<FeedKind, string> = {
@@ -61,13 +78,13 @@ const KIND_NAMES: Record<FeedKind, string> = {
   document: "Документ",
 };
 
-const KIND_ICONS: Record<FeedKind, string> = {
-  infographic: "M4 20V10M10 20V4M16 20v-7M22 20H2",
-  podcast: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
-  video: "M3 6h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3zM17 10l5-3v10l-5-3",
-  report: "M9 12l2 2 4-4M5 3h14v18H5z",
-  summary: "M4 6h16M4 12h16M4 18h10",
-  document: "M6 3h9l4 4v14H6zM14 3v5h5",
+const KIND_ACTIONS: Record<FeedKind, ActionKind> = {
+  infographic: "info",
+  podcast: "pod",
+  video: "vid",
+  report: "report",
+  summary: "sum",
+  document: "doc",
 };
 
 const NO_ITEMS: FeedItem[] = [];
@@ -109,11 +126,7 @@ function useMediaSupported(provider: Settings["provider"] | null): boolean {
 }
 
 function FeedIcon({ kind }: { kind: FeedKind }) {
-  return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d={KIND_ICONS[kind]} />
-    </svg>
-  );
+  return <ActionIcon kind={KIND_ACTIONS[kind]} />;
 }
 
 /** A media file over the window: image, audio or video through the asset protocol; Esc, the button and the backdrop close it. */
@@ -336,17 +349,14 @@ export function FeedPanel({
         <div ref={actionsSlot} className="feed-actions-slot" />
         {supported &&
           (Object.keys(MEDIA) as MediaKind[]).map((kind) => (
-            <button
+            <ActionTile
               key={kind}
-              type="button"
-              className="chat-prepared-button"
-              title={MEDIA[kind].full}
-              aria-label={MEDIA[kind].full}
-              onClick={() => void generate(kind)}
+              kind={MEDIA[kind].action}
+              caption={MEDIA[kind].short}
+              label={MEDIA[kind].full}
               disabled={busy || blocked || requestedRoot === ""}
-            >
-              {MEDIA[kind].short}
-            </button>
+              onClick={() => void generate(kind)}
+            />
           ))}
       </div>
       <div className="feed-body">

@@ -1,10 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ComponentProps } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Accounts, Settings } from "./api";
+import type { Accounts, ChatEntry, Settings } from "./api";
 import { ConsentControl, SettingsPopover } from "./SettingsPopover";
+import { callsOf, mockWindow } from "./test-backend";
 
 const REAL: Settings = { provider: "notebooklm", notebooklm_path: null, theme: "system" };
 const SIGNED_IN: Accounts = {
@@ -36,6 +37,8 @@ function renderPopover(overrides: Partial<Props> = {}) {
     accounts: SIGNED_IN,
     root: "D:\\LivingDocs",
     onPickFolder: vi.fn(),
+    onChatsChanged: vi.fn(),
+    onChatDeleted: vi.fn(),
     notebookConsent: consent(),
     editModelConsent: consent(),
     ...overrides,
@@ -91,19 +94,12 @@ describe("SettingsPopover", () => {
       expect(within(claude).getByText("/login")).toBeInTheDocument();
     });
 
-    it("offers three themes and saves the picked one", async () => {
-      const { props, user, dialog } = renderPopover();
+    it("has no theme choice: the quick switch beside the profile does that", () => {
+      const { dialog } = renderPopover();
 
-      const themes = within(dialog).getByRole("radiogroup", { name: "Тема" });
-      expect(within(themes).getAllByRole("radio").map((radio) => radio.textContent)).toEqual([
-        "Система",
-        "Светлая",
-        "Тёмная",
-      ]);
-      expect(within(themes).getByRole("radio", { name: "Система" })).toBeChecked();
-      await user.click(within(themes).getByRole("radio", { name: "Тёмная" }));
-
-      expect(props.onSave).toHaveBeenCalledWith({ ...REAL, theme: "dark" });
+      expect(within(dialog).queryByRole("radiogroup", { name: "Тема" })).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+      expect(within(dialog).queryByText("Тема")).not.toBeInTheDocument();
     });
 
     it("saves a provider switch", async () => {
@@ -153,6 +149,10 @@ describe("SettingsPopover", () => {
   });
 
   describe("project", () => {
+    beforeEach(() => {
+      mockWindow({ chats: () => [] });
+    });
+
     it("shows the folder and opens another through the system picker", async () => {
       const { props, user, dialog } = renderPopover({ tab: "project" });
 
@@ -196,6 +196,99 @@ describe("SettingsPopover", () => {
 
       expect(within(dialog).queryByRole("switch")).not.toBeInTheDocument();
       expect(within(dialog).getByText(/Фейковый провайдер ничего не отправляет/)).toBeInTheDocument();
+    });
+
+    describe("archive", () => {
+      const ROOT = "D:\\LivingDocs";
+      const archivedChat = (id: string, title: string): ChatEntry => ({
+        id,
+        title,
+        created_at: "2026-11-20T09:15:00",
+        last_at: "2026-11-20T09:15:00",
+        archived: true,
+      });
+
+      function archive(initial: ChatEntry[]) {
+        let left = initial;
+        return mockWindow({
+          chats: () => left,
+          archive_chat: ({ chat }) => {
+            left = left.filter((entry) => entry.id !== chat);
+            return null;
+          },
+          delete_chat: ({ chat }) => {
+            left = left.filter((entry) => entry.id !== chat);
+            return null;
+          },
+        });
+      }
+
+      const section = (dialog: HTMLElement) => within(dialog).getByRole("region", { name: "Архив чатов" });
+
+      it("lists the project's archived chats, each with «Вернуть» and «Удалить»", async () => {
+        const calls = archive([archivedChat("4", "Старый разговор"), archivedChat("5", "Ещё один")]);
+        const { dialog } = renderPopover({ tab: "project" });
+
+        const items = await within(section(dialog)).findAllByRole("listitem");
+
+        expect(items.map((item) => item.textContent)).toEqual([
+          expect.stringContaining("Старый разговор"),
+          expect.stringContaining("Ещё один"),
+        ]);
+        expect(within(items[0]).getByRole("button", { name: "Вернуть «Старый разговор»" })).toBeInTheDocument();
+        expect(within(items[0]).getByRole("button", { name: "Удалить «Старый разговор»" })).toBeInTheDocument();
+        expect(callsOf(calls, "chats")).toEqual([{ root: ROOT, text: "", archived: true }]);
+      });
+
+      it("says the archive is empty", async () => {
+        archive([]);
+        const { dialog } = renderPopover({ tab: "project" });
+
+        expect(await within(section(dialog)).findByText("Архив пуст")).toBeInTheDocument();
+      });
+
+      it("brings a chat back and tells the window to read its list again", async () => {
+        const calls = archive([archivedChat("4", "Старый разговор")]);
+        const { props, user, dialog } = renderPopover({ tab: "project" });
+
+        await user.click(await within(dialog).findByRole("button", { name: "Вернуть «Старый разговор»" }));
+
+        await waitFor(() => expect(callsOf(calls, "archive_chat")).toEqual([{ root: ROOT, chat: "4", archived: false }]));
+        await waitFor(() => expect(props.onChatsChanged).toHaveBeenCalled());
+        expect(await within(section(dialog)).findByText("Архив пуст")).toBeInTheDocument();
+      });
+
+      it("deletes an archived chat only after «Вы точно уверены?», and Escape there keeps the settings open", async () => {
+        const calls = archive([archivedChat("4", "Старый разговор")]);
+        const { props, user, dialog } = renderPopover({ tab: "project" });
+
+        await user.click(await within(dialog).findByRole("button", { name: "Удалить «Старый разговор»" }));
+        expect(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).toHaveTextContent("«Старый разговор»");
+        await user.keyboard("{Escape}");
+
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+        expect(props.onClose).not.toHaveBeenCalled();
+        expect(callsOf(calls, "delete_chat")).toEqual([]);
+
+        await user.click(screen.getByRole("button", { name: "Удалить «Старый разговор»" }));
+        await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
+
+        await waitFor(() => expect(callsOf(calls, "delete_chat")).toEqual([{ root: ROOT, chat: "4" }]));
+        await waitFor(() => expect(props.onChatDeleted).toHaveBeenCalledWith("4"));
+        expect(props.onChatsChanged).toHaveBeenCalled();
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+
+      it("shows why the archive could not be read", async () => {
+        mockWindow({
+          chats: () => {
+            throw new Error("Файл чатов занят");
+          },
+        });
+        const { dialog } = renderPopover({ tab: "project" });
+
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent("Файл чатов занят");
+      });
     });
   });
 });

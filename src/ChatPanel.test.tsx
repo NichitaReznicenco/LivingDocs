@@ -2712,6 +2712,55 @@ describe("ChatPanel in the feed's action row", () => {
     slot.remove();
   });
 
+  describe("as tiles in the slot", () => {
+    const slotted = () => {
+      const slot = document.createElement("div");
+      document.body.append(slot);
+      return slot;
+    };
+
+    it("draws each action as a coloured badge with an icon over a short caption, the full name kept for the ear", async () => {
+      mockCommands({ discussion: () => keptSummary() });
+      const slot = slotted();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" actionsSlot={slot} />);
+      await screen.findByText(/Ядро на Rust по выбору автора/);
+
+      const captions = ["Сводка", "Сверка", "Док"];
+      const tiles = [
+        within(slot).getByRole("button", { name: "Сводка" }),
+        within(slot).getByRole("button", { name: "Сверка" }),
+        within(slot).getByRole("button", { name: "Документ" }),
+      ];
+      tiles.forEach((tile, index) => {
+        expect(tile).toHaveTextContent(new RegExp(`^${captions[index]}$`));
+        expect(tile.getAttribute("title")).toContain(tile.getAttribute("aria-label"));
+        expect(tile.querySelector(".action-badge svg path")).not.toBeNull();
+      });
+      expect(tiles[0]).toHaveClass("action-tile--sum");
+      expect(tiles[1]).toHaveClass("action-tile--report");
+      expect(tiles[2]).toHaveClass("action-tile--doc");
+      slot.remove();
+    });
+
+    it("keeps the why-not hints out of the row: visually hidden, still the button's description and in its title", async () => {
+      mockCommands({});
+      const slot = slotted();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing actionsSlot={slot} />);
+
+      const hint = within(slot).getByText("Оформлять не из чего: чат пуст.");
+      expect(hint).toHaveClass("visually-hidden");
+      expect(within(slot).getByText("Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.")).toHaveClass("visually-hidden");
+      expect(within(slot).getByText("Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.")).toHaveClass("visually-hidden");
+      expect(within(slot).getByText("Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.")).toHaveClass("visually-hidden");
+      const draft = within(slot).getByRole("button", { name: "Документ" });
+      expect(draft).toHaveAccessibleDescription(expect.stringContaining("Оформлять не из чего: чат пуст."));
+      expect(draft.getAttribute("title")).toContain("Оформлять не из чего: чат пуст.");
+      expect(within(slot).getByRole("button", { name: "Сверка" }).getAttribute("title")).toContain("3 вопроса блокноту");
+      expect(within(slot).getByRole("button", { name: "Сводка" }).getAttribute("title")).toContain("Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.");
+      slot.remove();
+    });
+  });
+
   it("tells the window what it is running: the summary's wait, then nothing", async () => {
     let release: (summary: ProjectSummary) => void = () => {};
     mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });

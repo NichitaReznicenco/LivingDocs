@@ -37,6 +37,9 @@ function listing(active: ChatEntry[], archived: ChatEntry[] = []) {
     (wantsArchive ? archived : active).filter((entry) => String(text) === "" || entry.title.includes(String(text)));
 }
 
+const createButton = () => screen.findByText("Новый чат", { selector: "button.chats-new" });
+const nameField = () => screen.findByRole("textbox", { name: "Название чата" });
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-09T12:00:00"));
@@ -83,32 +86,89 @@ describe("ChatList", () => {
     expect(callsOf(calls, "chats").filter((args) => (args as { text: string }).text !== "")).toHaveLength(1);
   });
 
-  it("shows the archived chats under «Архив» and brings one back with «Вернуть»", async () => {
+  it("has no «Активные» / «Архив» switch and asks only for the active chats", async () => {
     const calls = mockWindow({ chats: listing([TODAY], [ARCHIVED]) });
-    const { user, onChanged } = renderList();
+    renderList();
+
     await screen.findByRole("button", { name: "Почему ядро на Rust?" });
 
-    await user.click(screen.getByRole("radio", { name: "Архив" }));
-
-    expect(await screen.findByRole("button", { name: "Старый разговор" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Почему ядро на Rust?" })).not.toBeInTheDocument();
-    expect(callsOf(calls, "chats")).toContainEqual({ root: PROJECT, text: "", archived: true });
-    expect(screen.queryByRole("button", { name: "В архив «Старый разговор»" })).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Вернуть «Старый разговор»" }));
-
-    await waitFor(() => expect(callsOf(calls, "archive_chat")).toEqual([{ root: PROJECT, chat: "4", archived: false }]));
-    expect(onChanged).toHaveBeenCalled();
+    expect(screen.queryByRole("radio", { name: "Архив" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Активные" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Старый разговор" })).not.toBeInTheDocument();
+    expect(callsOf(calls, "chats").every((args) => (args as { archived: boolean }).archived === false)).toBe(true);
   });
 
-  it("moves an active chat to the archive", async () => {
+  it("keeps the row's actions behind one «⋯» button that opens a menu of three items", async () => {
+    mockWindow({ chats: listing([TODAY, YESTERDAY]) });
+    const { user } = renderList();
+
+    const row = (await screen.findByRole("button", { name: "Почему ядро на Rust?" })).closest("li") as HTMLElement;
+    expect(screen.queryByRole("button", { name: /^В архив/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Удалить/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.click(within(row).getByRole("button", { name: "Действия с чатом" }));
+
+    const menu = screen.getByRole("menu", { name: "Действия с чатом" });
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Переименовать", "В архив", "Удалить"]);
+    expect(within(row).getByRole("button", { name: "Действия с чатом" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("closes the menu on Escape, on a click outside and after a choice", async () => {
+    mockWindow({ chats: listing([TODAY]) });
+    const { user } = renderList();
+    const open = async () => user.click(await screen.findByRole("button", { name: "Действия с чатом" }));
+
+    await open();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Действия с чатом" })).toHaveFocus();
+
+    await open();
+    await user.click(screen.getByRole("searchbox", { name: "Поиск по чатам" }));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await open();
+    await user.click(screen.getByRole("menuitem", { name: "В архив" }));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("moves through the menu with the arrow keys and picks with Enter", async () => {
+    const calls = mockWindow({ chats: listing([TODAY]) });
+    const { user } = renderList();
+
+    await user.click(await screen.findByRole("button", { name: "Действия с чатом" }));
+    expect(screen.getByRole("menuitem", { name: "Переименовать" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "В архив" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(callsOf(calls, "archive_chat")).toEqual([{ root: PROJECT, chat: "1", archived: true }]));
+  });
+
+  it("moves an active chat to the archive from the menu", async () => {
     const calls = mockWindow({ chats: listing([TODAY]) });
     const { user, onChanged } = renderList();
 
-    await user.click(await screen.findByRole("button", { name: "В архив «Почему ядро на Rust?»" }));
+    await user.click(await screen.findByRole("button", { name: "Действия с чатом" }));
+    await user.click(screen.getByRole("menuitem", { name: "В архив" }));
 
     await waitFor(() => expect(callsOf(calls, "archive_chat")).toEqual([{ root: PROJECT, chat: "1", archived: true }]));
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("renames from the menu in the same field as a double click", async () => {
+    const calls = mockWindow({ chats: listing([TODAY]) });
+    const { user } = renderList();
+
+    await user.click(await screen.findByRole("button", { name: "Действия с чатом" }));
+    await user.click(screen.getByRole("menuitem", { name: "Переименовать" }));
+    const field = await nameField();
+    expect(field).toHaveValue("Почему ядро на Rust?");
+    await user.clear(field);
+    await user.type(field, "Выбор языка{Enter}");
+
+    await waitFor(() => expect(callsOf(calls, "rename_chat")).toEqual([{ root: PROJECT, chat: "1", title: "Выбор языка" }]));
   });
 
   it("renames a chat in place on a double click: Enter saves, Escape cancels", async () => {
@@ -125,19 +185,23 @@ describe("ChatList", () => {
     expect(onChanged).toHaveBeenCalled();
     expect(screen.queryByRole("textbox", { name: "Название чата" })).not.toBeInTheDocument();
 
-    await user.dblClick(await screen.findByRole("button", { name: "Почему ядро на Rust?" }));
+    await user.dblClick(await screen.findByRole("button", { name: "Выбор языка" }));
     await user.type(screen.getByRole("textbox", { name: "Название чата" }), " лишнее{Escape}");
 
     expect(screen.queryByRole("textbox", { name: "Название чата" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Почему ядро на Rust?" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Выбор языка" })).toBeInTheDocument();
     expect(callsOf(calls, "rename_chat")).toHaveLength(1);
   });
 
   it("deletes a chat only after «Вы точно уверены?»", async () => {
     const calls = mockWindow({ chats: listing([TODAY, YESTERDAY]) });
     const { user, onDeleted } = renderList();
+    const deleteFirst = async () => {
+      await user.click((await screen.findAllByRole("button", { name: "Действия с чатом" }))[0]);
+      await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
+    };
 
-    await user.click(await screen.findByRole("button", { name: "Удалить «Почему ядро на Rust?»" }));
+    await deleteFirst();
     const dialog = screen.getByRole("alertdialog", { name: "Вы точно уверены?" });
     expect(dialog).toHaveTextContent("«Почему ядро на Rust?»");
     await user.click(within(dialog).getByRole("button", { name: "Отмена" }));
@@ -145,7 +209,7 @@ describe("ChatList", () => {
     expect(callsOf(calls, "delete_chat")).toEqual([]);
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Удалить «Почему ядро на Rust?»" }));
+    await deleteFirst();
     await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
 
     await waitFor(() => expect(callsOf(calls, "delete_chat")).toEqual([{ root: PROJECT, chat: "1" }]));
@@ -153,16 +217,49 @@ describe("ChatList", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
-  it("creates a chat with «Новый чат» and opens it", async () => {
+  it("creates a chat, opens it and offers its name in the rename field, the text selected", async () => {
     const created = chat("9", "Новый чат", "2026-12-09T11:59:00");
     const calls = mockWindow({ chats: listing([TODAY]), create_chat: () => created });
     const { user, onOpen, onChanged } = renderList();
 
-    await user.click(await screen.findByRole("button", { name: "Новый чат" }));
+    await user.click(await createButton());
 
     await waitFor(() => expect(callsOf(calls, "create_chat")).toEqual([{ root: PROJECT }]));
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("9"));
     expect(onChanged).toHaveBeenCalled();
+    const field = await nameField();
+    expect(field).toHaveValue("Новый чат");
+    expect(field).toHaveFocus();
+
+    await user.keyboard("Выбор языка{Enter}");
+
+    await waitFor(() => expect(callsOf(calls, "rename_chat")).toEqual([{ root: PROJECT, chat: "9", title: "Выбор языка" }]));
+    expect(screen.queryByRole("textbox", { name: "Название чата" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Выбор языка" })).toBeInTheDocument();
+  });
+
+  it("leaves a new chat unnamed on Escape, on Enter with the name untouched and on an empty name", async () => {
+    const created = chat("9", "Новый чат", "2026-12-09T11:59:00");
+    const calls = mockWindow({ chats: listing([TODAY]), create_chat: () => created });
+    const { user } = renderList();
+
+    await user.click(await createButton());
+    await nameField();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: "Название чата" })).not.toBeInTheDocument();
+
+    await user.click(await createButton());
+    await nameField();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("textbox", { name: "Название чата" })).not.toBeInTheDocument();
+
+    await user.click(await createButton());
+    await nameField();
+    await user.keyboard("{Backspace}{Enter}");
+    expect(screen.queryByRole("textbox", { name: "Название чата" })).not.toBeInTheDocument();
+
+    expect(callsOf(calls, "rename_chat")).toEqual([]);
+    expect(screen.getAllByRole("button", { name: "Новый чат" }).some((button) => button.className.includes("chat-list-item"))).toBe(true);
   });
 
   it("says so when nothing is found", async () => {

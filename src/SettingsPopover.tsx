@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-import type { Accounts, ConsentState, Settings, Theme } from "./api";
+import { Accounts, ChatEntry, ConsentState, Settings, archiveChat, deleteChat, errorMessage, listChats } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 /** One of the project's upload consents as the window holds it: null while it is read or could not be. */
 export type ConsentControl = {
@@ -11,12 +12,6 @@ export type ConsentControl = {
 };
 
 export type SettingsTab = "app" | "project";
-
-const THEMES: ReadonlyArray<[Theme, string, string]> = [
-  ["system", "Система", "M3 5h18v11H3zM8 20h8M12 16v4"],
-  ["light", "Светлая", "M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"],
-  ["dark", "Тёмная", "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"],
-];
 
 function NotebookAccount({ account }: { account: Accounts["notebook"] }) {
   if (account.state === "known") return <span className="account-state">{account.email}</span>;
@@ -140,8 +135,120 @@ function ConsentSwitch({ name, sub, control }: { name: string; sub: string; cont
 }
 
 /**
- * The profile's popover: the app's settings (read-only accounts, theme, provider) and the open project's (its folder,
- * picked through the system dialog, and both upload consents). Consents are null with the fake provider, which sends
+ * The project's archived chats, each with «Вернуть» and «Удалить» (after «Вы точно уверены?»). `onChanged` and
+ * `onDeleted` tell the window what happened, so its chat list reads again.
+ */
+function ArchivedChats({
+  root,
+  onChanged,
+  onDeleted,
+}: {
+  root: string;
+  onChanged: () => void;
+  onDeleted: (id: string) => void;
+}) {
+  const headingId = useId();
+  const [chats, setChats] = useState<ChatEntry[] | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [rereads, setRereads] = useState(0);
+  const [deleting, setDeleting] = useState<ChatEntry | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setChats(null);
+  }, [root]);
+
+  useEffect(() => {
+    let cancelled = false;
+    listChats(root, "", true)
+      .then((found) => {
+        if (cancelled) return;
+        setChats(found);
+        setFailure(null);
+      })
+      .catch((error) => {
+        if (!cancelled) setFailure(errorMessage(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [root, rereads]);
+
+  async function act(run: () => Promise<void>) {
+    setFailure(null);
+    try {
+      await run();
+      setRereads((count) => count + 1);
+      onChanged();
+    } catch (error) {
+      setFailure(errorMessage(error));
+    }
+  }
+
+  async function confirmDelete(entry: ChatEntry) {
+    setBusy(true);
+    await act(async () => {
+      await deleteChat(root, entry.id);
+      onDeleted(entry.id);
+    });
+    setBusy(false);
+    setDeleting(null);
+  }
+
+  return (
+    <section className="settings-section" aria-labelledby={headingId}>
+      <h3 id={headingId} className="settings-caption">
+        Архив чатов
+      </h3>
+      {failure !== null && (
+        <p role="alert" className="error">
+          {failure}
+        </p>
+      )}
+      {chats !== null && chats.length === 0 && <p className="settings-sub">Архив пуст</p>}
+      {chats !== null && chats.length > 0 && (
+        <ul className="archive-list">
+          {chats.map((entry) => (
+            <li key={entry.id} className="archive-row">
+              <span className="archive-title" title={entry.title}>
+                {entry.title}
+              </span>
+              <button
+                type="button"
+                className="chat-action"
+                aria-label={`Вернуть «${entry.title}»`}
+                onClick={() => void act(() => archiveChat(root, entry.id, false))}
+              >
+                Вернуть
+              </button>
+              <button
+                type="button"
+                className="chat-action chat-action--danger"
+                aria-label={`Удалить «${entry.title}»`}
+                onClick={() => setDeleting(entry)}
+              >
+                Удалить
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {deleting && (
+        <ConfirmDialog
+          message={`Чат «${deleting.title}» удалится без возврата. Документы, оформленные из него, останутся в проекте.`}
+          confirmLabel="Удалить"
+          busy={busy}
+          onConfirm={() => void confirmDelete(deleting)}
+          onCancel={() => setDeleting(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+/**
+ * The profile's popover: the app's settings (read-only accounts, provider) and the open project's (its folder,
+ * picked through the system dialog, both upload consents and the archive of its chats). Consents are null with the fake provider, which sends
  * nothing anywhere. Escape and a click outside close it.
  */
 export function SettingsPopover({
@@ -156,6 +263,8 @@ export function SettingsPopover({
   root,
   onPickFolder,
   pickError = null,
+  onChatsChanged,
+  onChatDeleted,
   notebookConsent,
   editModelConsent,
 }: {
@@ -170,6 +279,8 @@ export function SettingsPopover({
   root: string;
   onPickFolder: () => void;
   pickError?: string | null;
+  onChatsChanged: () => void;
+  onChatDeleted: (id: string) => void;
   notebookConsent: ConsentControl | null;
   editModelConsent: ConsentControl | null;
 }) {
@@ -182,7 +293,7 @@ export function SettingsPopover({
     const returnTo = document.activeElement as HTMLElement | null;
     firstTab.current?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+      if (event.key === "Escape" && !document.querySelector('[role="alertdialog"]')) onCloseRef.current();
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -256,29 +367,6 @@ export function SettingsPopover({
                 )}
               </section>
               <section className="settings-section">
-                <h3 id={`${ids}-theme`} className="settings-caption">
-                  Тема
-                </h3>
-                <div role="radiogroup" aria-labelledby={`${ids}-theme`} className="segmented segmented--three">
-                  {THEMES.map(([theme, label, icon]) => (
-                    <button
-                      key={theme}
-                      type="button"
-                      role="radio"
-                      aria-checked={settings?.theme === theme}
-                      className="segmented-item"
-                      disabled={settings === null || saving}
-                      onClick={() => settings && settings.theme !== theme && onSave({ ...settings, theme })}
-                    >
-                      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                        <path d={icon} />
-                      </svg>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <section className="settings-section">
                 <h3 className="settings-caption">Блокнот</h3>
                 {settings ? (
                   <ProviderSettings settings={settings} saving={saving} onSave={onSave} />
@@ -317,6 +405,7 @@ export function SettingsPopover({
                   <p className="settings-sub">Фейковый провайдер ничего не отправляет — разрешения не нужны.</p>
                 )}
               </section>
+              {root.trim() !== "" && <ArchivedChats root={root.trim()} onChanged={onChatsChanged} onDeleted={onChatDeleted} />}
             </>
           )}
         </div>

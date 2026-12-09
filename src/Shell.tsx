@@ -699,6 +699,8 @@ export function Shell() {
           root={root}
           onPickFolder={() => void pickProjectFolder()}
           pickError={pickError}
+          onChatsChanged={chats.bump}
+          onChatDeleted={(id) => void chats.deleted(id)}
           notebookConsent={notebook.needed ? notebook : null}
           editModelConsent={editModel.needed ? editModel : null}
         />

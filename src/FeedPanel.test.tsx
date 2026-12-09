@@ -279,6 +279,38 @@ describe("FeedPanel", () => {
       expect(await screen.findByRole("button", { name: "Инфографика" })).toHaveTextContent("Инфо");
     });
 
+    it("draws the media actions as tiles: a badge in the kind's colour with its icon over a short caption", async () => {
+      mockFeed(() => []);
+      renderPanel();
+
+      const tiles = [
+        ["Инфографика", "Инфо", "info"],
+        ["Подкаст", "Подкаст", "pod"],
+        ["Видео", "Видео", "vid"],
+      ] as const;
+      for (const [full, caption, hue] of tiles) {
+        const tile = await screen.findByRole("button", { name: full });
+        expect(tile).toHaveTextContent(new RegExp(`^${caption}$`));
+        expect(tile).toHaveAttribute("title", full);
+        expect(tile).toHaveClass(`action-tile--${hue}`);
+        expect(tile.querySelector(".action-badge svg path")).not.toBeNull();
+      }
+    });
+
+    it("gives a card the same icon as the action that makes it", async () => {
+      mockFeed(() => [
+        { kind: "video", path: "media/v.mp4", at: "2026-12-08T12:00:00+02:00", chat: null, deletable: true },
+        { kind: "summary", path: "docs/summaries/s.md", at: "2026-12-08T11:00:00+02:00", chat: null, deletable: true },
+      ]);
+      renderPanel();
+
+      const iconOf = (root: Element) => root.querySelector("svg path")?.getAttribute("d");
+      const tile = await screen.findByRole("button", { name: "Видео" });
+      const card = await screen.findByRole("button", { name: "Открыть: Видео" });
+      expect(iconOf(card)).toBe(iconOf(tile));
+      expect(card.querySelector(".feed-icon")).toHaveClass("feed-icon--video");
+    });
+
     it("explains a hit limit as an alert", async () => {
       mockFeed(() => [], {
         podcast: () => Promise.reject({ kind: "provider", message: "Gemini Notebook исчерпал лимит генерации" } satisfies CommandError),

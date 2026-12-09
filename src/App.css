@@ -17,6 +17,12 @@
   --docs: #7c3aed;
   --code: #a16207;
   --report: #0e7c86;
+  --hue-sum: #0369a1;
+  --hue-report: #b45309;
+  --hue-doc: #7c3aed;
+  --hue-info: #047857;
+  --hue-pod: #be185d;
+  --hue-vid: #e11d48;
   --ok: #15803d;
   --warn: #9a6700;
   --bad: #cf222e;
@@ -41,6 +47,12 @@
   --docs: #a78bfa;
   --code: #fbbf24;
   --report: #39c5cf;
+  --hue-sum: #38bdf8;
+  --hue-report: #f59e0b;
+  --hue-doc: #a78bfa;
+  --hue-info: #34d399;
+  --hue-pod: #f472b6;
+  --hue-vid: #fb7185;
   --ok: #3fb950;
   --warn: #d29922;
   --bad: #f85149;
@@ -306,9 +318,23 @@ body {
   font-size: 13px;
 }
 
+/* The search and «Новый чат» are one height; the focus ring sits inside the field so the column never clips it. */
+.chats-tools .chats-search,
+.chats-tools .chats-new {
+  box-sizing: border-box;
+  height: 36px;
+}
+
+.chat-rename,
+.chat-rename:focus-visible,
+.chats-tools .chats-search:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .chats-new {
   flex: none;
-  height: 34px;
   padding: 0 10px;
   white-space: nowrap;
 }
@@ -353,7 +379,8 @@ body {
 }
 
 .chat-row:hover .chat-actions,
-.chat-row:focus-within .chat-actions {
+.chat-row:focus-within .chat-actions,
+.chat-actions.is-open {
   display: flex;
 }
 
@@ -369,12 +396,96 @@ body {
   cursor: pointer;
 }
 
+.chat-actions > .chat-action {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+}
+
+.chat-actions > .chat-action:hover,
+.chat-actions > .chat-action[aria-expanded="true"] {
+  background: var(--card);
+  border-color: var(--border);
+}
+
 .chat-action:hover {
   color: var(--fg);
 }
 
 .chat-action--danger:hover {
   color: var(--bad);
+}
+
+/* The «⋯» menu: fixed under its button, so the scrolling list never clips it. */
+.chat-menu {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.chat-menu-item {
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-menu-item:hover,
+.chat-menu-item:focus-visible {
+  background: var(--hover);
+}
+
+.chat-menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.chat-menu-item--danger {
+  color: var(--bad);
+}
+
+/* The settings' «Архив чатов». */
+.archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.archive-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.archive-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-rename {
@@ -2098,19 +2209,92 @@ button.tree-open:hover {
 }
 
 .feed-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  align-items: start;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
 }
 
 .feed-actions-slot {
   display: contents;
 }
 
-.feed-actions .hint {
-  flex-basis: 100%;
+.feed-actions .hint:not(.visually-hidden) {
+  grid-column: 1 / -1;
   margin: 0;
+}
+
+/* One action of the row: a 32px badge in the kind's colour over a short caption. */
+.action-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.action-tile:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.action-tile:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.action-badge,
+.feed-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--hue, var(--accent));
+  background: color-mix(in srgb, var(--hue, var(--accent)) 14%, transparent);
+}
+
+.action-badge {
+  width: 32px;
+  height: 32px;
+}
+
+.action-tile--sum,
+.feed-icon--summary {
+  --hue: var(--hue-sum);
+}
+
+.action-tile--report,
+.feed-icon--report {
+  --hue: var(--hue-report);
+}
+
+.action-tile--doc,
+.feed-icon--document {
+  --hue: var(--hue-doc);
+}
+
+.action-tile--info,
+.feed-icon--infographic {
+  --hue: var(--hue-info);
+}
+
+.action-tile--pod,
+.feed-icon--podcast {
+  --hue: var(--hue-pod);
+}
+
+.action-tile--vid,
+.feed-icon--video {
+  --hue: var(--hue-vid);
 }
 
 .feed-body {
@@ -2186,26 +2370,9 @@ button.tree-open:hover {
 }
 
 .feed-icon {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
-  color: var(--accent);
-  background: color-mix(in srgb, currentColor 14%, transparent);
-}
-
-.feed-icon--report {
-  color: var(--report);
-}
-
-.feed-icon--document {
-  color: var(--docs);
-}
-
-.feed-icon--summary {
-  color: var(--client);
+  border-radius: 8px;
 }
 
 .feed-card-text {

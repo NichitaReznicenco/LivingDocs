@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, Fragment, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -36,6 +36,7 @@ import {
   writeDraft,
   writeEdits,
 } from "./api";
+import { ActionTile } from "./ActionTile";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
@@ -100,6 +101,11 @@ const DRAFT_NO_CONSENT_ID = "draft-no-consent";
 const DRAFT_EMPTY_ID = "draft-empty";
 const ANALYSIS_SLOT_LABEL = "Сверка";
 const DRAFT_SLOT_LABEL = "Документ";
+const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
+const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
+const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+const DRAFT_NO_CONSENT_TEXT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
+const DRAFT_EMPTY_TEXT = "Оформлять не из чего: чат пуст.";
 const DRAFT_WAIT = "Блокнот пишет документ…";
 const PLAN_WAIT = "Блокнот составляет план…";
 const INTRO_WAIT = "Блокнот пишет вступление…";
@@ -1222,67 +1228,112 @@ export function ChatPanel({
     setOpened(null);
   }
 
-  const actions = (
-    <>
-      {shownRunning && !actionsSlot ? (
-        <p role="status" className="analysis-step">
-          {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
+  const hintClass = actionsSlot ? "hint visually-hidden" : "hint";
+  const analysisAction =
+    shownRunning && !actionsSlot ? (
+      <p role="status" className="analysis-step">
+        {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
+      </p>
+    ) : actionsSlot ? (
+      <ActionTile
+        kind="report"
+        caption={ANALYSIS_SLOT_LABEL}
+        label={ANALYSIS_SLOT_LABEL}
+        hints={[ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])]}
+        describedBy={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+        disabled={!canAnalyze}
+        onClick={() => void analyze()}
+      />
+    ) : (
+      <button
+        type="button"
+        className="chat-prepared-button"
+        disabled={!canAnalyze}
+        aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+        onClick={() => void analyze()}
+      >
+        {ANALYSIS_LABEL}
+      </button>
+    );
+  const analysis = (
+    <Fragment key="analysis">
+      {analysisAction}
+      <p id={ANALYSIS_COST_ID} className={`chat-prepared-note${actionsSlot ? " visually-hidden" : ""}`}>
+        {ANALYSIS_COST_TEXT}
+      </p>
+      {consentMissing && (
+        <p id={ANALYSIS_NO_CONSENT_ID} className={hintClass}>
+          {ANALYSIS_NO_CONSENT_TEXT}
         </p>
+      )}
+    </Fragment>
+  );
+  const summary = (
+    <Fragment key="summary">
+      {actionsSlot ? (
+        <ActionTile
+          kind="sum"
+          caption={SUMMARY_LABEL}
+          label={SUMMARY_LABEL}
+          hints={consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : []}
+          describedBy={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+          disabled={!canSummarize}
+          onClick={() => void summarize()}
+        />
       ) : (
         <button
           type="button"
           className="chat-prepared-button"
-          disabled={!canAnalyze}
-          title={actionsSlot ? "Найти несоответствия: 3 вопроса блокноту" : undefined}
-          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-          onClick={() => void analyze()}
+          disabled={!canSummarize}
+          aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+          onClick={() => void summarize()}
         >
-          {actionsSlot ? ANALYSIS_SLOT_LABEL : ANALYSIS_LABEL}
+          {SUMMARY_LABEL}
         </button>
       )}
-      <p id={ANALYSIS_COST_ID} className={`chat-prepared-note${actionsSlot ? " visually-hidden" : ""}`}>
-        3 вопроса блокноту
-      </p>
       {consentMissing && (
-        <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
-          Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
+        <p id={SUMMARY_NO_CONSENT_ID} className={hintClass}>
+          {SUMMARY_NO_CONSENT_TEXT}
         </p>
       )}
-      <button
-        type="button"
-        className="chat-prepared-button"
-        disabled={!canSummarize}
-        aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-        onClick={() => void summarize()}
-      >
-        {SUMMARY_LABEL}
-      </button>
-      {consentMissing && (
-        <p id={SUMMARY_NO_CONSENT_ID} className="hint">
-          Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.
-        </p>
+    </Fragment>
+  );
+  const draft = (
+    <Fragment key="draft">
+      {actionsSlot ? (
+        <ActionTile
+          kind="doc"
+          caption="Док"
+          label={DRAFT_SLOT_LABEL}
+          hints={[...(consentMissing ? [DRAFT_NO_CONSENT_TEXT] : []), ...(project !== "" && !discussed ? [DRAFT_EMPTY_TEXT] : [])]}
+          describedBy={draftDescription}
+          disabled={!canDraft}
+          onClick={openDraftForm}
+        />
+      ) : (
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canDraft}
+          aria-describedby={draftDescription}
+          onClick={openDraftForm}
+        >
+          {DRAFT_LABEL}
+        </button>
       )}
-      <button
-        type="button"
-        className="chat-prepared-button"
-        disabled={!canDraft}
-        aria-describedby={draftDescription}
-        onClick={openDraftForm}
-      >
-        {actionsSlot ? DRAFT_SLOT_LABEL : DRAFT_LABEL}
-      </button>
       {consentMissing && (
-        <p id={DRAFT_NO_CONSENT_ID} className="hint">
-          Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.
+        <p id={DRAFT_NO_CONSENT_ID} className={hintClass}>
+          {DRAFT_NO_CONSENT_TEXT}
         </p>
       )}
       {project !== "" && !discussed && (
-        <p id={DRAFT_EMPTY_ID} className="hint">
-          Оформлять не из чего: чат пуст.
+        <p id={DRAFT_EMPTY_ID} className={hintClass}>
+          {DRAFT_EMPTY_TEXT}
         </p>
       )}
-    </>
+    </Fragment>
   );
+  const actions = actionsSlot ? [summary, analysis, draft] : [analysis, summary, draft];
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">

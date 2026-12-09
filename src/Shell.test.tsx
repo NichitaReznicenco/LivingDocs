@@ -311,6 +311,32 @@ describe("Shell", () => {
       expect(callsOf(calls, "discussion")).toEqual([{ root: PROJECT, chat: "5" }]);
     });
 
+    it("keeps the archive in the project settings and puts a returned chat back into the list on the left", async () => {
+      let archived = [chat("5", "Старый разговор", "2026-11-01T10:00:00+02:00", true)];
+      let active = [RUST];
+      const calls = mockWindow({
+        chats: ({ archived: wanted }) => (wanted ? archived : active),
+        archive_chat: () => {
+          active = [...active, { ...archived[0], archived: false }];
+          archived = [];
+          return null;
+        },
+        discussion: ({ chat: id }) => history[id as string] ?? remarksOf("Вопрос", "Ответ"),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await screen.findByText("Так решил автор.");
+      expect(within(leftPane()).queryByRole("button", { name: "Старый разговор" })).not.toBeInTheDocument();
+      expect(within(leftPane()).queryByRole("radio", { name: "Архив" })).not.toBeInTheDocument();
+
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(await within(settings).findByRole("button", { name: "Вернуть «Старый разговор»" }));
+
+      expect(await within(leftPane()).findByRole("button", { name: "Старый разговор" })).toBeInTheDocument();
+      expect(callsOf(calls, "archive_chat")).toEqual([{ root: PROJECT, chat: "5", archived: false }]);
+    });
+
     it("shows the history of the chat picked in the list, not of the one before", async () => {
       const calls = mockWindow({ chats: ({ archived }) => (archived ? [] : [RUST, MANIFEST]), discussion: ({ chat: id }) => history[id as string] });
       const user = userEvent.setup();
@@ -342,7 +368,8 @@ describe("Shell", () => {
       render(<Shell />);
       await screen.findByText("Так решил автор.");
 
-      await user.click(await within(leftPane()).findByRole("button", { name: "Удалить «Почему ядро на Rust?»" }));
+      await user.click((await within(leftPane()).findAllByRole("button", { name: "Действия с чатом" }))[0]);
+      await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
       await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
 
       expect(await screen.findByText("Манифест — запись пакетов.")).toBeInTheDocument();
@@ -367,7 +394,8 @@ describe("Shell", () => {
       render(<Shell />);
       await screen.findByRole("heading", { level: 1, name: "Почему ядро на Rust?" });
 
-      await user.click(await within(leftPane()).findByRole("button", { name: "Удалить «Почему ядро на Rust?»" }));
+      await user.click(await within(leftPane()).findByRole("button", { name: "Действия с чатом" }));
+      await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
       await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
 
       expect(await screen.findByRole("heading", { level: 1, name: "Новый чат" })).toBeInTheDocument();
