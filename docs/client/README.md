@@ -10,7 +10,7 @@
 | **F-001** | Анализ несоответствий | обязательно | 🆕 новая | [MD](features/F-001-mismatch-analysis.md) / [PDF](features/F-001-mismatch-analysis.pdf) |
 | **F-002** | Сводка и новая документация через обсуждение | обязательно | 🆕 новая | [MD](features/F-002-summary-and-discussion.md) / [PDF](features/F-002-summary-and-discussion.pdf) |
 | **F-003** | Модель для правок | позже | 🆕 новая | [MD](features/F-003-edit-model.md) / [PDF](features/F-003-edit-model.pdf) |
-| **F-004** | Новый интерфейс | обязательно | 🆕 новая | [MD](features/F-004-new-interface.md) / [PDF](features/F-004-new-interface.pdf) |
+| **F-004** | Новый интерфейс | обязательно | 🔧 в работе | [MD](features/F-004-new-interface.md) / [PDF](features/F-004-new-interface.pdf) |
 
 **Общие требования** — платформа, язык, конфиденциальность, что вне рамок, термины — действуют для всех заявок: [MD](project.md) / [PDF](project.pdf).
 
