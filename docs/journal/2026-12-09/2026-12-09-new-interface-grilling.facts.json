@@ -1,0 +1,135 @@
+{
+  "project": "LivingDocs",
+  "since": "9508e8b",
+  "refs": [
+    {
+      "text": "docs/f-004-new-interface",
+      "status": "info"
+    }
+  ],
+  "links": [],
+  "commits": [
+    {
+      "hash": "e71b982",
+      "emoji": "📝",
+      "message": "[#new-interface] Record several discussions per project and the feed",
+      "files": [
+        "CONTEXT.md",
+        "docs/adr/0006-discussion-document-written-by-notebook.md",
+        "docs/adr/NNNN-several-discussions-per-project.md"
+      ]
+    },
+    {
+      "hash": "4d47fdc",
+      "emoji": "📝",
+      "message": "[#new-interface] Add client clarifications to F-004",
+      "files": [
+        "docs/client/README.md",
+        "docs/client/features/F-004-new-interface.md",
+        "docs/client/features/F-004-new-interface.pdf",
+        "docs/client/meetings/2026-12-09-new-interface-details.md"
+      ]
+    },
+    {
+      "hash": "7a5ee8f",
+      "emoji": "📝",
+      "message": "[#new-interface] Add approved brief for the new interface",
+      "files": [
+        "docs/specs/new-interface.md"
+      ]
+    },
+    {
+      "hash": "d76eac6",
+      "emoji": "📝",
+      "message": "[#new-interface] Add spec for the new interface",
+      "files": [
+        "docs/specs/new-interface.md"
+      ]
+    },
+    {
+      "hash": "e15a6c5",
+      "emoji": "📝",
+      "message": "[#new-interface] Slice the new interface into three tickets",
+      "files": [
+        "docs/issues/NNN-chats-and-answer-sources.md",
+        "docs/issues/NNN-create-feed.md",
+        "docs/issues/NNN-window-settings-knowledge.md",
+        "docs/specs/new-interface.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "CONTEXT.md",
+      "change": "",
+      "additions": 6,
+      "deletions": 6
+    },
+    {
+      "path": "docs/adr/0006-discussion-document-written-by-notebook.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/adr/NNNN-several-discussions-per-project.md",
+      "change": "",
+      "additions": 19,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/client/README.md",
+      "change": "",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "docs/client/features/F-004-new-interface.md",
+      "change": "",
+      "additions": 8,
+      "deletions": 2
+    },
+    {
+      "path": "docs/client/features/F-004-new-interface.pdf",
+      "change": "",
+      "additions": 0,
+      "deletions": 0
+    },
+    {
+      "path": "docs/client/meetings/2026-12-09-new-interface-details.md",
+      "change": "",
+      "additions": 16,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/NNN-chats-and-answer-sources.md",
+      "change": "",
+      "additions": 29,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/NNN-create-feed.md",
+      "change": "",
+      "additions": 27,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/issues/NNN-window-settings-knowledge.md",
+      "change": "",
+      "additions": 30,
+      "deletions": 0,
+      "added": true
+    },
+    {
+      "path": "docs/specs/new-interface.md",
+      "change": "",
+      "additions": 180,
+      "deletions": 0,
+      "added": true
+    }
+  ]
+}
