@@ -1,6 +1,6 @@
 # Бриф: Новый интерфейс (F-004)
 
-- **Status:** draft — бриф утверждён 09.12.2026 после допроса, spec ниже ждёт разбивки
+- **Status:** sliced — NNN-window-settings-knowledge.md, NNN-chats-and-answer-sources.md, NNN-create-feed.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-004 — REQ-007…018, ACC-05…11; связанные F-002, F-003, NFR-002, NFR-003, NFR-006
