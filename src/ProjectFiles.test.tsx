@@ -57,19 +57,21 @@ describe("ProjectFiles", () => {
     render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
 
     const glossary = await fileItem("CONTEXT.md");
-    expect(within(glossary).getByText("в блокноте")).toBeInTheDocument();
-    expect(within(glossary).getByText("док")).toBeInTheDocument();
+    expect(glossary).not.toHaveTextContent("в блокноте");
+    expect(glossary).toHaveAttribute("title", "Техническая документация");
+    expect(glossary.querySelector(".tree-dot")).toHaveClass("tree-dot--docs");
 
     const decision = await fileItem("docs/adr/0001-rust-core.md");
     expect(within(decision).getByText("0001-rust-core.md")).toBeInTheDocument();
-    expect(within(decision).getByText("изменён — синхронизируйте")).toBeInTheDocument();
+    expect(within(decision).getByText("изменён")).toBeInTheDocument();
     expect(screen.getByText("adr")).toBeInTheDocument();
 
-    expect(within(await fileItem("src/api.ts")).getByText("код")).toBeInTheDocument();
+    expect(await fileItem("src/api.ts")).toHaveAttribute("title", "Код");
+    expect(screen.queryByText("в блокноте")).not.toBeInTheDocument();
 
     const requirements = await fileItem("docs/client/project.md");
-    expect(within(requirements).getByText("заказчик")).toHaveClass("kind-badge--client");
-    expect(within(await fileItem("docs/architecture.md")).getByText("док")).toBeInTheDocument();
+    expect(requirements.querySelector(".tree-dot")).toHaveClass("tree-dot--client");
+    expect(requirements).toHaveAttribute("title", "Документация заказчика");
     expect(screen.getByText("client")).toBeInTheDocument();
 
     expect(await fileItem("docs/issues/015-podcast-button.md")).toHaveTextContent("не в блокноте");
@@ -131,10 +133,10 @@ describe("ProjectFiles", () => {
 
     const scan = await fileItem("docs/client/scan.pdf");
     expect(within(scan).getByText("пропущен")).toBeInTheDocument();
-    expect(within(scan).getByText("заказчик")).toBeInTheDocument();
+    expect(scan.querySelector(".tree-dot")).toHaveClass("tree-dot--client");
     expect(within(scan).queryByRole("button")).not.toBeInTheDocument();
     const requirements = await fileItem("docs/client/project.md");
-    expect(within(requirements).getByText("в блокноте")).toBeInTheDocument();
+    expect(requirements).not.toHaveTextContent("в блокноте");
     expect(within(requirements).getByRole("button")).toBeInTheDocument();
     expect(screen.queryByText(/Документация заказчика — пропущен/)).not.toBeInTheDocument();
   });
@@ -161,12 +163,13 @@ describe("ProjectFiles", () => {
       synced ? listed.map((item) => (item.state === "changed" ? { ...item, state: "in_notebook" as const } : item)) : listed,
     );
     const { rerender } = render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
-    expect(within(await fileItem("docs/adr/0001-rust-core.md")).getByText("изменён — синхронизируйте")).toBeInTheDocument();
+    expect(within(await fileItem("docs/adr/0001-rust-core.md")).getByText("изменён")).toBeInTheDocument();
 
     synced = true;
     rerender(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={1} />);
 
-    expect(await within(await fileItem("docs/adr/0001-rust-core.md")).findByText("в блокноте")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("изменён")).not.toBeInTheDocument());
+    expect(await fileItem("docs/adr/0001-rust-core.md")).not.toHaveTextContent("в блокноте");
     expect([...calls]).toEqual(["D:\\LivingDocs", "D:\\LivingDocs"]);
   });
 
@@ -303,13 +306,16 @@ describe("ProjectFiles tree", () => {
     render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
     await fileItem("src/api.ts");
 
-    await user.click(screen.getByRole("button", { name: "Слои 3/3" }));
+    const layersButton = screen.getByRole("button", { name: "Слои" });
+    expect(layersButton).toHaveTextContent("3/3");
+    expect(layersButton).toHaveAttribute("aria-haspopup");
+    await user.click(layersButton);
     const layers = screen.getByRole("group", { name: "Слои" });
     expect(within(layers).getByRole("checkbox", { name: "Документация заказчика" })).toBeChecked();
     expect(within(layers).getByRole("checkbox", { name: "Техническая документация" })).toBeChecked();
     await user.click(within(layers).getByRole("checkbox", { name: "Код" }));
 
-    expect(screen.getByRole("button", { name: "Слои 2/3" })).toBeInTheDocument();
+    expect(layersButton).toHaveTextContent("2/3");
     expect(screen.queryByRole("treeitem", { name: "src/api.ts" })).not.toBeInTheDocument();
     expect(screen.queryByText("src")).not.toBeInTheDocument();
     expect(screen.getByRole("treeitem", { name: "docs/client/project.md" })).toBeInTheDocument();
@@ -319,21 +325,47 @@ describe("ProjectFiles tree", () => {
     expect(screen.queryByRole("group", { name: "Слои" })).not.toBeInTheDocument();
   });
 
+  it("marks the last child of each level, where the guide line turns into a corner", async () => {
+    mockFiles(() => listed);
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+
+    expect(await fileItem("src/App.tsx")).toHaveClass("tree-node--last");
+    expect(await fileItem("src/api.ts")).not.toHaveClass("tree-node--last");
+    expect(await fileItem("CONTEXT.md")).toHaveClass("tree-node--last");
+    expect(folderItem("src")).not.toHaveClass("tree-node--last");
+    expect(await fileItem("docs/architecture.md")).toHaveClass("tree-node--last");
+  });
+
+  it("marks the guide lines that lead to the answer's files, and drops them with the highlight", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+    const api = await fileItem("src/api.ts");
+
+    expect(api).toHaveClass("tree-node--hot");
+    expect(folderItem("src")).toHaveClass("tree-node--hot");
+    expect(folderItem("docs")).toHaveClass("tree-node--hot-after");
+    expect(folderItem("adr")).not.toHaveClass("tree-node--hot");
+
+    await user.click(screen.getByRole("button", { name: "Подсветка" }));
+    expect(api).not.toHaveClass("tree-node--hot");
+  });
+
   it("searches by path, keeping the folders on the way to a match", async () => {
     mockFiles(() => listed);
     const user = userEvent.setup();
     render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
     await fileItem("src/api.ts");
 
-    await user.type(screen.getByRole("searchbox", { name: "Поиск по файлам" }), "adr/0001");
+    await user.type(screen.getByRole("searchbox", { name: "Поиск по пути" }), "adr/0001");
 
     expect(treeItems()).toEqual(["docs/adr/0001-rust-core.md"]);
     expect(screen.getByText("adr")).toBeInTheDocument();
     expect(screen.getByText("docs")).toBeInTheDocument();
     expect(screen.queryByText("src")).not.toBeInTheDocument();
 
-    await user.clear(screen.getByRole("searchbox", { name: "Поиск по файлам" }));
-    await user.type(screen.getByRole("searchbox", { name: "Поиск по файлам" }), "нет такого");
+    await user.clear(screen.getByRole("searchbox", { name: "Поиск по пути" }));
+    await user.type(screen.getByRole("searchbox", { name: "Поиск по пути" }), "нет такого");
     expect(treeItems()).toEqual([]);
     expect(screen.getByText("Ничего не найдено")).toBeInTheDocument();
   });
@@ -381,12 +413,12 @@ describe("ProjectFiles tree", () => {
     const user = userEvent.setup();
     const { rerender } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
     await fileItem("src/api.ts");
-    await user.type(screen.getByRole("searchbox", { name: "Поиск по файлам" }), "adr");
+    await user.type(screen.getByRole("searchbox", { name: "Поиск по пути" }), "adr");
     expect(screen.queryByRole("treeitem", { name: "src/api.ts" })).not.toBeInTheDocument();
 
     rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={0} focusPath={{ path: "src/api.ts", id: 1 }} />);
 
     await waitFor(() => expect(within(screen.getByRole("treeitem", { name: "src/api.ts" })).getByRole("button")).toHaveFocus());
-    expect(screen.getByRole("searchbox", { name: "Поиск по файлам" })).toHaveValue("");
+    expect(screen.getByRole("searchbox", { name: "Поиск по пути" })).toHaveValue("");
   });
 });

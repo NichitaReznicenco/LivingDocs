@@ -11,7 +11,6 @@ import {
   projectFiles,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
-import { KIND_MARKS } from "./kinds";
 
 /** Typing a path fires a change per keystroke; each lookup reads every document of the project. */
 const TYPING_PAUSE_MS = 250;
@@ -28,12 +27,13 @@ type Filter = "all" | "answer" | "changed";
 
 type FileState = PackageFiles["state"];
 
-function stateText(state: FileState): string {
+/** The short label a row carries only while its file is not in the notebook; a file that is in it shows nothing. */
+function stateMark(state: FileState): string | null {
   switch (state) {
     case "in_notebook":
-      return "в блокноте";
+      return null;
     case "changed":
-      return "изменён — синхронизируйте";
+      return "изменён";
     case "not_in_notebook":
       return "не в блокноте";
     case "skipped":
@@ -42,6 +42,16 @@ function stateText(state: FileState): string {
       return "ошибка";
   }
 }
+
+const STATE_HINT: Record<FileState, string> = {
+  in_notebook: "в блокноте",
+  changed: "изменён — синхронизируйте",
+  not_in_notebook: "не в блокноте",
+  skipped: "пропущен",
+  failed: "ошибка",
+};
+
+const layerName = (kind: PackageKind) => LAYERS.find((layer) => layer.kind === kind)?.name ?? kind;
 
 /** A package that did not reach the notebook: its files are listed but cannot be opened from the catalog. */
 const leftOut = (state: FileState) => state === "skipped" || state === "failed";
@@ -116,47 +126,91 @@ function FolderView({
 }) {
   const folders = [...folder.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
   const files = [...folder.files].sort((a, b) => a.name.localeCompare(b.name));
+  const rows = [
+    ...folders.map((child) => ({ folder: child, hot: numbers !== null && holdsCited(child, numbers) })),
+    ...files.map((file) => ({ file, hot: numbers?.has(file.path) ?? false })),
+  ];
+  const after = rows.map(() => "");
+  // A row's lower guide stays lit while a later sibling is lit, so the flag is read from the end.
+  let later = false;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    after[index] = later ? " tree-node--hot-after" : "";
+    later = later || rows[index].hot;
+  }
   return (
     <ul role="group" className="tree-level">
-      {folders.map((child) => (
-        <li key={child.name} className={`tree-folder${numbers && holdsCited(child, numbers) ? " tree-folder--cited" : ""}`}>
-          <details open>
-            <summary>{child.name}</summary>
-            <FolderView folder={child} numbers={numbers} onOpen={onOpen} />
-          </details>
-        </li>
-      ))}
-      {files.map((file) => {
+      {rows.map((row, index) => {
+        const node = `tree-node${row.hot ? " tree-node--hot" : ""}${after[index]}${index === rows.length - 1 ? " tree-node--last" : ""}`;
+        if ("folder" in row) {
+          const child = row.folder;
+          return (
+            <li key={`d:${child.name}`} className={`${node} tree-folder${row.hot ? " tree-folder--cited" : ""}`}>
+              <details open>
+                <FolderSummary name={child.name} cited={row.hot} />
+                <FolderView folder={child} numbers={numbers} onOpen={onOpen} />
+              </details>
+            </li>
+          );
+        }
+        const file = row.file;
         const number = numbers?.get(file.path);
+        const mark = stateMark(file.state);
+        const layer = layerName(file.kind);
         return (
           <li
-            key={file.path}
+            key={`f:${file.path}`}
             role="treeitem"
             aria-label={file.path}
             data-path={file.path}
             tabIndex={-1}
-            className={`tree-file tree-file--${file.state}${number === undefined ? "" : " tree-file--cited"}`}
+            title={layer}
+            className={`${node} tree-file tree-file--${file.state}${number === undefined ? "" : " tree-file--cited"}`}
           >
+            <span aria-hidden="true" className={`tree-dot tree-dot--${file.kind}`} />
             {leftOut(file.state) ? (
               <span className="tree-open" title={leftOutTitle(file)}>
                 <span className="tree-name">{file.name}</span>
               </span>
             ) : (
-              <button type="button" className="tree-open" title={`${file.path} — пакет «${file.packageName}»`} onClick={() => onOpen(file.path)}>
+              <button
+                type="button"
+                className="tree-open"
+                title={`${file.path} — ${layer.toLowerCase()}, пакет «${file.packageName}», ${STATE_HINT[file.state]}`}
+                onClick={() => onOpen(file.path)}
+              >
                 <span className="tree-name">{file.name}</span>
               </button>
+            )}
+            {mark && (
+              <span className="tree-state" title={STATE_HINT[file.state]}>
+                {mark}
+              </span>
             )}
             {number !== undefined && (
               <span className="source-badge" aria-label={`Источник ${number}`} title={`Источник ${number} ответа`}>
                 {number}
               </span>
             )}
-            <span className={`kind-badge kind-badge--${file.kind}`}>{KIND_MARKS[file.kind]}</span>
-            <span className="tree-state">{stateText(file.state)}</span>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+/** The row of a folder: chevron, folder icon, name, and a dot when the answer's files lie inside. */
+function FolderSummary({ name, cited }: { name: string; cited: boolean }) {
+  return (
+    <summary>
+      <svg aria-hidden="true" className="tree-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m9 6 6 6-6 6" />
+      </svg>
+      <svg aria-hidden="true" className="tree-folder-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      </svg>
+      <span className="tree-name">{name}</span>
+      {cited && <span className="tree-folder-mark" title="Внутри есть источники ответа" />}
+    </summary>
   );
 }
 
@@ -212,11 +266,19 @@ function LayersMenu({ hidden, onToggle }: { hidden: Set<PackageKind>; onToggle: 
       <button
         type="button"
         className="files-tool"
+        aria-label="Слои"
+        title={`Слои: показано ${LAYERS.length - hidden.size} из ${LAYERS.length}`}
         aria-haspopup="true"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
       >
-        Слои {LAYERS.length - hidden.size}/{LAYERS.length}
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m12 3 9 5-9 5-9-5z" />
+          <path d="m3 13 9 5 9-5" />
+        </svg>
+        <span className="files-tool-count">
+          {LAYERS.length - hidden.size}/{LAYERS.length}
+        </span>
       </button>
       {open && (
         <div role="group" aria-label="Слои" className="layers-menu">
@@ -362,20 +424,51 @@ export function ProjectFiles({
 
   return (
     <section aria-label="Файлы проекта" className="files">
-      <h2>Файлы проекта</h2>
+      <h2 className="visually-hidden">Файлы проекта</h2>
       {requestedRoot === "" && <p className="files-note">Укажите папку проекта</p>}
       {answer?.state === "failed" && <p className="files-note">{answer.message}</p>}
       {listed && (
         <div className="files-tools">
-          <input
-            type="search"
-            className="files-search"
-            aria-label="Поиск по файлам"
-            placeholder="Поиск по пути"
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-          />
-          <div role="radiogroup" aria-label="Показать файлы" className="segmented segmented--three">
+          <div className="files-bar">
+            <div className="files-find">
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input
+                type="search"
+                className="files-search"
+                aria-label="Поиск по пути"
+                placeholder="Поиск"
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+              />
+            </div>
+            <LayersMenu
+              hidden={hiddenLayers}
+              onToggle={(kind) =>
+                setHiddenLayers((current) => {
+                  const next = new Set(current);
+                  if (!next.delete(kind)) next.add(kind);
+                  return next;
+                })
+              }
+            />
+            <button
+              type="button"
+              className="files-tool"
+              aria-label="Подсветка"
+              aria-pressed={highlight}
+              title="Подсветить файлы выбранного ответа в дереве"
+              onClick={() => setHighlight(!highlight)}
+            >
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m9 11-6 6v3h9l3-3" />
+                <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+              </svg>
+            </button>
+          </div>
+          <div role="radiogroup" aria-label="Показать файлы" className="segmented segmented--three files-segments">
             {(
               [
                 ["all", "Все"],
@@ -395,33 +488,12 @@ export function ProjectFiles({
               </button>
             ))}
           </div>
-          <div className="files-options">
-            <LayersMenu
-              hidden={hiddenLayers}
-              onToggle={(kind) =>
-                setHiddenLayers((current) => {
-                  const next = new Set(current);
-                  if (!next.delete(kind)) next.add(kind);
-                  return next;
-                })
-              }
-            />
-            <button
-              type="button"
-              className="files-tool"
-              aria-pressed={highlight}
-              title="Подсветить файлы выбранного ответа"
-              onClick={() => setHighlight(!highlight)}
-            >
-              Подсветка
-            </button>
-          </div>
         </div>
       )}
       {listed && (
         <div role="tree" aria-label="Дерево файлов" className="tree" ref={tree}>
           <details open className="tree-root">
-            <summary>{folderName}</summary>
+            <FolderSummary name={folderName} cited={false} />
             <FolderView folder={buildTree(visible)} numbers={highlight ? numbers : null} onOpen={open} />
           </details>
         </div>
