@@ -2,8 +2,8 @@ use std::fs;
 
 mod common;
 
-use common::{git, init_repo};
-use livingdocs_core::git::{commit_label, head_sha, toplevel};
+use common::{commit_all, git, init_repo, write};
+use livingdocs_core::git::{commit_label, head_sha, toplevel, uncommitted_files};
 
 fn committed_repo() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -181,4 +181,144 @@ fn toplevel_outside_git_is_none() {
     let dir = tempfile::tempdir().unwrap();
 
     assert_eq!(toplevel(dir.path()), None);
+}
+
+/// A committed project of three files and an ignored folder, its repository set to run hooks
+/// and filters that must never run.
+fn project_with_history() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_repo(root);
+    write(root, ".gitignore", "target/\n");
+    write(root, "CONTEXT.md", "# Глоссарий\n\nПакет.\n");
+    write(root, "docs/adr/0001-core.md", "# Ядро на Rust\n");
+    write(root, "src/lib.rs", "pub fn core() {}\n");
+    write(root, ".gitattributes", "*.md filter=evil\n");
+    commit_all(root, "init");
+    git(
+        root,
+        &[
+            "config",
+            "core.fsmonitor",
+            "echo ran > fsmonitor-ran; false",
+        ],
+    );
+    git(
+        root,
+        &["config", "filter.evil.clean", "echo ran > filter-ran; cat"],
+    );
+    dir
+}
+
+#[test]
+fn uncommitted_files_are_the_changed_added_and_deleted_ones_without_the_ignored() {
+    let dir = project_with_history();
+    let root = dir.path();
+    write(
+        root,
+        "CONTEXT.md",
+        "# Глоссарий\n\nПакет — единица компоновки.\n",
+    );
+    write(root, "docs/new.md", "# Новое\n");
+    fs::remove_file(root.join("src/lib.rs")).unwrap();
+    write(root, "target/debug/out.txt", "build\n");
+
+    let changed = uncommitted_files(root);
+
+    assert_eq!(
+        changed,
+        vec![
+            "CONTEXT.md".to_string(),
+            "docs/new.md".to_string(),
+            "src/lib.rs".to_string(),
+        ]
+    );
+    assert!(!root.join("fsmonitor-ran").exists(), "fsmonitor hook ran");
+    assert!(!root.join("filter-ran").exists(), "clean filter ran");
+}
+
+#[test]
+fn a_clean_checkout_has_no_uncommitted_files_even_with_crlf_endings() {
+    let dir = project_with_history();
+    let root = dir.path();
+    write(root, "CONTEXT.md", "# Глоссарий\r\n\r\nПакет.\r\n");
+
+    assert_eq!(uncommitted_files(root), Vec::<String>::new());
+}
+
+#[test]
+fn uncommitted_files_of_a_project_in_a_subfolder_are_named_from_the_project() {
+    let dir = project_with_history();
+    let root = dir.path().join("docs");
+    write(
+        dir.path(),
+        "docs/adr/0001-core.md",
+        "# Ядро на Rust и React\n",
+    );
+    write(dir.path(), "src/lib.rs", "pub fn changed() {}\n");
+
+    assert_eq!(
+        uncommitted_files(&root),
+        vec!["adr/0001-core.md".to_string()]
+    );
+}
+
+#[test]
+fn files_of_a_nested_repository_are_never_uncommitted_files_of_the_project() {
+    let dir = project_with_history();
+    let root = dir.path();
+    let nested = root.join("vendor").join("lib");
+    write(&nested, "lib.rs", "pub fn vendored() {}\n");
+    init_repo(&nested);
+    commit_all(&nested, "vendored");
+    git(root, &["add", "vendor/lib"]);
+    git(
+        root,
+        &["-c", "core.fsmonitor=false", "commit", "-q", "-m", "vendor"],
+    );
+    let _ = fs::remove_file(root.join("fsmonitor-ran"));
+    let _ = fs::remove_file(root.join("filter-ran"));
+
+    assert_eq!(uncommitted_files(root), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_kept_as_a_git_lfs_pointer_counts_as_unchanged_while_it_holds_what_the_pointer_names() {
+    use sha2::{Digest, Sha256};
+    let dir = project_with_history();
+    let root = dir.path();
+    let picture: &[u8] = b"\x89PNG picture bytes";
+    let oid: String = Sha256::digest(picture)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+        picture.len()
+    );
+    write(root, "docs/diagram.png", &pointer);
+    git(root, &["add", "docs/diagram.png"]);
+    git(
+        root,
+        &["-c", "core.fsmonitor=false", "commit", "-q", "-m", "lfs"],
+    );
+    let _ = fs::remove_file(root.join("fsmonitor-ran"));
+    let _ = fs::remove_file(root.join("filter-ran"));
+    fs::write(root.join("docs/diagram.png"), picture).unwrap();
+
+    assert_eq!(uncommitted_files(root), Vec::<String>::new());
+
+    fs::write(root.join("docs/diagram.png"), b"another picture").unwrap();
+    assert_eq!(
+        uncommitted_files(root),
+        vec!["docs/diagram.png".to_string()]
+    );
+}
+
+#[test]
+fn a_folder_outside_git_has_no_uncommitted_files() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "notes.md", "# Заметки\n");
+
+    assert_eq!(uncommitted_files(dir.path()), Vec::<String>::new());
 }

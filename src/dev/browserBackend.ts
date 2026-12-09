@@ -2,9 +2,15 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 
 import type {
   Accounts,
+  AnswerSource,
+  ChatAnswer,
+  ChatEntry,
+  Citation,
   ConsentState,
+  DocumentDraft,
   DocumentView,
   EditProposal,
+  EditsWritten,
   KnowledgeStatus,
   PackageFiles,
   Remark,
@@ -88,6 +94,128 @@ function now(): string {
   return new Date().toISOString();
 }
 
+const TITLE_CHARS = 40;
+const NEW_CHAT_TITLE = "Новый чат";
+const CHANGED_FILES = ["src/ChatPanel.tsx", "CONTEXT.md"];
+
+/** A chat as the browser backend keeps it: `title` is its own name, null while it takes the first question's. */
+type StoredChat = { id: string; title: string | null; created_at: string; archived: boolean; remarks: Remark[] };
+
+/** The first question cut to about 40 characters at a word boundary, as the app names a chat. */
+function titleFrom(question: string): string {
+  const text = question.trim().replace(/\s+/g, " ");
+  if (text.length <= TITLE_CHARS) return text;
+  const cut = text.slice(0, TITLE_CHARS);
+  const space = cut.lastIndexOf(" ");
+  return (space > 0 ? cut.slice(0, space) : cut).trimEnd();
+}
+
+function chatTitle(chat: StoredChat): string {
+  const first = chat.remarks.find((remark) => remark.kind === "question");
+  return chat.title ?? (first ? titleFrom(first.text) : NEW_CHAT_TITLE);
+}
+
+function toEntry(chat: StoredChat): ChatEntry {
+  const last = chat.remarks[chat.remarks.length - 1];
+  return { id: chat.id, title: chatTitle(chat), created_at: chat.created_at, last_at: last?.at ?? chat.created_at, archived: chat.archived };
+}
+
+const SYNC_SOURCE: AnswerSource = {
+  number: 1,
+  path: "crates/livingdocs-core/src/sync.rs",
+  package: "Код: crates",
+  kind: "code",
+  lines: [{ from: 40, to: 72 }],
+  footnotes: [1, 2],
+};
+const ARCHITECTURE_SOURCE: AnswerSource = {
+  number: 2,
+  path: "docs/architecture.md",
+  package: "Обзор проекта",
+  kind: "docs",
+  lines: [{ from: 12, to: 20 }],
+  footnotes: [3],
+};
+const GLOSSARY_SOURCE: AnswerSource = {
+  number: 3,
+  path: null,
+  package: "Глоссарий домена",
+  kind: "docs",
+  lines: [],
+  footnotes: [4],
+};
+const DEMO_SOURCES: AnswerSource[] = [SYNC_SOURCE, ARCHITECTURE_SOURCE, GLOSSARY_SOURCE];
+const PACKAGE_SOURCE: AnswerSource = {
+  number: 1,
+  path: "CONTEXT.md",
+  package: "Глоссарий домена",
+  kind: "docs",
+  lines: [{ from: 5, to: 9 }],
+  footnotes: [1],
+};
+
+const citationOf = (source: AnswerSource, cited_text: string): Citation => ({
+  number: source.number,
+  package: source.package,
+  kind: source.kind,
+  commit: "abc1234",
+  built_at: "2026-12-09 10:00 +02:00",
+  cited_text,
+  page: null,
+});
+
+const DEMO_CITATIONS: Citation[] = [
+  citationOf(SYNC_SOURCE, "Синхронизация запускается после тихой паузы в файлах проекта."),
+  citationOf(ARCHITECTURE_SOURCE, "Ядро на Rust, блокнот через notebooklm-py."),
+  citationOf(GLOSSARY_SOURCE, "Пакет — набор файлов одного вида, который уходит в блокнот целиком."),
+];
+
+const DEMO_ANSWER =
+  "Синхронизация идёт после тихой паузы в файлах [1] и по кнопке в шапке [1]. Устройство описано в архитектуре [2], а термины — в глоссарии [3].";
+
+function demoAnswer(): ChatAnswer {
+  return { answer: DEMO_ANSWER, citations: DEMO_CITATIONS, sources: DEMO_SOURCES };
+}
+
+function atLocal(daysAgo: number, hour: number, minute: number): string {
+  const date = new Date();
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo, hour, minute).toISOString();
+}
+
+/** Two chats with a history, one of them from yesterday, so the list shows its day groups. */
+function seededChats(): StoredChat[] {
+  const earlier = atLocal(1, 15, 30);
+  const today = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  return [
+    {
+      id: "1",
+      title: null,
+      created_at: earlier,
+      archived: false,
+      remarks: [
+        { kind: "question", text: "Что такое пакет в LivingDocs?", citations: [], at: earlier },
+        {
+          kind: "answer",
+          text: "Пакет — набор файлов одного вида, который уходит в блокнот целиком [1].",
+          citations: [citationOf(PACKAGE_SOURCE, "Пакет — набор файлов одного вида, который уходит в блокнот целиком.")],
+          at: earlier,
+          sources: [PACKAGE_SOURCE],
+        },
+      ],
+    },
+    {
+      id: "2",
+      title: null,
+      created_at: today,
+      archived: false,
+      remarks: [
+        { kind: "question", text: "Как синхронизируется проект?", citations: [], at: today },
+        { kind: "answer", text: DEMO_ANSWER, citations: DEMO_CITATIONS, at: today, sources: DEMO_SOURCES },
+      ],
+    },
+  ];
+}
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function installBrowserBackend(params: URLSearchParams) {
@@ -96,7 +224,28 @@ export function installBrowserBackend(params: URLSearchParams) {
   const consents = new Map<string, ConsentState>();
   const editConsents = new Map<string, ConsentState>();
   const syncs = new Map<string, { startedAt: number; finishedAt: string | null }>();
-  let remarks: Remark[] = [];
+  const chatsByRoot = new Map<string, StoredChat[]>([[ROOT, seededChats()]]);
+  let nextChatId = 3;
+
+  const chatsOf = (root: unknown): StoredChat[] => {
+    const key = String(root);
+    if (!chatsByRoot.has(key)) chatsByRoot.set(key, []);
+    return chatsByRoot.get(key) as StoredChat[];
+  };
+  const chatOf = (root: unknown, id: unknown): StoredChat => {
+    const found = chatsOf(root).find((chat) => chat.id === id);
+    if (!found) throw { kind: "internal", message: `Чат ${String(id)} не найден` };
+    return found;
+  };
+  /** Keeps remarks in a chat; a remark brings an archived chat back among the active. */
+  const keep = (root: unknown, id: unknown, ...added: Remark[]) => {
+    const chat = chatOf(root, id);
+    chat.remarks.push(...added);
+    chat.archived = false;
+  };
+  const matches = (chat: StoredChat, text: string) =>
+    text === "" ||
+    [chatTitle(chat), ...chat.remarks.map((remark) => remark.text)].some((part) => part.toLowerCase().includes(text.toLowerCase()));
 
   const notebookConsent = (root: string) =>
     consents.get(root) ?? consentFrom(params.get("consent"), { allowed: true, answered: true, problem: null });
@@ -176,20 +325,71 @@ export function installBrowserBackend(params: URLSearchParams) {
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
-    discussion: () => ({ remarks }),
-    ask_in_discussion: async ({ question }) => {
-      await pause(800);
-      const text = `Демонстрационный ответ на «${String(question)}»: блокнот отвечает по документам и коду проекта.`;
-      remarks = [
-        ...remarks,
-        { kind: "question", text: String(question), citations: [], at: now() },
-        { kind: "answer", text, citations: [], at: now() },
-      ];
-      return { answer: text, citations: [], ...(failing ? { knowledge_may_be_stale: true } : {}) };
+    chats: ({ root, text, archived }) =>
+      chatsOf(root)
+        .filter((chat) => chat.archived === archived && matches(chat, String(text)))
+        .map(toEntry)
+        .sort((a, b) => b.last_at.localeCompare(a.last_at)),
+    create_chat: ({ root }) => {
+      const chat: StoredChat = { id: String(nextChatId++), title: null, created_at: now(), archived: false, remarks: [] };
+      chatsOf(root).push(chat);
+      return toEntry(chat);
     },
-    new_discussion: () => {
-      remarks = [];
+    rename_chat: ({ root, chat, title }) => {
+      chatOf(root, chat).title = String(title).trim() || null;
       return null;
+    },
+    archive_chat: ({ root, chat, archived }) => {
+      chatOf(root, chat).archived = archived as boolean;
+      return null;
+    },
+    delete_chat: ({ root, chat }) => {
+      chatsByRoot.set(
+        String(root),
+        chatsOf(root).filter((stored) => stored.id !== chat),
+      );
+      return null;
+    },
+    start_chats_over: () => {
+      throw { kind: "refused", message: "Запись чатов не повреждена: начинать заново нечего" };
+    },
+    changed_files: () => CHANGED_FILES,
+    discussion: ({ root, chat }) => ({ remarks: chatOf(root, chat).remarks }),
+    ask_in_discussion: async ({ root, chat, question }) => {
+      await pause(800);
+      const answer: ChatAnswer = { ...demoAnswer(), ...(failing ? { knowledge_may_be_stale: true } : {}) };
+      keep(
+        root,
+        chat,
+        { kind: "question", text: String(question), citations: [], at: now() },
+        { kind: "answer", text: answer.answer, citations: answer.citations, at: now(), sources: answer.sources },
+      );
+      return answer;
+    },
+    summarize_project: async ({ root, chat }) => {
+      await pause(800);
+      const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
+      keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now() });
+      return { answer, warnings: [] };
+    },
+    draft_document: async ({ path }): Promise<DocumentDraft> => {
+      await pause(800);
+      const text = "# Решение\n\nДемонстрационный документ браузерного режима.\n";
+      return { path: String(path), text, base_hash: null, diff: [{ kind: "added", lines: text.trimEnd().split("\n") }], warnings: [] };
+    },
+    write_draft: ({ root, chat, draft }) => {
+      keep(root, chat, { kind: "document", text: (draft as DocumentDraft).path, citations: [], at: now() });
+      return null;
+    },
+    write_edits: ({ root, chat, proposal }): EditsWritten => {
+      const summary = "Правки не внесены: в демонстрации их нет.";
+      keep(root, chat, { kind: "edits", text: summary, citations: [], at: now() });
+      return {
+        edits: [],
+        counts: { proposed: (proposal as EditProposal).edits.length, written: 0, rejected: 0, dropped: 0 },
+        summary,
+        warnings: [],
+      };
     },
     latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),

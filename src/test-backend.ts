@@ -1,6 +1,6 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 
-import type { Accounts, ConsentState, KnowledgeStatus, Settings } from "./api";
+import type { Accounts, ChatEntry, ConsentState, KnowledgeStatus, Settings } from "./api";
 
 /** Test-only: the backend the whole window talks to, each command overridable by a test. */
 export type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
@@ -25,7 +25,15 @@ export const SIGNED_IN: Accounts = {
   claude_code: { state: "found", version: "2.1.3" },
 };
 
-const consentAnswer = ({ allowed }: Record<string, unknown>): ConsentState => ({
+export const FIRST_CHAT: ChatEntry = {
+  id: "1",
+  title: "Новый чат",
+  created_at: "2026-12-09T09:00:00+02:00",
+  last_at: "2026-12-09T09:00:00+02:00",
+  archived: false,
+};
+
+const consentAnswer =({ allowed }: Record<string, unknown>): ConsentState => ({
   allowed: allowed as boolean,
   answered: true,
   problem: null,
@@ -43,6 +51,13 @@ export const WINDOW: Handlers = {
   knowledge_status: () => FRESH,
   accounts: () => SIGNED_IN,
   project_files: () => [],
+  chats: () => [FIRST_CHAT],
+  create_chat: () => FIRST_CHAT,
+  rename_chat: () => null,
+  archive_chat: () => null,
+  delete_chat: () => null,
+  start_chats_over: () => "D:\\LivingDocs\\chats.damaged.json",
+  changed_files: () => [],
   discussion: () => ({ remarks: [] }),
   latest_report: () => null,
   analysis_state: () => ({ state: "idle" }),

@@ -24,6 +24,7 @@ struct Project {
     root: PathBuf,
     manifests: FileManifestStore,
     discussions: FileDiscussionStore,
+    chat: String,
 }
 
 fn project() -> Project {
@@ -49,6 +50,7 @@ fn project() -> Project {
     Project {
         manifests: FileManifestStore::new(data.join("manifests")),
         discussions: FileDiscussionStore::new(data.join("discussions")),
+        chat: first_chat(&root, &data),
         root,
         _dir: dir,
     }
@@ -117,7 +119,7 @@ impl Project {
             &self.root,
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
             &mut |step| steps.push(step),
         );
@@ -138,7 +140,7 @@ impl Project {
             question,
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
         )
         .unwrap();
@@ -150,7 +152,7 @@ impl Project {
             "docs/decision.md",
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             &mut |_| {},
         )
         .unwrap();
@@ -671,13 +673,16 @@ fn a_summary_is_kept_as_a_summary_remark_with_its_citations_and_no_question() {
     let data = project.root.parent().unwrap().join("data");
     let read_anew = FileDiscussionStore::new(data.join("discussions"));
     assert_eq!(
-        read_discussion(&project.root, &read_anew).unwrap().remarks,
+        read_discussion(&project.root, &read_anew.chat(&project.chat))
+            .unwrap()
+            .remarks,
         vec![Remark {
             kind: RemarkKind::Summary,
             text: SUMMARY.into(),
             citations: summary.answer.citations.clone(),
             at: "2026-11-27T12:00:00+02:00".into(),
             rejected: Vec::new(),
+            sources: Vec::new(),
         }]
     );
 }
@@ -747,7 +752,9 @@ fn a_summary_footnote_on_the_materials_leads_to_the_lines_of_the_report_file() {
     );
     let data = project.root.parent().unwrap().join("data");
     let read_anew = FileDiscussionStore::new(data.join("discussions"));
-    let remarks = read_discussion(&project.root, &read_anew).unwrap().remarks;
+    let remarks = read_discussion(&project.root, &read_anew.chat(&project.chat))
+        .unwrap()
+        .remarks;
     assert_eq!(remarks.len(), 1, "{remarks:?}");
     assert_eq!(remarks[0].citations, *cited);
 }
@@ -803,7 +810,7 @@ fn a_summary_the_notebook_did_not_answer_is_not_kept() {
         "{error:?}"
     );
     assert_eq!(
-        read_discussion(&project.root, &project.discussions)
+        read_discussion(&project.root, &project.discussions.chat(&project.chat))
             .unwrap()
             .remarks,
         vec![]
@@ -973,4 +980,15 @@ fn a_notebook_synced_on_a_later_commit_than_the_one_checked_out_is_marked_withou
                 .to_string()
         ]
     );
+}
+
+/// The chat the project's discussion goes on in: the first one, made before anything is asked.
+fn first_chat(root: &std::path::Path, data: &std::path::Path) -> String {
+    livingdocs_core::discussion::create_chat(
+        root,
+        &FileDiscussionStore::new(data.join("discussions")),
+        chrono::DateTime::parse_from_rfc3339("2026-11-27T11:00:00+02:00").unwrap(),
+    )
+    .unwrap()
+    .id
 }

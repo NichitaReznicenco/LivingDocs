@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chrono::{DateTime, FixedOffset, Timelike};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::analysis::{MismatchReport, SavedReport};
-use crate::chat::{self, ChatAnswer, Citation, ReportMaterials};
+use crate::chat::{self, AnswerSource, ChatAnswer, Citation, ReportMaterials};
 use crate::citing;
 use crate::composer::is_pdf;
 use crate::document::Catalog;
@@ -39,7 +40,8 @@ pub struct Discussion {
 }
 
 /// `citations` are empty for a question; `at` is RFC 3339; `rejected` are the edits an outcome of
-/// edits tells the next run of the edit model not to propose again, and are empty otherwise.
+/// edits tells the next run of the edit model not to propose again, and are empty otherwise;
+/// `sources` are an answer's files as they were found when it came, never found again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remark {
     pub kind: RemarkKind,
@@ -48,6 +50,8 @@ pub struct Remark {
     pub at: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<RejectedEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<AnswerSource>,
 }
 
 /// An edit the person rejected, as the model proposed it.
@@ -78,9 +82,76 @@ pub enum DiscussionError {
     Corrupt { path: PathBuf, reason: String },
     #[error("обсуждение {} недоступно: {reason}", .path.display())]
     Io { path: PathBuf, reason: String },
+    #[error("чата больше нет — возможно, его удалили")]
+    ChatNotFound { id: String },
 }
 
-/// One JSON file per project in `dir`, named by the SHA-256 of the project key.
+/// A chat as the window lists it: `title` is the name given, else the first question cut to
+/// about 40 characters, else «Новый чат»; `last_at` is the time of its last remark, or of its
+/// creation while it has none; both times RFC 3339.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatEntry {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub last_at: String,
+    pub archived: bool,
+}
+
+/// Which chats to list: those whose name or any remark holds `text`, whatever the case (all of
+/// them for an empty one), among the archived or among the active.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatQuery<'q> {
+    pub text: &'q str,
+    pub archived: bool,
+}
+
+/// The record of a project's chats: `next_id` never goes back, so a new chat never takes the id
+/// of a deleted one, which a window may still hold.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Chats {
+    next_id: u64,
+    chats: Vec<StoredChat>,
+}
+
+/// `title` is `None` until the chat is given a name of its own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredChat {
+    id: String,
+    title: Option<String>,
+    created_at: String,
+    archived: bool,
+    remarks: Vec<Remark>,
+}
+
+impl Chats {
+    fn add(&mut self, created_at: String, remarks: Vec<Remark>) -> &StoredChat {
+        self.next_id += 1;
+        self.chats.push(StoredChat {
+            id: self.next_id.to_string(),
+            title: None,
+            created_at,
+            archived: false,
+            remarks,
+        });
+        self.chats.last().expect("a chat was just added")
+    }
+
+    fn find_mut(&mut self, id: &str) -> Result<&mut StoredChat, DiscussionError> {
+        self.chats
+            .iter_mut()
+            .find(|chat| chat.id == id)
+            .ok_or_else(|| chat_not_found(id))
+    }
+}
+
+fn chat_not_found(id: &str) -> DiscussionError {
+    DiscussionError::ChatNotFound { id: id.to_string() }
+}
+
+/// One JSON file of chats per project in `dir`, named by the SHA-256 of the project key. The one
+/// discussion an earlier version kept, `<name>.json` beside it, is read as the first chat until the
+/// chats are first written, and is left on disk.
 #[derive(Debug, Clone)]
 pub struct FileDiscussionStore {
     dir: PathBuf,
@@ -91,38 +162,150 @@ impl FileDiscussionStore {
         Self { dir: dir.into() }
     }
 
-    /// A project never discussed has an empty discussion; an unreadable one is an error naming
-    /// its file, so a damaged record is never taken for an empty one and overwritten by the next
-    /// question.
-    pub(crate) fn load(&self, project_key: &Path) -> Result<Discussion, DiscussionError> {
-        let path = self.path_for(project_key);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Discussion::default());
-            }
-            Err(error) => return Err(io_error(path, &error)),
-        };
-        serde_json::from_str(&text).map_err(|error| DiscussionError::Corrupt {
-            path,
-            reason: error.to_string(),
-        })
+    /// The discussion of one chat, for the operations that read and keep remarks.
+    pub fn chat(&self, id: &str) -> ChatStore<'_> {
+        ChatStore {
+            store: self,
+            id: id.to_string(),
+        }
     }
 
-    /// Replaced whole, so a crash never leaves half a discussion behind.
-    pub(crate) fn save(
+    /// A project never discussed has no chats; an unreadable record is an error naming its file,
+    /// so a damaged one is never taken for an empty one and overwritten by the next question.
+    fn load_chats(&self, project_key: &Path) -> Result<Chats, DiscussionError> {
+        let path = self.chats_path(project_key);
+        if let Some(chats) = read_json(&path)? {
+            return Ok(chats);
+        }
+        let mut chats = Chats::default();
+        let earlier: Option<Discussion> = read_json(&self.legacy_path(project_key))?;
+        if let Some(earlier) = earlier.filter(|earlier| !earlier.remarks.is_empty()) {
+            let created_at = earlier.remarks[0].at.clone();
+            chats.add(created_at, earlier.remarks);
+        }
+        Ok(chats)
+    }
+
+    /// Replaced whole, so a crash never leaves half a record behind.
+    fn save_chats(&self, project_key: &Path, chats: &Chats) -> Result<(), DiscussionError> {
+        let path = self.chats_path(project_key);
+        write_json_atomically(&path, chats).map_err(|error| io_error(path, &error))
+    }
+
+    /// Reads the record, lets `change` change it and writes it back when it succeeds, all under
+    /// one lock of the app: the chats of a project share one file, and a change made meanwhile
+    /// by another command would otherwise be written over.
+    fn change<T>(
         &self,
         project_key: &Path,
-        discussion: &Discussion,
-    ) -> Result<(), DiscussionError> {
-        let path = self.path_for(project_key);
-        write_json_atomically(&path, discussion).map_err(|error| io_error(path, &error))
+        change: impl FnOnce(&mut Chats) -> Result<T, DiscussionError>,
+    ) -> Result<T, DiscussionError> {
+        let _held = CHANGES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut chats = self.load_chats(project_key)?;
+        let changed = change(&mut chats)?;
+        self.save_chats(project_key, &chats)?;
+        Ok(changed)
     }
 
-    fn path_for(&self, project_key: &Path) -> PathBuf {
+    /// Moves a damaged record of chats to a free name beside it and starts an empty one; a
+    /// damaged discussion of an earlier version is left where it is, since a record of chats now
+    /// stands in for it. Refused while the record reads well.
+    fn start_over(&self, project_key: &Path) -> Result<PathBuf, SyncError> {
+        let _held = CHANGES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let damaged = match self.load_chats(project_key) {
+            Ok(_) => return Err(SyncError::Refused(SOUND_RECORD.to_string())),
+            Err(DiscussionError::Corrupt { path, .. }) => path,
+            Err(error) => return Err(error.into()),
+        };
+        let kept = if damaged == self.chats_path(project_key) {
+            let kept = (1..)
+                .map(|n| damaged.with_extension(format!("damaged-{n}.json")))
+                .find(|candidate| !candidate.exists())
+                .expect("some name beside the record is free");
+            fs::rename(&damaged, &kept).map_err(|error| io_error(damaged.clone(), &error))?;
+            kept
+        } else {
+            damaged
+        };
+        self.save_chats(project_key, &Chats::default())?;
+        Ok(kept)
+    }
+
+    fn chats_path(&self, project_key: &Path) -> PathBuf {
+        self.dir
+            .join(format!("{}.chats.json", project_key_name(project_key)))
+    }
+
+    fn legacy_path(&self, project_key: &Path) -> PathBuf {
         self.dir
             .join(format!("{}.json", project_key_name(project_key)))
     }
+}
+
+/// `None` for a file that is not there.
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, DiscussionError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(path.to_path_buf(), &error)),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|error| DiscussionError::Corrupt {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        })
+}
+
+/// The discussion of one chat of a project's record: what a question, a summary, a draft and
+/// edits read and keep. Keeping remarks in an archived chat brings it back among the active.
+#[derive(Debug, Clone)]
+pub struct ChatStore<'s> {
+    store: &'s FileDiscussionStore,
+    id: String,
+}
+
+impl ChatStore<'_> {
+    pub(crate) fn load(&self, project_key: &Path) -> Result<Discussion, DiscussionError> {
+        let mut chats = self.store.load_chats(project_key)?;
+        let chat = chats.find_mut(&self.id)?;
+        Ok(Discussion {
+            remarks: std::mem::take(&mut chat.remarks),
+        })
+    }
+
+    /// Adds `remarks` after those the chat holds now, whatever was kept since it was read.
+    pub(crate) fn keep(
+        &self,
+        project_key: &Path,
+        remarks: Vec<Remark>,
+    ) -> Result<(), DiscussionError> {
+        self.store.change(project_key, |chats| {
+            let chat = chats.find_mut(&self.id)?;
+            chat.remarks.extend(remarks);
+            chat.archived = false;
+            Ok(())
+        })
+    }
+}
+
+/// Held while a record of chats is read, changed and written back.
+static CHANGES: Mutex<()> = Mutex::new(());
+
+const SOUND_RECORD: &str = "Чаты проекта читаются — начинать заново нечего";
+
+/// Sets a damaged record of chats aside and starts an empty one; returns where the damaged one
+/// is kept: beside the record under a name of its own, or, for a damaged discussion of an earlier
+/// version, where it lies. Refused while the record reads well.
+pub fn start_chats_over(
+    root: &Path,
+    discussions: &FileDiscussionStore,
+) -> Result<PathBuf, SyncError> {
+    discussions.start_over(&project_key(root)?)
 }
 
 fn io_error(path: PathBuf, error: &io::Error) -> DiscussionError {
@@ -132,11 +315,126 @@ fn io_error(path: PathBuf, error: &io::Error) -> DiscussionError {
     }
 }
 
-pub fn read_discussion(
+pub fn read_discussion(root: &Path, chat: &ChatStore<'_>) -> Result<Discussion, SyncError> {
+    Ok(chat.load(&project_key(root)?)?)
+}
+
+/// The project's chats `query` picks, newest last remark first.
+pub fn list_chats(
     root: &Path,
     discussions: &FileDiscussionStore,
-) -> Result<Discussion, SyncError> {
-    Ok(discussions.load(&project_key(root)?)?)
+    query: &ChatQuery<'_>,
+) -> Result<Vec<ChatEntry>, SyncError> {
+    let chats = discussions.load_chats(&project_key(root)?)?;
+    let text = query.text.trim().to_lowercase();
+    let mut listed: Vec<(Option<DateTime<FixedOffset>>, ChatEntry)> = chats
+        .chats
+        .iter()
+        .filter(|chat| chat.archived == query.archived)
+        .map(|chat| (chat, chat_entry(chat)))
+        .filter(|(chat, entry)| {
+            text.is_empty()
+                || entry.title.to_lowercase().contains(&text)
+                || chat
+                    .remarks
+                    .iter()
+                    .any(|remark| remark.text.to_lowercase().contains(&text))
+        })
+        .map(|(_, entry)| (DateTime::parse_from_rfc3339(&entry.last_at).ok(), entry))
+        .collect();
+    listed.sort_by(|(left, _), (right, _)| right.cmp(left));
+    Ok(listed.into_iter().map(|(_, entry)| entry).collect())
+}
+
+/// An empty chat, active and named «Новый чат».
+pub fn create_chat(
+    root: &Path,
+    discussions: &FileDiscussionStore,
+    at: DateTime<FixedOffset>,
+) -> Result<ChatEntry, SyncError> {
+    let entry = discussions.change(&project_key(root)?, |chats| {
+        Ok(chat_entry(chats.add(at.to_rfc3339(), Vec::new())))
+    })?;
+    Ok(entry)
+}
+
+/// Gives the chat a name of its own; a blank one gives back the name of its first question.
+pub fn rename_chat(
+    root: &Path,
+    discussions: &FileDiscussionStore,
+    id: &str,
+    title: &str,
+) -> Result<(), SyncError> {
+    let title = title.trim();
+    Ok(discussions.change(&project_key(root)?, |chats| {
+        chats.find_mut(id)?.title = (!title.is_empty()).then(|| title.to_string());
+        Ok(())
+    })?)
+}
+
+/// Puts the chat into the archive or brings it back among the active.
+pub fn archive_chat(
+    root: &Path,
+    discussions: &FileDiscussionStore,
+    id: &str,
+    archived: bool,
+) -> Result<(), SyncError> {
+    Ok(discussions.change(&project_key(root)?, |chats| {
+        chats.find_mut(id)?.archived = archived;
+        Ok(())
+    })?)
+}
+
+/// Forgets the chat and its remarks; documents written from it stay in the project.
+pub fn delete_chat(
+    root: &Path,
+    discussions: &FileDiscussionStore,
+    id: &str,
+) -> Result<(), SyncError> {
+    Ok(discussions.change(&project_key(root)?, |chats| {
+        chats.find_mut(id)?;
+        chats.chats.retain(|chat| chat.id != id);
+        Ok(())
+    })?)
+}
+
+const NEW_CHAT_TITLE: &str = "Новый чат";
+
+/// The length a chat's name taken from its first question is cut to.
+const TITLE_CHARS: usize = 40;
+
+fn chat_entry(chat: &StoredChat) -> ChatEntry {
+    let title = chat.title.clone().unwrap_or_else(|| {
+        chat.remarks
+            .iter()
+            .find(|remark| remark.kind == RemarkKind::Question)
+            .map_or_else(|| NEW_CHAT_TITLE.to_string(), |first| title_of(&first.text))
+    });
+    ChatEntry {
+        id: chat.id.clone(),
+        title,
+        created_at: chat.created_at.clone(),
+        last_at: chat
+            .remarks
+            .last()
+            .map_or_else(|| chat.created_at.clone(), |remark| remark.at.clone()),
+        archived: chat.archived,
+    }
+}
+
+/// The question on one line, cut at the last space within `TITLE_CHARS` characters, or at
+/// `TITLE_CHARS` itself in a word that long, and marked as cut.
+fn title_of(question: &str) -> String {
+    let line = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= TITLE_CHARS {
+        return line;
+    }
+    let head: String = line.chars().take(TITLE_CHARS).collect();
+    let cut = match head.rfind(' ') {
+        Some(space) => head[..space].trim_end(),
+        None => head.as_str(),
+    };
+    format!("{cut}…")
 }
 
 /// What one question to the notebook may carry. Measured live (046): the server rejects a question
@@ -145,16 +443,17 @@ pub fn read_discussion(
 const MAX_QUESTION_CHARS: usize = 3_500;
 
 /// The record is read before the notebook is asked, so a damaged one costs no question, and read
-/// again once it has answered: what another instance of the app kept or cleared in the meantime
-/// stays. The question and its answer are kept only once the notebook has answered. The
-/// notebook's own conversation is left as it is: no new one, no conversation id. A question over
-/// the limit is refused before anything else, since the notebook would reject it anyway.
+/// again once it has answered: what another instance of the app kept in the meantime stays. The
+/// question and its answer are kept only once the notebook has answered. The question goes with
+/// the last pairs of its own chat (`with_context`): the notebook's own conversation is shared by
+/// every chat, so it is left as it is: no new one, no conversation id. A question over the limit
+/// is refused before anything else, since the notebook would reject it anyway.
 pub fn ask_in_discussion(
     root: &Path,
     question: &str,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
-    discussions: &FileDiscussionStore,
+    chat: &ChatStore<'_>,
     at: DateTime<FixedOffset>,
 ) -> Result<ChatAnswer, SyncError> {
     let length = question.chars().count();
@@ -165,26 +464,75 @@ pub fn ask_in_discussion(
         )));
     }
     let key = project_key(root)?;
-    discussions.load(&key)?;
-    let answer = chat::ask_project(root, question, provider, manifests)?;
-    let mut discussion = discussions.load(&key)?;
+    let before = chat.load(&key)?;
+    let asked = with_context(&before, question);
+    let answer = chat::with_sources(root, chat::ask_project(root, &asked, provider, manifests)?);
     let at = at.to_rfc3339();
-    discussion.remarks.push(Remark {
+    let question = Remark {
         kind: RemarkKind::Question,
         text: question.to_string(),
         citations: Vec::new(),
         at: at.clone(),
         rejected: Vec::new(),
-    });
-    discussion.remarks.push(Remark {
+        sources: Vec::new(),
+    };
+    let reply = Remark {
         kind: RemarkKind::Answer,
         text: answer.answer.clone(),
         citations: answer.citations.clone(),
         at,
         rejected: Vec::new(),
-    });
-    discussions.save(&key, &discussion)?;
+        sources: answer.sources.clone(),
+    };
+    chat.keep(&key, vec![question, reply])?;
     Ok(answer)
+}
+
+/// The pairs of question and answer a question carries at most.
+const CONTEXT_PAIRS: usize = 3;
+
+/// The length each remark of the context is cut to, so a long answer leaves room for others.
+const CONTEXT_REMARK_CHARS: usize = 600;
+
+const CONTEXT_LEAD: &str = "Контекст разговора — последние реплики этого чата, чтобы понять \
+                            вопрос; отвечай только на новый вопрос.";
+
+/// The question as the notebook gets it: after the last pairs of question and answer of its chat,
+/// neither summaries, documents nor edits, answers without their footnotes, each remark cut and
+/// every secret-looking line cut out. The oldest pairs drop first until the whole fits the limit
+/// of a question; a chat without pairs leaves the question as typed.
+fn with_context(discussion: &Discussion, question: &str) -> String {
+    let pairs: Vec<String> = discussion
+        .remarks
+        .windows(2)
+        .filter(|pair| pair[0].kind == RemarkKind::Question && pair[1].kind == RemarkKind::Answer)
+        .map(|pair| {
+            format!(
+                "Вопрос: {}\nОтвет: {}",
+                cut(&redact(&pair[0].text)),
+                cut(&redact(&citing::without_footnotes(&pair[1].text)))
+            )
+        })
+        .collect();
+    let recent = &pairs[pairs.len().saturating_sub(CONTEXT_PAIRS)..];
+    (0..recent.len())
+        .map(|dropped| {
+            format!(
+                "{CONTEXT_LEAD}\n\n{}\n\nНовый вопрос: {question}",
+                recent[dropped..].join("\n\n")
+            )
+        })
+        .find(|asked| asked.chars().count() <= MAX_QUESTION_CHARS)
+        .unwrap_or_else(|| question.to_string())
+}
+
+fn cut(text: &str) -> String {
+    let text = text.trim();
+    if text.chars().count() <= CONTEXT_REMARK_CHARS {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(CONTEXT_REMARK_CHARS).collect();
+    format!("{head}…")
 }
 
 /// What a summary or a draft is doing now, told as it begins: uploading the discussion
@@ -219,7 +567,7 @@ pub fn summarize_project(
     root: &Path,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
-    discussions: &FileDiscussionStore,
+    discussions: &ChatStore<'_>,
     at: DateTime<FixedOffset>,
     on_step: &mut dyn FnMut(DiscussionStep),
 ) -> Result<ProjectSummary, SyncError> {
@@ -244,15 +592,17 @@ pub fn summarize_project(
     let question = summary_question(latest.as_ref(), &manifest);
     on_step(DiscussionStep::Asking);
     let answer = chat::ask_project_with(root, &question, report, provider, manifests)?;
-    let mut discussion = discussions.load(&key)?;
-    discussion.remarks.push(Remark {
-        kind: RemarkKind::Summary,
-        text: answer.answer.clone(),
-        citations: answer.citations.clone(),
-        at: at.to_rfc3339(),
-        rejected: Vec::new(),
-    });
-    discussions.save(&key, &discussion)?;
+    discussions.keep(
+        &key,
+        vec![Remark {
+            kind: RemarkKind::Summary,
+            text: answer.answer.clone(),
+            citations: answer.citations.clone(),
+            at: at.to_rfc3339(),
+            rejected: Vec::new(),
+            sources: Vec::new(),
+        }],
+    )?;
     Ok(ProjectSummary { answer, warnings })
 }
 
@@ -349,12 +699,6 @@ fn started_before_last_build(report: &MismatchReport, manifest: &Manifest) -> Op
     (newest_build > started_minute).then(|| started.format("%Y-%m-%d %H:%M %:z").to_string())
 }
 
-/// Replaces the record with an empty one, whatever it held, damaged or not: the earlier
-/// discussion is not kept anywhere.
-pub fn new_discussion(root: &Path, discussions: &FileDiscussionStore) -> Result<(), SyncError> {
-    Ok(discussions.save(&project_key(root)?, &Discussion::default())?)
-}
-
 /// A document the notebook wrote from the discussion, to be shown before it is written:
 /// `base_hash` is the SHA-256 of the file as it was when drafted, `None` while there was none;
 /// `diff` takes the file as it was to `text`, all added for a new one.
@@ -382,7 +726,7 @@ pub fn draft_document(
     path: &str,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
-    discussions: &FileDiscussionStore,
+    discussions: &ChatStore<'_>,
     on_step: &mut dyn FnMut(DiscussionStep),
 ) -> Result<DocumentDraft, SyncError> {
     let key = project_key(root)?;
@@ -670,12 +1014,12 @@ const OUTSIDE_PROJECT: &str = "источник вне проекта";
 pub fn write_draft(
     root: &Path,
     draft: &DocumentDraft,
-    discussions: &FileDiscussionStore,
+    discussions: &ChatStore<'_>,
     at: DateTime<FixedOffset>,
 ) -> Result<(), SyncError> {
     let key = project_key(root)?;
     let path = draft_path::checked(root, &draft.path)?;
-    let mut discussion = discussions.load(&key)?;
+    discussions.load(&key)?;
     let target = root.join(&path);
     let not_written = |error: io::Error| SyncError::DocumentNotWritten {
         path: path.clone(),
@@ -691,14 +1035,17 @@ pub fn write_draft(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
         Err(error) => return Err(not_written(error)),
     }
-    discussion.remarks.push(Remark {
-        kind: RemarkKind::Document,
-        text: path.clone(),
-        citations: Vec::new(),
-        at: at.to_rfc3339(),
-        rejected: Vec::new(),
-    });
-    Ok(discussions.save(&key, &discussion)?)
+    Ok(discussions.keep(
+        &key,
+        vec![Remark {
+            kind: RemarkKind::Document,
+            text: path.clone(),
+            citations: Vec::new(),
+            at: at.to_rfc3339(),
+            rejected: Vec::new(),
+            sources: Vec::new(),
+        }],
+    )?)
 }
 
 const CHANGED_SINCE_DRAFTING: &str = "файл изменился после оформления — оформите заново";

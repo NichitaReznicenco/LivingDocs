@@ -1,6 +1,7 @@
 # NNN: Несколько чатов и источники ответа в дереве
 
-Status: todo
+Status: in progress
+Claimed by: feat/new-interface
 Spec: ../specs/new-interface.md
 Blocked by: NNN-window-settings-knowledge.md
 Touches: core/discussion, core/chat, core/project_files, tauri/discussion, ui/chat, ui/chat-list, ui/tree
@@ -27,3 +28,29 @@ Triage: ready-for-agent
 - [ ] Клик по другому ответу переключает подсветку и «В ответе»; после перезапуска подсветка та же (С2в)
 - [ ] Файл, изменённый без коммита, виден в «Изменены» (С2г)
 - [ ] Скрытый слой — счётчик 2/3; выключенная подсветка — обычное дерево (С2д, ACC-07) — скриншоты Playwright
+
+## План
+
+- **Base:** `feat/new-interface` @ `ab99940` (baseline зелёный на этом SHA гейтом прошлого тикета: `cargo test --workspace` 640/640, `npm test` 209/209).
+- **Seams:** шов 1 — публичный API ядра (`discussion`, `git`) с фейковым провайдером и временными папками/репо; шов 2 — компоненты React в Vitest с подменённым IPC (`test-backend.ts`); шов 3 — Playwright на `vite dev` с браузерным бэкендом.
+- **Устройство:** у проекта один файл чатов `<hash>.chats.json` (`next_id`, `chats[]`: id, своё название или авто, создан, архив, реплики); старый `<hash>.json` читается один раз как первый чат и остаётся на диске. `FileDiscussionStore::chat(id)` даёт `ChatStore` с теми же `load/save`, поэтому сводка, черновик и правки меняют только тип параметра. Запись реплик в архивный чат возвращает его. «Новое обсуждение» уходит — его место занимает «Новый чат». Привязка сносок — по `Catalog::find` (как у отчёта, ADR 0005), результат — `sources` в реплике и в `ChatAnswer`, номера в тексте и в `citations` переписаны на номер файла. «Изменены» — `git ls-tree -r -l HEAD` + хеш блоба в Rust (`sha1`, новая зависимость) по обходу рабочего дерева с `.gitignore` (`ignore`): индекс не трогается, как и весь `git.rs`. Окно: панель чата монтируется заново по ключу `root+chat`.
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Тесты чатов: создать («Новый чат»), название из первого вопроса ≤40 по границе слова, переименовать, архив/возврат, вопрос в архивном возвращает, удалить, список по `last_at` и поиск по тексту, у каждого своя история после нового `FileDiscussionStore` (С1б–д) | `crates/livingdocs-core/tests/discussion.rs` | `cargo test -p livingdocs-core --test discussion` → FAIL: компиляция по новым функциям — затем заглушки `todo!()` → FAIL на `not yet implemented` |
+| 2 | Хранилище чатов и операции | `crates/livingdocs-core/src/discussion.rs`, `edits.rs` | то же → PASS |
+| 3 | Тест переноса: старый `<hash>.json` → первый чат, старый файл на месте (С1г) | `tests/discussion.rs` | → FAIL: список пуст → после реализации PASS |
+| 4 | Тест контекста: вопрос в чате B несёт хвост B («Контекст разговора»), не A; ≤3 пар, без сводок/документов/правок, секреты вырезаны, запрос ≤ 3 500 знаков — старые пары отпадают первыми (С1а) | `tests/discussion.rs` | → FAIL: `asked` = голый вопрос → PASS |
+| 5 | Тест привязки: сноски [1], [2], [5] из одного файла → `sources` = [{1, path}], в тексте и `citations` — 1; сноска без файла → источник без пути; без сносок → пусто (С2а–б, С9) | `tests/chat.rs` (через `ask_in_discussion` и фейк) | → FAIL: `sources` пуст → PASS |
+| 6 | `citing::renumbered`, `AnswerSource`, запись в реплику | `src/citing.rs`, `src/chat.rs`, `src/discussion.rs` | шаги 5 → PASS |
+| 7 | Тест «Изменены» во временном git-репо: изменённый, новый неигнорируемый, удалённый — в списке; игнорируемый и CRLF-копия без правок — нет (С2г) | `tests/git.rs` | → FAIL → PASS |
+| 8 | `git::uncommitted_files` | `src/git.rs`, `Cargo.toml` (+`sha1`) | шаг 7 → PASS |
+| 9 | Команды Tauri: `chats`, `create_chat`, `rename_chat`, `archive_chat`, `delete_chat`, `changed_files`; `chat` в `discussion`, `ask_in_discussion`, `summarize_project`, `draft_document`, `write_draft`, `propose_edits`, `write_edits`; `new_discussion` удалена; тесты в `commands.rs` переведены на чаты + «второй чат после перезапуска» | `src-tauri/src/commands.rs`, `lib.rs` | `cargo test -p livingdocs --lib` → PASS |
+| 10 | IPC-типы и функции | `src/api.ts` | `npx tsc --noEmit` → ошибки в местах вызова → чинятся в 11–13 |
+| 11 | Список чатов: поиск, «Активные/Архив», группы по дате, создать, двойной клик — переименовать, в архив/вернуть, удалить через «Вы точно уверены?» (С1б–в) | `src/ChatList.tsx`, `ChatList.test.tsx`, `Shell.tsx` | `npx vitest run src/ChatList.test.tsx` → FAIL → PASS |
+| 12 | Чипы под ответом с номерами, выбор ответа кликом (по умолчанию последний), чип → файл в дереве; чат по `chat` | `src/ChatPanel.tsx`, `ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx` → FAIL → PASS |
+| 13 | Дерево: линии связности, поиск, «Все / В ответе / Изменены», слои чекбоксами со счётчиком «2/3», бейдж номера и подсветка файла с ветками, выключатель подсветки (С2в–д) | `src/ProjectFiles.tsx`, `ProjectFiles.test.tsx`, `App.css` | `npx vitest run src/ProjectFiles.test.tsx` → FAIL → PASS |
+| 14 | Браузерный бэкенд: чаты, сноски с `sources`, `changed_files` | `src/dev/browserBackend.ts` | Playwright-приёмка (гейт) |
+| 15 | Документация пользователя: чаты, источники в дереве | `docs/user-guide.md` | разбор |
+
+**Ticket-гейт** (Touches задевает `commands.rs` и `api.ts` → integration уже на тикете): `cargo test --workspace`; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `npx tsc --noEmit`; `npm test` → 0 failures. Приёмка — Playwright на `vite dev` с браузерным бэкендом: второй чат и переключение, архив/возврат, удаление с подтверждением, чипы и бейджи с одним номером, «Изменены», счётчик слоёв 2/3, выключенная подсветка → скриншоты в `## Comments`. **Не проверяется автоматикой:** окно Tauri целиком (запуск окна автоматикой пока не работает) — команды покрыты тестами `commands.rs`.

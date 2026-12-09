@@ -1,6 +1,7 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
 
 import {
+  AnswerSource,
   ChatAnswer,
   Citation,
   CitedReport,
@@ -24,7 +25,6 @@ import {
   errorMessage,
   isCommandError,
   latestReport,
-  newDiscussion,
   openCitation,
   openReportCitation,
   proposeEdits,
@@ -34,7 +34,6 @@ import {
   writeDraft,
   writeEdits,
 } from "./api";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
@@ -84,8 +83,8 @@ const PROVIDER_NAMES: Record<Settings["provider"], string> = {
 };
 
 const ANALYSIS_LABEL = "Найти несоответствия";
-const NEW_DISCUSSION_LABEL = "Новое обсуждение";
-const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? Текущее удалится без возврата.";
+const UNBOUND_SOURCE = "Сноска не привязана к файлу";
+const NO_SOURCES: AnswerSource[] = [];
 const STALE_KNOWLEDGE = "Знания могли устареть: последняя синхронизация проекта не удалась.";
 const QUESTION_WAIT = "Блокнот думает…";
 const SUMMARY_LABEL = "Сводка";
@@ -250,7 +249,56 @@ function comparisonLine(citations: Citation[]): string | null {
   return `Сверка: ${sides.map(([kind, cited]) => `${KIND_NAMES[kind]} ${cited}`).join(" ↔ ")}`;
 }
 
-function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitation }) {
+const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** "10-20" for the lines of the first range a source stands on; nothing when it has none. */
+function sourceLines(source: AnswerSource): string {
+  const first = source.lines[0];
+  return first === undefined ? "" : `:${first.from}-${first.to}`;
+}
+
+/**
+ * One chip per file an answer stands on, numbered as its footnotes are in the text: «1 sync.rs». A click shows the
+ * file in the tree; a source without a file has an idle chip.
+ */
+function SourceChips({ sources, onShowFile }: { sources: AnswerSource[]; onShowFile?: (path: string) => void }) {
+  if (sources.length === 0) return null;
+  return (
+    <ul className="source-chips" aria-label="Источники ответа">
+      {sources.map((source) => {
+        const { path } = source;
+        return (
+          <li key={source.number}>
+            {path === null ? (
+              <button type="button" className="source-chip source-chip--unbound" disabled title={UNBOUND_SOURCE}>
+                {`${source.number} ${source.package ?? "вне проекта"}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`source-chip source-chip--${source.kind ?? "outside"}`}
+                title={`${path}${sourceLines(source)}`}
+                onClick={() => onShowFile?.(path)}
+              >
+                {`${source.number} ${fileName(path)}`}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function AnswerView({
+  answer,
+  onOpen,
+  onShowFile,
+}: {
+  answer: ChatAnswer;
+  onOpen: OpenCitation;
+  onShowFile?: (path: string) => void;
+}) {
   const comparison = comparisonLine(answer.citations);
   return (
     <>
@@ -263,6 +311,7 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
       <p className="chat-answer">
         <NotebookText text={answer.answer} citations={answer.citations} onOpen={onOpen} />
       </p>
+      <SourceChips sources={answer.sources ?? NO_SOURCES} onShowFile={onShowFile} />
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
@@ -390,7 +439,25 @@ function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource 
   );
 }
 
-function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCitation; onOpenSource: OpenSource }) {
+/**
+ * A turn of the feed. An answered question can be the selected answer, whose sources the tree shows: a click or
+ * Enter on it selects it.
+ */
+function TurnView({
+  turn,
+  selected,
+  onSelect,
+  onOpen,
+  onOpenSource,
+  onShowFile,
+}: {
+  turn: Turn;
+  selected: boolean;
+  onSelect: () => void;
+  onOpen: OpenCitation;
+  onOpenSource: OpenSource;
+  onShowFile?: (path: string) => void;
+}) {
   if (turn.kind === "document") {
     return (
       <li className="chat-turn chat-mark">
@@ -413,7 +480,24 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
         <p className="chat-asked-of">{turn.askedOf}</p>
         <p className="chat-question">{turn.question}</p>
       </div>
-      <div className="chat-reply">
+      <div
+        className={`chat-reply${selected ? " chat-reply--selected" : ""}`}
+        {...(isSelectable(turn)
+          ? {
+              role: "group",
+              "aria-label": `Ответ на «${turn.question}»`,
+              "aria-current": selected ? ("true" as const) : undefined,
+              tabIndex: 0,
+              onClick: onSelect,
+              onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+                if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                  event.preventDefault();
+                  onSelect();
+                }
+              },
+            }
+          : {})}
+      >
         {turn.state === "pending" && (
           <p role="status" className="chat-wait">
             {turn.wait}
@@ -425,7 +509,7 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
               {warning}
             </p>
           ))}
-        {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} />}
+        {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} onShowFile={onShowFile} />}
         {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
@@ -460,8 +544,19 @@ function keptRemarks(discussion: Discussion): Kept[] {
     if (remark.kind === "summary") return [{ kind: "summary", answer: { answer: remark.text, citations: remark.citations } }];
     const next = remarks[index + 1];
     if (remark.kind !== "question" || next?.kind !== "answer") return [];
-    return [{ kind: "question", question: remark.text, answer: { answer: next.text, citations: next.citations } }];
+    return [
+      {
+        kind: "question",
+        question: remark.text,
+        answer: { answer: next.text, citations: next.citations, sources: next.sources },
+      },
+    ];
   });
+}
+
+/** An answered question: the answers whose sources the tree can show; a summary stands on none. */
+function isSelectable(turn: Turn): turn is Turn & { kind: "question"; state: "answered" } {
+  return turn.kind === "question" && turn.state === "answered";
 }
 
 /** A question or a summary: what the notebook answers into the discussion. */
@@ -516,9 +611,14 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
 }
 
 /**
- * The project's discussion with its notebook and the mismatch analysis. The discussion, the latest saved report and
+ * One chat of the project's discussion with its notebook, and the mismatch analysis. The window opens it anew for
+ * each chat (its `key`), so `chat` never changes under a mounted panel. The chat, the latest saved report and
  * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
- * analysis card started here lives as long as the window.
+ * analysis card started here lives as long as the panel. The selected answer — the last one until a click picks
+ * another — reports its sources through `onSourcesChange` (null while there is no answer); a click on a source's chip
+ * asks `onShowFile` to show its file; `onChatChanged` hears, with the chat's id and whether this panel is still open, of every remark kept in it, which
+ * may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such as when an
+ * answer came for it while another panel was open.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
  * the analysis, which syncs the project first. `consentMissing` holds the summary too, which sends the latest report,
  * and drafting a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every
@@ -528,6 +628,7 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
  */
 export function ChatPanel({
   root,
+  chat,
   provider,
   blocked = false,
   syncing = false,
@@ -535,8 +636,13 @@ export function ChatPanel({
   editModelConsent = "given",
   onAskEditModelConsent,
   onDocumentWritten,
+  onSourcesChange,
+  onShowFile,
+  onChatChanged,
+  reread = 0,
 }: {
   root: string;
+  chat: string;
   provider: Settings["provider"] | null;
   blocked?: boolean;
   syncing?: boolean;
@@ -544,6 +650,10 @@ export function ChatPanel({
   editModelConsent?: EditModelConsent;
   onAskEditModelConsent?: () => Promise<boolean>;
   onDocumentWritten?: () => void;
+  onSourcesChange?: (sources: AnswerSource[] | null) => void;
+  onShowFile?: (path: string) => void;
+  onChatChanged?: (chat: string, panelOpen: boolean) => void;
+  reread?: number;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
@@ -553,7 +663,7 @@ export function ChatPanel({
   const [running, setRunning] = useState<RunningByFolder>({});
   const [stopped, setStopped] = useState<CommandError | null>(null);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
-  const [confirmingNew, setConfirmingNew] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [draftWait, setDraftWait] = useState(DRAFT_WAIT);
@@ -583,6 +693,18 @@ export function ChatPanel({
   const shownProject = useRef(project);
   shownProject.current = project;
   const shownTurns = turns.filter((turn) => turn.project === project);
+  const answerTurns = shownTurns.filter(isSelectable);
+  const selectedTurn = answerTurns.find((turn) => turn.id === selectedId) ?? answerTurns[answerTurns.length - 1] ?? null;
+  const selectedSources = selectedTurn === null ? null : (selectedTurn.answer.sources ?? NO_SOURCES);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const reportSources = useRef(onSourcesChange);
+  reportSources.current = onSourcesChange;
   const waiting = shownTurns.some((turn) => turn.state === "pending");
   const asking = shownTurns.some((turn) => turn.state === "pending" && asksNotebook(turn));
   const shownRunning = running[project] ?? null;
@@ -600,7 +722,6 @@ export function ChatPanel({
   const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
   const proposing = proposingFor === project;
   const editing = proposing || shownEdits !== null;
-  const canStartNew = !waiting && !blocked && project !== "" && !drafting && shownDraft === null && !editing;
   const canDraft =
     !waiting &&
     !blocked &&
@@ -703,13 +824,16 @@ export function ChatPanel({
   }, [analyzing, resumed, project]);
 
   useEffect(() => {
+    reportSources.current?.(selectedSources);
+  }, [selectedSources]);
+
+  useEffect(() => {
     setDiscussionError(null);
-    setConfirmingNew(false);
     if (project === "") return;
     let cancelled = false;
     const caption = askedOf(project, provider);
     const answeredBefore = answeredIn.current[project] ?? 0;
-    readDiscussion(project)
+    readDiscussion(project, chat)
       .then((discussion) => {
         if (cancelled) return;
         if ((answeredIn.current[project] ?? 0) !== answeredBefore) {
@@ -748,7 +872,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [project, provider, rereads]);
+  }, [project, chat, provider, rereads, reread]);
 
   useEffect(() => {
     const history = scroller.current;
@@ -782,8 +906,10 @@ export function ChatPanel({
     const askedFor = project;
     await start("question", asked, QUESTION_WAIT, async () => {
       try {
-        const answer = await askInDiscussion(askedFor, asked);
+        const answer = await askInDiscussion(askedFor, chat, asked);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+        setSelectedId(null);
+        onChatChanged?.(chat, alive.current);
         return { state: "answered", answer };
       } catch (failure) {
         if (isCommandError(failure, "refused") && shownProject.current === askedFor) {
@@ -804,8 +930,9 @@ export function ChatPanel({
         setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT),
       );
       try {
-        const summary = await summarizeProject(askedFor);
+        const summary = await summarizeProject(askedFor, chat);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+        onChatChanged?.(chat, alive.current);
         return { state: "answered", answer: summary.answer, warnings: summary.warnings };
       } finally {
         stopWatching();
@@ -843,21 +970,6 @@ export function ChatPanel({
 
   function rereadIfDeferred(folder: string) {
     if (deferredReads.current.delete(folder) && shownProject.current === folder) setRereads((count) => count + 1);
-  }
-
-  /** Clears the folder's feed, analysis cards included, and brings back its latest report in their place. */
-  async function startNewDiscussion() {
-    setConfirmingNew(false);
-    const startedFor = project;
-    try {
-      await newDiscussion(startedFor);
-      setTurns((current) => current.filter((turn) => turn.project !== startedFor));
-      if (shownProject.current !== startedFor) return;
-      setDiscussionError(null);
-      showLatest(startedFor);
-    } catch (failure) {
-      if (shownProject.current === startedFor) setDiscussionError(errorMessage(failure));
-    }
   }
 
   /**
@@ -911,7 +1023,7 @@ export function ChatPanel({
     setDraftForm({ path: draftForm.path, failure: null });
     const stopWatching = watchDiscussionStep(draftedFor, (step) => setDraftWait(draftWaitAt(step)));
     try {
-      const draft = await draftDocument(draftedFor, path);
+      const draft = await draftDocument(draftedFor, chat, path);
       if (shownProject.current !== draftedFor) return;
       setDraftForm(null);
       setShownDraft({ draft, writing: false, failure: null });
@@ -932,8 +1044,9 @@ export function ChatPanel({
     const writtenFor = project;
     setShownDraft({ draft, writing: true, failure: null });
     try {
-      await writeDraft(writtenFor, draft);
+      await writeDraft(writtenFor, chat, draft);
       answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
+      onChatChanged?.(chat, alive.current);
       reworkPath.current = "";
       setTurns((current) => [
         ...current,
@@ -964,7 +1077,7 @@ export function ChatPanel({
     setProposingFor(proposedFor);
     setEditsFailure(null);
     try {
-      const proposal = await proposeEdits(proposedFor);
+      const proposal = await proposeEdits(proposedFor, chat);
       if (shownProject.current === proposedFor) setShownEdits(proposal);
     } catch (failure) {
       const cancelledHere = cancelledFor.current === proposedFor;
@@ -981,8 +1094,9 @@ export function ChatPanel({
    */
   async function writeShownEdits(proposal: EditProposal, accepted: number[], rejected: number[]) {
     const writtenFor = project;
-    const written = await writeEdits(writtenFor, proposal, accepted, rejected);
+    const written = await writeEdits(writtenFor, chat, proposal, accepted, rejected);
     answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
+    onChatChanged?.(chat, alive.current);
     setTurns((current) => [
       ...current,
       editsTurn(++lastId.current, writtenFor, written.summary, askedOf(writtenFor, provider)),
@@ -1070,7 +1184,15 @@ export function ChatPanel({
         ) : (
           <ol className="chat-history">
             {shownTurns.map((turn) => (
-              <TurnView key={turn.id} turn={turn} onOpen={openCited} onOpenSource={(pkg, cited) => void openSource(pkg, cited)} />
+              <TurnView
+                key={turn.id}
+                turn={turn}
+                selected={turn.id === selectedTurn?.id}
+                onSelect={() => setSelectedId(turn.id)}
+                onOpen={openCited}
+                onOpenSource={(pkg, cited) => void openSource(pkg, cited)}
+                onShowFile={onShowFile}
+              />
             ))}
           </ol>
         )}
@@ -1166,14 +1288,6 @@ export function ChatPanel({
             {editsFailure}
           </p>
         )}
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canStartNew}
-          onClick={() => setConfirmingNew(true)}
-        >
-          {NEW_DISCUSSION_LABEL}
-        </button>
       </div>
       {draftForm !== null && (
         <form className="draft-form" onSubmit={submitDraft}>
@@ -1253,15 +1367,6 @@ export function ChatPanel({
           </button>
         </div>
       </form>
-      {confirmingNew && (
-        <ConfirmDialog
-          message={NEW_DISCUSSION_QUESTION}
-          confirmLabel="Начать новое"
-          busy={!canStartNew}
-          onConfirm={() => void startNewDiscussion()}
-          onCancel={() => setConfirmingNew(false)}
-        />
-      )}
       {opened && <DocumentModal opened={opened} onClose={closeDocument} />}
       {shownDraft && (
         <DraftModal

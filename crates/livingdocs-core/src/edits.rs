@@ -16,8 +16,8 @@ use thiserror::Error;
 use crate::analysis::Layer;
 use crate::composer::{is_pdf, read_document};
 use crate::discussion::{
-    DiffBlock, DiffKind, Discussion, FileDiscussionStore, RejectedEdit, Remark, RemarkKind,
-    pdf_twin, read_discussion, remark_line,
+    ChatStore, DiffBlock, DiffKind, Discussion, RejectedEdit, Remark, RemarkKind, pdf_twin,
+    read_discussion, remark_line,
 };
 use crate::document_file::{self, BYTE_ORDER_MARK, line_diff};
 use crate::draft_path;
@@ -164,7 +164,7 @@ pub fn write_accepted(
     proposal: &EditProposal,
     decisions: &EditDecisions,
     manifests: &FileManifestStore,
-    discussions: &FileDiscussionStore,
+    discussions: &ChatStore<'_>,
     at: DateTime<FixedOffset>,
 ) -> Result<EditsWritten, SyncError> {
     let key = project_key(root)?;
@@ -281,15 +281,17 @@ pub fn write_accepted(
         .iter()
         .any(|file| layers.get(file) == Some(&Layer::Code));
     let summary = summary(&counts, &written_files, code_changed);
-    let mut discussion = discussions.load(&key)?;
-    discussion.remarks.push(Remark {
-        kind: RemarkKind::Edits,
-        text: summary.clone(),
-        citations: Vec::new(),
-        at: at.to_rfc3339(),
-        rejected,
-    });
-    discussions.save(&key, &discussion)?;
+    discussions.keep(
+        &key,
+        vec![Remark {
+            kind: RemarkKind::Edits,
+            text: summary.clone(),
+            citations: Vec::new(),
+            at: at.to_rfc3339(),
+            rejected,
+            sources: Vec::new(),
+        }],
+    )?;
     Ok(EditsWritten {
         edits,
         counts,
@@ -492,7 +494,7 @@ pub fn propose_edits(
     root: &Path,
     model: &dyn EditModel,
     manifests: &FileManifestStore,
-    discussions: &FileDiscussionStore,
+    discussions: &ChatStore<'_>,
 ) -> Result<EditProposal, SyncError> {
     let discussion = read_discussion(root, discussions)?;
     if discussion.remarks.is_empty() {

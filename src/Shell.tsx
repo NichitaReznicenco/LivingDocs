@@ -2,35 +2,41 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   Accounts,
+  AnswerSource,
+  ChatEntry,
   CommandError,
   ConsentState,
   KnowledgeStatus as Status,
   Settings,
   accounts as readAccounts,
+  createChat,
   defaultProjectRoot,
   errorMessage,
   getConsent,
   getEditModelConsent,
   getSettings,
   knowledgeStatus,
+  listChats,
   openProject,
   pickFolder,
   saveSettings,
   setConsent,
   setEditModelConsent,
+  startChatsOver,
 } from "./api";
+import { ChatList } from "./ChatList";
 import { ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { KnowledgeStatus } from "./KnowledgeStatus";
 import { MediaPanel } from "./MediaPanel";
-import { ProjectFiles } from "./ProjectFiles";
+import { FocusRequest, ProjectFiles } from "./ProjectFiles";
 import { SettingsPopover, SettingsTab } from "./SettingsPopover";
 import { useVisibleTheme } from "./theme";
 
 const STATUS_POLL_MS = 1000;
 const LEFT_OPEN_KEY = "livingdocs.left-open";
 const RIGHT_OPEN_KEY = "livingdocs.right-open";
-const CHAT_TITLE = "Текущее обсуждение";
+const NO_CHAT_TITLE = "Чат";
 
 const ICONS = {
   collapseLeft: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 4v16M15 10l-2 2 2 2",
@@ -226,6 +232,126 @@ function useKnowledge(root: string, ready: boolean, provider: Settings["provider
   return known !== null && known.root === root ? known.status : null;
 }
 
+/**
+ * The chat to open in a project: its newest active one, else (only when `fromArchive`) its newest archived one, else a
+ * new one.
+ */
+async function chatToOpen(root: string, fromArchive: boolean): Promise<ChatEntry> {
+  const [newest] = await listChats(root, "", false);
+  if (newest) return newest;
+  if (fromArchive) {
+    const [archived] = await listChats(root, "", true);
+    if (archived) return archived;
+  }
+  return createChat(root);
+}
+
+/** The chat open in a project under a provider: its id, and its name until the list brings the current one. */
+type OpenChat = { root: string; provider: Settings["provider"]; id: string; title: string };
+
+/**
+ * The chats of the open project: which one is open, and the project's chats (active and archived) for its name.
+ * Each provider keeps chats of its own, so opening a project or changing the provider opens its newest chat anew;
+ * nothing is read until the provider is known. `bump` asks the list and the name again; `deleted` moves on from the
+ * open chat once it is gone. A record of chats that cannot be read is told as `failure`; `startOver` sets it aside
+ * and opens a new one, and `moved` tells where it is kept.
+ */
+function useChats(root: string, provider: Settings["provider"] | null) {
+  const [open, setOpen] = useState<OpenChat | null>(null);
+  const [known, setKnown] = useState<{ root: string; provider: Settings["provider"]; chats: ChatEntry[] } | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [setAside, setSetAside] = useState<{ root: string; provider: Settings["provider"]; path: string } | null>(null);
+  const choosing = useRef<{ key: string; chat: Promise<ChatEntry> } | null>(null);
+  const shownRoot = useRef(root);
+  shownRoot.current = root;
+  const openId = useRef<string | null>(null);
+  const ready = root !== "" && provider !== null;
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    const key = `${root}\u0000${provider}`;
+    setFailure(null);
+    if (choosing.current?.key !== key) choosing.current = { key, chat: chatToOpen(root, true) };
+    const { chat } = choosing.current;
+    chat
+      .then((entry) => {
+        if (cancelled) return;
+        setOpen({ root, provider, id: entry.id, title: entry.title });
+        setRefresh((count) => count + 1);
+      })
+      .catch((error) => {
+        if (!cancelled) setFailure(errorMessage(error));
+      })
+      .finally(() => {
+        if (choosing.current?.chat === chat) choosing.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, root, provider, attempt]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    Promise.all([listChats(root, "", false), listChats(root, "", true)])
+      .then(([active, archived]) => {
+        if (!cancelled) setKnown({ root, provider, chats: [...active, ...archived] });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, root, provider, refresh]);
+
+  const bump = useCallback(() => setRefresh((count) => count + 1), []);
+
+  const current = open !== null && open.root === root && open.provider === provider ? open : null;
+  openId.current = current?.id ?? null;
+  const knownNow = known !== null && known.root === root && known.provider === provider ? known.chats : null;
+
+  const select = useCallback(
+    (id: string) => {
+      if (provider === null) return;
+      const title = knownNow?.find((entry) => entry.id === id)?.title;
+      setOpen({ root, provider, id, title: title ?? "" });
+    },
+    [root, provider, knownNow],
+  );
+
+  const deleted = useCallback(
+    async (id: string) => {
+      setRefresh((count) => count + 1);
+      if (provider === null || current?.id !== id) return;
+      try {
+        const next = await chatToOpen(root, false);
+        if (shownRoot.current === root) setOpen({ root, provider, id: next.id, title: next.title });
+        setRefresh((count) => count + 1);
+      } catch (error) {
+        setFailure(errorMessage(error));
+      }
+    },
+    [root, provider, current],
+  );
+
+  const startOver = useCallback(async () => {
+    if (provider === null) return;
+    try {
+      const path = await startChatsOver(root);
+      setSetAside({ root, provider, path });
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    }
+  }, [root, provider]);
+
+  const listed = knownNow?.find((entry) => entry.id === current?.id);
+  const title = listed?.title ?? (current?.title || null);
+  const moved = setAside?.root === root && setAside.provider === provider ? setAside.path : null;
+  return { id: current?.id ?? null, openId, title, refresh, failure, moved, bump, select, deleted, startOver };
+}
 function profileState(found: Accounts | null): string {
   if (found === null) return "проверяю аккаунты…";
   const notebookReady = found.notebook.state !== "unknown";
@@ -260,6 +386,23 @@ export function Shell() {
   const [foundAccounts, setFoundAccounts] = useState<Accounts | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
+  const project = root.trim();
+  const chats = useChats(project, provider);
+  const [answerSources, setAnswerSources] = useState<AnswerSource[] | null>(null);
+  const [rereadChat, setRereadChat] = useState(0);
+  const { bump: bumpChats, openId: openChatId } = chats;
+  const chatSaved = useCallback(
+    (saved: string, panelOpen: boolean) => {
+      bumpChats();
+      if (!panelOpen && openChatId.current === saved) setRereadChat((count) => count + 1);
+    },
+    [bumpChats, openChatId],
+  );
+  useEffect(() => {
+    setAnswerSources(null);
+  }, [project, provider, chats.id]);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const focusRequests = useRef(0);
   const [askingEditModel, setAskingEditModel] = useState(false);
   const answerEditModel = useRef<((allowed: boolean) => void) | null>(null);
 
@@ -291,6 +434,12 @@ export function Shell() {
   function openSettings(tabToShow: SettingsTab) {
     setSettingsTab(tabToShow);
     loadAccounts();
+  }
+
+  function showFile(path: string) {
+    setTab("files");
+    setLeftOpen(true);
+    setFocusRequest({ path, id: ++focusRequests.current });
   }
 
   async function pickProjectFolder() {
@@ -389,16 +538,35 @@ export function Shell() {
           </div>
           <div className={`pane-body${refused ? " is-dimmed" : ""}`} inert={refused}>
             <div role="tabpanel" id="left-panel-chats" aria-labelledby="left-tab-chats" hidden={tab !== "chats"}>
-              <ul className="chat-list">
-                <li>
-                  <button type="button" className="chat-list-item" aria-current="true">
-                    {CHAT_TITLE}
+              {chats.moved !== null && <p className="files-note">Повреждённый файл сохранён: {chats.moved}</p>}
+              {chats.failure !== null ? (
+                <div className="chats-problem">
+                  <p role="alert" className="error">
+                    {chats.failure}
+                  </p>
+                  <button type="button" className="button-quiet" onClick={() => void chats.startOver()}>
+                    Начать заново
                   </button>
-                </li>
-              </ul>
+                </div>
+              ) : (
+                <ChatList
+                  root={project}
+                  openId={chats.id}
+                  refresh={chats.refresh}
+                  onOpen={chats.select}
+                  onChanged={chats.bump}
+                  onDeleted={(id) => void chats.deleted(id)}
+                />
+              )}
             </div>
             <div role="tabpanel" id="left-panel-files" aria-labelledby="left-tab-files" hidden={tab !== "files"}>
-              <ProjectFiles root={root} provider={provider} refresh={filesRefresh} />
+              <ProjectFiles
+                root={root}
+                provider={provider}
+                refresh={filesRefresh}
+                sources={answerSources}
+                focusPath={focusRequest}
+              />
             </div>
           </div>
         </div>
@@ -434,7 +602,7 @@ export function Shell() {
 
       <main className="center">
         <header className="center-head">
-          <h1 className="center-title">{CHAT_TITLE}</h1>
+          <h1 className="center-title">{chats.title ?? NO_CHAT_TITLE}</h1>
           {root === "" ? (
             <button type="button" className="button-quiet" onClick={() => void pickProjectFolder()}>
               Открыть папку проекта…
@@ -444,16 +612,32 @@ export function Shell() {
           )}
         </header>
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>
-          <ChatPanel
-            root={root}
-            provider={provider}
-            blocked={blocking}
-            syncing={knowledge?.state === "syncing"}
-            consentMissing={notebook.needed && !sendAllowed}
-            editModelConsent={editModelState}
-            onAskEditModelConsent={askEditModelConsent}
-            onDocumentWritten={() => setFilesRefresh((current) => current + 1)}
-          />
+          {project === "" || chats.id !== null ? (
+            <ChatPanel
+              key={`${root}\u0000${provider ?? ""}\u0000${chats.id ?? ""}`}
+              root={root}
+              chat={chats.id ?? ""}
+              provider={provider}
+              blocked={blocking}
+              syncing={knowledge?.state === "syncing"}
+              consentMissing={notebook.needed && !sendAllowed}
+              editModelConsent={editModelState}
+              onAskEditModelConsent={askEditModelConsent}
+              onDocumentWritten={() => setFilesRefresh((current) => current + 1)}
+              onSourcesChange={setAnswerSources}
+              onShowFile={showFile}
+              onChatChanged={chatSaved}
+              reread={rereadChat}
+            />
+          ) : chats.failure !== null ? (
+            <p role="alert" className="error">
+              {chats.failure}
+            </p>
+          ) : (
+            <p role="status" className="chat-empty">
+              Открываю чат…
+            </p>
+          )}
         </div>
       </main>
 

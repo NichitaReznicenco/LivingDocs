@@ -64,27 +64,90 @@ export type Citation = {
   report?: CitedReport;
 };
 
-/** `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out. */
+/**
+ * One file an answer stands on, numbered 1…n in order of first appearance: the number of its footnotes in the answer's
+ * text and citations, of its chip and of its badge in the tree. `path` is null for footnotes that lead to no file;
+ * `lines` are 1-based and inclusive; `footnotes` are the notebook's own numbers it gathers.
+ */
+export type AnswerSource = {
+  number: number;
+  path: string | null;
+  package: string | null;
+  kind: PackageKind | null;
+  lines: { from: number; to: number }[];
+  footnotes: number[];
+};
+
+/**
+ * `sources` group the footnotes by file, empty for a summary and an answer without footnotes;
+ * `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out.
+ */
 export type ChatAnswer = {
   answer: string;
   citations: Citation[];
+  sources?: AnswerSource[];
   knowledge_may_be_stale?: boolean;
 };
 
 /**
- * A remark of the project's discussion; `citations` are empty for a question, a document and edits, `at` is RFC 3339.
- * The text of a document is the path it was written to, that of edits the outcome of writing them as the app worded
- * it; a summary is kept without the prepared question it answers.
+ * A remark of a chat; `citations` are empty for a question, a document and edits, `at` is RFC 3339; `sources` are an
+ * answer's files as found when it came, absent when there are none. The text of a document is the path it was written
+ * to, that of edits the outcome of writing them as the app worded it; a summary is kept without the prepared question
+ * it answers.
  */
 export type Remark = {
   kind: "question" | "answer" | "summary" | "document" | "edits";
   text: string;
   citations: Citation[];
   at: string;
+  sources?: AnswerSource[];
 };
 
-/** The project's chat as the app keeps it, so it outlives the window. */
+/** One chat of the project as the app keeps it, so it outlives the window. */
 export type Discussion = { remarks: Remark[] };
+
+/**
+ * A chat as the list shows it: `title` is its own name, else its first question cut to about 40 characters, else
+ * «Новый чат»; `last_at` is the time of its last remark, or of its creation while empty (RFC 3339).
+ */
+export type ChatEntry = { id: string; title: string; created_at: string; last_at: string; archived: boolean };
+
+/** The project's chats whose name or any remark holds `text`, archived or active, newest last remark first. */
+export function listChats(root: string, text: string, archived: boolean): Promise<ChatEntry[]> {
+  return invoke<ChatEntry[]>("chats", { root, text, archived });
+}
+
+/** An empty active chat named «Новый чат». */
+export function createChat(root: string): Promise<ChatEntry> {
+  return invoke<ChatEntry>("create_chat", { root });
+}
+
+/** A blank title gives back the name of the chat's first question. */
+export function renameChat(root: string, chat: string, title: string): Promise<void> {
+  return invoke<void>("rename_chat", { root, chat, title });
+}
+
+export function archiveChat(root: string, chat: string, archived: boolean): Promise<void> {
+  return invoke<void>("archive_chat", { root, chat, archived });
+}
+
+/** Forgets the chat; documents written from it stay in the project. */
+export function deleteChat(root: string, chat: string): Promise<void> {
+  return invoke<void>("delete_chat", { root, chat });
+}
+
+/**
+ * Sets the project's damaged record of chats aside, kept beside it, and starts an empty one; returns where the damaged
+ * one is kept. Refused (`refused`) while the record is sound.
+ */
+export function startChatsOver(root: string): Promise<string> {
+  return invoke<string>("start_chats_over", { root });
+}
+
+/** The project's files that differ from git's HEAD (changed, added, deleted), relative to it; none outside git. */
+export function changedFiles(root: string): Promise<string[]> {
+  return invoke<string[]>("changed_files", { root });
+}
 
 /** Whose word an opened file is: a package's kind, or the mismatch report a summary cited. */
 export type SourceKind = PackageKind | "report";
@@ -318,18 +381,16 @@ export function notebookFreshness(root: string): Promise<Freshness> {
   return invoke<Freshness>("notebook_freshness", { root });
 }
 
-export function readDiscussion(root: string): Promise<Discussion> {
-  return invoke<Discussion>("discussion", { root });
+export function readDiscussion(root: string, chat: string): Promise<Discussion> {
+  return invoke<Discussion>("discussion", { root, chat });
 }
 
-/** Asks the notebook and keeps the question and its answer in the project's discussion. */
-export function askInDiscussion(root: string, question: string): Promise<ChatAnswer> {
-  return invoke<ChatAnswer>("ask_in_discussion", { root, question });
-}
-
-/** Replaces the project's discussion with an empty one; the earlier one is not kept. */
-export function newDiscussion(root: string): Promise<void> {
-  return invoke<void>("new_discussion", { root });
+/**
+ * Asks the notebook with the last pairs of this chat as context and keeps the question and its answer in the chat; an
+ * archived chat comes back among the active.
+ */
+export function askInDiscussion(root: string, chat: string, question: string): Promise<ChatAnswer> {
+  return invoke<ChatAnswer>("ask_in_discussion", { root, chat, question });
 }
 
 /** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
@@ -339,8 +400,8 @@ export type ProjectSummary = { answer: ChatAnswer; warnings: string[] };
  * Asks the notebook for the summary of the project, the latest mismatch report put into the discussion materials
  * first, and keeps the answer.
  */
-export function summarizeProject(root: string): Promise<ProjectSummary> {
-  return invoke<ProjectSummary>("summarize_project", { root });
+export function summarizeProject(root: string, chat: string): Promise<ProjectSummary> {
+  return invoke<ProjectSummary>("summarize_project", { root, chat });
 }
 
 /**
@@ -379,8 +440,8 @@ export type DocumentDraft = {
  * Asks the notebook to write the document at `path` from the whole discussion: a new one, or the file there rewritten.
  * The discussion and the file's text go into the discussion materials first.
  */
-export function draftDocument(root: string, path: string): Promise<DocumentDraft> {
-  return invoke<DocumentDraft>("draft_document", { root, path });
+export function draftDocument(root: string, chat: string, path: string): Promise<DocumentDraft> {
+  return invoke<DocumentDraft>("draft_document", { root, chat, path });
 }
 
 /** The project's Markdown files a draft may rewrite, in order of their paths. */
@@ -389,8 +450,8 @@ export function draftableDocuments(root: string): Promise<string[]> {
 }
 
 /** Writes the draft into the project and marks the discussion; refused when the file changed since drafting. */
-export function writeDraft(root: string, draft: DocumentDraft): Promise<void> {
-  return invoke<void>("write_draft", { root, draft });
+export function writeDraft(root: string, chat: string, draft: DocumentDraft): Promise<void> {
+  return invoke<void>("write_draft", { root, chat, draft });
 }
 
 /**
@@ -418,8 +479,8 @@ export type EditProposal = {
 };
 
 /** Asks the edit model for edits of the project from the whole discussion; writes nothing. */
-export function proposeEdits(root: string): Promise<EditProposal> {
-  return invoke<EditProposal>("propose_edits", { root });
+export function proposeEdits(root: string, chat: string): Promise<EditProposal> {
+  return invoke<EditProposal>("propose_edits", { root, chat });
 }
 
 /** What became of one edit of a proposal once the accepted were written; a dropped one says why. */
@@ -442,11 +503,12 @@ export type EditsWritten = {
  */
 export function writeEdits(
   root: string,
+  chat: string,
   proposal: EditProposal,
   accepted: number[],
   rejected: number[],
 ): Promise<EditsWritten> {
-  return invoke<EditsWritten>("write_edits", { root, proposal, accepted, rejected });
+  return invoke<EditsWritten>("write_edits", { root, chat, proposal, accepted, rejected });
 }
 
 /** Ends the edit model's run for this folder, if one goes on; its `proposeEdits` then fails as cancelled. */

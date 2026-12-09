@@ -50,6 +50,7 @@ struct Project {
     root: PathBuf,
     manifests: FileManifestStore,
     discussions: FileDiscussionStore,
+    chat: String,
     provider: Scripted,
 }
 
@@ -91,6 +92,7 @@ fn project(replies: Vec<Reply>) -> Project {
     let project = Project {
         manifests: FileManifestStore::new(data.join("manifests")),
         discussions: FileDiscussionStore::new(data.join("discussions")),
+        chat: first_chat(&root, &data),
         provider: Scripted::new(replies),
         root,
         dir,
@@ -126,14 +128,19 @@ impl Project {
             question,
             &self.provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
         )
         .unwrap();
     }
 
     fn propose(&self, model: &dyn EditModel) -> Result<EditProposal, SyncError> {
-        propose_edits(&self.root, model, &self.manifests, &self.discussions)
+        propose_edits(
+            &self.root,
+            model,
+            &self.manifests,
+            &self.discussions.chat(&self.chat),
+        )
     }
 
     /// The proposal of the prepared `edits`.
@@ -156,7 +163,7 @@ impl Project {
             proposal,
             &decisions,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
         )
     }
@@ -166,7 +173,7 @@ impl Project {
     }
 
     fn remarks(&self) -> Vec<Remark> {
-        read_discussion(&self.root, &self.discussions)
+        read_discussion(&self.root, &self.discussions.chat(&self.chat))
             .unwrap()
             .remarks
     }
@@ -1233,6 +1240,7 @@ fn the_discussion_keeps_the_outcome_with_its_numbers_and_rejected_edits_and_a_cl
                 old_text: "REQ-001. Документ пишется по итогам обсуждения.".to_string(),
                 new_text: "REQ-001. Документ пишется после подтверждения.".to_string(),
             }],
+            sources: Vec::new(),
         }
     );
 }
@@ -1497,7 +1505,7 @@ fn a_draft_after_written_edits_tells_the_notebook_their_outcome_briefly() {
         "docs/decision.md",
         &project.provider,
         &project.manifests,
-        &project.discussions,
+        &project.discussions.chat(&project.chat),
         &mut |_| {},
     )
     .unwrap();
@@ -1626,4 +1634,15 @@ fn a_changed_file_none_of_whose_edits_is_written_is_not_said_to_be_written() {
         "{written:?}"
     );
     assert!(written.warnings.is_empty(), "{:?}", written.warnings);
+}
+
+/// The chat the project's discussion goes on in: the first one, made before anything is asked.
+fn first_chat(root: &std::path::Path, data: &std::path::Path) -> String {
+    livingdocs_core::discussion::create_chat(
+        root,
+        &FileDiscussionStore::new(data.join("discussions")),
+        chrono::DateTime::parse_from_rfc3339("2026-11-27T11:00:00+02:00").unwrap(),
+    )
+    .unwrap()
+    .id
 }

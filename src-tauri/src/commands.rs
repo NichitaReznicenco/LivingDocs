@@ -14,7 +14,8 @@ use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
-    self, Discussion, DiscussionStep, DocumentDraft, FileDiscussionStore, ProjectSummary,
+    self, ChatEntry, ChatQuery, Discussion, DiscussionStep, DocumentDraft, FileDiscussionStore,
+    ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
@@ -697,9 +698,48 @@ impl AppState {
         report_files::latest_report(root).map_err(CommandError::from)
     }
 
-    fn discussion(&self, root: &Path) -> Result<Discussion, CommandError> {
+    fn discussion(&self, root: &Path, chat: &str) -> Result<Discussion, CommandError> {
         let discussions = self.discussions_for(self.settings().provider);
-        discussion::read_discussion(root, &discussions).map_err(CommandError::from)
+        discussion::read_discussion(root, &discussions.chat(chat)).map_err(CommandError::from)
+    }
+
+    fn chats(
+        &self,
+        root: &Path,
+        text: &str,
+        archived: bool,
+    ) -> Result<Vec<ChatEntry>, CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::list_chats(root, &discussions, &ChatQuery { text, archived })
+            .map_err(CommandError::from)
+    }
+
+    fn create_chat(&self, root: &Path) -> Result<ChatEntry, CommandError> {
+        let at = chrono::Local::now().fixed_offset();
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::create_chat(root, &discussions, at).map_err(CommandError::from)
+    }
+
+    fn rename_chat(&self, root: &Path, chat: &str, title: &str) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::rename_chat(root, &discussions, chat, title).map_err(CommandError::from)
+    }
+
+    fn archive_chat(&self, root: &Path, chat: &str, archived: bool) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::archive_chat(root, &discussions, chat, archived).map_err(CommandError::from)
+    }
+
+    fn delete_chat(&self, root: &Path, chat: &str) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)
+    }
+
+    fn start_chats_over(&self, root: &Path) -> Result<String, CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::start_chats_over(root, &discussions)
+            .map(|kept| kept.display().to_string())
+            .map_err(CommandError::from)
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
@@ -708,7 +748,12 @@ impl AppState {
     /// on the latest files, but holds no lock while the notebook answers. An analysis of this
     /// window also holds the lock, for minutes, and is not waited for: its sync is done by the
     /// time it asks the notebook. A failed sync does not hold the question: its answer is marked.
-    fn ask_in_discussion(&self, root: &Path, question: &str) -> Result<AskedAnswer, CommandError> {
+    fn ask_in_discussion(
+        &self,
+        root: &Path,
+        chat: &str,
+        question: &str,
+    ) -> Result<AskedAnswer, CommandError> {
         if lock(&self.analyses).running.is_none() {
             drop(self.lock_sync(LockWait::Wait)?);
         }
@@ -719,7 +764,14 @@ impl AppState {
         let answer = self
             .with_provider(|provider, manifests, choice| {
                 let discussions = self.discussions_for(choice);
-                discussion::ask_in_discussion(root, question, provider, manifests, &discussions, at)
+                discussion::ask_in_discussion(
+                    root,
+                    question,
+                    provider,
+                    manifests,
+                    &discussions.chat(chat),
+                    at,
+                )
             })
             .map_err(CommandError::from)?;
         Ok(AskedAnswer {
@@ -728,22 +780,27 @@ impl AppState {
         })
     }
 
-    fn new_discussion(&self, root: &Path) -> Result<(), CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
-        discussion::new_discussion(root, &discussions).map_err(CommandError::from)
-    }
-
     /// Sends the discussion and the document's text, so it passes the consent gate before the
     /// provider is asked anything; no sync lock, as for a question. Its step is kept for
     /// `discussion_step` until it ends.
-    fn draft_document(&self, root: &Path, path: &str) -> Result<DocumentDraft, CommandError> {
+    fn draft_document(
+        &self,
+        root: &Path,
+        chat: &str,
+        path: &str,
+    ) -> Result<DocumentDraft, CommandError> {
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
             let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-            discussion::draft_document(root, path, provider, manifests, &discussions, &mut |step| {
-                mark.step(step)
-            })
+            discussion::draft_document(
+                root,
+                path,
+                provider,
+                manifests,
+                &discussions.chat(chat),
+                &mut |step| mark.step(step),
+            )
             .map_err(CommandError::from)
         })
     }
@@ -751,7 +808,7 @@ impl AppState {
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
     /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
     /// until it ends.
-    fn summarize_project(&self, root: &Path) -> Result<ProjectSummary, CommandError> {
+    fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
         let at = chrono::Local::now().fixed_offset();
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -761,7 +818,7 @@ impl AppState {
                 root,
                 provider,
                 manifests,
-                &discussions,
+                &discussions.chat(chat),
                 at,
                 &mut |step| mark.step(step),
             )
@@ -782,20 +839,27 @@ impl AppState {
     }
 
     /// Sends nothing, so it needs no consent.
-    fn write_draft(&self, root: &Path, draft: &DocumentDraft) -> Result<(), CommandError> {
+    fn write_draft(
+        &self,
+        root: &Path,
+        chat: &str,
+        draft: &DocumentDraft,
+    ) -> Result<(), CommandError> {
         let at = chrono::Local::now().fixed_offset();
         let discussions = self.discussions_for(self.settings().provider);
-        discussion::write_draft(root, draft, &discussions, at).map_err(CommandError::from)
+        discussion::write_draft(root, draft, &discussions.chat(chat), at)
+            .map_err(CommandError::from)
     }
 
     /// The fake edit model sends nothing anywhere, so it needs no consent. The real one sends the
     /// mirror to Anthropic, so its own consent is asked before `claude` is started, and the
     /// notebook's neither stands in for it nor is needed. One run at a time, cancelled by
     /// `cancel_edits`. Reads and writes nothing a sync does, so no sync lock.
-    fn propose_edits(&self, root: &Path) -> Result<EditProposal, CommandError> {
+    fn propose_edits(&self, root: &Path, chat: &str) -> Result<EditProposal, CommandError> {
         let choice = self.settings().provider;
         let manifests = self.manifests_for(choice);
-        let discussions = self.discussions_for(choice);
+        let store = self.discussions_for(choice);
+        let discussions = store.chat(chat);
         let proposal = match choice {
             ProviderChoice::Fake => {
                 edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
@@ -816,6 +880,7 @@ impl AppState {
     fn write_edits(
         &self,
         root: &Path,
+        chat: &str,
         proposal: &EditProposal,
         accepted: &[u32],
         rejected: &[u32],
@@ -831,7 +896,7 @@ impl AppState {
             proposal,
             &decisions,
             &self.manifests_for(choice),
-            &self.discussions_for(choice),
+            &self.discussions_for(choice).chat(chat),
             at,
         )
         .map_err(CommandError::from)
@@ -1292,42 +1357,112 @@ pub async fn latest_report(
         .map_err(CommandError::internal)?
 }
 
-/// The project's discussion on the current provider, for the window to show on opening it.
+/// One chat of the project on the current provider, for the window to show on opening it.
 #[tauri::command]
 pub async fn discussion(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Discussion, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.discussion(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.discussion(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
 }
 
-/// The window's one way to ask the notebook: the answer, kept in the discussion.
+/// The project's chats on the current provider that `text` finds, active or archived, newest
+/// last remark first.
 #[tauri::command]
-pub async fn ask_in_discussion(
+pub async fn chats(
     root: String,
-    question: String,
+    text: String,
+    archived: bool,
     state: State<'_, Arc<AppState>>,
-) -> Result<AskedAnswer, CommandError> {
+) -> Result<Vec<ChatEntry>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.chats(Path::new(&root), &text, archived))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn create_chat(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ChatEntry, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.create_chat(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn rename_chat(
+    root: String,
+    chat: String,
+    title: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.rename_chat(Path::new(&root), &chat, &title))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn archive_chat(
+    root: String,
+    chat: String,
+    archived: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.ask_in_discussion(Path::new(&root), &question)
+        state.archive_chat(Path::new(&root), &chat, archived)
     })
     .await
     .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
-pub async fn new_discussion(
+pub async fn delete_chat(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.new_discussion(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.delete_chat(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// Sets the project's damaged record of chats aside and starts an empty one; the path where the
+/// damaged one is kept.
+#[tauri::command]
+pub async fn start_chats_over(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.start_chats_over(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The window's one way to ask the notebook: the answer, kept in the chat.
+#[tauri::command]
+pub async fn ask_in_discussion(
+    root: String,
+    chat: String,
+    question: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AskedAnswer, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.ask_in_discussion(Path::new(&root), &chat, &question)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The step of this project's summary or draft running now, `null` while none runs; the window
@@ -1343,29 +1478,34 @@ pub async fn discussion_step(
         .map_err(CommandError::internal)
 }
 
-/// The notebook's summary of the project, kept in the discussion.
+/// The notebook's summary of the project, kept in the chat.
 #[tauri::command]
 pub async fn summarize_project(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProjectSummary, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
 }
 
-/// The notebook's draft of a new document at `path`, for the window to show before writing it.
+/// The notebook's draft of a document at `path` from the chat, for the window to show before
+/// writing it.
 #[tauri::command]
 pub async fn draft_document(
     root: String,
+    chat: String,
     path: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<DocumentDraft, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.draft_document(Path::new(&root), &path))
-        .await
-        .map_err(CommandError::internal)?
+    tauri::async_runtime::spawn_blocking(move || {
+        state.draft_document(Path::new(&root), &chat, &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The Markdown files a draft may rewrite, for the window to offer beside a new path.
@@ -1380,14 +1520,15 @@ pub async fn draftable_documents(
         .map_err(CommandError::internal)?
 }
 
-/// The edit model's edits of the project from the discussion, checked, for the window to list.
+/// The edit model's edits of the project from the chat, checked, for the window to list.
 #[tauri::command]
 pub async fn propose_edits(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<EditProposal, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.propose_edits(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.propose_edits(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
 }
@@ -1406,10 +1547,11 @@ pub async fn cancel_edits(
 }
 
 /// Writes the accepted edits of the proposal the window was shown, the numbers of the rejected
-/// named beside them, and keeps the outcome in the discussion.
+/// named beside them, and keeps the outcome in the chat.
 #[tauri::command]
 pub async fn write_edits(
     root: String,
+    chat: String,
     proposal: EditProposal,
     accepted: Vec<u32>,
     rejected: Vec<u32>,
@@ -1417,7 +1559,7 @@ pub async fn write_edits(
 ) -> Result<EditsWritten, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.write_edits(Path::new(&root), &proposal, &accepted, &rejected)
+        state.write_edits(Path::new(&root), &chat, &proposal, &accepted, &rejected)
     })
     .await
     .map_err(CommandError::internal)?
@@ -1426,13 +1568,22 @@ pub async fn write_edits(
 #[tauri::command]
 pub async fn write_draft(
     root: String,
+    chat: String,
     draft: DocumentDraft,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.write_draft(Path::new(&root), &draft))
+    tauri::async_runtime::spawn_blocking(move || state.write_draft(Path::new(&root), &chat, &draft))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// The project's files that differ from git's HEAD, for the tree's «Изменены».
+#[tauri::command]
+pub async fn changed_files(root: String) -> Result<Vec<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || git::uncommitted_files(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command]
@@ -1744,10 +1895,25 @@ mod tests {
         })
     }
 
+    /// The project's first active chat on the current provider, made when there is none; a
+    /// folder that is not there gets an id no chat has.
+    fn first_chat(state: &AppState, root: &Path) -> String {
+        if let Ok(chats) = state.chats(root, "", false)
+            && let Some(first) = chats.into_iter().last()
+        {
+            return first.id;
+        }
+        state
+            .create_chat(root)
+            .map(|chat| chat.id)
+            .unwrap_or_else(|_| "1".to_string())
+    }
     /// The discussion as the window gets it, with the times and build dates, which change from
     /// run to run, checked to be there and then left out.
     fn discussion_json(state: &AppState, root: &Path) -> serde_json::Value {
-        let mut discussion = serde_json::to_value(state.discussion(root).unwrap()).unwrap();
+        let mut discussion =
+            serde_json::to_value(state.discussion(root, &first_chat(state, root)).unwrap())
+                .unwrap();
         for remark in discussion["remarks"].as_array_mut().unwrap() {
             let at = remark["at"].take();
             assert!(at.is_string(), "{at}");
@@ -1766,7 +1932,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let answer = state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        let answer = state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
         let mut citations = serde_json::to_value(&answer.answer.citations).unwrap();
         let built_at = citations[0]["built_at"].take();
@@ -1782,7 +1950,15 @@ mod tests {
                         "kind": "answer",
                         "text": answer.answer.answer,
                         "citations": [glossary_citation()],
-                        "at": null
+                        "at": null,
+                        "sources": [{
+                            "number": 1,
+                            "path": "CONTEXT.md",
+                            "package": "Глоссарий домена",
+                            "kind": "docs",
+                            "lines": [{ "from": 3, "to": 3 }],
+                            "footnotes": [1]
+                        }]
                     }
                 ]
             })
@@ -1796,7 +1972,7 @@ mod tests {
         let state = AppState::new(data.path());
 
         let error = state
-            .ask_in_discussion(&root, "Что такое пакет?")
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
             .unwrap_err();
 
         assert_eq!(
@@ -1810,16 +1986,105 @@ mod tests {
     }
 
     #[test]
-    fn a_new_discussion_empties_the_kept_one() {
+    fn a_second_chat_keeps_its_own_history_after_a_restart() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        let first = first_chat(&state, &root);
+        let second = state.create_chat(&root).unwrap().id;
+        state
+            .ask_in_discussion(&root, &first, "Что такое пакет?")
+            .unwrap();
+        state
+            .ask_in_discussion(&root, &second, "А компоновка?")
+            .unwrap();
 
-        state.new_discussion(&root).unwrap();
+        let restarted = AppState::new(data.path());
 
-        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+        let questions = |chat: &str| -> Vec<String> {
+            restarted
+                .discussion(&root, chat)
+                .unwrap()
+                .remarks
+                .iter()
+                .filter(|remark| remark.kind == discussion::RemarkKind::Question)
+                .map(|remark| remark.text.clone())
+                .collect()
+        };
+        assert_eq!(questions(&first), vec!["Что такое пакет?".to_string()]);
+        assert_eq!(questions(&second), vec!["А компоновка?".to_string()]);
+        let listed = restarted.chats(&root, "", false).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|chat| chat.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["А компоновка?", "Что такое пакет?"]
+        );
+    }
+
+    #[test]
+    fn chats_are_archived_renamed_and_deleted_through_the_app() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let chat = state.create_chat(&root).unwrap().id;
+
+        state.rename_chat(&root, &chat, "Выбор языка").unwrap();
+        state.archive_chat(&root, &chat, true).unwrap();
+        let shelf = serde_json::to_value(state.chats(&root, "языка", true).unwrap()).unwrap();
+        state.delete_chat(&root, &chat).unwrap();
+
+        assert_eq!(shelf[0]["title"], "Выбор языка");
+        assert_eq!(shelf[0]["archived"], true);
+        assert_eq!(state.chats(&root, "", true).unwrap(), Vec::new());
+        assert_eq!(
+            state.discussion(&root, &chat).unwrap_err().message,
+            "Ошибка обсуждения: чата больше нет — возможно, его удалили"
+        );
+    }
+
+    #[test]
+    fn changed_files_are_the_uncommitted_ones_of_the_project() {
+        let (_project, root) = project_with_glossary();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "user.name=T",
+                "add",
+                ".",
+            ],
+            &[
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "user.name=T",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        fs::write(root.join("CONTEXT.md"), "# Глоссарий\n\nИзменено.\n").unwrap();
+
+        assert_eq!(
+            git::uncommitted_files(&root),
+            vec!["CONTEXT.md".to_string()]
+        );
     }
 
     /// A synced project with a decision of its own, discussed once on the fake provider.
@@ -1833,7 +2098,7 @@ mod tests {
         .unwrap();
         state.sync(&root).unwrap();
         state
-            .ask_in_discussion(&root, "Почему ядро на Rust?")
+            .ask_in_discussion(&root, &first_chat(state, &root), "Почему ядро на Rust?")
             .unwrap();
         (project, root)
     }
@@ -1844,7 +2109,12 @@ mod tests {
         let state = AppState::new(data.path());
         let (_project, root) = discussed_project_with_a_decision(&state);
 
-        let proposal = serde_json::to_value(state.propose_edits(&root).unwrap()).unwrap();
+        let proposal = serde_json::to_value(
+            state
+                .propose_edits(&root, &first_chat(&state, &root))
+                .unwrap(),
+        )
+        .unwrap();
 
         let edits = proposal["edits"].as_array().unwrap();
         assert_eq!(edits.len(), 5, "{proposal}");
@@ -1881,10 +2151,14 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let state = AppState::new(data.path());
         let (_project, root) = discussed_project_with_a_decision(&state);
-        let proposal = state.propose_edits(&root).unwrap();
+        let proposal = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap();
         let proposed = serde_json::to_value(&proposal).unwrap();
 
-        let written = state.write_edits(&root, &proposal, &[1], &[2]).unwrap();
+        let written = state
+            .write_edits(&root, &first_chat(&state, &root), &proposal, &[1], &[2])
+            .unwrap();
 
         let summary = "Итог правок: предложено 5, записано 1, отклонено 1, отпало 2. Изменены \
                        файлы: `docs/adr/0001-core.md`.";
@@ -1934,11 +2208,15 @@ mod tests {
             &root,
             &FakeEditModel,
             &state.manifests_for(choice),
-            &state.discussions_for(choice),
+            &state
+                .discussions_for(choice)
+                .chat(&first_chat(&state, &root)),
         )
         .unwrap();
 
-        let written = state.write_edits(&root, &proposal, &[2], &[]).unwrap();
+        let written = state
+            .write_edits(&root, &first_chat(&state, &root), &proposal, &[2], &[])
+            .unwrap();
 
         assert_eq!(written.counts.written, 1, "{written:?}");
         assert_eq!(
@@ -1973,7 +2251,9 @@ mod tests {
         let (state, _project, root) = discussed_on_the_real_notebook(data.path());
         state.set_consent(&root, true).unwrap();
 
-        let error = state.propose_edits(&root).unwrap_err();
+        let error = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -1987,7 +2267,9 @@ mod tests {
         let (state, _project, root) = discussed_on_the_real_notebook(data.path());
         state.set_edit_model_consent(&root, true).unwrap();
 
-        let error = state.propose_edits(&root).unwrap_err();
+        let error = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -2044,7 +2326,9 @@ mod tests {
             .start_editing(core_sync::project_key(&root).unwrap())
             .unwrap();
 
-        let error = state.propose_edits(&root).unwrap_err();
+        let error = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
     }
@@ -2079,7 +2363,9 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
         state.set_settings(real_provider_without_cli()).unwrap();
 
@@ -2115,7 +2401,7 @@ mod tests {
             .unwrap();
 
         let error = state
-            .ask_in_discussion(&root, "Что такое пакет?")
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
             .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Provider, "{}", error.message);
@@ -2125,16 +2411,17 @@ mod tests {
             error.message
         );
         assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
-        state.new_discussion(&root).unwrap();
     }
 
     #[test]
-    fn a_damaged_discussion_reaches_the_window_naming_its_file_and_a_new_one_replaces_it() {
+    fn a_damaged_record_of_chats_reaches_the_window_naming_its_file_and_can_be_started_over() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
         let files: Vec<PathBuf> = fs::read_dir(data.path().join("discussions").join("fake"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -2142,7 +2429,9 @@ mod tests {
         assert_eq!(files.len(), 1, "{files:?}");
         fs::write(&files[0], "{ \"remarks\": [").unwrap();
 
-        let error = state.discussion(&root).unwrap_err();
+        let error = state
+            .discussion(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Internal);
         assert!(
@@ -2153,8 +2442,11 @@ mod tests {
             "{}",
             error.message
         );
-        state.new_discussion(&root).unwrap();
-        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+
+        let kept = state.start_chats_over(&root).unwrap();
+
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "{ \"remarks\": [");
+        assert_eq!(state.chats(&root, "", false).unwrap(), Vec::new());
     }
 
     #[test]
@@ -3368,7 +3660,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let error = state.draft_document(&root, "docs/decision.md").unwrap_err();
+        let error = state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
@@ -3380,9 +3674,13 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
-        let draft = state.draft_document(&root, "docs/decision.md").unwrap();
+        let draft = state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap();
 
         let mut shown = serde_json::to_value(&draft).unwrap();
         let text = shown["text"].take();
@@ -3408,7 +3706,9 @@ mod tests {
             ),
             "{text}"
         );
-        state.write_draft(&root, &draft).unwrap();
+        state
+            .write_draft(&root, &first_chat(&state, &root), &draft)
+            .unwrap();
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
             draft.text
@@ -3429,7 +3729,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let draft = state.draft_document(&root, "docs/decision.md").unwrap();
+        let draft = state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap();
 
         let shown = serde_json::to_value(&draft).unwrap();
         let hash = shown["base_hash"].as_str().unwrap();
@@ -3442,7 +3744,9 @@ mod tests {
             json!({ "kind": "removed", "lines": ["# Решение", "Старый текст."] })
         );
         assert_eq!(shown["diff"][1]["kind"], "added");
-        state.write_draft(&root, &draft).unwrap();
+        state
+            .write_draft(&root, &first_chat(&state, &root), &draft)
+            .unwrap();
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
             draft.text
@@ -3478,7 +3782,9 @@ mod tests {
             warnings: Vec::new(),
         };
 
-        state.write_draft(&root, &draft).unwrap();
+        state
+            .write_draft(&root, &first_chat(&state, &root), &draft)
+            .unwrap();
 
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
@@ -3503,7 +3809,12 @@ mod tests {
         };
 
         assert_eq!(
-            serde_json::to_value(state.draft_document(&root, "src/x.md").unwrap_err()).unwrap(),
+            serde_json::to_value(
+                state
+                    .draft_document(&root, &first_chat(&state, &root), "src/x.md")
+                    .unwrap_err()
+            )
+            .unwrap(),
             json!({
                 "kind": "refused",
                 "message": "src/x.md: этот файл не попадёт в блокнот — выберите docs/*.md, \
@@ -3511,7 +3822,12 @@ mod tests {
             })
         );
         assert_eq!(
-            serde_json::to_value(state.write_draft(&root, &draft).unwrap_err()).unwrap(),
+            serde_json::to_value(
+                state
+                    .write_draft(&root, &first_chat(&state, &root), &draft)
+                    .unwrap_err()
+            )
+            .unwrap(),
             json!({
                 "kind": "refused",
                 "message": "docs/decision.md: файл изменился после оформления — оформите заново"
@@ -3533,7 +3849,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let error = state.summarize_project(&root).unwrap_err();
+        let error = state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
@@ -3546,7 +3864,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let summary = state.summarize_project(&root).unwrap();
+        let summary = state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap();
 
         let shown = serde_json::to_value(&summary).unwrap();
         assert_eq!(shown["warnings"], json!([]));
@@ -3599,7 +3919,9 @@ mod tests {
         )
         .unwrap();
 
-        state.summarize_project(&root).unwrap();
+        state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state
@@ -3622,9 +3944,13 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
-        state.draft_document(&root, "docs/decision.md").unwrap();
+        state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state
@@ -3647,7 +3973,9 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
 
-        let error = state.summarize_project(&root).unwrap_err();
+        let error = state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
     }
@@ -3892,7 +4220,15 @@ mod tests {
             let root = root.clone();
             thread::spawn(move || {
                 finished
-                    .send(state.ask_in_discussion(&root, "Что такое пакет?").is_ok())
+                    .send(
+                        state
+                            .ask_in_discussion(
+                                &root,
+                                &first_chat(&state, &root),
+                                "Что такое пакет?",
+                            )
+                            .is_ok(),
+                    )
                     .unwrap()
             })
         };
@@ -3956,9 +4292,12 @@ mod tests {
         let status = status_json(&state, &root);
         assert_eq!(status["state"], "failed");
         assert_eq!(status["error"]["message"], "Блокнот недоступен");
-        let answer =
-            serde_json::to_value(state.ask_in_discussion(&root, "Что такое пакет?").unwrap())
-                .unwrap();
+        let answer = serde_json::to_value(
+            state
+                .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(answer["knowledge_may_be_stale"], true);
     }
 
@@ -4016,7 +4355,15 @@ mod tests {
             let root = root.clone();
             thread::spawn(move || {
                 finished
-                    .send(state.ask_in_discussion(&root, "Что такое пакет?").is_ok())
+                    .send(
+                        state
+                            .ask_in_discussion(
+                                &root,
+                                &first_chat(&state, &root),
+                                "Что такое пакет?",
+                            )
+                            .is_ok(),
+                    )
                     .unwrap()
             })
         };
@@ -4036,9 +4383,12 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        let fresh =
-            serde_json::to_value(state.ask_in_discussion(&root, "Что такое пакет?").unwrap())
-                .unwrap();
+        let fresh = serde_json::to_value(
+            state
+                .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(fresh["knowledge_may_be_stale"], false);
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
@@ -4047,8 +4397,12 @@ mod tests {
         state.auto_sync_step(start);
         state.set_settings(Settings::default()).unwrap();
 
-        let answer =
-            serde_json::to_value(state.ask_in_discussion(&root, "А лента?").unwrap()).unwrap();
+        let answer = serde_json::to_value(
+            state
+                .ask_in_discussion(&root, &first_chat(&state, &root), "А лента?")
+                .unwrap(),
+        )
+        .unwrap();
 
         assert_eq!(answer["knowledge_may_be_stale"], true);
         assert!(answer["answer"].is_string(), "{answer}");

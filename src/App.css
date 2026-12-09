@@ -275,6 +275,119 @@ body {
 .chat-list-item[aria-current="true"] {
   background: var(--hover);
   font-weight: 500;
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+/* The «Чаты» tab: search, «Активные / Архив», and the chats grouped by day. */
+.chats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.chats-tools {
+  display: flex;
+  gap: 6px;
+}
+
+.chats-search,
+.files-search {
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+
+.chats-new {
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.chat-group-title {
+  margin: 8px 0 2px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg3);
+}
+
+.chat-row {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+
+.chat-row:hover,
+.chat-row:focus-within {
+  background: var(--hover);
+}
+
+.chat-row .chat-list-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-list-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-actions {
+  display: none;
+  flex: none;
+  gap: 2px;
+  padding-right: 4px;
+}
+
+.chat-row:hover .chat-actions,
+.chat-row:focus-within .chat-actions {
+  display: flex;
+}
+
+.chat-action {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-action:hover {
+  color: var(--fg);
+}
+
+.chat-action--danger:hover {
+  color: var(--bad);
+}
+
+.chat-rename {
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--focus);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
 }
 
 .profile {
@@ -969,6 +1082,60 @@ body {
   max-width: 92%;
 }
 
+.chat-reply[role="group"] {
+  cursor: pointer;
+}
+
+.chat-reply--selected .chat-answer {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* One chip per file an answer stands on, numbered as its footnotes and the badge in the tree are. */
+.source-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.source-chip {
+  padding: 1px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.source-chip--docs {
+  color: var(--docs);
+}
+
+.source-chip--client {
+  color: var(--client);
+}
+
+.source-chip--code {
+  color: var(--code);
+}
+
+.source-chip--unbound,
+.source-chip:disabled {
+  border-style: dashed;
+  color: var(--muted);
+  cursor: default;
+}
+
+.source-chip:not(:disabled):hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
 .studio .media .row {
   flex-direction: column;
 }
@@ -1555,11 +1722,152 @@ body {
   margin-top: 4px;
 }
 
+/* Guide lines of the levels, as in VS Code: faint, brighter while the pointer is over the tree. */
 .tree-level {
-  margin: 0;
-  padding: 0 0 0 12px;
+  margin: 0 0 0 8px;
+  padding: 0 0 0 10px;
   list-style: none;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  transition: border-color 0.15s;
+}
+
+.tree:hover .tree-level {
+  border-left-color: color-mix(in srgb, var(--fg3) 55%, var(--border));
+}
+
+.tree-folder--cited > details > .tree-level,
+.tree:hover .tree-folder--cited > details > .tree-level {
+  border-left-color: var(--accent);
+}
+
+.tree .tree-folder--cited > details > summary {
+  color: var(--accent);
+}
+
+.tree-file--cited {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.source-badge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--onAccent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.files-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.files-tools .segmented-item {
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.segmented-count {
+  color: var(--fg3);
+  font-variant-numeric: tabular-nums;
+}
+
+.files-options {
+  display: flex;
+  gap: 6px;
+}
+
+.files-tool {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.files-tool:hover,
+.files-tool[aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.files-tool[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.layers {
+  position: relative;
+}
+
+.layers-menu {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 252px;
+  padding: 6px;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.layers-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.layers-item:hover {
+  background: var(--hover);
+}
+
+.layers-item--client input {
+  accent-color: var(--client);
+}
+
+.layers-item--docs input {
+  accent-color: var(--docs);
+}
+
+.layers-item--code input {
+  accent-color: var(--code);
+}
+
+.layer-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.layer-dot--client {
+  background: var(--client);
+}
+
+.layer-dot--docs {
+  background: var(--docs);
+}
+
+.layer-dot--code {
+  background: var(--code);
 }
 
 .tree-folder > details > summary {
