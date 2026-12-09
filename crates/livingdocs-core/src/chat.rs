@@ -1,9 +1,11 @@
 //! Chat: asks the project's notebook and ties every citation to the package build it came from.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::citing;
 use crate::document::{self, Catalog};
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::PackageKind;
@@ -11,10 +13,26 @@ use crate::provider::{NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
+/// `sources` are the answer's footnotes grouped by the file they lead to, numbered as the
+/// footnotes of `answer` and of `citations` now are; empty for a summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChatAnswer {
     pub answer: String,
     pub citations: Vec<Citation>,
+    pub sources: Vec<AnswerSource>,
+}
+
+/// One file an answer stands on, numbered 1…n in order of first appearance: `path` and `lines`
+/// where the quotes were found in the project, `path` `None` for footnotes that lead to no file,
+/// grouped then by their package. `footnotes` are the notebook's own numbers it gathers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerSource {
+    pub number: u32,
+    pub path: Option<String>,
+    pub package: Option<String>,
+    pub kind: Option<PackageKind>,
+    pub lines: Vec<CitedLineSpan>,
+    pub footnotes: Vec<u32>,
 }
 
 /// `package`, `kind`, `commit` and `built_at` are `None` for a source the manifest does not know;
@@ -113,7 +131,91 @@ pub(crate) fn ask_project_with(
     Ok(ChatAnswer {
         answer: answer.text,
         citations: with_pdf_pages(root, citations),
+        sources: Vec::new(),
     })
+}
+
+/// The answer with its footnotes grouped by the file they lead to (ADR 0005's matching of a quote
+/// with its package): the files numbered 1…n in order of their first footnote in the text, then of
+/// the citations the text does not mark; the text's footnotes and the citations renumbered so. A
+/// footnote whose quote leads to no file joins the others of its package, or stands alone for a
+/// source outside the project. Footnotes are found once, as the answer comes, and never again.
+pub(crate) fn with_sources(root: &Path, mut answer: ChatAnswer) -> ChatAnswer {
+    if answer.citations.is_empty() {
+        return answer;
+    }
+    let catalog = answer
+        .citations
+        .iter()
+        .any(|citation| citation.package.is_some())
+        .then(|| Catalog::load(root).ok())
+        .flatten();
+    let last = answer
+        .citations
+        .iter()
+        .map(|citation| citation.number)
+        .max()
+        .unwrap_or(0);
+    let mut order = citing::prose_footnotes(&answer.answer, last);
+    for citation in &answer.citations {
+        if !order.contains(&citation.number) {
+            order.push(citation.number);
+        }
+    }
+    let mut sources: Vec<AnswerSource> = Vec::new();
+    let mut renumber: BTreeMap<u32, u32> = BTreeMap::new();
+    for footnote in order {
+        let Some(citation) = answer.citations.iter().find(|c| c.number == footnote) else {
+            continue;
+        };
+        let found = match (&catalog, citation.package.as_deref()) {
+            (Some(catalog), Some(package)) => {
+                catalog.find(package, &citation.cited_text).ok().flatten()
+            }
+            _ => None,
+        };
+        let path = found.as_ref().map(|found| found.path.clone());
+        let same = |source: &AnswerSource| match &path {
+            Some(path) => source.path.as_ref() == Some(path),
+            None => {
+                source.path.is_none()
+                    && citation.package.is_some()
+                    && source.package == citation.package
+            }
+        };
+        let index = match sources.iter().position(same) {
+            Some(index) => index,
+            None => {
+                sources.push(AnswerSource {
+                    number: sources.len() as u32 + 1,
+                    path,
+                    package: citation.package.clone(),
+                    kind: citation.kind,
+                    lines: Vec::new(),
+                    footnotes: Vec::new(),
+                });
+                sources.len() - 1
+            }
+        };
+        let source = &mut sources[index];
+        source.footnotes.push(footnote);
+        if let Some(found) = found {
+            let (from, to) = found.lines();
+            let span = CitedLineSpan { from, to };
+            if !source.lines.contains(&span) {
+                source.lines.push(span);
+            }
+        }
+        renumber.insert(footnote, source.number);
+    }
+    answer.answer = citing::renumbered(&answer.answer, last, |number| {
+        renumber.get(&number).copied()
+    });
+    for citation in &mut answer.citations {
+        citation.number = renumber[&citation.number];
+    }
+    answer.sources = sources;
+    answer
 }
 
 /// The sources of the project's packages, as the manifest has them: a question narrowed to them

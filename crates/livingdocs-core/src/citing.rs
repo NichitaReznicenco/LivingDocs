@@ -128,6 +128,39 @@ fn without_marks(text: &str, marks: Vec<Mark<'_>>) -> String {
     kept
 }
 
+/// `text` with the numbers of the footnotes of its prose, 1 to `last`, written as `renumber`
+/// tells, each new number once and in order: `[2, 3]` whose two lead to one file reads `[1]`.
+/// A number `renumber` has none for leaves the footnote, and a footnote left without numbers
+/// leaves the text with the spaces before it, so it can never pass for another. Bracketed numbers
+/// past `last`, code and link labels stay as they are.
+pub(crate) fn renumbered(text: &str, last: u32, renumber: impl Fn(u32) -> Option<u32>) -> String {
+    let mut written = String::with_capacity(text.len());
+    let mut from = 0;
+    for mark in prose_marks(text) {
+        let cited = numbers_of(std::iter::once(mark.numbers), last);
+        if cited.is_empty() {
+            continue;
+        }
+        let mut numbers: Vec<u32> = Vec::new();
+        for number in cited.into_iter().filter_map(&renumber) {
+            if !numbers.contains(&number) {
+                numbers.push(number);
+            }
+        }
+        written.push_str(&text[from..mark.range.start]);
+        from = mark.range.end;
+        if numbers.is_empty() {
+            continue;
+        }
+        let whole = &text[mark.range.clone()];
+        let spaces = &whole[..whole.find('[').unwrap_or(0)];
+        let listed: Vec<String> = numbers.iter().map(u32::to_string).collect();
+        written.push_str(&format!("{spaces}[{}]", listed.join(", ")));
+    }
+    written.push_str(&text[from..]);
+    written
+}
+
 /// The numbers of the footnotes of a Markdown text's prose, as `footnotes` counts them.
 pub(crate) fn prose_footnotes(text: &str, last: u32) -> Vec<u32> {
     numbers_of(prose_marks(text).iter().map(|mark| mark.numbers), last)

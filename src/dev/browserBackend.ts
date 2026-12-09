@@ -1,0 +1,521 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
+
+import type {
+  Accounts,
+  AnswerSource,
+  ChatAnswer,
+  ChatEntry,
+  Citation,
+  ConsentState,
+  DocumentDraft,
+  DocumentView,
+  EditProposal,
+  EditsWritten,
+  FeedItem,
+  InfographicImage,
+  KnowledgeStatus,
+  MediaFile,
+  MediaKind,
+  PackageFiles,
+  Remark,
+  Settings,
+  SyncSummary,
+} from "../api";
+
+/**
+ * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
+ * URL parameters pick a scenario: `provider=notebooklm`, `consent=unasked|refused|given` (the notebook's),
+ * `claude=unasked|refused|given`, `sync=fail`. Imported by `main.tsx` only under `import.meta.env.DEV`.
+ */
+
+const ROOT = "D:\\demo\\LivingDocs";
+const OTHER_ROOT = "D:\\demo\\Other";
+const SYNC_MS = 2000;
+const SETTINGS_KEY = "livingdocs.dev.settings";
+
+const SUMMARY: SyncSummary = {
+  project: "LivingDocs",
+  packages: [
+    { name: "Обзор проекта", kind: "docs", status: "unchanged", source_id: "s1" },
+    { name: "Глоссарий домена", kind: "docs", status: "replaced", source_id: "s2" },
+    { name: "Архитектурные решения", kind: "docs", status: "unchanged", source_id: "s3" },
+    {
+      name: "Документация заказчика",
+      kind: "client",
+      status: "unchanged",
+      source_id: "s4",
+      warnings: ["docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен"],
+    },
+    { name: "Код: crates", kind: "code", status: "added", source_id: "s5" },
+    { name: "Код: src", kind: "code", status: "unchanged", source_id: "s6" },
+  ],
+};
+
+const FILES: PackageFiles[] = [
+  { name: "Обзор проекта", kind: "docs", state: "in_notebook", files: ["README.md", "docs/architecture.md"] },
+  { name: "Глоссарий домена", kind: "docs", state: "in_notebook", files: ["CONTEXT.md"] },
+  {
+    name: "Архитектурные решения",
+    kind: "docs",
+    state: "in_notebook",
+    files: ["docs/adr/0001-rust-core.md", "docs/adr/0002-app-side-manifest.md"],
+  },
+  {
+    name: "Документация заказчика",
+    kind: "client",
+    state: "in_notebook",
+    files: ["docs/client/project.md", "docs/client/features/F-004-new-interface.md"],
+    left_out: ["docs/client/originals/scan.pdf"],
+  },
+  {
+    name: "Код: crates",
+    kind: "code",
+    state: "in_notebook",
+    files: ["crates/livingdocs-core/src/sync.rs", "crates/livingdocs-core/src/composer.rs"],
+  },
+  { name: "Код: src", kind: "code", state: "in_notebook", files: ["src/Shell.tsx", "src/ChatPanel.tsx"] },
+];
+
+function consentFrom(value: string | null, fallback: ConsentState): ConsentState {
+  if (value === "unasked") return { allowed: false, answered: false, problem: null };
+  if (value === "refused") return { allowed: false, answered: true, problem: null };
+  if (value === "given") return { allowed: true, answered: true, problem: null };
+  return fallback;
+}
+
+function loadSettings(params: URLSearchParams): Settings {
+  let stored: Partial<Settings> = {};
+  try {
+    stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>;
+  } catch {
+    stored = {};
+  }
+  const provider = params.get("provider") === "notebooklm" ? "notebooklm" : (stored.provider ?? "fake");
+  return { provider, notebooklm_path: stored.notebooklm_path ?? null, theme: stored.theme ?? "system" };
+}
+
+/** RFC 3339 in the machine's local time with its offset, as the app's core writes times. */
+function localIso(date: Date): string {
+  const pad = (value: number) => String(Math.trunc(Math.abs(value))).padStart(2, "0");
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(offset / 60)}:${pad(offset % 60)}`
+  );
+}
+
+function now(): string {
+  return localIso(new Date());
+}
+
+const TITLE_CHARS = 40;
+const NEW_CHAT_TITLE = "Новый чат";
+const CHANGED_FILES = ["src/ChatPanel.tsx", "CONTEXT.md"];
+
+/** A chat as the browser backend keeps it: `title` is its own name, null while it takes the first question's. */
+type StoredChat = { id: string; title: string | null; created_at: string; archived: boolean; remarks: Remark[] };
+
+/** The first question cut to about 40 characters at a word boundary, as the app names a chat. */
+function titleFrom(question: string): string {
+  const text = question.trim().replace(/\s+/g, " ");
+  if (text.length <= TITLE_CHARS) return text;
+  const cut = text.slice(0, TITLE_CHARS);
+  const space = cut.lastIndexOf(" ");
+  return (space > 0 ? cut.slice(0, space) : cut).trimEnd();
+}
+
+function chatTitle(chat: StoredChat): string {
+  const first = chat.remarks.find((remark) => remark.kind === "question");
+  return chat.title ?? (first ? titleFrom(first.text) : NEW_CHAT_TITLE);
+}
+
+function toEntry(chat: StoredChat): ChatEntry {
+  const last = chat.remarks[chat.remarks.length - 1];
+  return { id: chat.id, title: chatTitle(chat), created_at: chat.created_at, last_at: last?.at ?? chat.created_at, archived: chat.archived };
+}
+
+const SYNC_SOURCE: AnswerSource = {
+  number: 1,
+  path: "crates/livingdocs-core/src/sync.rs",
+  package: "Код: crates",
+  kind: "code",
+  lines: [{ from: 40, to: 72 }],
+  footnotes: [1, 2],
+};
+const ARCHITECTURE_SOURCE: AnswerSource = {
+  number: 2,
+  path: "docs/architecture.md",
+  package: "Обзор проекта",
+  kind: "docs",
+  lines: [{ from: 12, to: 20 }],
+  footnotes: [3],
+};
+const GLOSSARY_SOURCE: AnswerSource = {
+  number: 3,
+  path: null,
+  package: "Глоссарий домена",
+  kind: "docs",
+  lines: [],
+  footnotes: [4],
+};
+const DEMO_SOURCES: AnswerSource[] = [SYNC_SOURCE, ARCHITECTURE_SOURCE, GLOSSARY_SOURCE];
+const PACKAGE_SOURCE: AnswerSource = {
+  number: 1,
+  path: "CONTEXT.md",
+  package: "Глоссарий домена",
+  kind: "docs",
+  lines: [{ from: 5, to: 9 }],
+  footnotes: [1],
+};
+
+const citationOf = (source: AnswerSource, cited_text: string): Citation => ({
+  number: source.number,
+  package: source.package,
+  kind: source.kind,
+  commit: "abc1234",
+  built_at: "2026-12-09 10:00 +02:00",
+  cited_text,
+  page: null,
+});
+
+const DEMO_CITATIONS: Citation[] = [
+  citationOf(SYNC_SOURCE, "Синхронизация запускается после тихой паузы в файлах проекта."),
+  citationOf(ARCHITECTURE_SOURCE, "Ядро на Rust, блокнот через notebooklm-py."),
+  citationOf(GLOSSARY_SOURCE, "Пакет — набор файлов одного вида, который уходит в блокнот целиком."),
+];
+
+const DEMO_ANSWER =
+  "Синхронизация идёт после тихой паузы в файлах [1] и по кнопке в шапке [1]. Устройство описано в архитектуре [2], а термины — в глоссарии [3].";
+
+function demoAnswer(): ChatAnswer {
+  return { answer: DEMO_ANSWER, citations: DEMO_CITATIONS, sources: DEMO_SOURCES };
+}
+
+function atLocal(daysAgo: number, hour: number, minute: number): string {
+  const date = new Date();
+  return localIso(new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo, hour, minute));
+}
+
+/** Two chats with a history, one of them from yesterday, so the list shows its day groups. */
+function seededChats(): StoredChat[] {
+  const earlier = atLocal(1, 15, 30);
+  const today = localIso(new Date(Date.now() - 5 * 60 * 1000));
+  return [
+    {
+      id: "1",
+      title: null,
+      created_at: earlier,
+      archived: false,
+      remarks: [
+        { kind: "question", text: "Что такое пакет в LivingDocs?", citations: [], at: earlier },
+        {
+          kind: "answer",
+          text: "Пакет — набор файлов одного вида, который уходит в блокнот целиком [1].",
+          citations: [citationOf(PACKAGE_SOURCE, "Пакет — набор файлов одного вида, который уходит в блокнот целиком.")],
+          at: earlier,
+          sources: [PACKAGE_SOURCE],
+        },
+      ],
+    },
+    {
+      id: "2",
+      title: null,
+      created_at: today,
+      archived: false,
+      remarks: [
+        { kind: "question", text: "Как синхронизируется проект?", citations: [], at: today },
+        { kind: "answer", text: DEMO_ANSWER, citations: DEMO_CITATIONS, at: today, sources: DEMO_SOURCES },
+      ],
+    },
+  ];
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const MEDIA_MS = 3000;
+const MEDIA_DIR = "C:\\demo\\AppData\\media\\demo";
+const MEDIA_EXT: Record<MediaKind, string> = { infographic: "png", podcast: "m4a", video: "mp4" };
+const TINY_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** RFC 3339 in the window's own zone, as the app writes the times of the feed. */
+function localRfc3339(date: Date): string {
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  const zone = `${sign}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return `${day}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}${zone}`;
+}
+
+/** A thing made in the project as the browser backend keeps it: `made` is its time as a number, for the order. */
+type MadeItem = Omit<FeedItem, "at"> & { made: number };
+
+const hoursAgo = (hours: number) => Date.now() - hours * 60 * 60 * 1000;
+
+function seededFeed(): MadeItem[] {
+  return [
+    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-07-103000.mp4`, made: hoursAgo(50), chat: null, deletable: true },
+    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-08-153000.mp4`, made: hoursAgo(26), chat: null, deletable: true },
+    { kind: "report", path: "docs/mismatches/2026-12-09-0930.md", made: hoursAgo(2), chat: null, deletable: true },
+    { kind: "document", path: "docs/decision.md", made: hoursAgo(1), chat: "1", deletable: false },
+  ];
+}
+
+/** A file name as the app picks it: the date and the minute, e.g. `2026-12-09-1041`. */
+function stamp(date: Date): string {
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}`;
+}
+
+export function installBrowserBackend(params: URLSearchParams) {
+  let settings = loadSettings(params);
+  const failing = params.get("sync") === "fail";
+  const consents = new Map<string, ConsentState>();
+  const editConsents = new Map<string, ConsentState>();
+  const syncs = new Map<string, { startedAt: number; finishedAt: string | null }>();
+  const chatsByRoot = new Map<string, StoredChat[]>([[ROOT, seededChats()]]);
+  let nextChatId = 3;
+  const feedByRoot = new Map<string, MadeItem[]>([[ROOT, seededFeed()]]);
+  const generating = new Map<string, MediaKind>();
+
+  const feedOf = (root: unknown): MadeItem[] => {
+    const key = String(root);
+    if (!feedByRoot.has(key)) feedByRoot.set(key, []);
+    return feedByRoot.get(key) as MadeItem[];
+  };
+  const made = (root: unknown, item: Omit<MadeItem, "made">) => {
+    const list = feedOf(root).filter((one) => !(one.kind === item.kind && one.path === item.path));
+    list.push({ ...item, made: Date.now() });
+    feedByRoot.set(String(root), list);
+  };
+  async function makeMedia(root: unknown, kind: MediaKind): Promise<InfographicImage | MediaFile> {
+    generating.set(String(root), kind);
+    await pause(MEDIA_MS);
+    generating.delete(String(root));
+    const moment = new Date();
+    const path = `${MEDIA_DIR}\\${kind}-${stamp(moment)}${two(moment.getSeconds())}.${MEDIA_EXT[kind]}`;
+    made(root, { kind, path, chat: null, deletable: true });
+    const file = { path, made_at: localRfc3339(moment) };
+    return kind === "infographic" ? { ...file, data_url: TINY_PNG } : file;
+  }
+
+  const chatsOf = (root: unknown): StoredChat[] => {
+    const key = String(root);
+    if (!chatsByRoot.has(key)) chatsByRoot.set(key, []);
+    return chatsByRoot.get(key) as StoredChat[];
+  };
+  const chatOf = (root: unknown, id: unknown): StoredChat => {
+    const found = chatsOf(root).find((chat) => chat.id === id);
+    if (!found) throw { kind: "internal", message: `Чат ${String(id)} не найден` };
+    return found;
+  };
+  /** Keeps remarks in a chat; a remark brings an archived chat back among the active. */
+  const keep = (root: unknown, id: unknown, ...added: Remark[]) => {
+    const chat = chatOf(root, id);
+    chat.remarks.push(...added);
+    chat.archived = false;
+  };
+  const matches = (chat: StoredChat, text: string) =>
+    text === "" ||
+    [chatTitle(chat), ...chat.remarks.map((remark) => remark.text)].some((part) => part.toLowerCase().includes(text.toLowerCase()));
+
+  const notebookConsent = (root: string) =>
+    consents.get(root) ?? consentFrom(params.get("consent"), { allowed: true, answered: true, problem: null });
+  const editModelConsent = (root: string) =>
+    editConsents.get(root) ?? consentFrom(params.get("claude"), { allowed: false, answered: false, problem: null });
+
+  function status(root: string): KnowledgeStatus {
+    if (settings.provider === "notebooklm" && !notebookConsent(root).allowed) {
+      return { state: "not_sent", summary: null, error: null, finished_at: null };
+    }
+    const sync = syncs.get(root);
+    if (!sync) return { state: "idle", summary: null, error: null, finished_at: null };
+    if (Date.now() - sync.startedAt < SYNC_MS) {
+      return { state: "syncing", summary: sync.finishedAt ? SUMMARY : null, error: null, finished_at: sync.finishedAt };
+    }
+    sync.finishedAt ??= now();
+    if (failing) {
+      return {
+        state: "failed",
+        summary: SUMMARY,
+        error: {
+          kind: "provider",
+          message:
+            "Блокнот принадлежит другому аккаунту Google: войдите в нужный аккаунт командой «notebooklm login» и повторите",
+        },
+        finished_at: sync.finishedAt,
+      };
+    }
+    return { state: "fresh", summary: SUMMARY, error: null, finished_at: sync.finishedAt };
+  }
+
+  function accounts(): Accounts {
+    return {
+      notebook: settings.provider === "fake" ? { state: "not_supported" } : { state: "known", email: "demo@example.com" },
+      claude_code: { state: "found", version: "2.1.3" },
+    };
+  }
+
+  function openFile(path: string): DocumentView {
+    return {
+      path,
+      kind: "docs",
+      page: null,
+      before: `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
+      marked: null,
+      after: "",
+    };
+  }
+
+  const answered = (allowed: unknown): ConsentState => ({ allowed: allowed as boolean, answered: true, problem: null });
+
+  const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
+    default_project_root: () => ROOT,
+    get_settings: () => settings,
+    save_settings: ({ settings: next }) => {
+      settings = next as Settings;
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      return null;
+    },
+    get_consent: ({ root }) => notebookConsent(root as string),
+    set_consent: ({ root, allowed }) => {
+      consents.set(root as string, answered(allowed));
+      return answered(allowed);
+    },
+    get_edit_model_consent: ({ root }) => editModelConsent(root as string),
+    set_edit_model_consent: ({ root, allowed }) => {
+      editConsents.set(root as string, answered(allowed));
+      return answered(allowed);
+    },
+    open_project: ({ root }) => {
+      const previous = syncs.get(root as string);
+      syncs.set(root as string, { startedAt: Date.now(), finishedAt: previous?.finishedAt ?? null });
+      return status(root as string);
+    },
+    knowledge_status: ({ root }) => status(root as string),
+    accounts,
+    project_files: () => FILES,
+    open_file: ({ path }) => openFile(path as string),
+    open_citation: ({ package: pkg }) => openFile(String(pkg)),
+    chats: ({ root, text, archived }) =>
+      chatsOf(root)
+        .filter((chat) => chat.archived === archived && matches(chat, String(text)))
+        .map(toEntry)
+        .sort((a, b) => b.last_at.localeCompare(a.last_at)),
+    create_chat: ({ root }) => {
+      const chat: StoredChat = { id: String(nextChatId++), title: null, created_at: now(), archived: false, remarks: [] };
+      chatsOf(root).push(chat);
+      return toEntry(chat);
+    },
+    rename_chat: ({ root, chat, title }) => {
+      chatOf(root, chat).title = String(title).trim() || null;
+      return null;
+    },
+    archive_chat: ({ root, chat, archived }) => {
+      chatOf(root, chat).archived = archived as boolean;
+      return null;
+    },
+    delete_chat: ({ root, chat }) => {
+      chatsByRoot.set(
+        String(root),
+        chatsOf(root).filter((stored) => stored.id !== chat),
+      );
+      return null;
+    },
+    start_chats_over: () => {
+      throw { kind: "refused", message: "Запись чатов не повреждена: начинать заново нечего" };
+    },
+    changed_files: () => CHANGED_FILES,
+    discussion: ({ root, chat }) => ({ remarks: chatOf(root, chat).remarks }),
+    ask_in_discussion: async ({ root, chat, question }) => {
+      await pause(800);
+      const answer: ChatAnswer = { ...demoAnswer(), ...(failing ? { knowledge_may_be_stale: true } : {}) };
+      keep(
+        root,
+        chat,
+        { kind: "question", text: String(question), citations: [], at: now() },
+        { kind: "answer", text: answer.answer, citations: answer.citations, at: now(), sources: answer.sources },
+      );
+      return answer;
+    },
+    summarize_project: async ({ root, chat }) => {
+      await pause(800);
+      const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
+      const path = `docs/summaries/${stamp(new Date())}.md`;
+      keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
+      made(root, { kind: "summary", path, chat: String(chat), deletable: true });
+      return { answer, warnings: [], path };
+    },
+    draft_document: async ({ path }): Promise<DocumentDraft> => {
+      await pause(800);
+      const text = "# Решение\n\nДемонстрационный документ браузерного режима.\n";
+      return { path: String(path), text, base_hash: null, diff: [{ kind: "added", lines: text.trimEnd().split("\n") }], warnings: [] };
+    },
+    write_draft: ({ root, chat, draft }) => {
+      const path = (draft as DocumentDraft).path;
+      keep(root, chat, { kind: "document", text: path, citations: [], at: now() });
+      made(root, { kind: "document", path, chat: String(chat), deletable: false });
+      return null;
+    },
+    write_edits: ({ root, chat, proposal }): EditsWritten => {
+      const summary = "Правки не внесены: в демонстрации их нет.";
+      keep(root, chat, { kind: "edits", text: summary, citations: [], at: now() });
+      return {
+        edits: [],
+        counts: { proposed: (proposal as EditProposal).edits.length, written: 0, rejected: 0, dropped: 0 },
+        summary,
+        warnings: [],
+      };
+    },
+    latest_report: () => null,
+    analysis_state: () => ({ state: "idle" }),
+    draftable_documents: () => ["README.md", "docs/architecture.md"],
+    discussion_step: () => null,
+    propose_edits: async (): Promise<EditProposal> => {
+      await pause(1200);
+      return { edits: [], file_hashes: {}, warnings: [] };
+    },
+    cancel_edits: () => null,
+    media_supported: () => true,
+    media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
+    infographic: ({ root }) => makeMedia(root, "infographic"),
+    podcast: ({ root }) => makeMedia(root, "podcast"),
+    video: ({ root }) => makeMedia(root, "video"),
+    project_feed: ({ root }): FeedItem[] =>
+      [...feedOf(root)]
+        .sort((a, b) => b.made - a.made)
+        .map(({ made: moment, ...item }) => ({ ...item, at: localRfc3339(new Date(moment)) })),
+    delete_feed_item: ({ root, kind, path }) => {
+      const item = feedOf(root).find((one) => one.kind === kind && one.path === path);
+      if (!item?.deletable) throw { kind: "refused", message: "Этот элемент ленты удалить нельзя" };
+      feedByRoot.set(
+        String(root),
+        feedOf(root).filter((one) => one !== item),
+      );
+      if (kind === "summary") {
+        for (const chat of chatsOf(root)) {
+          for (const remark of chat.remarks) if (remark.file === path) remark.file_deleted = true;
+        }
+      }
+      return null;
+    },
+    open_created: ({ path, kind }): DocumentView => ({
+      path: String(path),
+      kind: kind === "report" ? "report" : "docs",
+      page: null,
+      before: `# ${String(path)}\n\nДемонстрационный файл браузерного режима.\n`,
+      marked: null,
+      after: "",
+    }),
+    "plugin:dialog|open": () => OTHER_ROOT,
+  };
+
+  mockIPC((cmd, args) => {
+    const handler = commands[cmd];
+    if (!handler) throw { kind: "internal", message: `Браузерный режим: команда «${cmd}» не поддержана` };
+    return handler((args ?? {}) as Record<string, unknown>);
+  });
+}

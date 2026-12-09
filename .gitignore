@@ -7,3 +7,5 @@ target/
 .claude/settings.local.json
 docs/journal/index.md
 docs/journal/index.html
+docs/journal/**/*.html
+docs/journal/**/*.json

@@ -30,9 +30,13 @@ export type SyncSummary = {
   packages: PackageSummary[];
 };
 
+/** `system` follows the OS; the quick switch beside the profile picks light or dark. */
+export type Theme = "system" | "light" | "dark";
+
 export type Settings = {
   provider: "fake" | "notebooklm";
   notebooklm_path: string | null;
+  theme: Theme;
 };
 
 /** The PDF and its 1-based page a citation quotes. */
@@ -60,25 +64,94 @@ export type Citation = {
   report?: CitedReport;
 };
 
-export type ChatAnswer = {
-  answer: string;
-  citations: Citation[];
+/**
+ * One file an answer stands on, numbered 1…n in order of first appearance: the number of its footnotes in the answer's
+ * text and citations, of its chip and of its badge in the tree. `path` is null for footnotes that lead to no file;
+ * `lines` are 1-based and inclusive; `footnotes` are the notebook's own numbers it gathers.
+ */
+export type AnswerSource = {
+  number: number;
+  path: string | null;
+  package: string | null;
+  kind: PackageKind | null;
+  lines: { from: number; to: number }[];
+  footnotes: number[];
 };
 
 /**
- * A remark of the project's discussion; `citations` are empty for a question, a document and edits, `at` is RFC 3339.
- * The text of a document is the path it was written to, that of edits the outcome of writing them as the app worded
- * it; a summary is kept without the prepared question it answers.
+ * `sources` group the footnotes by file, empty for a summary and an answer without footnotes;
+ * `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out.
+ */
+export type ChatAnswer = {
+  answer: string;
+  citations: Citation[];
+  sources?: AnswerSource[];
+  knowledge_may_be_stale?: boolean;
+};
+
+/**
+ * A remark of a chat; `citations` are empty for a question, a document and edits, `at` is RFC 3339; `sources` are an
+ * answer's files as found when it came, absent when there are none. The text of a document is the path it was written
+ * to, that of edits the outcome of writing them as the app worded it; a summary is kept without the prepared question
+ * it answers.
  */
 export type Remark = {
   kind: "question" | "answer" | "summary" | "document" | "edits";
   text: string;
   citations: Citation[];
   at: string;
+  sources?: AnswerSource[];
+  /** The file a summary was saved in, relative to the project; absent when it could not be saved. */
+  file?: string;
+  /** Present and true when `file` is no longer in the project: found anew on every read. */
+  file_deleted?: boolean;
 };
 
-/** The project's chat as the app keeps it, so it outlives the window. */
+/** One chat of the project as the app keeps it, so it outlives the window. */
 export type Discussion = { remarks: Remark[] };
+
+/**
+ * A chat as the list shows it: `title` is its own name, else its first question cut to about 40 characters, else
+ * «Новый чат»; `last_at` is the time of its last remark, or of its creation while empty (RFC 3339).
+ */
+export type ChatEntry = { id: string; title: string; created_at: string; last_at: string; archived: boolean };
+
+/** The project's chats whose name or any remark holds `text`, archived or active, newest last remark first. */
+export function listChats(root: string, text: string, archived: boolean): Promise<ChatEntry[]> {
+  return invoke<ChatEntry[]>("chats", { root, text, archived });
+}
+
+/** An empty active chat named «Новый чат». */
+export function createChat(root: string): Promise<ChatEntry> {
+  return invoke<ChatEntry>("create_chat", { root });
+}
+
+/** A blank title gives back the name of the chat's first question. */
+export function renameChat(root: string, chat: string, title: string): Promise<void> {
+  return invoke<void>("rename_chat", { root, chat, title });
+}
+
+export function archiveChat(root: string, chat: string, archived: boolean): Promise<void> {
+  return invoke<void>("archive_chat", { root, chat, archived });
+}
+
+/** Forgets the chat; documents written from it stay in the project. */
+export function deleteChat(root: string, chat: string): Promise<void> {
+  return invoke<void>("delete_chat", { root, chat });
+}
+
+/**
+ * Sets the project's damaged record of chats aside, kept beside it, and starts an empty one; returns where the damaged
+ * one is kept. Refused (`refused`) while the record is sound.
+ */
+export function startChatsOver(root: string): Promise<string> {
+  return invoke<string>("start_chats_over", { root });
+}
+
+/** The project's files that differ from git's HEAD (changed, added, deleted), relative to it; none outside git. */
+export function changedFiles(root: string): Promise<string[]> {
+  return invoke<string[]>("changed_files", { root });
+}
 
 /** Whose word an opened file is: a package's kind, or the mismatch report a summary cited. */
 export type SourceKind = PackageKind | "report";
@@ -222,8 +295,50 @@ export type CommandError = {
   message: string;
 };
 
-/** Whether the project lets its files go to the real notebook; `problem` tells why its consent file could not be read. */
-export type ConsentState = { allowed: boolean; problem: string | null };
+/**
+ * Whether the project lets its files go to the real notebook; `answered` is false until the person said yes or no,
+ * `problem` tells why its consent file could not be read.
+ */
+export type ConsentState = { allowed: boolean; answered: boolean; problem: string | null };
+
+/**
+ * What the window knows of the open project's knowledge in the notebook: `idle` before the first sync, `syncing`
+ * while one runs (the window's own or the `Stop` hook's), `fresh` after a sync, `not_sent` without the notebook
+ * consent, `failed` after a failed sync. `summary` and `finished_at` are of the last finished sync, `error` of the
+ * failed one.
+ */
+export type KnowledgeStatus = {
+  state: "idle" | "syncing" | "fresh" | "not_sent" | "failed";
+  summary: SyncSummary | null;
+  error: CommandError | null;
+  finished_at: string | null;
+};
+
+/** Opens the project in the window: syncs it at once and then after each quiet pause in its files. */
+export function openProject(root: string): Promise<KnowledgeStatus> {
+  return invoke<KnowledgeStatus>("open_project", { root });
+}
+
+export function knowledgeStatus(root: string): Promise<KnowledgeStatus> {
+  return invoke<KnowledgeStatus>("knowledge_status", { root });
+}
+
+/** The accounts the app works through, read-only: logging in happens in a terminal. */
+export type Accounts = {
+  notebook: { state: "known"; email: string } | { state: "unknown" } | { state: "not_supported" };
+  claude_code: { state: "found"; version: string } | { state: "missing" };
+};
+
+export function accounts(): Promise<Accounts> {
+  return invoke<Accounts>("accounts");
+}
+
+/** The system folder picker; null when the person closes it without choosing. */
+export async function pickFolder(): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: true, multiple: false });
+  return typeof picked === "string" ? picked : null;
+}
 
 export function getConsent(root: string): Promise<ConsentState> {
   return invoke<ConsentState>("get_consent", { root });
@@ -270,29 +385,27 @@ export function notebookFreshness(root: string): Promise<Freshness> {
   return invoke<Freshness>("notebook_freshness", { root });
 }
 
-export function readDiscussion(root: string): Promise<Discussion> {
-  return invoke<Discussion>("discussion", { root });
+export function readDiscussion(root: string, chat: string): Promise<Discussion> {
+  return invoke<Discussion>("discussion", { root, chat });
 }
 
-/** Asks the notebook and keeps the question and its answer in the project's discussion. */
-export function askInDiscussion(root: string, question: string): Promise<ChatAnswer> {
-  return invoke<ChatAnswer>("ask_in_discussion", { root, question });
-}
-
-/** Replaces the project's discussion with an empty one; the earlier one is not kept. */
-export function newDiscussion(root: string): Promise<void> {
-  return invoke<void>("new_discussion", { root });
+/**
+ * Asks the notebook with the last pairs of this chat as context and keeps the question and its answer in the chat; an
+ * archived chat comes back among the active.
+ */
+export function askInDiscussion(root: string, chat: string, question: string): Promise<ChatAnswer> {
+  return invoke<ChatAnswer>("ask_in_discussion", { root, chat, question });
 }
 
 /** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
-export type ProjectSummary = { answer: ChatAnswer; warnings: string[] };
+export type ProjectSummary = { answer: ChatAnswer; warnings: string[]; path: string | null };
 
 /**
  * Asks the notebook for the summary of the project, the latest mismatch report put into the discussion materials
  * first, and keeps the answer.
  */
-export function summarizeProject(root: string): Promise<ProjectSummary> {
-  return invoke<ProjectSummary>("summarize_project", { root });
+export function summarizeProject(root: string, chat: string): Promise<ProjectSummary> {
+  return invoke<ProjectSummary>("summarize_project", { root, chat });
 }
 
 /**
@@ -331,8 +444,8 @@ export type DocumentDraft = {
  * Asks the notebook to write the document at `path` from the whole discussion: a new one, or the file there rewritten.
  * The discussion and the file's text go into the discussion materials first.
  */
-export function draftDocument(root: string, path: string): Promise<DocumentDraft> {
-  return invoke<DocumentDraft>("draft_document", { root, path });
+export function draftDocument(root: string, chat: string, path: string): Promise<DocumentDraft> {
+  return invoke<DocumentDraft>("draft_document", { root, chat, path });
 }
 
 /** The project's Markdown files a draft may rewrite, in order of their paths. */
@@ -341,8 +454,8 @@ export function draftableDocuments(root: string): Promise<string[]> {
 }
 
 /** Writes the draft into the project and marks the discussion; refused when the file changed since drafting. */
-export function writeDraft(root: string, draft: DocumentDraft): Promise<void> {
-  return invoke<void>("write_draft", { root, draft });
+export function writeDraft(root: string, chat: string, draft: DocumentDraft): Promise<void> {
+  return invoke<void>("write_draft", { root, chat, draft });
 }
 
 /**
@@ -370,8 +483,8 @@ export type EditProposal = {
 };
 
 /** Asks the edit model for edits of the project from the whole discussion; writes nothing. */
-export function proposeEdits(root: string): Promise<EditProposal> {
-  return invoke<EditProposal>("propose_edits", { root });
+export function proposeEdits(root: string, chat: string): Promise<EditProposal> {
+  return invoke<EditProposal>("propose_edits", { root, chat });
 }
 
 /** What became of one edit of a proposal once the accepted were written; a dropped one says why. */
@@ -394,11 +507,12 @@ export type EditsWritten = {
  */
 export function writeEdits(
   root: string,
+  chat: string,
   proposal: EditProposal,
   accepted: number[],
   rejected: number[],
 ): Promise<EditsWritten> {
-  return invoke<EditsWritten>("write_edits", { root, proposal, accepted, rejected });
+  return invoke<EditsWritten>("write_edits", { root, chat, proposal, accepted, rejected });
 }
 
 /** Ends the edit model's run for this folder, if one goes on; its `proposeEdits` then fails as cancelled. */
@@ -424,6 +538,36 @@ export function mediaState(root: string): Promise<MediaState> {
 
 export function mediaSupported(): Promise<boolean> {
   return invoke<boolean>("media_supported");
+}
+
+export type FeedKind = "infographic" | "podcast" | "video" | "report" | "summary" | "document";
+
+/**
+ * One thing made in the project. `path` is a media file's own path on disk (played through the asset protocol), or
+ * the file's path relative to the project; `at` is when it was made (RFC 3339, local time); `chat` is the chat a
+ * summary or a document came from while that chat is there; a document is never `deletable`.
+ */
+export type FeedItem = {
+  kind: FeedKind;
+  path: string;
+  at: string;
+  chat: string | null;
+  deletable: boolean;
+};
+
+/** Everything made in the project, newest first, read anew from disk each time. */
+export function projectFeed(root: string): Promise<FeedItem[]> {
+  return invoke<FeedItem[]>("project_feed", { root });
+}
+
+/** Deletes media from the app's data, or a report's or summary's file from the project; a document is refused. */
+export function deleteFeedItem(root: string, kind: FeedKind, path: string): Promise<void> {
+  return invoke<void>("delete_feed_item", { root, kind, path });
+}
+
+/** A report or a summary of the feed, whole. */
+export function openCreated(root: string, kind: FeedKind, path: string): Promise<DocumentView> {
+  return invoke<DocumentView>("open_created", { root, kind, path });
 }
 
 /** Normalizes an invoke rejection: a serialized CommandError or anything else. */

@@ -20,6 +20,7 @@ struct Project {
     root: PathBuf,
     manifests: FileManifestStore,
     discussions: FileDiscussionStore,
+    chat: String,
 }
 
 fn synced_project(provider: &Scripted) -> Project {
@@ -51,6 +52,7 @@ fn project() -> Project {
     Project {
         manifests: FileManifestStore::new(data.join("manifests")),
         discussions: FileDiscussionStore::new(data.join("discussions")),
+        chat: first_chat(&root, &data),
         root,
         _dir: dir,
     }
@@ -108,7 +110,7 @@ impl Project {
             question,
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
         )
         .unwrap();
@@ -130,7 +132,7 @@ impl Project {
             path,
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             &mut |step| steps.push(step),
         );
         (draft, steps)
@@ -981,7 +983,7 @@ fn the_sources_of_all_sections_go_in_one_sequence_each_line_once() {
 
 /// The discussion as it is kept, to tell that a failed draft left it as it was.
 fn kept_remarks(project: &Project) -> Vec<Remark> {
-    read_discussion(&project.root, &project.discussions)
+    read_discussion(&project.root, &project.discussions.chat(&project.chat))
         .unwrap()
         .remarks
 }
@@ -1320,7 +1322,7 @@ fn a_draft_from_a_notebook_behind_the_last_commit_warns_of_it() {
         drafted(&project, &provider).warnings,
         vec![
             "Блокнот отстаёт от проекта: после последней синхронизации есть новые коммиты, \
-             черновик может их не знать — нажмите «Синхронизировать» и оформите заново"
+             черновик может их не знать — дождитесь «Знания актуальны» в шапке чата и оформите заново"
                 .to_string()
         ]
     );
@@ -1338,13 +1340,15 @@ fn new_draft(path: &str, text: &str) -> DocumentDraft {
 
 impl Project {
     fn write(&self, draft: &DocumentDraft) -> Result<(), SyncError> {
-        write_draft(&self.root, draft, &self.discussions, at())
+        write_draft(&self.root, draft, &self.discussions.chat(&self.chat), at())
     }
 
     /// The discussion as a new instance of the app reads it from the same folder.
     fn remarks(&self) -> Vec<Remark> {
         let store = FileDiscussionStore::new(self.discussions_dir());
-        read_discussion(&self.root, &store).unwrap().remarks
+        read_discussion(&self.root, &store.chat(&self.chat))
+            .unwrap()
+            .remarks
     }
 
     fn discussions_dir(&self) -> PathBuf {
@@ -1384,6 +1388,9 @@ fn writing_a_draft_creates_the_file_with_its_folders_and_marks_the_discussion() 
             citations: Vec::new(),
             at: "2026-11-27T12:00:00+02:00".into(),
             rejected: Vec::new(),
+            sources: Vec::new(),
+            file: None,
+            file_deleted: false,
         }
     );
 
@@ -1623,4 +1630,15 @@ fn writing_leaves_a_file_of_the_project_named_like_a_temp_file_alone() {
         .collect();
     names.sort();
     assert_eq!(names, ["adr", "client", "decision.md", "decision.md.tmp"]);
+}
+
+/// The chat the project's discussion goes on in: the first one, made before anything is asked.
+fn first_chat(root: &std::path::Path, data: &std::path::Path) -> String {
+    livingdocs_core::discussion::create_chat(
+        root,
+        &FileDiscussionStore::new(data.join("discussions")),
+        chrono::DateTime::parse_from_rfc3339("2026-11-27T11:00:00+02:00").unwrap(),
+    )
+    .unwrap()
+    .id
 }

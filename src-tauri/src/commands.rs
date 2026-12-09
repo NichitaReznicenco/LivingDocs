@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -13,12 +14,14 @@ use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
-    self, Discussion, DiscussionStep, DocumentDraft, FileDiscussionStore, ProjectSummary,
+    self, ChatEntry, ChatQuery, Discussion, DiscussionStep, DocumentDraft, FileDiscussionStore,
+    ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::feed::{self, FeedItem, FeedKind};
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
@@ -32,17 +35,23 @@ use livingdocs_core::sync::{
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::auto_sync::{
+    self, AutoSync, IDLE_CHECK, KnowledgeState, KnowledgeStatus, Snapshot, Watcher,
+};
 use crate::background::{
     BackgroundOutcome, BackgroundRecord, BackgroundRun, BackgroundStore, HeadlessExit,
 };
 use crate::settings::{ProviderChoice, Settings, SettingsStore};
+use livingdocs_core::auto_sync::{Decision, decide};
+use livingdocs_core::bounded_process::BoundedRunner;
+use livingdocs_core::provider::Account;
 
 const MANIFEST_DIR: &str = "manifests";
 const DISCUSSION_DIR: &str = "discussions";
 const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
-const NO_CONSENT: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
+const NO_CONSENT: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — разрешите её в настройках проекта: профиль внизу слева → «Проект»";
 const SYNC_BUSY: &str = "Синхронизация или анализ уже идут — дождитесь итога";
 
 #[derive(Clone, Copy)]
@@ -54,7 +63,13 @@ const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работ
 const SETTINGS_FILE: &str = "settings.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const MEDIA_BUSY: &str = "Медиа уже генерируется — дождитесь результата";
-const NO_EDIT_MODEL_CONSENT: &str = "Отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)»";
+const NO_EDIT_MODEL_CONSENT: &str = "Отправка в Claude Code не разрешена для этого проекта — разрешите её в настройках проекта: профиль внизу слева → «Проект»";
+/// How long a refusing caller (the window's own sync, an analysis) keeps trying the sync lock:
+/// past a status check's instant hold, never as long as a real sync.
+const REFUSE_GRACE: Duration = Duration::from_millis(300);
+const REFUSE_RETRY: Duration = Duration::from_millis(10);
+/// `claude --version` answers at once; a hung one must not hold the settings open.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EDITS_BUSY: &str = "Модель правок уже ищет правки — дождитесь итога или отмените прогон";
 
 pub struct AppState {
@@ -73,10 +88,10 @@ pub struct AppState {
     /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
     /// on a project's manifest. A file lock, since the hook runs in a process of its own.
     sync_lock_path: PathBuf,
-    /// The kept file a generation is writing, if one runs. One at a time, whatever the kind, since
-    /// each spends the provider's media quota for minutes; it outlives a window reload, so the
-    /// window asks here.
-    generating: Mutex<Option<PathBuf>>,
+    /// The project's media folder and the kind a generation is making, if one runs. One at a
+    /// time, whatever the kind, since each spends the provider's media quota for minutes; it
+    /// outlives a window reload, so the window asks here.
+    generating: Mutex<Option<Generating>>,
     /// The analysis running now and the last failure of each project's; both outlive a window
     /// reload, so the window asks here. Kept in memory only: a restart forgets the failures.
     analyses: Mutex<Analyses>,
@@ -87,6 +102,39 @@ pub struct AppState {
     /// The step of each project's summary or draft running now, for the window waiting on it to
     /// ask.
     discussion_steps: Mutex<HashMap<PathBuf, DiscussionStep>>,
+    /// The project open in the window, synced at once and after each quiet pause in its files.
+    auto: AutoSync,
+}
+
+/// An answer, and whether the project's last auto-sync failed before it was asked, so the
+/// notebook may not have the latest files.
+#[derive(Debug, Serialize)]
+pub struct AskedAnswer {
+    #[serde(flatten)]
+    answer: ChatAnswer,
+    knowledge_may_be_stale: bool,
+}
+
+/// The accounts the app works through, for the window to show; logging in is done in a terminal.
+#[derive(Debug, Serialize)]
+pub struct Accounts {
+    notebook: NotebookAccount,
+    claude_code: ClaudeCode,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum NotebookAccount {
+    Known { email: String },
+    Unknown,
+    NotSupported,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ClaudeCode {
+    Found { version: String },
+    Missing,
 }
 
 /// Tells the step of a project's summary or draft and forgets it when that ends, however it ends.
@@ -180,8 +228,15 @@ pub enum AnalysisState {
     Idle,
 }
 
+/// A running generation: the media folder of the project and provider it is for, and its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Generating {
+    folder: PathBuf,
+    kind: MediaKind,
+}
+
 /// Clears the running generation when it ends, however it ends.
-struct GeneratingMark<'a>(&'a Mutex<Option<PathBuf>>);
+struct GeneratingMark<'a>(&'a Mutex<Option<Generating>>);
 
 impl Drop for GeneratingMark<'_> {
     fn drop(&mut self) {
@@ -228,6 +283,7 @@ pub struct MediaState {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConsentState {
     allowed: bool,
+    answered: bool,
     problem: Option<String>,
 }
 
@@ -249,6 +305,148 @@ impl AppState {
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
             discussion_steps: Mutex::default(),
+            auto: AutoSync::default(),
+        }
+    }
+
+    /// Opens the project without a file watcher: changes come through `project_changed`.
+    #[cfg(test)]
+    pub fn open_project(&self, root: &Path) -> Result<(), CommandError> {
+        self.open_project_watched(root, self.reserve_opening(), None)
+    }
+
+    pub fn reserve_opening(&self) -> u64 {
+        self.auto.reserve_opening()
+    }
+
+    /// Syncs the project at once, then after each quiet pause the watcher reports.
+    pub fn open_project_watched(
+        &self,
+        root: &Path,
+        opening: u64,
+        watcher: Option<Watcher>,
+    ) -> Result<(), CommandError> {
+        let key = core_sync::project_key(root)?;
+        self.auto.open(root, key, opening, watcher);
+        Ok(())
+    }
+
+    /// Steps the auto-sync of the open project for as long as the app runs.
+    pub fn run_auto_sync(state: Arc<Self>) {
+        std::thread::spawn(move || {
+            loop {
+                let wait = state.auto_sync_step(Instant::now());
+                if !wait.is_zero() {
+                    state.auto.sleep(wait);
+                }
+            }
+        });
+    }
+
+    pub fn project_changed(&self, root: &Path, at: Instant) {
+        if let Ok(key) = core_sync::project_key(root) {
+            self.auto.changed(&key, at);
+        }
+    }
+
+    /// One step of the open project's auto-sync: syncs when `decide` says so, waiting for a sync
+    /// of another process (the `Stop` hook) to end first, and tells how long to wait before the
+    /// next step.
+    pub fn auto_sync_step(&self, now: Instant) -> Duration {
+        let Some((root, key, mut watch)) = self.auto.watch() else {
+            return IDLE_CHECK;
+        };
+        watch.allowed = self.sync_allowed(&root, self.settings().provider);
+        match decide(&watch, now) {
+            Decision::Idle => IDLE_CHECK,
+            Decision::WaitFor(left) => left.min(IDLE_CHECK),
+            Decision::SyncNow => {
+                if self.auto.begin(&key, now) {
+                    let result = self.lock_sync(LockWait::Wait).and_then(|lock| {
+                        let synced = self.sync_holding_lock(&root);
+                        drop(lock);
+                        synced
+                    });
+                    let finished_at = chrono::Local::now().fixed_offset().to_rfc3339();
+                    self.auto.finish(&key, result, finished_at);
+                }
+                Duration::ZERO
+            }
+        }
+    }
+
+    /// The fake provider sends nothing anywhere; the real one only with the project's consent.
+    fn sync_allowed(&self, root: &Path, provider: ProviderChoice) -> bool {
+        provider == ProviderChoice::Fake || matches!(consent::read(root), Ok(true))
+    }
+
+    /// The open project's last sync, the window's or the `Stop` hook's, whichever finished last.
+    fn latest_knowledge(&self, root: &Path) -> Option<Snapshot> {
+        let key = core_sync::project_key(root).ok()?;
+        let mut snapshot = self.auto.snapshot(&key)?;
+        let Some(record) = self.last_background_sync(root) else {
+            return Some(snapshot);
+        };
+        let finished = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+        let newer = match snapshot.finished_at.as_deref().and_then(finished) {
+            None => true,
+            Some(window) => finished(&record.finished_at).is_some_and(|hook| hook > window),
+        };
+        if newer {
+            match record.outcome {
+                BackgroundOutcome::Synced { summary } => {
+                    snapshot.summary = Some(summary);
+                    snapshot.error = None;
+                }
+                BackgroundOutcome::Failed { error } => snapshot.error = Some(error),
+            }
+            snapshot.finished_at = Some(record.finished_at);
+        }
+        Some(snapshot)
+    }
+
+    pub fn knowledge_status(&self, root: &Path) -> KnowledgeStatus {
+        let Some(snapshot) = self.latest_knowledge(root) else {
+            return KnowledgeStatus::idle();
+        };
+        let state = if snapshot.syncing || self.sync_lock_busy() {
+            KnowledgeState::Syncing
+        } else if !self.sync_allowed(root, self.settings().provider) {
+            KnowledgeState::NotSent
+        } else if snapshot.error.is_some() {
+            KnowledgeState::Failed
+        } else if snapshot.summary.is_some() {
+            KnowledgeState::Fresh
+        } else {
+            KnowledgeState::Idle
+        };
+        KnowledgeStatus {
+            state,
+            summary: snapshot.summary,
+            error: snapshot.error,
+            finished_at: snapshot.finished_at,
+        }
+    }
+
+    /// Asks the notebook CLI who is signed in and `claude` for its version. Only `claude` runs
+    /// within a time limit: the notebook CLI runs as for any sync, without one, and with no
+    /// stdin, so it cannot wait for a login prompt.
+    pub fn accounts(&self) -> Accounts {
+        let notebook = self.with_provider(|provider, _, _| match provider.account() {
+            Account::Known(email) => NotebookAccount::Known { email },
+            Account::Unknown => NotebookAccount::Unknown,
+            Account::NotSupported => NotebookAccount::NotSupported,
+        });
+        let runner = BoundedRunner::new(&self.edit_model_program, VERSION_TIMEOUT, Cancel::new());
+        let claude_code = match runner.run(&["--version"], &std::env::temp_dir(), "") {
+            Ok(output) if output.exit_code == Some(0) => ClaudeCode::Found {
+                version: output.stdout.trim().to_string(),
+            },
+            _ => ClaudeCode::Missing,
+        };
+        Accounts {
+            notebook,
+            claude_code,
         }
     }
 
@@ -261,7 +459,16 @@ impl AppState {
         self.settings_store
             .save(&settings)
             .map_err(|error| CommandError::internal(format!("настройки не сохранены: {error}")))?;
-        *self.lock_settings() = settings;
+        let notebook_changed = {
+            let mut current = self.lock_settings();
+            let changed = current.provider != settings.provider
+                || current.notebooklm_path != settings.notebooklm_path;
+            *current = settings;
+            changed
+        };
+        if notebook_changed {
+            self.auto.resync();
+        }
         Ok(())
     }
 
@@ -294,7 +501,7 @@ impl AppState {
     }
 
     pub fn consent(&self, root: &Path) -> ConsentState {
-        consent_state(consent::read(root))
+        consent_state(consent::read_answer(root))
     }
 
     pub fn set_consent(&self, root: &Path, allowed: bool) -> Result<ConsentState, CommandError> {
@@ -349,15 +556,37 @@ impl AppState {
             .map_err(unavailable)?;
         match wait {
             LockWait::Wait => file.lock().map_err(unavailable)?,
-            LockWait::Refuse => match file.try_lock() {
-                Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => {
-                    return Err(CommandError::busy(SYNC_BUSY));
+            LockWait::Refuse => {
+                let deadline = Instant::now() + REFUSE_GRACE;
+                loop {
+                    match file.try_lock() {
+                        Ok(()) => break,
+                        Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                            std::thread::sleep(REFUSE_RETRY);
+                        }
+                        Err(fs::TryLockError::WouldBlock) => {
+                            return Err(CommandError::busy(SYNC_BUSY));
+                        }
+                        Err(fs::TryLockError::Error(error)) => return Err(unavailable(error)),
+                    }
                 }
-                Err(fs::TryLockError::Error(error)) => return Err(unavailable(error)),
-            },
+            }
         }
         Ok(file)
+    }
+
+    /// Takes the lock for an instant, to tell whether anyone holds it; never refuses anyone for
+    /// long, since a refusing caller retries through `REFUSE_GRACE`.
+    fn sync_lock_busy(&self) -> bool {
+        let Ok(file) = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.sync_lock_path)
+        else {
+            return false;
+        };
+        matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
     }
 
     /// A sync for the `Stop` hook: waits its turn, never uses the fake provider (its notebook
@@ -477,38 +706,109 @@ impl AppState {
         report_files::latest_report(root).map_err(CommandError::from)
     }
 
-    fn discussion(&self, root: &Path) -> Result<Discussion, CommandError> {
+    fn discussion(&self, root: &Path, chat: &str) -> Result<Discussion, CommandError> {
         let discussions = self.discussions_for(self.settings().provider);
-        discussion::read_discussion(root, &discussions).map_err(CommandError::from)
+        discussion::read_discussion(root, &discussions.chat(chat)).map_err(CommandError::from)
+    }
+
+    fn chats(
+        &self,
+        root: &Path,
+        text: &str,
+        archived: bool,
+    ) -> Result<Vec<ChatEntry>, CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::list_chats(root, &discussions, &ChatQuery { text, archived })
+            .map_err(CommandError::from)
+    }
+
+    fn create_chat(&self, root: &Path) -> Result<ChatEntry, CommandError> {
+        let at = chrono::Local::now().fixed_offset();
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::create_chat(root, &discussions, at).map_err(CommandError::from)
+    }
+
+    fn rename_chat(&self, root: &Path, chat: &str, title: &str) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::rename_chat(root, &discussions, chat, title).map_err(CommandError::from)
+    }
+
+    fn archive_chat(&self, root: &Path, chat: &str, archived: bool) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::archive_chat(root, &discussions, chat, archived).map_err(CommandError::from)
+    }
+
+    fn delete_chat(&self, root: &Path, chat: &str) -> Result<(), CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)
+    }
+
+    fn start_chats_over(&self, root: &Path) -> Result<String, CommandError> {
+        let discussions = self.discussions_for(self.settings().provider);
+        discussion::start_chats_over(root, &discussions)
+            .map(|kept| kept.display().to_string())
+            .map_err(CommandError::from)
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
     /// No consent: a question carries none of the project's files.
-    fn ask_in_discussion(&self, root: &Path, question: &str) -> Result<ChatAnswer, CommandError> {
+    /// Waits for a running sync (the window's or the `Stop` hook's) to end, so the answer rests
+    /// on the latest files, but holds no lock while the notebook answers. An analysis of this
+    /// window also holds the lock, for minutes, and is not waited for: its sync is done by the
+    /// time it asks the notebook. A failed sync does not hold the question: its answer is marked.
+    fn ask_in_discussion(
+        &self,
+        root: &Path,
+        chat: &str,
+        question: &str,
+    ) -> Result<AskedAnswer, CommandError> {
+        if lock(&self.analyses).running.is_none() {
+            drop(self.lock_sync(LockWait::Wait)?);
+        }
+        let knowledge_may_be_stale = self
+            .latest_knowledge(root)
+            .is_some_and(|latest| latest.error.is_some());
         let at = chrono::Local::now().fixed_offset();
-        self.with_provider(|provider, manifests, choice| {
-            let discussions = self.discussions_for(choice);
-            discussion::ask_in_discussion(root, question, provider, manifests, &discussions, at)
+        let answer = self
+            .with_provider(|provider, manifests, choice| {
+                let discussions = self.discussions_for(choice);
+                discussion::ask_in_discussion(
+                    root,
+                    question,
+                    provider,
+                    manifests,
+                    &discussions.chat(chat),
+                    at,
+                )
+            })
+            .map_err(CommandError::from)?;
+        Ok(AskedAnswer {
+            answer,
+            knowledge_may_be_stale,
         })
-        .map_err(CommandError::from)
-    }
-
-    fn new_discussion(&self, root: &Path) -> Result<(), CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
-        discussion::new_discussion(root, &discussions).map_err(CommandError::from)
     }
 
     /// Sends the discussion and the document's text, so it passes the consent gate before the
     /// provider is asked anything; no sync lock, as for a question. Its step is kept for
     /// `discussion_step` until it ends.
-    fn draft_document(&self, root: &Path, path: &str) -> Result<DocumentDraft, CommandError> {
+    fn draft_document(
+        &self,
+        root: &Path,
+        chat: &str,
+        path: &str,
+    ) -> Result<DocumentDraft, CommandError> {
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
             let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-            discussion::draft_document(root, path, provider, manifests, &discussions, &mut |step| {
-                mark.step(step)
-            })
+            discussion::draft_document(
+                root,
+                path,
+                provider,
+                manifests,
+                &discussions.chat(chat),
+                &mut |step| mark.step(step),
+            )
             .map_err(CommandError::from)
         })
     }
@@ -516,7 +816,7 @@ impl AppState {
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
     /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
     /// until it ends.
-    fn summarize_project(&self, root: &Path) -> Result<ProjectSummary, CommandError> {
+    fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
         let at = chrono::Local::now().fixed_offset();
         self.with_provider(|provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -526,7 +826,7 @@ impl AppState {
                 root,
                 provider,
                 manifests,
-                &discussions,
+                &discussions.chat(chat),
                 at,
                 &mut |step| mark.step(step),
             )
@@ -547,20 +847,27 @@ impl AppState {
     }
 
     /// Sends nothing, so it needs no consent.
-    fn write_draft(&self, root: &Path, draft: &DocumentDraft) -> Result<(), CommandError> {
+    fn write_draft(
+        &self,
+        root: &Path,
+        chat: &str,
+        draft: &DocumentDraft,
+    ) -> Result<(), CommandError> {
         let at = chrono::Local::now().fixed_offset();
         let discussions = self.discussions_for(self.settings().provider);
-        discussion::write_draft(root, draft, &discussions, at).map_err(CommandError::from)
+        discussion::write_draft(root, draft, &discussions.chat(chat), at)
+            .map_err(CommandError::from)
     }
 
     /// The fake edit model sends nothing anywhere, so it needs no consent. The real one sends the
     /// mirror to Anthropic, so its own consent is asked before `claude` is started, and the
     /// notebook's neither stands in for it nor is needed. One run at a time, cancelled by
     /// `cancel_edits`. Reads and writes nothing a sync does, so no sync lock.
-    fn propose_edits(&self, root: &Path) -> Result<EditProposal, CommandError> {
+    fn propose_edits(&self, root: &Path, chat: &str) -> Result<EditProposal, CommandError> {
         let choice = self.settings().provider;
         let manifests = self.manifests_for(choice);
-        let discussions = self.discussions_for(choice);
+        let store = self.discussions_for(choice);
+        let discussions = store.chat(chat);
         let proposal = match choice {
             ProviderChoice::Fake => {
                 edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
@@ -581,6 +888,7 @@ impl AppState {
     fn write_edits(
         &self,
         root: &Path,
+        chat: &str,
         proposal: &EditProposal,
         accepted: &[u32],
         rejected: &[u32],
@@ -596,7 +904,7 @@ impl AppState {
             proposal,
             &decisions,
             &self.manifests_for(choice),
-            &self.discussions_for(choice),
+            &self.discussions_for(choice).chat(chat),
             at,
         )
         .map_err(CommandError::from)
@@ -611,7 +919,7 @@ impl AppState {
 
     /// As the notebook's consent, but its own mark.
     pub fn edit_model_consent(&self, root: &Path) -> ConsentState {
-        consent_state(consent::read_edit_model(root))
+        consent_state(consent::read_edit_model_answer(root))
     }
 
     pub fn set_edit_model_consent(
@@ -703,9 +1011,11 @@ impl AppState {
         let key = core_sync::project_key(root)?;
         let (path, kept) = self.with_provider(|provider, manifests, choice| {
             let media = self.media_for(choice);
-            let _generating = self.start_generating(media.path(&key, kind))?;
-            let path = media::project_media(root, kind, provider, manifests, &media)?;
-            Ok::<_, CommandError>((path, media.kept(&key, kind)))
+            let _generating = self.start_generating(media.dir(&key), kind)?;
+            let at = chrono::Local::now().fixed_offset();
+            let path = media::project_media(root, kind, provider, manifests, &media, at)?;
+            let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
+            Ok::<_, CommandError>((path, kept))
         })?;
         kept.ok_or_else(|| {
             CommandError::internal(format!(
@@ -727,10 +1037,11 @@ impl AppState {
             };
         };
         let media = self.media_for(self.settings().provider);
-        let target = lock(&self.generating).clone();
-        let generating = MediaKind::ALL
-            .into_iter()
-            .find(|&kind| target.as_deref() == Some(media.path(&key, kind).as_path()));
+        let folder = media.dir(&key);
+        let generating = lock(&self.generating)
+            .as_ref()
+            .filter(|running| running.folder == folder)
+            .map(|running| running.kind);
         let infographic = media
             .kept(&key, MediaKind::Infographic)
             .and_then(|kept| infographic_image(&kept).ok());
@@ -748,13 +1059,35 @@ impl AppState {
         }
     }
 
-    fn start_generating(&self, target: PathBuf) -> Result<GeneratingMark<'_>, CommandError> {
+    fn start_generating(
+        &self,
+        folder: PathBuf,
+        kind: MediaKind,
+    ) -> Result<GeneratingMark<'_>, CommandError> {
         let mut generating = lock(&self.generating);
         if generating.is_some() {
             return Err(CommandError::busy(MEDIA_BUSY));
         }
-        *generating = Some(target);
+        *generating = Some(Generating { folder, kind });
         Ok(GeneratingMark(&self.generating))
+    }
+
+    /// Reads only what is on disk, so it needs no consent and spends nothing.
+    fn project_feed(&self, root: &Path) -> Result<Vec<FeedItem>, CommandError> {
+        let choice = self.settings().provider;
+        feed::project_feed(root, &self.media_for(choice), &self.discussions_for(choice))
+            .map_err(CommandError::from)
+    }
+
+    fn delete_feed_item(
+        &self,
+        root: &Path,
+        kind: FeedKind,
+        path: &str,
+    ) -> Result<(), CommandError> {
+        let choice = self.settings().provider;
+        feed::delete_feed_item(root, &self.media_for(choice), kind, path)
+            .map_err(CommandError::from)
     }
 
     fn media_supported(&self) -> bool {
@@ -854,15 +1187,18 @@ fn attention_lines(package: &PackageSummary) -> impl Iterator<Item = String> + '
         .map(move |note| format!("{} — {note}", package.name))
 }
 
-/// A consent file that cannot be read counts as a refusal, with the reason to show.
-fn consent_state(read: Result<bool, consent::ConsentError>) -> ConsentState {
+/// A consent file that cannot be read counts as a refusal, with the reason to show; it counts as
+/// answered, so the window shows the problem instead of asking over it.
+fn consent_state(read: Result<Option<bool>, consent::ConsentError>) -> ConsentState {
     match read {
-        Ok(allowed) => ConsentState {
-            allowed,
+        Ok(answer) => ConsentState {
+            allowed: answer == Some(true),
+            answered: answer.is_some(),
             problem: None,
         },
         Err(error) => ConsentState {
             allowed: false,
+            answered: true,
             problem: Some(format!("{error} — отправка не разрешена")),
         },
     }
@@ -1054,42 +1390,112 @@ pub async fn latest_report(
         .map_err(CommandError::internal)?
 }
 
-/// The project's discussion on the current provider, for the window to show on opening it.
+/// One chat of the project on the current provider, for the window to show on opening it.
 #[tauri::command]
 pub async fn discussion(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Discussion, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.discussion(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.discussion(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
 }
 
-/// The window's one way to ask the notebook: the answer, kept in the discussion.
+/// The project's chats on the current provider that `text` finds, active or archived, newest
+/// last remark first.
 #[tauri::command]
-pub async fn ask_in_discussion(
+pub async fn chats(
     root: String,
-    question: String,
+    text: String,
+    archived: bool,
     state: State<'_, Arc<AppState>>,
-) -> Result<ChatAnswer, CommandError> {
+) -> Result<Vec<ChatEntry>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.chats(Path::new(&root), &text, archived))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn create_chat(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ChatEntry, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.create_chat(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn rename_chat(
+    root: String,
+    chat: String,
+    title: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.rename_chat(Path::new(&root), &chat, &title))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn archive_chat(
+    root: String,
+    chat: String,
+    archived: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.ask_in_discussion(Path::new(&root), &question)
+        state.archive_chat(Path::new(&root), &chat, archived)
     })
     .await
     .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
-pub async fn new_discussion(
+pub async fn delete_chat(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.new_discussion(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.delete_chat(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// Sets the project's damaged record of chats aside and starts an empty one; the path where the
+/// damaged one is kept.
+#[tauri::command]
+pub async fn start_chats_over(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.start_chats_over(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// The window's one way to ask the notebook: the answer, kept in the chat.
+#[tauri::command]
+pub async fn ask_in_discussion(
+    root: String,
+    chat: String,
+    question: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AskedAnswer, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.ask_in_discussion(Path::new(&root), &chat, &question)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The step of this project's summary or draft running now, `null` while none runs; the window
@@ -1105,29 +1511,34 @@ pub async fn discussion_step(
         .map_err(CommandError::internal)
 }
 
-/// The notebook's summary of the project, kept in the discussion.
+/// The notebook's summary of the project, kept in the chat.
 #[tauri::command]
 pub async fn summarize_project(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProjectSummary, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
 }
 
-/// The notebook's draft of a new document at `path`, for the window to show before writing it.
+/// The notebook's draft of a document at `path` from the chat, for the window to show before
+/// writing it.
 #[tauri::command]
 pub async fn draft_document(
     root: String,
+    chat: String,
     path: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<DocumentDraft, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.draft_document(Path::new(&root), &path))
-        .await
-        .map_err(CommandError::internal)?
+    tauri::async_runtime::spawn_blocking(move || {
+        state.draft_document(Path::new(&root), &chat, &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The Markdown files a draft may rewrite, for the window to offer beside a new path.
@@ -1142,14 +1553,15 @@ pub async fn draftable_documents(
         .map_err(CommandError::internal)?
 }
 
-/// The edit model's edits of the project from the discussion, checked, for the window to list.
+/// The edit model's edits of the project from the chat, checked, for the window to list.
 #[tauri::command]
 pub async fn propose_edits(
     root: String,
+    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<EditProposal, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.propose_edits(Path::new(&root)))
+    tauri::async_runtime::spawn_blocking(move || state.propose_edits(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
 }
@@ -1168,10 +1580,11 @@ pub async fn cancel_edits(
 }
 
 /// Writes the accepted edits of the proposal the window was shown, the numbers of the rejected
-/// named beside them, and keeps the outcome in the discussion.
+/// named beside them, and keeps the outcome in the chat.
 #[tauri::command]
 pub async fn write_edits(
     root: String,
+    chat: String,
     proposal: EditProposal,
     accepted: Vec<u32>,
     rejected: Vec<u32>,
@@ -1179,7 +1592,7 @@ pub async fn write_edits(
 ) -> Result<EditsWritten, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.write_edits(Path::new(&root), &proposal, &accepted, &rejected)
+        state.write_edits(Path::new(&root), &chat, &proposal, &accepted, &rejected)
     })
     .await
     .map_err(CommandError::internal)?
@@ -1188,13 +1601,22 @@ pub async fn write_edits(
 #[tauri::command]
 pub async fn write_draft(
     root: String,
+    chat: String,
     draft: DocumentDraft,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.write_draft(Path::new(&root), &draft))
+    tauri::async_runtime::spawn_blocking(move || state.write_draft(Path::new(&root), &chat, &draft))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// The project's files that differ from git's HEAD, for the tree's «Изменены».
+#[tauri::command]
+pub async fn changed_files(root: String) -> Result<Vec<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || git::uncommitted_files(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command]
@@ -1239,6 +1661,48 @@ pub async fn media_state(
     tauri::async_runtime::spawn_blocking(move || state.media_state(Path::new(&root)))
         .await
         .map_err(CommandError::internal)
+}
+
+/// Everything made in the project, newest first, read anew from disk.
+#[tauri::command]
+pub async fn project_feed(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<FeedItem>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.project_feed(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// Deletes one thing of the feed: media from the app's data, a report or a summary from the
+/// project; a document is refused.
+#[tauri::command]
+pub async fn delete_feed_item(
+    root: String,
+    kind: FeedKind,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.delete_feed_item(Path::new(&root), kind, &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// A report or a summary of the feed, whole.
+#[tauri::command]
+pub async fn open_created(
+    root: String,
+    kind: FeedKind,
+    path: String,
+) -> Result<DocumentView, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || feed::open_created(Path::new(&root), kind, &path))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
 }
 
 /// What the last `Stop`-hook sync did to this project, for the window's poll.
@@ -1304,6 +1768,51 @@ pub async fn set_edit_model_consent(
 #[tauri::command]
 pub fn media_supported(state: State<'_, Arc<AppState>>) -> bool {
     state.media_supported()
+}
+
+/// Opens the project in the window: watches its files and syncs it at once, then after each
+/// quiet pause. The watcher holds the state weakly, so it never keeps the app alive.
+#[tauri::command]
+pub async fn open_project(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<KnowledgeStatus, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(root);
+        let opening = state.reserve_opening();
+        let watched = Arc::downgrade(&state);
+        let changed_root = root.clone();
+        let watcher = auto_sync::watch_files(&root, move || {
+            if let Some(state) = watched.upgrade() {
+                state.project_changed(&changed_root, Instant::now());
+            }
+        });
+        state.open_project_watched(&root, opening, watcher)?;
+        Ok(state.knowledge_status(&root))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn knowledge_status(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<KnowledgeStatus, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.knowledge_status(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Asks the notebook CLI and `claude`, which may take a few seconds.
+#[tauri::command]
+pub async fn accounts(state: State<'_, Arc<AppState>>) -> Result<Accounts, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.accounts())
+        .await
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command]
@@ -1426,6 +1935,7 @@ mod tests {
             .set_settings(Settings {
                 provider: ProviderChoice::NotebookLm,
                 notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
+                ..Settings::default()
             })
             .unwrap();
         let error = state.sync(&root).unwrap_err();
@@ -1460,10 +1970,25 @@ mod tests {
         })
     }
 
+    /// The project's first active chat on the current provider, made when there is none; a
+    /// folder that is not there gets an id no chat has.
+    fn first_chat(state: &AppState, root: &Path) -> String {
+        if let Ok(chats) = state.chats(root, "", false)
+            && let Some(first) = chats.into_iter().last()
+        {
+            return first.id;
+        }
+        state
+            .create_chat(root)
+            .map(|chat| chat.id)
+            .unwrap_or_else(|_| "1".to_string())
+    }
     /// The discussion as the window gets it, with the times and build dates, which change from
     /// run to run, checked to be there and then left out.
     fn discussion_json(state: &AppState, root: &Path) -> serde_json::Value {
-        let mut discussion = serde_json::to_value(state.discussion(root).unwrap()).unwrap();
+        let mut discussion =
+            serde_json::to_value(state.discussion(root, &first_chat(state, root)).unwrap())
+                .unwrap();
         for remark in discussion["remarks"].as_array_mut().unwrap() {
             let at = remark["at"].take();
             assert!(at.is_string(), "{at}");
@@ -1482,9 +2007,11 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let answer = state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        let answer = state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
-        let mut citations = serde_json::to_value(&answer.citations).unwrap();
+        let mut citations = serde_json::to_value(&answer.answer.citations).unwrap();
         let built_at = citations[0]["built_at"].take();
         assert!(built_at.is_string(), "{built_at}");
         assert_eq!(citations, json!([glossary_citation()]));
@@ -1496,9 +2023,17 @@ mod tests {
                     { "kind": "question", "text": "Что такое пакет?", "citations": [], "at": null },
                     {
                         "kind": "answer",
-                        "text": answer.answer,
+                        "text": answer.answer.answer,
                         "citations": [glossary_citation()],
-                        "at": null
+                        "at": null,
+                        "sources": [{
+                            "number": 1,
+                            "path": "CONTEXT.md",
+                            "package": "Глоссарий домена",
+                            "kind": "docs",
+                            "lines": [{ "from": 3, "to": 3 }],
+                            "footnotes": [1]
+                        }]
                     }
                 ]
             })
@@ -1512,30 +2047,119 @@ mod tests {
         let state = AppState::new(data.path());
 
         let error = state
-            .ask_in_discussion(&root, "Что такое пакет?")
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
             .unwrap_err();
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
             json!({
                 "kind": "not_synced",
-                "message": "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
+                "message": "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата"
             })
         );
         assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
     }
 
     #[test]
-    fn a_new_discussion_empties_the_kept_one() {
+    fn a_second_chat_keeps_its_own_history_after_a_restart() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        let first = first_chat(&state, &root);
+        let second = state.create_chat(&root).unwrap().id;
+        state
+            .ask_in_discussion(&root, &first, "Что такое пакет?")
+            .unwrap();
+        state
+            .ask_in_discussion(&root, &second, "А компоновка?")
+            .unwrap();
 
-        state.new_discussion(&root).unwrap();
+        let restarted = AppState::new(data.path());
 
-        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+        let questions = |chat: &str| -> Vec<String> {
+            restarted
+                .discussion(&root, chat)
+                .unwrap()
+                .remarks
+                .iter()
+                .filter(|remark| remark.kind == discussion::RemarkKind::Question)
+                .map(|remark| remark.text.clone())
+                .collect()
+        };
+        assert_eq!(questions(&first), vec!["Что такое пакет?".to_string()]);
+        assert_eq!(questions(&second), vec!["А компоновка?".to_string()]);
+        let listed = restarted.chats(&root, "", false).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|chat| chat.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["А компоновка?", "Что такое пакет?"]
+        );
+    }
+
+    #[test]
+    fn chats_are_archived_renamed_and_deleted_through_the_app() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let chat = state.create_chat(&root).unwrap().id;
+
+        state.rename_chat(&root, &chat, "Выбор языка").unwrap();
+        state.archive_chat(&root, &chat, true).unwrap();
+        let shelf = serde_json::to_value(state.chats(&root, "языка", true).unwrap()).unwrap();
+        state.delete_chat(&root, &chat).unwrap();
+
+        assert_eq!(shelf[0]["title"], "Выбор языка");
+        assert_eq!(shelf[0]["archived"], true);
+        assert_eq!(state.chats(&root, "", true).unwrap(), Vec::new());
+        assert_eq!(
+            state.discussion(&root, &chat).unwrap_err().message,
+            "Ошибка обсуждения: чата больше нет — возможно, его удалили"
+        );
+    }
+
+    #[test]
+    fn changed_files_are_the_uncommitted_ones_of_the_project() {
+        let (_project, root) = project_with_glossary();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "user.name=T",
+                "add",
+                ".",
+            ],
+            &[
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "user.name=T",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        fs::write(root.join("CONTEXT.md"), "# Глоссарий\n\nИзменено.\n").unwrap();
+
+        assert_eq!(
+            git::uncommitted_files(&root),
+            vec!["CONTEXT.md".to_string()]
+        );
     }
 
     /// A synced project with a decision of its own, discussed once on the fake provider.
@@ -1549,7 +2173,7 @@ mod tests {
         .unwrap();
         state.sync(&root).unwrap();
         state
-            .ask_in_discussion(&root, "Почему ядро на Rust?")
+            .ask_in_discussion(&root, &first_chat(state, &root), "Почему ядро на Rust?")
             .unwrap();
         (project, root)
     }
@@ -1560,7 +2184,12 @@ mod tests {
         let state = AppState::new(data.path());
         let (_project, root) = discussed_project_with_a_decision(&state);
 
-        let proposal = serde_json::to_value(state.propose_edits(&root).unwrap()).unwrap();
+        let proposal = serde_json::to_value(
+            state
+                .propose_edits(&root, &first_chat(&state, &root))
+                .unwrap(),
+        )
+        .unwrap();
 
         let edits = proposal["edits"].as_array().unwrap();
         assert_eq!(edits.len(), 5, "{proposal}");
@@ -1597,10 +2226,14 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let state = AppState::new(data.path());
         let (_project, root) = discussed_project_with_a_decision(&state);
-        let proposal = state.propose_edits(&root).unwrap();
+        let proposal = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap();
         let proposed = serde_json::to_value(&proposal).unwrap();
 
-        let written = state.write_edits(&root, &proposal, &[1], &[2]).unwrap();
+        let written = state
+            .write_edits(&root, &first_chat(&state, &root), &proposal, &[1], &[2])
+            .unwrap();
 
         let summary = "Итог правок: предложено 5, записано 1, отклонено 1, отпало 2. Изменены \
                        файлы: `docs/adr/0001-core.md`.";
@@ -1650,11 +2283,15 @@ mod tests {
             &root,
             &FakeEditModel,
             &state.manifests_for(choice),
-            &state.discussions_for(choice),
+            &state
+                .discussions_for(choice)
+                .chat(&first_chat(&state, &root)),
         )
         .unwrap();
 
-        let written = state.write_edits(&root, &proposal, &[2], &[]).unwrap();
+        let written = state
+            .write_edits(&root, &first_chat(&state, &root), &proposal, &[2], &[])
+            .unwrap();
 
         assert_eq!(written.counts.written, 1, "{written:?}");
         assert_eq!(
@@ -1664,7 +2301,7 @@ mod tests {
     }
 
     const CLAUDE_NOWHERE: &str = r"Z:\nowhere\claude.exe";
-    const NO_EDIT_MODEL_CONSENT_SHOWN: &str = "Отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)»";
+    const NO_EDIT_MODEL_CONSENT_SHOWN: &str = "Отправка в Claude Code не разрешена для этого проекта — разрешите её в настройках проекта: профиль внизу слева → «Проект»";
 
     /// The project discussed and synced on the fake notebook, then taken as the real notebook's
     /// by copying its manifest and discussion over, since the real one cannot run here.
@@ -1689,7 +2326,9 @@ mod tests {
         let (state, _project, root) = discussed_on_the_real_notebook(data.path());
         state.set_consent(&root, true).unwrap();
 
-        let error = state.propose_edits(&root).unwrap_err();
+        let error = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -1703,7 +2342,9 @@ mod tests {
         let (state, _project, root) = discussed_on_the_real_notebook(data.path());
         state.set_edit_model_consent(&root, true).unwrap();
 
-        let error = state.propose_edits(&root).unwrap_err();
+        let error = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -1724,7 +2365,11 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&allowed).unwrap(),
-            json!({ "allowed": true, "problem": null })
+            json!({ "allowed": true, "answered": true, "problem": null })
+        );
+        assert_eq!(
+            serde_json::to_value(state.consent(&root)).unwrap(),
+            json!({ "allowed": false, "answered": false, "problem": null })
         );
         assert_eq!(state.edit_model_consent(&root), allowed);
         assert!(!state.consent(&root).allowed);
@@ -1756,7 +2401,9 @@ mod tests {
             .start_editing(core_sync::project_key(&root).unwrap())
             .unwrap();
 
-        let error = state.propose_edits(&root).unwrap_err();
+        let error = state
+            .propose_edits(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
     }
@@ -1791,7 +2438,9 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
         state.set_settings(real_provider_without_cli()).unwrap();
 
@@ -1827,7 +2476,7 @@ mod tests {
             .unwrap();
 
         let error = state
-            .ask_in_discussion(&root, "Что такое пакет?")
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
             .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Provider, "{}", error.message);
@@ -1837,16 +2486,17 @@ mod tests {
             error.message
         );
         assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
-        state.new_discussion(&root).unwrap();
     }
 
     #[test]
-    fn a_damaged_discussion_reaches_the_window_naming_its_file_and_a_new_one_replaces_it() {
+    fn a_damaged_record_of_chats_reaches_the_window_naming_its_file_and_can_be_started_over() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
         let files: Vec<PathBuf> = fs::read_dir(data.path().join("discussions").join("fake"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -1854,7 +2504,9 @@ mod tests {
         assert_eq!(files.len(), 1, "{files:?}");
         fs::write(&files[0], "{ \"remarks\": [").unwrap();
 
-        let error = state.discussion(&root).unwrap_err();
+        let error = state
+            .discussion(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Internal);
         assert!(
@@ -1865,8 +2517,11 @@ mod tests {
             "{}",
             error.message
         );
-        state.new_discussion(&root).unwrap();
-        assert_eq!(discussion_json(&state, &root), json!({ "remarks": [] }));
+
+        let kept = state.start_chats_over(&root).unwrap();
+
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "{ \"remarks\": [");
+        assert_eq!(state.chats(&root, "", false).unwrap(), Vec::new());
     }
 
     #[test]
@@ -1901,7 +2556,7 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::NotSynced);
         assert!(
-            error.message.contains("Синхронизировать"),
+            error.message.contains("Знания актуальны"),
             "{}",
             error.message
         );
@@ -1914,7 +2569,10 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from("another project's image"))
+            .start_generating(
+                PathBuf::from("another project's media"),
+                MediaKind::Infographic,
+            )
             .unwrap();
 
         let error = state.infographic(&root).unwrap_err();
@@ -1984,7 +2642,10 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
         let kept = state.infographic(&root).unwrap();
-        let _generating = state.start_generating(PathBuf::from(&kept.path)).unwrap();
+        let folder = Path::new(&kept.path).parent().unwrap().to_path_buf();
+        let _generating = state
+            .start_generating(folder, MediaKind::Infographic)
+            .unwrap();
 
         let answer = state.media_state(&root);
 
@@ -2000,8 +2661,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&other_root).unwrap();
         let other_image = state.infographic(&other_root).unwrap();
+        let folder = Path::new(&other_image.path).parent().unwrap().to_path_buf();
         let _generating = state
-            .start_generating(PathBuf::from(&other_image.path))
+            .start_generating(folder, MediaKind::Infographic)
             .unwrap();
 
         assert!(
@@ -2058,7 +2720,11 @@ mod tests {
             "{}",
             podcast.path
         );
-        assert_eq!(path.file_name().unwrap(), "podcast.m4a");
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with("podcast-") && name.ends_with(".m4a"),
+            "{name}"
+        );
         assert!(path.is_file(), "{}", podcast.path);
         assert!(
             chrono::DateTime::parse_from_rfc3339(&podcast.made_at).is_ok(),
@@ -2085,7 +2751,12 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
         let image = state.infographic(&root).unwrap();
-        let _generating = state.start_generating(PathBuf::from(&image.path)).unwrap();
+        let _generating = state
+            .start_generating(
+                Path::new(&image.path).parent().unwrap().to_path_buf(),
+                MediaKind::Infographic,
+            )
+            .unwrap();
 
         let error = state.podcast(&root).unwrap_err();
 
@@ -2100,7 +2771,10 @@ mod tests {
         state.sync(&root).unwrap();
         let generated = state.podcast(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from(&generated.path))
+            .start_generating(
+                Path::new(&generated.path).parent().unwrap().to_path_buf(),
+                MediaKind::Podcast,
+            )
             .unwrap();
 
         let answer = state.media_state(&root);
@@ -2126,7 +2800,11 @@ mod tests {
             "{}",
             video.path
         );
-        assert_eq!(path.file_name().unwrap(), "video.mp4");
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with("video-") && name.ends_with(".mp4"),
+            "{name}"
+        );
         assert!(path.is_file(), "{}", video.path);
         assert!(
             chrono::DateTime::parse_from_rfc3339(&video.made_at).is_ok(),
@@ -2154,7 +2832,10 @@ mod tests {
         state.sync(&root).unwrap();
         let podcast = state.podcast(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from(&podcast.path))
+            .start_generating(
+                Path::new(&podcast.path).parent().unwrap().to_path_buf(),
+                MediaKind::Podcast,
+            )
             .unwrap();
 
         let error = state.video(&root).unwrap_err();
@@ -2170,7 +2851,10 @@ mod tests {
         state.sync(&root).unwrap();
         let generated = state.video(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from(&generated.path))
+            .start_generating(
+                Path::new(&generated.path).parent().unwrap().to_path_buf(),
+                MediaKind::Video,
+            )
             .unwrap();
 
         let answer = state.media_state(&root);
@@ -2219,10 +2903,11 @@ mod tests {
         Settings {
             provider: ProviderChoice::NotebookLm,
             notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
+            ..Settings::default()
         }
     }
 
-    const NO_CONSENT_SHOWN: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Gemini Notebook»";
+    const NO_CONSENT_SHOWN: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — разрешите её в настройках проекта: профиль внизу слева → «Проект»";
 
     #[test]
     fn real_provider_without_consent_refuses_before_looking_for_the_cli() {
@@ -2489,7 +3174,7 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::NotSynced);
         assert_eq!(
             error.message,
-            "Анализ остановился на шаге «вопрос 1 из 1: техническая документация ↔ код»: Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»"
+            "Анализ остановился на шаге «вопрос 1 из 1: техническая документация ↔ код»: Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата"
         );
     }
 
@@ -2560,14 +3245,14 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(state.consent(&root)).unwrap(),
-            json!({ "allowed": false, "problem": null })
+            json!({ "allowed": false, "answered": false, "problem": null })
         );
 
         let allowed = state.set_consent(&root, true).unwrap();
 
         assert_eq!(
             serde_json::to_value(&allowed).unwrap(),
-            json!({ "allowed": true, "problem": null })
+            json!({ "allowed": true, "answered": true, "problem": null })
         );
         assert_eq!(state.consent(&root), allowed);
         assert!(root.join(".livingdocs.json").is_file());
@@ -2576,7 +3261,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&withdrawn).unwrap(),
-            json!({ "allowed": false, "problem": null })
+            json!({ "allowed": false, "answered": true, "problem": null })
         );
         assert!(root.join(".livingdocs.json").is_file());
     }
@@ -2593,6 +3278,10 @@ mod tests {
         let error = state.sync(&root).unwrap_err();
 
         assert!(!consent.allowed);
+        assert!(
+            consent.answered,
+            "a broken file is shown as a problem, not asked over"
+        );
         let problem = consent.problem.expect("a problem to show");
         assert!(problem.contains(".livingdocs.json"), "{problem}");
         assert_eq!(error.kind, ErrorKind::NoConsent);
@@ -3075,7 +3764,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let error = state.draft_document(&root, "docs/decision.md").unwrap_err();
+        let error = state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
@@ -3087,9 +3778,13 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
-        let draft = state.draft_document(&root, "docs/decision.md").unwrap();
+        let draft = state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap();
 
         let mut shown = serde_json::to_value(&draft).unwrap();
         let text = shown["text"].take();
@@ -3115,7 +3810,9 @@ mod tests {
             ),
             "{text}"
         );
-        state.write_draft(&root, &draft).unwrap();
+        state
+            .write_draft(&root, &first_chat(&state, &root), &draft)
+            .unwrap();
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
             draft.text
@@ -3136,7 +3833,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let draft = state.draft_document(&root, "docs/decision.md").unwrap();
+        let draft = state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap();
 
         let shown = serde_json::to_value(&draft).unwrap();
         let hash = shown["base_hash"].as_str().unwrap();
@@ -3149,7 +3848,9 @@ mod tests {
             json!({ "kind": "removed", "lines": ["# Решение", "Старый текст."] })
         );
         assert_eq!(shown["diff"][1]["kind"], "added");
-        state.write_draft(&root, &draft).unwrap();
+        state
+            .write_draft(&root, &first_chat(&state, &root), &draft)
+            .unwrap();
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
             draft.text
@@ -3185,7 +3886,9 @@ mod tests {
             warnings: Vec::new(),
         };
 
-        state.write_draft(&root, &draft).unwrap();
+        state
+            .write_draft(&root, &first_chat(&state, &root), &draft)
+            .unwrap();
 
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
@@ -3210,7 +3913,12 @@ mod tests {
         };
 
         assert_eq!(
-            serde_json::to_value(state.draft_document(&root, "src/x.md").unwrap_err()).unwrap(),
+            serde_json::to_value(
+                state
+                    .draft_document(&root, &first_chat(&state, &root), "src/x.md")
+                    .unwrap_err()
+            )
+            .unwrap(),
             json!({
                 "kind": "refused",
                 "message": "src/x.md: этот файл не попадёт в блокнот — выберите docs/*.md, \
@@ -3218,7 +3926,12 @@ mod tests {
             })
         );
         assert_eq!(
-            serde_json::to_value(state.write_draft(&root, &draft).unwrap_err()).unwrap(),
+            serde_json::to_value(
+                state
+                    .write_draft(&root, &first_chat(&state, &root), &draft)
+                    .unwrap_err()
+            )
+            .unwrap(),
             json!({
                 "kind": "refused",
                 "message": "docs/decision.md: файл изменился после оформления — оформите заново"
@@ -3240,7 +3953,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let error = state.summarize_project(&root).unwrap_err();
+        let error = state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
@@ -3253,7 +3968,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
 
-        let summary = state.summarize_project(&root).unwrap();
+        let summary = state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap();
 
         let shown = serde_json::to_value(&summary).unwrap();
         assert_eq!(shown["warnings"], json!([]));
@@ -3306,7 +4023,9 @@ mod tests {
         )
         .unwrap();
 
-        state.summarize_project(&root).unwrap();
+        state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state
@@ -3329,9 +4048,13 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
-        state.ask_in_discussion(&root, "Что такое пакет?").unwrap();
+        state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+            .unwrap();
 
-        state.draft_document(&root, "docs/decision.md").unwrap();
+        state
+            .draft_document(&root, &first_chat(&state, &root), "docs/decision.md")
+            .unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state
@@ -3354,8 +4077,510 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path());
 
-        let error = state.summarize_project(&root).unwrap_err();
+        let error = state
+            .summarize_project(&root, &first_chat(&state, &root))
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
+    }
+
+    fn status_json(state: &AppState, root: &Path) -> serde_json::Value {
+        serde_json::to_value(state.knowledge_status(root)).unwrap()
+    }
+
+    fn glossary_status(status: &serde_json::Value) -> serde_json::Value {
+        status["summary"]["packages"]
+            .as_array()
+            .expect("a summary with packages")
+            .iter()
+            .find(|package| package["name"] == "Глоссарий домена")
+            .expect("the glossary package")["status"]
+            .clone()
+    }
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn opening_a_project_syncs_it_at_once_and_tells_knowledge_is_fresh() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let start = Instant::now();
+
+        state.open_project(&root).unwrap();
+        assert_eq!(status_json(&state, &root)["state"], "idle");
+        state.auto_sync_step(start);
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(status["summary"]["project"], "LivingDocs");
+        assert_eq!(glossary_status(&status), "added");
+        assert!(status["finished_at"].is_string(), "{status}");
+        assert_eq!(status["error"], json!(null));
+    }
+
+    #[test]
+    fn a_change_is_synced_after_thirty_quiet_seconds_and_not_before() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        fs::write(
+            root.join("CONTEXT.md"),
+            "# LivingDocs\n\nЛента — созданное.\n",
+        )
+        .unwrap();
+
+        state.project_changed(&root, start + secs(5));
+        state.auto_sync_step(start + secs(20));
+        assert_eq!(glossary_status(&status_json(&state, &root)), "added");
+
+        state.auto_sync_step(start + secs(35));
+        assert_eq!(glossary_status(&status_json(&state, &root)), "replaced");
+    }
+
+    #[test]
+    fn a_sync_another_process_runs_shows_as_updating_and_the_window_waits_for_its_end() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        let held = hold_sync_lock(data.path());
+        assert_eq!(status_json(&state, &root)["state"], "syncing");
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || {
+                state.auto_sync_step(start);
+                finished.send(()).unwrap()
+            })
+        };
+
+        assert!(
+            done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN).is_err(),
+            "the window synced while another process held the lock"
+        );
+        assert_eq!(status_json(&state, &root)["state"], "syncing");
+        drop(held);
+        done.recv_timeout(secs(10)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(status_json(&state, &root)["state"], "fresh");
+    }
+
+    #[test]
+    fn without_the_notebook_consent_nothing_is_sent_and_knowledge_is_not_sent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        let start = Instant::now();
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        assert_eq!(
+            status_json(&state, &root),
+            json!({ "state": "not_sent", "summary": null, "error": null, "finished_at": null })
+        );
+    }
+
+    #[test]
+    fn a_failed_sync_shows_as_failed_with_its_error() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        let start = Instant::now();
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "failed");
+        assert_eq!(status["error"]["kind"], "provider");
+        assert!(
+            status["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("notebooklm-py[browser]==0.8.6"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn granting_the_consent_after_opening_syncs_at_once() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        state.set_consent(&root, true).unwrap();
+        state.auto_sync_step(start + secs(1));
+
+        assert_eq!(
+            status_json(&state, &root)["state"],
+            "failed",
+            "no sync was tried once the consent came"
+        );
+    }
+
+    #[test]
+    fn withdrawing_the_consent_stops_auto_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        let tried = status_json(&state, &root)["finished_at"].clone();
+        assert!(tried.is_string());
+
+        state.set_consent(&root, false).unwrap();
+        state.project_changed(&root, start + secs(1));
+        state.auto_sync_step(start + secs(40));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "not_sent");
+        assert_eq!(
+            status["finished_at"], tried,
+            "a sync ran after the withdrawal"
+        );
+    }
+
+    #[test]
+    fn another_project_knows_nothing_of_the_open_one() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other_dir, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        assert_eq!(status_json(&state, &other)["state"], "idle");
+    }
+
+    #[test]
+    fn changing_only_the_theme_starts_no_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        let synced_at = status_json(&state, &root)["finished_at"].clone();
+
+        state
+            .set_settings(Settings {
+                theme: crate::settings::Theme::Dark,
+                ..state.settings()
+            })
+            .unwrap();
+        state.auto_sync_step(start + secs(1));
+
+        assert_eq!(status_json(&state, &root)["finished_at"], synced_at);
+    }
+
+    #[test]
+    fn switching_the_provider_syncs_the_open_project_at_once() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_consent(&root, true).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.auto_sync_step(start + secs(1));
+
+        assert_eq!(status_json(&state, &root)["state"], "failed");
+    }
+
+    #[test]
+    fn a_question_does_not_wait_for_an_analysis_of_this_window() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        state.sync(&root).unwrap();
+        let _analysis = state.start_analysis(core_sync::project_key(&root).unwrap());
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            let root = root.clone();
+            thread::spawn(move || {
+                finished
+                    .send(
+                        state
+                            .ask_in_discussion(
+                                &root,
+                                &first_chat(&state, &root),
+                                "Что такое пакет?",
+                            )
+                            .is_ok(),
+                    )
+                    .unwrap()
+            })
+        };
+
+        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        drop(held);
+        worker.join().unwrap();
+        assert_eq!(
+            outcome,
+            Ok(true),
+            "the question waited for the analysis to end"
+        );
+    }
+
+    #[test]
+    fn a_momentary_hold_of_the_sync_lock_does_not_refuse_the_window() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let held = hold_sync_lock(data.path());
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            drop(held)
+        });
+
+        let synced = state.sync(&root);
+
+        releaser.join().unwrap();
+        assert!(synced.is_ok(), "{synced:?}");
+    }
+
+    #[test]
+    fn an_older_opening_finishing_last_does_not_replace_the_newer_one() {
+        let data = tempfile::tempdir().unwrap();
+        let (_first_dir, first) = project_with_glossary();
+        let (_second_dir, second) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let older = state.reserve_opening();
+        let newer = state.reserve_opening();
+
+        state.open_project_watched(&second, newer, None).unwrap();
+        state.open_project_watched(&first, older, None).unwrap();
+        state.auto_sync_step(Instant::now());
+
+        assert_eq!(status_json(&state, &second)["state"], "fresh");
+        assert_eq!(status_json(&state, &first)["state"], "idle");
+    }
+
+    #[test]
+    fn a_failed_stop_hook_sync_after_the_windows_shows_as_failed_and_marks_answers() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        thread::sleep(Duration::from_millis(20));
+
+        state.finish_background(&root, Err(CommandError::provider("Блокнот недоступен")));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "failed");
+        assert_eq!(status["error"]["message"], "Блокнот недоступен");
+        let answer = serde_json::to_value(
+            state
+                .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["knowledge_may_be_stale"], true);
+    }
+
+    #[test]
+    fn accounts_of_the_fake_provider_and_a_missing_claude_are_told_as_such() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path())
+            .with_edit_model_program(data.path().join("nowhere").join("claude.exe"));
+
+        assert_eq!(
+            serde_json::to_value(state.accounts()).unwrap(),
+            json!({
+                "notebook": { "state": "not_supported" },
+                "claude_code": { "state": "missing" }
+            })
+        );
+    }
+
+    #[test]
+    fn notebook_account_without_its_cli_is_unknown() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path())
+            .with_edit_model_program(data.path().join("nowhere").join("claude.exe"));
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(state.accounts()).unwrap()["notebook"],
+            json!({ "state": "unknown" })
+        );
+    }
+
+    #[test]
+    fn opening_a_missing_folder_is_not_found() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+
+        let error = state
+            .open_project(&data.path().join("nowhere"))
+            .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::RootNotFound);
+    }
+
+    #[test]
+    fn a_question_asked_during_a_sync_waits_for_its_end() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = Arc::new(AppState::new(data.path()));
+        state.sync(&root).unwrap();
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let state = Arc::clone(&state);
+            let root = root.clone();
+            thread::spawn(move || {
+                finished
+                    .send(
+                        state
+                            .ask_in_discussion(
+                                &root,
+                                &first_chat(&state, &root),
+                                "Что такое пакет?",
+                            )
+                            .is_ok(),
+                    )
+                    .unwrap()
+            })
+        };
+
+        assert!(
+            done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN).is_err(),
+            "the question went out while a sync held the lock"
+        );
+        drop(held);
+        assert_eq!(done.recv_timeout(secs(10)), Ok(true));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_after_a_failed_auto_sync_is_marked_as_maybe_stale() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let fresh = serde_json::to_value(
+            state
+                .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fresh["knowledge_may_be_stale"], false);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        state.set_settings(Settings::default()).unwrap();
+
+        let answer = serde_json::to_value(
+            state
+                .ask_in_discussion(&root, &first_chat(&state, &root), "А лента?")
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(answer["knowledge_may_be_stale"], true);
+        assert!(answer["answer"].is_string(), "{answer}");
+    }
+
+    #[test]
+    fn two_videos_are_both_kept_in_the_feed() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let first = state.video(&root).unwrap();
+        let second = state.video(&root).unwrap();
+
+        assert_ne!(first.path, second.path);
+        let feed = state.project_feed(&root).unwrap();
+        let videos: Vec<&str> = feed
+            .iter()
+            .filter(|item| item.kind == FeedKind::Video)
+            .map(|item| item.path.as_str())
+            .collect();
+        assert_eq!(videos.len(), 2, "{feed:?}");
+        assert!(videos.contains(&first.path.as_str()), "{feed:?}");
+        assert!(videos.contains(&second.path.as_str()), "{feed:?}");
+        assert!(Path::new(&first.path).is_file());
+    }
+
+    #[test]
+    fn a_summary_deleted_from_the_feed_leaves_its_remark_marked() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let summary = state.summarize_project(&root, &chat).unwrap();
+        let path = summary
+            .path
+            .clone()
+            .expect("the summary is saved in a file");
+
+        let feed = serde_json::to_value(state.project_feed(&root).unwrap()).unwrap();
+        assert_eq!(
+            feed[0],
+            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": chat, "deletable": true })
+        );
+        state
+            .delete_feed_item(&root, FeedKind::Summary, &path)
+            .unwrap();
+
+        assert!(!root.join(&path).exists());
+        let remarks = discussion_json(&state, &root)["remarks"].clone();
+        assert_eq!(remarks[0]["file"], json!(path));
+        assert_eq!(remarks[0]["file_deleted"], json!(true));
+        assert!(
+            state
+                .project_feed(&root)
+                .unwrap()
+                .iter()
+                .all(|item| item.kind != FeedKind::Summary)
+        );
+    }
+
+    #[test]
+    fn a_document_is_refused_by_the_feed_delete_command() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state
+            .delete_feed_item(&root, FeedKind::Document, "CONTEXT.md")
+            .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Refused);
+        assert!(root.join("CONTEXT.md").is_file());
     }
 }

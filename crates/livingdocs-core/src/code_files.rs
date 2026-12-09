@@ -11,13 +11,13 @@ use std::path::Path;
 
 use ignore::WalkBuilder;
 
-const CODE_EXTENSIONS: &[&str] = &[
+pub(crate) const CODE_EXTENSIONS: &[&str] = &[
     "rs", "ts", "tsx", "js", "jsx", "py", "cs", "java", "go", "kt", "vue", "svelte", "css", "toml",
     "json",
 ];
 
 /// Generated or vendored even when no `.gitignore` says so.
-const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", "fixtures"];
+pub(crate) const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", "fixtures"];
 
 /// The repository's documentation folder: its files go to documentation packages, never to code.
 const DOCS_DIR: &str = "docs";

@@ -24,6 +24,7 @@ struct Project {
     root: PathBuf,
     manifests: FileManifestStore,
     discussions: FileDiscussionStore,
+    chat: String,
 }
 
 fn project() -> Project {
@@ -49,6 +50,7 @@ fn project() -> Project {
     Project {
         manifests: FileManifestStore::new(data.join("manifests")),
         discussions: FileDiscussionStore::new(data.join("discussions")),
+        chat: first_chat(&root, &data),
         root,
         _dir: dir,
     }
@@ -117,7 +119,7 @@ impl Project {
             &self.root,
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
             &mut |step| steps.push(step),
         );
@@ -138,7 +140,7 @@ impl Project {
             question,
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             at(),
         )
         .unwrap();
@@ -150,7 +152,7 @@ impl Project {
             "docs/decision.md",
             provider,
             &self.manifests,
-            &self.discussions,
+            &self.discussions.chat(&self.chat),
             &mut |_| {},
         )
         .unwrap();
@@ -262,7 +264,7 @@ fn without_a_report_the_summary_says_no_analysis_was_made_and_leaves_the_materia
     let question = project.summary_question(&provider);
 
     assert_contains(&question, "Анализа несоответствий ещё не было");
-    assert_contains(&question, "«Найти несоответствия»");
+    assert_contains(&question, "«Сверка»");
     assert_contains(&question, "## Что расходится");
     assert_eq!(materials_added(&provider), vec![]);
     assert_eq!(project.manifest().materials, None);
@@ -293,7 +295,7 @@ fn a_report_older_than_the_last_sync_comes_with_a_caveat_naming_its_date() {
         "Последний отчёт о несоответствиях составлен 2026-11-07 10:00 +02:00, раньше последней \
          синхронизации",
     );
-    assert_contains(&question, "«Найти несоответствия»");
+    assert_contains(&question, "«Сверка»");
     assert_contains(&question, "«Материалы обсуждения»");
     assert_contains(
         &the_materials(&provider).content,
@@ -671,13 +673,18 @@ fn a_summary_is_kept_as_a_summary_remark_with_its_citations_and_no_question() {
     let data = project.root.parent().unwrap().join("data");
     let read_anew = FileDiscussionStore::new(data.join("discussions"));
     assert_eq!(
-        read_discussion(&project.root, &read_anew).unwrap().remarks,
+        read_discussion(&project.root, &read_anew.chat(&project.chat))
+            .unwrap()
+            .remarks,
         vec![Remark {
             kind: RemarkKind::Summary,
             text: SUMMARY.into(),
             citations: summary.answer.citations.clone(),
             at: "2026-11-27T12:00:00+02:00".into(),
             rejected: Vec::new(),
+            sources: Vec::new(),
+            file: Some(SUMMARY_FILE.into()),
+            file_deleted: false,
         }]
     );
 }
@@ -747,7 +754,9 @@ fn a_summary_footnote_on_the_materials_leads_to_the_lines_of_the_report_file() {
     );
     let data = project.root.parent().unwrap().join("data");
     let read_anew = FileDiscussionStore::new(data.join("discussions"));
-    let remarks = read_discussion(&project.root, &read_anew).unwrap().remarks;
+    let remarks = read_discussion(&project.root, &read_anew.chat(&project.chat))
+        .unwrap()
+        .remarks;
     assert_eq!(remarks.len(), 1, "{remarks:?}");
     assert_eq!(remarks[0].citations, *cited);
 }
@@ -803,7 +812,7 @@ fn a_summary_the_notebook_did_not_answer_is_not_kept() {
         "{error:?}"
     );
     assert_eq!(
-        read_discussion(&project.root, &project.discussions)
+        read_discussion(&project.root, &project.discussions.chat(&project.chat))
             .unwrap()
             .remarks,
         vec![]
@@ -888,7 +897,7 @@ fn a_notebook_behind_the_project_is_marked_with_the_commits_it_lacks() {
         behind.warnings,
         vec![
             "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних \
-             изменениях — нажмите «Синхронизировать»"
+             изменениях — дождитесь «Знания актуальны» в шапке чата и повторите"
                 .to_string()
         ]
     );
@@ -969,8 +978,126 @@ fn a_notebook_synced_on_a_later_commit_than_the_one_checked_out_is_marked_withou
         summary.warnings,
         vec![
             "Блокнот собран не по текущему коммиту: сводка может не знать о последних \
-             изменениях — нажмите «Синхронизировать»"
+             изменениях — дождитесь «Знания актуальны» в шапке чата и повторите"
                 .to_string()
         ]
     );
+}
+
+/// The chat the project's discussion goes on in: the first one, made before anything is asked.
+fn first_chat(root: &std::path::Path, data: &std::path::Path) -> String {
+    livingdocs_core::discussion::create_chat(
+        root,
+        &FileDiscussionStore::new(data.join("discussions")),
+        chrono::DateTime::parse_from_rfc3339("2026-11-27T11:00:00+02:00").unwrap(),
+    )
+    .unwrap()
+    .id
+}
+
+const SUMMARY_FILE: &str = "docs/summaries/2026-11-27-1200.md";
+
+impl Project {
+    /// The remarks of the chat as the window reads them.
+    fn remarks(&self) -> Vec<Remark> {
+        read_discussion(&self.root, &self.discussions.chat(&self.chat))
+            .unwrap()
+            .remarks
+    }
+}
+
+#[test]
+fn the_summary_is_saved_in_docs_summaries_named_like_a_report_and_its_remark_keeps_the_path() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+
+    let summary = project.summarize(&provider).unwrap();
+
+    assert_eq!(summary.path.as_deref(), Some(SUMMARY_FILE));
+    let saved = fs::read_to_string(project.root.join(SUMMARY_FILE)).unwrap();
+    assert!(saved.starts_with("# Сводка проекта\n"), "{saved}");
+    assert_contains(&saved, "2026-11-27 12:00 +02:00");
+    assert_contains(&saved, "## Что просили\n\nДокумент по итогам обсуждения.");
+    assert!(!saved.contains("[1]"), "{saved}");
+    let remarks = project.remarks();
+    let remark = remarks.last().unwrap();
+    assert_eq!(remark.kind, RemarkKind::Summary);
+    assert_eq!(remark.file.as_deref(), Some(SUMMARY_FILE));
+    assert!(!remark.file_deleted);
+}
+
+#[test]
+fn a_second_summary_of_the_same_minute_gets_a_name_of_its_own() {
+    let provider = Scripted::new(vec![summary_reply(), summary_reply()]);
+    let project = synced_project(&provider);
+
+    project.summarize(&provider).unwrap();
+    let second = project.summarize(&provider).unwrap();
+
+    assert_eq!(
+        second.path.as_deref(),
+        Some("docs/summaries/2026-11-27-1200-2.md")
+    );
+    assert!(project.root.join(SUMMARY_FILE).is_file());
+}
+
+#[test]
+fn a_summary_file_deleted_outside_the_app_marks_its_remark_and_nothing_fails() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    project.summarize(&provider).unwrap();
+
+    fs::remove_file(project.root.join(SUMMARY_FILE)).unwrap();
+
+    let remarks = project.remarks();
+    let remark = remarks.last().unwrap();
+    assert_eq!(remark.file.as_deref(), Some(SUMMARY_FILE));
+    assert!(remark.file_deleted);
+}
+
+#[test]
+fn a_summary_that_cannot_be_saved_is_still_answered_and_kept_with_a_warning() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        "docs/summaries",
+        "a file in place of the folder",
+    );
+
+    let summary = project.summarize(&provider).unwrap();
+
+    assert_eq!(summary.path, None);
+    assert_eq!(summary.answer.answer, SUMMARY);
+    assert!(
+        summary
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("Сводка не сохранена в файл")),
+        "{:?}",
+        summary.warnings
+    );
+    let remarks = project.remarks();
+    let remark = remarks.last().unwrap();
+    assert_eq!(remark.kind, RemarkKind::Summary);
+    assert_eq!(remark.file, None);
+    assert!(!remark.file_deleted);
+}
+
+#[test]
+fn saved_summaries_are_not_sent_to_the_notebook_with_the_packages() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+    project.summarize(&provider).unwrap();
+
+    project.sync(&provider);
+
+    for added in provider.added() {
+        assert!(
+            !added.content.contains("# Сводка проекта"),
+            "{}: {}",
+            added.title,
+            added.content
+        );
+    }
 }

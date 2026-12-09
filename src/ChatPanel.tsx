@@ -1,6 +1,8 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, Fragment, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import {
+  AnswerSource,
   ChatAnswer,
   Citation,
   CitedReport,
@@ -24,8 +26,8 @@ import {
   errorMessage,
   isCommandError,
   latestReport,
-  newDiscussion,
   openCitation,
+  openCreated,
   openReportCitation,
   proposeEdits,
   readDiscussion,
@@ -34,6 +36,7 @@ import {
   writeDraft,
   writeEdits,
 } from "./api";
+import { ActionTile } from "./ActionTile";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
@@ -48,7 +51,7 @@ import {
 } from "./kinds";
 
 type Outcome =
-  | { state: "answered"; answer: ChatAnswer; warnings?: string[] }
+  | { state: "answered"; answer: ChatAnswer; warnings?: string[]; file?: string; fileDeleted?: boolean }
   | { state: "reported"; saved: SavedReport }
   | { state: "written" }
   | { state: "failed"; message: string; notSynced: boolean };
@@ -60,9 +63,10 @@ type Outcome =
  */
 /**
  * The edit model's consent as the window knows it: `unknown` while it is read or could not be, which holds
- * «Предложить правки» without claiming a refusal. The fake model needs none, so it is `given`.
+ * «Внести договорённости в проект» without claiming a refusal; `unasked` lets the button ask for it first.
+ * The fake model needs none, so it is `given`.
  */
-export type EditModelConsent = "given" | "missing" | "unknown";
+export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
 type Turn = {
   id: number;
@@ -82,8 +86,9 @@ const PROVIDER_NAMES: Record<Settings["provider"], string> = {
 };
 
 const ANALYSIS_LABEL = "Найти несоответствия";
-const NEW_DISCUSSION_LABEL = "Новое обсуждение";
-const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? Текущее удалится без возврата.";
+const UNBOUND_SOURCE = "Сноска не привязана к файлу";
+const NO_SOURCES: AnswerSource[] = [];
+const STALE_KNOWLEDGE = "Знания могли устареть: последняя синхронизация проекта не удалась.";
 const QUESTION_WAIT = "Блокнот думает…";
 const SUMMARY_LABEL = "Сводка";
 const SUMMARY_WAIT = "Блокнот составляет сводку…";
@@ -93,6 +98,14 @@ const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
 const DRAFT_NO_CONSENT_ID = "draft-no-consent";
+const DRAFT_EMPTY_ID = "draft-empty";
+const ANALYSIS_SLOT_LABEL = "Сверка";
+const DRAFT_SLOT_LABEL = "Документ";
+const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
+const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
+const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+const DRAFT_NO_CONSENT_TEXT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
+const DRAFT_EMPTY_TEXT = "Оформлять не из чего: чат пуст.";
 const DRAFT_WAIT = "Блокнот пишет документ…";
 const PLAN_WAIT = "Блокнот составляет план…";
 const INTRO_WAIT = "Блокнот пишет вступление…";
@@ -106,14 +119,13 @@ function draftWaitAt(step: DiscussionStep | null): string {
   return DRAFT_WAIT;
 }
 
-const EDITS_LABEL = "Предложить правки";
+const EDITS_LABEL = "Внести договорённости в проект";
 const EDITS_EMPTY_ID = "edits-empty";
 const EDITS_WAIT = "Модель правок ищет правки…";
 const EDITS_COST_ID = "edits-cost";
 const EDITS_COST = "Расходует лимит подписки Claude";
 const EDITS_NO_CONSENT_ID = "edits-no-consent";
-const EDITS_NO_CONSENT =
-  "Правки недоступны: отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)» под папкой проекта.";
+const EDITS_NO_CONSENT = "Правки недоступны: отправка в Claude Code запрещена в настройках проекта.";
 const STEP_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** Worded as the commit label of a package built from uncommitted edits. */
@@ -248,14 +260,69 @@ function comparisonLine(citations: Citation[]): string | null {
   return `Сверка: ${sides.map(([kind, cited]) => `${KIND_NAMES[kind]} ${cited}`).join(" ↔ ")}`;
 }
 
-function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitation }) {
+const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** "10-20" for the lines of the first range a source stands on; nothing when it has none. */
+function sourceLines(source: AnswerSource): string {
+  const first = source.lines[0];
+  return first === undefined ? "" : `:${first.from}-${first.to}`;
+}
+
+/**
+ * One chip per file an answer stands on, numbered as its footnotes are in the text: «1 sync.rs». A click shows the
+ * file in the tree; a source without a file has an idle chip.
+ */
+function SourceChips({ sources, onShowFile }: { sources: AnswerSource[]; onShowFile?: (path: string) => void }) {
+  if (sources.length === 0) return null;
+  return (
+    <ul className="source-chips" aria-label="Источники ответа">
+      {sources.map((source) => {
+        const { path } = source;
+        return (
+          <li key={source.number}>
+            {path === null ? (
+              <button type="button" className="source-chip source-chip--unbound" disabled title={UNBOUND_SOURCE}>
+                {`${source.number} ${source.package ?? "вне проекта"}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`source-chip source-chip--${source.kind ?? "outside"}`}
+                title={`${path}${sourceLines(source)}`}
+                onClick={() => onShowFile?.(path)}
+              >
+                {`${source.number} ${fileName(path)}`}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function AnswerView({
+  answer,
+  onOpen,
+  onShowFile,
+}: {
+  answer: ChatAnswer;
+  onOpen: OpenCitation;
+  onShowFile?: (path: string) => void;
+}) {
   const comparison = comparisonLine(answer.citations);
   return (
     <>
+      {answer.knowledge_may_be_stale && (
+        <p role="status" className="stale">
+          {STALE_KNOWLEDGE}
+        </p>
+      )}
       {comparison && <p className="chat-compare">{comparison}</p>}
       <p className="chat-answer">
         <NotebookText text={answer.answer} citations={answer.citations} onOpen={onOpen} />
       </p>
+      <SourceChips sources={answer.sources ?? NO_SOURCES} onShowFile={onShowFile} />
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
@@ -383,7 +450,27 @@ function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource 
   );
 }
 
-function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCitation; onOpenSource: OpenSource }) {
+/**
+ * A turn of the feed. An answered question can be the selected answer, whose sources the tree shows: a click or
+ * Enter on it selects it.
+ */
+function TurnView({
+  turn,
+  selected,
+  onSelect,
+  onOpen,
+  onOpenSource,
+  onShowFile,
+  onOpenSummary,
+}: {
+  turn: Turn;
+  selected: boolean;
+  onSelect: () => void;
+  onOpen: OpenCitation;
+  onOpenSource: OpenSource;
+  onShowFile?: (path: string) => void;
+  onOpenSummary?: (file: string) => void;
+}) {
   if (turn.kind === "document") {
     return (
       <li className="chat-turn chat-mark">
@@ -406,7 +493,24 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
         <p className="chat-asked-of">{turn.askedOf}</p>
         <p className="chat-question">{turn.question}</p>
       </div>
-      <div className="chat-reply">
+      <div
+        className={`chat-reply${selected ? " chat-reply--selected" : ""}`}
+        {...(isSelectable(turn)
+          ? {
+              role: "group",
+              "aria-label": `Ответ на «${turn.question}»`,
+              "aria-current": selected ? ("true" as const) : undefined,
+              tabIndex: 0,
+              onClick: onSelect,
+              onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+                if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                  event.preventDefault();
+                  onSelect();
+                }
+              },
+            }
+          : {})}
+      >
         {turn.state === "pending" && (
           <p role="status" className="chat-wait">
             {turn.wait}
@@ -418,7 +522,18 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
               {warning}
             </p>
           ))}
-        {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} />}
+        {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} onShowFile={onShowFile} />}
+        {turn.kind === "summary" && turn.state === "answered" && turn.fileDeleted === true && (
+          <p className="chat-hint">файл удалён</p>
+        )}
+        {turn.kind === "summary" && turn.state === "answered" && turn.file !== undefined && turn.fileDeleted !== true && (
+          <p className="chat-saved">
+            Сохранено:{" "}
+            <button type="button" className="citation-open" onClick={() => onOpenSummary?.(turn.file!)}>
+              {turn.file}
+            </button>
+          </p>
+        )}
         {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
@@ -437,7 +552,7 @@ function TurnView({ turn, onOpen, onOpenSource }: { turn: Turn; onOpen: OpenCita
 
 type Kept =
   | { kind: "question"; question: string; answer: ChatAnswer }
-  | { kind: "summary"; answer: ChatAnswer }
+  | { kind: "summary"; answer: ChatAnswer; file?: string; fileDeleted?: boolean }
   | { kind: "document"; path: string }
   | { kind: "edits"; summary: string };
 
@@ -450,11 +565,31 @@ function keptRemarks(discussion: Discussion): Kept[] {
   return remarks.flatMap((remark, index): Kept[] => {
     if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
     if (remark.kind === "edits") return [{ kind: "edits", summary: remark.text }];
-    if (remark.kind === "summary") return [{ kind: "summary", answer: { answer: remark.text, citations: remark.citations } }];
+    if (remark.kind === "summary") {
+      return [
+        {
+          kind: "summary",
+          answer: { answer: remark.text, citations: remark.citations },
+          file: remark.file,
+          fileDeleted: remark.file_deleted === true,
+        },
+      ];
+    }
     const next = remarks[index + 1];
     if (remark.kind !== "question" || next?.kind !== "answer") return [];
-    return [{ kind: "question", question: remark.text, answer: { answer: next.text, citations: next.citations } }];
+    return [
+      {
+        kind: "question",
+        question: remark.text,
+        answer: { answer: next.text, citations: next.citations, sources: next.sources },
+      },
+    ];
   });
+}
+
+/** An answered question: the answers whose sources the tree can show; a summary stands on none. */
+function isSelectable(turn: Turn): turn is Turn & { kind: "question"; state: "answered" } {
+  return turn.kind === "question" && turn.state === "answered";
 }
 
 /** A question or a summary: what the notebook answers into the discussion. */
@@ -509,30 +644,58 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
 }
 
 /**
- * The project's discussion with its notebook and the mismatch analysis. The discussion, the latest saved report and
+ * One chat of the project's discussion with its notebook, and the mismatch analysis. The window opens it anew for
+ * each chat (its `key`), so `chat` never changes under a mounted panel. The chat, the latest saved report and
  * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
- * analysis card started here lives as long as the window.
+ * analysis card started here lives as long as the panel. The selected answer — the last one until a click picks
+ * another — reports its sources through `onSourcesChange` (null while there is no answer); a click on a source's chip
+ * asks `onShowFile` to show its file; `onChatChanged` hears, with the chat's id and whether this panel is still open, of every remark kept in it, which
+ * may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such as when an
+ * answer came for it while another panel was open.
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
  * the analysis, which syncs the project first. `consentMissing` holds the summary too, which sends the latest report,
  * and drafting a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every
- * document written into the project.
+ * document written into the project. `syncing` is the knowledge being updated: a question still goes, the app waits
+ * for the sync itself. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
+ * `onAskEditModelConsent` and runs only on a yes.
+ * With `actionsSlot`, the analysis (named «Сверка»), the summary and the document («Документ») are drawn into that
+ * element, the feed's row of actions; `onRunning` hears the line of what the chat is generating now, or null, and
+ * `onCreated` hears of every summary, analysis and document that was made.
  */
 export function ChatPanel({
   root,
+  chat,
   provider,
   blocked = false,
   syncing = false,
   consentMissing = false,
   editModelConsent = "given",
+  onAskEditModelConsent,
   onDocumentWritten,
+  onSourcesChange,
+  onShowFile,
+  onChatChanged,
+  reread = 0,
+  actionsSlot = null,
+  onRunning,
+  onCreated,
 }: {
   root: string;
+  chat: string;
   provider: Settings["provider"] | null;
   blocked?: boolean;
   syncing?: boolean;
   consentMissing?: boolean;
   editModelConsent?: EditModelConsent;
+  onAskEditModelConsent?: () => Promise<boolean>;
   onDocumentWritten?: () => void;
+  onSourcesChange?: (sources: AnswerSource[] | null) => void;
+  onShowFile?: (path: string) => void;
+  onChatChanged?: (chat: string, panelOpen: boolean) => void;
+  reread?: number;
+  actionsSlot?: HTMLElement | null;
+  onRunning?: (text: string | null) => void;
+  onCreated?: () => void;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
@@ -542,7 +705,7 @@ export function ChatPanel({
   const [running, setRunning] = useState<RunningByFolder>({});
   const [stopped, setStopped] = useState<CommandError | null>(null);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
-  const [confirmingNew, setConfirmingNew] = useState(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [draftWait, setDraftWait] = useState(DRAFT_WAIT);
@@ -572,6 +735,18 @@ export function ChatPanel({
   const shownProject = useRef(project);
   shownProject.current = project;
   const shownTurns = turns.filter((turn) => turn.project === project);
+  const answerTurns = shownTurns.filter(isSelectable);
+  const selectedTurn = answerTurns.find((turn) => turn.id === selectedId) ?? answerTurns[answerTurns.length - 1] ?? null;
+  const selectedSources = selectedTurn === null ? null : (selectedTurn.answer.sources ?? NO_SOURCES);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const reportSources = useRef(onSourcesChange);
+  reportSources.current = onSourcesChange;
   const waiting = shownTurns.some((turn) => turn.state === "pending");
   const asking = shownTurns.some((turn) => turn.state === "pending" && asksNotebook(turn));
   const shownRunning = running[project] ?? null;
@@ -589,7 +764,7 @@ export function ChatPanel({
   const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
   const proposing = proposingFor === project;
   const editing = proposing || shownEdits !== null;
-  const canStartNew = !waiting && !blocked && project !== "" && !drafting && shownDraft === null && !editing;
+  const discussed = shownTurns.some(isKept);
   const canDraft =
     !waiting &&
     !blocked &&
@@ -598,8 +773,29 @@ export function ChatPanel({
     !drafting &&
     draftForm === null &&
     shownDraft === null &&
-    !editing;
-  const discussed = shownTurns.some(isKept);
+    !editing &&
+    discussed;
+  const draftDescription =
+    [consentMissing && DRAFT_NO_CONSENT_ID, project !== "" && !discussed && DRAFT_EMPTY_ID].filter(Boolean).join(" ") ||
+    undefined;
+  const pendingSummary = shownTurns.find((turn) => turn.kind === "summary" && turn.state === "pending");
+  const runningLine = analyzing
+    ? shownRunning?.step == null
+      ? `${ANALYSIS_SLOT_LABEL}…`
+      : `${ANALYSIS_SLOT_LABEL}: ${shownRunning.step}`
+    : pendingSummary
+      ? `${SUMMARY_LABEL} — ${pendingSummary.wait}`
+      : drafting
+        ? `${DRAFT_SLOT_LABEL} — ${draftWait}`
+        : null;
+  const reportRunning = useRef(onRunning);
+  reportRunning.current = onRunning;
+  const reportCreated = useRef(onCreated);
+  reportCreated.current = onCreated;
+  useEffect(() => {
+    reportRunning.current?.(runningLine);
+  }, [runningLine]);
+  useEffect(() => () => reportRunning.current?.(null), []);
   const editsElapsed = useElapsedSeconds(proposing);
   const editsSpendSubscription = provider === "notebooklm";
   const editsDescription =
@@ -615,7 +811,7 @@ export function ChatPanel({
     !blocked &&
     project !== "" &&
     discussed &&
-    editModelConsent === "given" &&
+    (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
     !drafting &&
     draftForm === null &&
@@ -661,6 +857,19 @@ export function ChatPanel({
   }, [project]);
 
   useEffect(() => {
+    if (reread === 0 || project === "") return;
+    const requested = project;
+    latestReport(requested)
+      .then((saved) => {
+        if (shownProject.current !== requested) return;
+        setLatest((current) =>
+          current.state !== "shown" ? current : saved === null ? { state: "none" } : { state: "shown", saved },
+        );
+      })
+      .catch(() => {});
+  }, [reread]);
+
+  useEffect(() => {
     if (!analyzing || project === "") return;
     let cancelled = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
@@ -675,6 +884,7 @@ export function ChatPanel({
           } else if (resumed) {
             setRunning((current) => without(current, project));
             if (found.state === "failed") setStopped(found);
+            else reportCreated.current?.();
             showLatest(project);
             return;
           }
@@ -692,13 +902,16 @@ export function ChatPanel({
   }, [analyzing, resumed, project]);
 
   useEffect(() => {
+    reportSources.current?.(selectedSources);
+  }, [selectedSources]);
+
+  useEffect(() => {
     setDiscussionError(null);
-    setConfirmingNew(false);
     if (project === "") return;
     let cancelled = false;
     const caption = askedOf(project, provider);
     const answeredBefore = answeredIn.current[project] ?? 0;
-    readDiscussion(project)
+    readDiscussion(project, chat)
       .then((discussion) => {
         if (cancelled) return;
         if ((answeredIn.current[project] ?? 0) !== answeredBefore) {
@@ -725,6 +938,7 @@ export function ChatPanel({
             wait: summary ? SUMMARY_WAIT : QUESTION_WAIT,
             state: "answered",
             answer: remark.answer,
+            ...(remark.kind === "summary" ? { file: remark.file, fileDeleted: remark.fileDeleted } : {}),
           };
         });
         setTurns((current) => withKept(current, project, kept));
@@ -737,7 +951,7 @@ export function ChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [project, provider, rereads]);
+  }, [project, chat, provider, rereads, reread]);
 
   useEffect(() => {
     const history = scroller.current;
@@ -771,8 +985,10 @@ export function ChatPanel({
     const askedFor = project;
     await start("question", asked, QUESTION_WAIT, async () => {
       try {
-        const answer = await askInDiscussion(askedFor, asked);
+        const answer = await askInDiscussion(askedFor, chat, asked);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
+        setSelectedId(null);
+        onChatChanged?.(chat, alive.current);
         return { state: "answered", answer };
       } catch (failure) {
         if (isCommandError(failure, "refused") && shownProject.current === askedFor) {
@@ -793,9 +1009,11 @@ export function ChatPanel({
         setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT),
       );
       try {
-        const summary = await summarizeProject(askedFor);
+        const summary = await summarizeProject(askedFor, chat);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
-        return { state: "answered", answer: summary.answer, warnings: summary.warnings };
+        onChatChanged?.(chat, alive.current);
+        reportCreated.current?.();
+        return { state: "answered", answer: summary.answer, warnings: summary.warnings, file: summary.path ?? undefined };
       } finally {
         stopWatching();
       }
@@ -834,21 +1052,6 @@ export function ChatPanel({
     if (deferredReads.current.delete(folder) && shownProject.current === folder) setRereads((count) => count + 1);
   }
 
-  /** Clears the folder's feed, analysis cards included, and brings back its latest report in their place. */
-  async function startNewDiscussion() {
-    setConfirmingNew(false);
-    const startedFor = project;
-    try {
-      await newDiscussion(startedFor);
-      setTurns((current) => current.filter((turn) => turn.project !== startedFor));
-      if (shownProject.current !== startedFor) return;
-      setDiscussionError(null);
-      showLatest(startedFor);
-    } catch (failure) {
-      if (shownProject.current === startedFor) setDiscussionError(errorMessage(failure));
-    }
-  }
-
   /**
    * The report it brings replaces the latest one only if its folder is still the one shown; a reply to opening the
    * folder that comes after it starts is stale, since the app forgets the failure it may tell of.
@@ -863,6 +1066,7 @@ export function ChatPanel({
       await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
         const saved = await analyzeProject(startedFor);
         if (shownProject.current === startedFor) setLatest({ state: "none" });
+        reportCreated.current?.();
         return { state: "reported", saved };
       });
     } finally {
@@ -900,7 +1104,7 @@ export function ChatPanel({
     setDraftForm({ path: draftForm.path, failure: null });
     const stopWatching = watchDiscussionStep(draftedFor, (step) => setDraftWait(draftWaitAt(step)));
     try {
-      const draft = await draftDocument(draftedFor, path);
+      const draft = await draftDocument(draftedFor, chat, path);
       if (shownProject.current !== draftedFor) return;
       setDraftForm(null);
       setShownDraft({ draft, writing: false, failure: null });
@@ -921,8 +1125,9 @@ export function ChatPanel({
     const writtenFor = project;
     setShownDraft({ draft, writing: true, failure: null });
     try {
-      await writeDraft(writtenFor, draft);
+      await writeDraft(writtenFor, chat, draft);
       answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
+      onChatChanged?.(chat, alive.current);
       reworkPath.current = "";
       setTurns((current) => [
         ...current,
@@ -930,6 +1135,7 @@ export function ChatPanel({
       ]);
       if (shownProject.current === writtenFor) setShownDraft(null);
       onDocumentWritten?.();
+      reportCreated.current?.();
     } catch (failure) {
       if (shownProject.current === writtenFor) setShownDraft({ draft, writing: false, failure: errorMessage(failure) });
     }
@@ -945,11 +1151,15 @@ export function ChatPanel({
   async function proposeShownEdits() {
     if (!canProposeEdits) return;
     const proposedFor = project;
+    if (editModelConsent === "unasked") {
+      const allowed = (await onAskEditModelConsent?.()) ?? false;
+      if (!allowed || shownProject.current !== proposedFor) return;
+    }
     cancelledFor.current = null;
     setProposingFor(proposedFor);
     setEditsFailure(null);
     try {
-      const proposal = await proposeEdits(proposedFor);
+      const proposal = await proposeEdits(proposedFor, chat);
       if (shownProject.current === proposedFor) setShownEdits(proposal);
     } catch (failure) {
       const cancelledHere = cancelledFor.current === proposedFor;
@@ -966,8 +1176,9 @@ export function ChatPanel({
    */
   async function writeShownEdits(proposal: EditProposal, accepted: number[], rejected: number[]) {
     const writtenFor = project;
-    const written = await writeEdits(writtenFor, proposal, accepted, rejected);
+    const written = await writeEdits(writtenFor, chat, proposal, accepted, rejected);
     answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
+    onChatChanged?.(chat, alive.current);
     setTurns((current) => [
       ...current,
       editsTurn(++lastId.current, writtenFor, written.summary, askedOf(writtenFor, provider)),
@@ -987,7 +1198,7 @@ export function ChatPanel({
   }
 
   /** Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. */
-  async function openView(title: string, cited: string, open: () => Promise<DocumentView>) {
+  async function openView(title: string, cited: string | null, open: () => Promise<DocumentView>) {
     const id = ++lastOpen.current;
     setOpened({ state: "loading", title, cited });
     try {
@@ -996,6 +1207,10 @@ export function ChatPanel({
     } catch (failure) {
       if (id === lastOpen.current) setOpened({ state: "failed", title, message: errorMessage(failure) });
     }
+  }
+
+  function openSummaryFile(file: string) {
+    void openView(file, null, () => openCreated(project, "summary", file));
   }
 
   function openSource(pkg: string, cited: string) {
@@ -1012,6 +1227,113 @@ export function ChatPanel({
     lastOpen.current++;
     setOpened(null);
   }
+
+  const hintClass = actionsSlot ? "hint visually-hidden" : "hint";
+  const analysisAction =
+    shownRunning && !actionsSlot ? (
+      <p role="status" className="analysis-step">
+        {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
+      </p>
+    ) : actionsSlot ? (
+      <ActionTile
+        kind="report"
+        caption={ANALYSIS_SLOT_LABEL}
+        label={ANALYSIS_SLOT_LABEL}
+        hints={[ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])]}
+        describedBy={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+        disabled={!canAnalyze}
+        onClick={() => void analyze()}
+      />
+    ) : (
+      <button
+        type="button"
+        className="chat-prepared-button"
+        disabled={!canAnalyze}
+        aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+        onClick={() => void analyze()}
+      >
+        {ANALYSIS_LABEL}
+      </button>
+    );
+  const analysis = (
+    <Fragment key="analysis">
+      {analysisAction}
+      <p id={ANALYSIS_COST_ID} className={`chat-prepared-note${actionsSlot ? " visually-hidden" : ""}`}>
+        {ANALYSIS_COST_TEXT}
+      </p>
+      {consentMissing && (
+        <p id={ANALYSIS_NO_CONSENT_ID} className={hintClass}>
+          {ANALYSIS_NO_CONSENT_TEXT}
+        </p>
+      )}
+    </Fragment>
+  );
+  const summary = (
+    <Fragment key="summary">
+      {actionsSlot ? (
+        <ActionTile
+          kind="sum"
+          caption={SUMMARY_LABEL}
+          label={SUMMARY_LABEL}
+          hints={consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : []}
+          describedBy={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+          disabled={!canSummarize}
+          onClick={() => void summarize()}
+        />
+      ) : (
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canSummarize}
+          aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+          onClick={() => void summarize()}
+        >
+          {SUMMARY_LABEL}
+        </button>
+      )}
+      {consentMissing && (
+        <p id={SUMMARY_NO_CONSENT_ID} className={hintClass}>
+          {SUMMARY_NO_CONSENT_TEXT}
+        </p>
+      )}
+    </Fragment>
+  );
+  const draft = (
+    <Fragment key="draft">
+      {actionsSlot ? (
+        <ActionTile
+          kind="doc"
+          caption="Док"
+          label={DRAFT_SLOT_LABEL}
+          hints={[...(consentMissing ? [DRAFT_NO_CONSENT_TEXT] : []), ...(project !== "" && !discussed ? [DRAFT_EMPTY_TEXT] : [])]}
+          describedBy={draftDescription}
+          disabled={!canDraft}
+          onClick={openDraftForm}
+        />
+      ) : (
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canDraft}
+          aria-describedby={draftDescription}
+          onClick={openDraftForm}
+        >
+          {DRAFT_LABEL}
+        </button>
+      )}
+      {consentMissing && (
+        <p id={DRAFT_NO_CONSENT_ID} className={hintClass}>
+          {DRAFT_NO_CONSENT_TEXT}
+        </p>
+      )}
+      {project !== "" && !discussed && (
+        <p id={DRAFT_EMPTY_ID} className={hintClass}>
+          {DRAFT_EMPTY_TEXT}
+        </p>
+      )}
+    </Fragment>
+  );
+  const actions = actionsSlot ? [summary, analysis, draft] : [analysis, summary, draft];
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">
@@ -1048,70 +1370,29 @@ export function ChatPanel({
           discussionError === null && (
           <p className="chat-empty">
             Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
-            {ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
+            {actionsSlot ? ANALYSIS_SLOT_LABEL : ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
             соберёт отчёт с точными строками. «{SUMMARY_LABEL}» расскажет, что сейчас с проектом.
           </p>
           )
         ) : (
           <ol className="chat-history">
             {shownTurns.map((turn) => (
-              <TurnView key={turn.id} turn={turn} onOpen={openCited} onOpenSource={(pkg, cited) => void openSource(pkg, cited)} />
+              <TurnView
+                key={turn.id}
+                turn={turn}
+                selected={turn.id === selectedTurn?.id}
+                onSelect={() => setSelectedId(turn.id)}
+                onOpen={openCited}
+                onOpenSource={(pkg, cited) => void openSource(pkg, cited)}
+                onShowFile={onShowFile}
+                onOpenSummary={openSummaryFile}
+              />
             ))}
           </ol>
         )}
       </div>
       <div className="chat-prepared">
-        {shownRunning ? (
-          <p role="status" className="analysis-step">
-            {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
-          </p>
-        ) : (
-          <button
-            type="button"
-            className="chat-prepared-button"
-            disabled={!canAnalyze}
-            aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-            onClick={() => void analyze()}
-          >
-            {ANALYSIS_LABEL}
-          </button>
-        )}
-        <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
-          3 вопроса блокноту
-        </p>
-        {consentMissing && (
-          <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
-            Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
-          </p>
-        )}
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canSummarize}
-          aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-          onClick={() => void summarize()}
-        >
-          {SUMMARY_LABEL}
-        </button>
-        {consentMissing && (
-          <p id={SUMMARY_NO_CONSENT_ID} className="hint">
-            Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.
-          </p>
-        )}
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canDraft}
-          aria-describedby={consentMissing ? DRAFT_NO_CONSENT_ID : undefined}
-          onClick={openDraftForm}
-        >
-          {DRAFT_LABEL}
-        </button>
-        {consentMissing && (
-          <p id={DRAFT_NO_CONSENT_ID} className="hint">
-            Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.
-          </p>
-        )}
+        {actionsSlot ? createPortal(actions, actionsSlot) : actions}
         <button
           type="button"
           className="chat-prepared-button"
@@ -1150,26 +1431,6 @@ export function ChatPanel({
           <p role="alert" className="error">
             {editsFailure}
           </p>
-        )}
-        {confirmingNew ? (
-          <div className="chat-confirm">
-            <p>{NEW_DISCUSSION_QUESTION}</p>
-            <button type="button" disabled={!canStartNew} onClick={() => void startNewDiscussion()}>
-              Начать новое
-            </button>
-            <button type="button" onClick={() => setConfirmingNew(false)}>
-              Отмена
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="chat-prepared-button"
-            disabled={!canStartNew}
-            onClick={() => setConfirmingNew(true)}
-          >
-            {NEW_DISCUSSION_LABEL}
-          </button>
         )}
       </div>
       {draftForm !== null && (

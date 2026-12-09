@@ -1,0 +1,736 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  Accounts,
+  AnswerSource,
+  ChatEntry,
+  CommandError,
+  ConsentState,
+  KnowledgeStatus as Status,
+  Settings,
+  accounts as readAccounts,
+  createChat,
+  defaultProjectRoot,
+  errorMessage,
+  getConsent,
+  getEditModelConsent,
+  getSettings,
+  knowledgeStatus,
+  listChats,
+  openProject,
+  pickFolder,
+  saveSettings,
+  setConsent,
+  setEditModelConsent,
+  startChatsOver,
+} from "./api";
+import { ChatList } from "./ChatList";
+import { ChatPanel, EditModelConsent } from "./ChatPanel";
+import { ConsentPrompt } from "./ConsentPrompt";
+import { FeedPanel } from "./FeedPanel";
+import { KnowledgeStatus } from "./KnowledgeStatus";
+import { FocusRequest, ProjectFiles } from "./ProjectFiles";
+import { SettingsPopover, SettingsTab } from "./SettingsPopover";
+import { useVisibleTheme } from "./theme";
+
+const STATUS_POLL_MS = 1000;
+const LEFT_OPEN_KEY = "livingdocs.left-open";
+const RIGHT_OPEN_KEY = "livingdocs.right-open";
+const NO_CHAT_TITLE = "Чат";
+
+const ICONS = {
+  collapseLeft: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 4v16M15 10l-2 2 2 2",
+  expandLeft: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 4v16M13 10l2 2-2 2",
+  collapseRight: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM15 4v16M9 10l2 2-2 2",
+  expandRight: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM15 4v16M11 10l-2 2 2 2",
+  chats: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  files: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  light: "M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+  dark: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  person: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0",
+} as const;
+
+function Icon({ name, size = 18 }: { name: keyof typeof ICONS; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+function IconButton({ label, icon, onClick }: { label: string; icon: keyof typeof ICONS; onClick: () => void }) {
+  return (
+    <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick}>
+      <Icon name={icon} />
+    </button>
+  );
+}
+
+/** A side panel's open state, kept in `localStorage`: it is the window's state, not the project's data. */
+function useStoredOpen(key: string): [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const change = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      try {
+        localStorage.setItem(key, next ? "1" : "0");
+      } catch {
+        // A window without storage keeps the state for this run only.
+      }
+    },
+    [key],
+  );
+  return [open, change];
+}
+
+type ConsentApi = {
+  read: (root: string) => Promise<ConsentState>;
+  write: (root: string, allowed: boolean) => Promise<ConsentState>;
+};
+
+const NOTEBOOK_CONSENT: ConsentApi = { read: getConsent, write: setConsent };
+const EDIT_MODEL_CONSENT: ConsentApi = { read: getEditModelConsent, write: setEditModelConsent };
+
+/**
+ * One of the project's upload consents, asked only for the real provider: the fake one sends nothing anywhere.
+ * `consent` is null until the answer for the open folder has come, so nothing is ever sent on another folder's
+ * consent. Only the latest request may update the result; `change` tells whether the answer was kept.
+ */
+function useConsent(root: string, provider: Settings["provider"] | null, { read, write }: ConsentApi) {
+  const [answer, setAnswer] = useState<{ root: string; state: ConsentState } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const latest = useRef(0);
+  const needed = provider === "notebooklm";
+
+  useEffect(() => {
+    const id = ++latest.current;
+    setError(null);
+    if (!needed || root === "") return;
+    read(root)
+      .then((state) => {
+        if (id === latest.current) setAnswer({ root, state });
+      })
+      .catch(() => {
+        if (id === latest.current) setAnswer(null);
+      });
+  }, [root, needed, read]);
+
+  const change = useCallback(
+    async (allowed: boolean): Promise<boolean> => {
+      const id = ++latest.current;
+      setError(null);
+      setSaving(true);
+      try {
+        const state = await write(root, allowed);
+        if (id === latest.current) setAnswer({ root, state });
+        return true;
+      } catch (failure) {
+        if (id === latest.current) setError(errorMessage(failure));
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [root, write],
+  );
+
+  const consent = answer !== null && answer.root === root ? answer.state : null;
+  return { needed, consent, error, saving, change };
+}
+
+/**
+ * The app's settings: applied only once the backend has kept them, so the window never shows a provider not in use.
+ * Writes never overlap; `blocking` is a write of the provider or its path, which holds notebook actions meanwhile.
+ */
+function useSettings() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [blocking, setBlocking] = useState(false);
+  const savingNow = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSettings()
+      .then((loaded) => {
+        if (!cancelled) setSettings(loaded);
+      })
+      .catch((failure) => {
+        if (!cancelled) setError(errorMessage(failure));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function save(next: Settings) {
+    if (savingNow.current || settings === null) return;
+    const blocks = next.provider !== settings.provider || next.notebooklm_path !== settings.notebooklm_path;
+    savingNow.current = true;
+    setError(null);
+    setSaving(true);
+    setBlocking(blocks);
+    try {
+      await saveSettings(next);
+      setSettings(next);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
+      setBlocking(false);
+    }
+  }
+
+  return { settings, error, saving, blocking, save };
+}
+
+function asCommandError(failure: unknown): CommandError {
+  if (typeof failure === "object" && failure !== null && "kind" in failure && "message" in failure) {
+    return failure as CommandError;
+  }
+  return { kind: "internal", message: errorMessage(failure) };
+}
+
+/**
+ * Opens the project in the app, which syncs it at once and after each quiet pause, then polls what the app knows of
+ * its knowledge while it stays open. Opened again when the provider or the notebook consent changes.
+ */
+function useKnowledge(root: string, ready: boolean, provider: Settings["provider"] | null, sendAllowed: boolean) {
+  const [known, setKnown] = useState<{ root: string; status: Status } | null>(null);
+
+  useEffect(() => {
+    if (root === "" || !ready) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const keep = (status: Status) => {
+      if (!cancelled) setKnown({ root, status });
+    };
+    const next = () => {
+      if (!cancelled) timer = setTimeout(poll, STATUS_POLL_MS);
+    };
+    const poll = () => {
+      knowledgeStatus(root).then(keep).catch(() => {}).finally(next);
+    };
+    openProject(root)
+      .then(keep)
+      .catch((failure) => keep({ state: "failed", summary: null, error: asCommandError(failure), finished_at: null }))
+      .finally(next);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [root, ready, provider, sendAllowed]);
+
+  return known !== null && known.root === root ? known.status : null;
+}
+
+/**
+ * The chat to open in a project: its newest active one, else (only when `fromArchive`) its newest archived one, else a
+ * new one.
+ */
+async function chatToOpen(root: string, fromArchive: boolean): Promise<ChatEntry> {
+  const [newest] = await listChats(root, "", false);
+  if (newest) return newest;
+  if (fromArchive) {
+    const [archived] = await listChats(root, "", true);
+    if (archived) return archived;
+  }
+  return createChat(root);
+}
+
+/** The chat open in a project under a provider: its id, and its name until the list brings the current one. */
+type OpenChat = { root: string; provider: Settings["provider"]; id: string; title: string };
+
+/**
+ * The chats of the open project: which one is open, and the project's chats (active and archived) for its name.
+ * Each provider keeps chats of its own, so opening a project or changing the provider opens its newest chat anew;
+ * nothing is read until the provider is known. `bump` asks the list and the name again; `deleted` moves on from the
+ * open chat once it is gone. A record of chats that cannot be read is told as `failure`; `startOver` sets it aside
+ * and opens a new one, and `moved` tells where it is kept.
+ */
+function useChats(root: string, provider: Settings["provider"] | null) {
+  const [open, setOpen] = useState<OpenChat | null>(null);
+  const [known, setKnown] = useState<{ root: string; provider: Settings["provider"]; chats: ChatEntry[] } | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [setAside, setSetAside] = useState<{ root: string; provider: Settings["provider"]; path: string } | null>(null);
+  const choosing = useRef<{ key: string; chat: Promise<ChatEntry> } | null>(null);
+  const shownRoot = useRef(root);
+  shownRoot.current = root;
+  const openId = useRef<string | null>(null);
+  const ready = root !== "" && provider !== null;
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    const key = `${root}\u0000${provider}`;
+    setFailure(null);
+    if (choosing.current?.key !== key) choosing.current = { key, chat: chatToOpen(root, true) };
+    const { chat } = choosing.current;
+    chat
+      .then((entry) => {
+        if (cancelled) return;
+        setOpen({ root, provider, id: entry.id, title: entry.title });
+        setRefresh((count) => count + 1);
+      })
+      .catch((error) => {
+        if (!cancelled) setFailure(errorMessage(error));
+      })
+      .finally(() => {
+        if (choosing.current?.chat === chat) choosing.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, root, provider, attempt]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    Promise.all([listChats(root, "", false), listChats(root, "", true)])
+      .then(([active, archived]) => {
+        if (!cancelled) setKnown({ root, provider, chats: [...active, ...archived] });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, root, provider, refresh]);
+
+  const bump = useCallback(() => setRefresh((count) => count + 1), []);
+
+  const current = open !== null && open.root === root && open.provider === provider ? open : null;
+  openId.current = current?.id ?? null;
+  const knownNow = known !== null && known.root === root && known.provider === provider ? known.chats : null;
+
+  const select = useCallback(
+    (id: string) => {
+      if (provider === null) return;
+      const title = knownNow?.find((entry) => entry.id === id)?.title;
+      setOpen({ root, provider, id, title: title ?? "" });
+    },
+    [root, provider, knownNow],
+  );
+
+  const deleted = useCallback(
+    async (id: string) => {
+      setRefresh((count) => count + 1);
+      if (provider === null || current?.id !== id) return;
+      try {
+        const next = await chatToOpen(root, false);
+        if (shownRoot.current === root) setOpen({ root, provider, id: next.id, title: next.title });
+        setRefresh((count) => count + 1);
+      } catch (error) {
+        setFailure(errorMessage(error));
+      }
+    },
+    [root, provider, current],
+  );
+
+  const startOver = useCallback(async () => {
+    if (provider === null) return;
+    try {
+      const path = await startChatsOver(root);
+      setSetAside({ root, provider, path });
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    }
+  }, [root, provider]);
+
+  const listed = knownNow?.find((entry) => entry.id === current?.id);
+  const title = listed?.title ?? (current?.title || null);
+  const moved = setAside?.root === root && setAside.provider === provider ? setAside.path : null;
+  return { id: current?.id ?? null, openId, title, refresh, failure, moved, bump, select, deleted, startOver };
+}
+function profileState(found: Accounts | null): string {
+  if (found === null) return "проверяю аккаунты…";
+  const notebookReady = found.notebook.state !== "unknown";
+  return notebookReady && found.claude_code.state === "found" ? "аккаунты подключены" : "нужен вход";
+}
+
+/**
+ * The window: chats and files on the left, the open chat with the knowledge status in the middle, «Создать» on the
+ * right; both sides collapse into rails. It holds what the panels share — the project, the settings, both consents
+ * and the knowledge — and hands it down, so a panel never reaches for another's state.
+ */
+export function Shell() {
+  const [root, setRoot] = useState("");
+  const { settings, error: settingsError, saving, blocking, save } = useSettings();
+  const provider = settings?.provider ?? null;
+  const visibleTheme = useVisibleTheme(settings?.theme ?? null);
+  const notebook = useConsent(root, provider, NOTEBOOK_CONSENT);
+  const editModel = useConsent(root, provider, EDIT_MODEL_CONSENT);
+  const notebookKnown = !notebook.needed || notebook.consent !== null;
+  const sendAllowed = !notebook.needed || notebook.consent?.allowed === true;
+  const refused = notebook.needed && notebook.consent?.answered === true && !notebook.consent.allowed;
+  const knowledge = useKnowledge(root, settings !== null && notebookKnown, provider, sendAllowed);
+  const shownStatus: Status | null =
+    notebook.needed && notebook.consent?.allowed === false
+      ? { state: "not_sent", summary: knowledge?.summary ?? null, error: null, finished_at: knowledge?.finished_at ?? null }
+      : knowledge;
+
+  const [leftOpen, setLeftOpen] = useStoredOpen(LEFT_OPEN_KEY);
+  const [rightOpen, setRightOpen] = useStoredOpen(RIGHT_OPEN_KEY);
+  const [tab, setTab] = useState<"chats" | "files">("chats");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [foundAccounts, setFoundAccounts] = useState<Accounts | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const [filesRefresh, setFilesRefresh] = useState(0);
+  const [feedRefresh, setFeedRefresh] = useState(0);
+  const [feedSlot, setFeedSlot] = useState<HTMLElement | null>(null);
+  const [chatRunning, setChatRunning] = useState<string | null>(null);
+  const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
+  const project = root.trim();
+  const chats = useChats(project, provider);
+  const [answerSources, setAnswerSources] = useState<AnswerSource[] | null>(null);
+  const [rereadChat, setRereadChat] = useState(0);
+  const { bump: bumpChats, openId: openChatId } = chats;
+  const chatSaved = useCallback(
+    (saved: string, panelOpen: boolean) => {
+      bumpChats();
+      if (!panelOpen && openChatId.current === saved) setRereadChat((count) => count + 1);
+    },
+    [bumpChats, openChatId],
+  );
+  useEffect(() => {
+    setAnswerSources(null);
+  }, [project, provider, chats.id]);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const focusRequests = useRef(0);
+  const [askingEditModel, setAskingEditModel] = useState(false);
+  const answerEditModel = useRef<((allowed: boolean) => void) | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    defaultProjectRoot()
+      .then((found) => {
+        if (!cancelled && found) setRoot((current) => current || found);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const loadAccounts = useCallback(() => {
+    readAccounts()
+      .then(setFoundAccounts)
+      .catch(() => {});
+  }, []);
+
+  useEffect(loadAccounts, [loadAccounts, provider]);
+
+  const finishedAt = knowledge?.finished_at ?? null;
+  useEffect(() => {
+    if (finishedAt !== null) setFilesRefresh((current) => current + 1);
+  }, [finishedAt]);
+
+  function openSettings(tabToShow: SettingsTab) {
+    setSettingsTab(tabToShow);
+    loadAccounts();
+  }
+
+  function showFile(path: string) {
+    setTab("files");
+    setLeftOpen(true);
+    setFocusRequest({ path, id: ++focusRequests.current });
+  }
+
+  async function pickProjectFolder() {
+    setPickError(null);
+    try {
+      const picked = await pickFolder();
+      if (picked) setRoot(picked);
+    } catch (failure) {
+      setPickError(errorMessage(failure));
+    }
+  }
+
+  const askEditModelConsent = useCallback(
+    () =>
+      new Promise<boolean>((resolve) => {
+        answerEditModel.current = resolve;
+        setAskingEditModel(true);
+      }),
+    [],
+  );
+
+  async function answerEditModelConsent(allowed: boolean) {
+    const kept = await editModel.change(allowed);
+    if (!kept) return;
+    setAskingEditModel(false);
+    answerEditModel.current?.(allowed);
+    answerEditModel.current = null;
+  }
+
+  const editModelState: EditModelConsent = !editModel.needed
+    ? "given"
+    : editModel.consent === null
+      ? "unknown"
+      : editModel.consent.allowed
+        ? "given"
+        : editModel.consent.answered
+          ? "missing"
+          : "unasked";
+
+  const quickTheme = visibleTheme === "dark" ? "light" : "dark";
+  const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
+  const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
+  const toggleSettings = () => (settingsTab === null ? openSettings("app") : setSettingsTab(null));
+
+  return (
+    <div className="shell">
+      <aside aria-label="Чаты и файлы" className={`pane pane--left${leftOpen ? "" : " pane--collapsed"}`}>
+        {!leftOpen && (
+          <nav aria-label="Свёрнутая левая панель" className="rail">
+            <IconButton label="Развернуть левую панель" icon="expandLeft" onClick={() => setLeftOpen(true)} />
+            <IconButton
+              label="Чаты"
+              icon="chats"
+              onClick={() => {
+                setTab("chats");
+                setLeftOpen(true);
+              }}
+            />
+            <IconButton
+              label="Файлы проекта"
+              icon="files"
+              onClick={() => {
+                setTab("files");
+                setLeftOpen(true);
+              }}
+            />
+          </nav>
+        )}
+        <div className="pane-content" hidden={!leftOpen}>
+          <div className="pane-head">
+            <span className="wordmark">
+              Living<em>Docs</em>
+            </span>
+            <IconButton label="Свернуть левую панель" icon="collapseLeft" onClick={() => setLeftOpen(false)} />
+          </div>
+          <div role="tablist" aria-label="Чаты и файлы" className="segmented pane-tabs">
+            {(
+              [
+                ["chats", "Чаты"],
+                ["files", "Файлы"],
+              ] as const
+            ).map(([name, label]) => (
+              <button
+                key={name}
+                id={`left-tab-${name}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === name}
+                aria-controls={`left-panel-${name}`}
+                className="segmented-item"
+                onClick={() => setTab(name)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className={`pane-body${refused ? " is-dimmed" : ""}`} inert={refused}>
+            <div role="tabpanel" id="left-panel-chats" aria-labelledby="left-tab-chats" hidden={tab !== "chats"}>
+              {chats.moved !== null && <p className="files-note">Повреждённый файл сохранён: {chats.moved}</p>}
+              {chats.failure !== null ? (
+                <div className="chats-problem">
+                  <p role="alert" className="error">
+                    {chats.failure}
+                  </p>
+                  <button type="button" className="button-quiet" onClick={() => void chats.startOver()}>
+                    Начать заново
+                  </button>
+                </div>
+              ) : (
+                <ChatList
+                  root={project}
+                  openId={chats.id}
+                  refresh={chats.refresh}
+                  onOpen={chats.select}
+                  onChanged={chats.bump}
+                  onDeleted={(id) => void chats.deleted(id)}
+                />
+              )}
+            </div>
+            <div role="tabpanel" id="left-panel-files" aria-labelledby="left-tab-files" hidden={tab !== "files"}>
+              <ProjectFiles
+                root={root}
+                provider={provider}
+                refresh={filesRefresh}
+                sources={answerSources}
+                focusPath={focusRequest}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="profile">
+          <button type="button" className="profile-button" aria-label="Профиль и настройки" aria-expanded={settingsTab !== null} onClick={toggleSettings}>
+            <span aria-hidden="true" className="avatar">
+              <Icon name="person" size={16} />
+            </span>
+            <span className="profile-text">
+              <span className="profile-name">Мой профиль</span>
+              <span className={`profile-state${profileState(foundAccounts) === "нужен вход" ? " profile-state--warn" : ""}`}>
+                {profileState(foundAccounts)}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="icon-button icon-button--large"
+            aria-label={quickLabel}
+            title={quickLabel}
+            disabled={settings === null || saving}
+            onClick={() => settings && void save({ ...settings, theme: quickTheme })}
+          >
+            <Icon name={quickTheme} />
+          </button>
+        </div>
+        {settingsError && settingsTab === null && (
+          <p role="alert" className="error profile-error">
+            {settingsError}
+          </p>
+        )}
+      </aside>
+
+      <main className="center">
+        <header className="center-head">
+          <h1 className="center-title">{chats.title ?? NO_CHAT_TITLE}</h1>
+          {root === "" ? (
+            <button type="button" className="button-quiet" onClick={() => void pickProjectFolder()}>
+              Открыть папку проекта…
+            </button>
+          ) : (
+            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("project")} />
+          )}
+        </header>
+        <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>
+          {project === "" || chats.id !== null ? (
+            <ChatPanel
+              key={`${root}\u0000${provider ?? ""}\u0000${chats.id ?? ""}`}
+              root={root}
+              chat={chats.id ?? ""}
+              provider={provider}
+              blocked={blocking}
+              syncing={knowledge?.state === "syncing"}
+              consentMissing={notebook.needed && !sendAllowed}
+              editModelConsent={editModelState}
+              onAskEditModelConsent={askEditModelConsent}
+              onDocumentWritten={() => {
+                setFilesRefresh((current) => current + 1);
+                feedChanged();
+              }}
+              actionsSlot={feedSlot}
+              onRunning={setChatRunning}
+              onCreated={feedChanged}
+              onSourcesChange={setAnswerSources}
+              onShowFile={showFile}
+              onChatChanged={chatSaved}
+              reread={rereadChat}
+            />
+          ) : chats.failure !== null ? (
+            <p role="alert" className="error">
+              {chats.failure}
+            </p>
+          ) : (
+            <p role="status" className="chat-empty">
+              Открываю чат…
+            </p>
+          )}
+        </div>
+      </main>
+
+      <aside aria-label="Создать" className={`pane pane--right${rightOpen ? "" : " pane--collapsed"}`}>
+        {!rightOpen && (
+          <nav aria-label="Свёрнутая панель создания" className="rail">
+            <IconButton
+              label="Развернуть панель создания"
+              icon="expandRight"
+              onClick={() => {
+                setRightOpen(true);
+                feedChanged();
+              }}
+            />
+          </nav>
+        )}
+        <div className="pane-content" hidden={!rightOpen}>
+          <div className="pane-head">
+            <h2 className="pane-title">Создать</h2>
+            <IconButton label="Свернуть правую панель" icon="collapseRight" onClick={() => setRightOpen(false)} />
+          </div>
+          <div className={`pane-body studio${refused ? " is-dimmed" : ""}`} inert={refused}>
+            <FeedPanel
+              root={root}
+              provider={provider}
+              blocked={blocking}
+              refresh={feedRefresh}
+              running={chatRunning}
+              actionsSlot={setFeedSlot}
+              onOpenChat={chats.select}
+              onDeleted={(item) => {
+                if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+              }}
+            />
+          </div>
+        </div>
+      </aside>
+
+      {settingsTab !== null && (
+        <SettingsPopover
+          tab={settingsTab}
+          onTab={setSettingsTab}
+          onClose={() => setSettingsTab(null)}
+          settings={settings}
+          settingsError={settingsError}
+          saving={saving}
+          onSave={(next) => void save(next)}
+          accounts={foundAccounts}
+          root={root}
+          onPickFolder={() => void pickProjectFolder()}
+          pickError={pickError}
+          onChatsChanged={chats.bump}
+          onChatDeleted={(id) => void chats.deleted(id)}
+          notebookConsent={notebook.needed ? notebook : null}
+          editModelConsent={editModel.needed ? editModel : null}
+        />
+      )}
+
+      {asksNotebook && (
+        <ConsentPrompt
+          title="Разрешить отправлять проект в Gemini Notebook?"
+          text="Чтобы отвечать о проекте, LivingDocs отправляет его документы и код в блокнот Gemini Notebook — без паролей и токенов. Ответ сохранится для этого проекта, изменить его можно в настройках проекта."
+          allowLabel="Разрешить"
+          denyLabel="Не разрешать"
+          busy={notebook.saving}
+          error={notebook.error}
+          onAllow={() => void notebook.change(true)}
+          onDeny={() => void notebook.change(false)}
+        />
+      )}
+
+      {askingEditModel && (
+        <ConsentPrompt
+          title="Разрешить Claude Code читать проект?"
+          text="Правки предлагает Claude Code по вашей подписке. Для этого он читает документы и код проекта — без паролей и токенов. Разрешение сохранится для этого проекта."
+          allowLabel="Разрешить и продолжить"
+          denyLabel="Не сейчас"
+          busy={editModel.saving}
+          error={editModel.error}
+          onAllow={() => void answerEditModelConsent(true)}
+          onDeny={() => void answerEditModelConsent(false)}
+        />
+      )}
+    </div>
+  );
+}

@@ -18,7 +18,8 @@ use livingdocs_core::sync::{SyncError, sync_project};
 
 const GLOSSARY_SOURCE: &str = "2737cbdc-8fdc-465a-8f01-b5b63585e7a9";
 const DECISIONS_SOURCE: &str = "ecf1f2ab-07be-4162-a939-646210cf0296";
-const NOT_SYNCED: &str = "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»";
+const NOT_SYNCED: &str =
+    "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата";
 
 fn project_root() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();

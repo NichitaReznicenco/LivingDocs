@@ -1,3 +1,4 @@
+mod auto_sync;
 mod background;
 mod cli;
 mod commands;
@@ -74,13 +75,19 @@ fn app_data_dir(identifier: &str) -> Option<PathBuf> {
 
 fn run_window(context: tauri::Context<tauri::Wry>) {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            app.manage(Arc::new(AppState::new(&data_dir)));
+            let state = Arc::new(AppState::new(&data_dir));
+            AppState::run_auto_sync(Arc::clone(&state));
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::default_project_root,
+            commands::open_project,
+            commands::knowledge_status,
+            commands::accounts,
             commands::sync,
             commands::notebook_freshness,
             commands::project_files,
@@ -90,7 +97,13 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::last_background_sync,
             commands::discussion,
             commands::ask_in_discussion,
-            commands::new_discussion,
+            commands::chats,
+            commands::create_chat,
+            commands::rename_chat,
+            commands::archive_chat,
+            commands::delete_chat,
+            commands::start_chats_over,
+            commands::changed_files,
             commands::summarize_project,
             commands::discussion_step,
             commands::draft_document,
@@ -107,6 +120,9 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::video,
             commands::media_state,
             commands::media_supported,
+            commands::project_feed,
+            commands::delete_feed_item,
+            commands::open_created,
             commands::get_consent,
             commands::set_consent,
             commands::get_edit_model_consent,

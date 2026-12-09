@@ -17,8 +17,9 @@ use crate::store_file::write_new;
 use crate::sync::{SyncError, project_key};
 
 pub const REPORTS_DIR: &str = "docs/mismatches";
-/// A report is named by the minute its analysis started: "2026-11-08-0346".
-const MINUTE_NAME: &str = "%Y-%m-%d-%H%M";
+/// A report is named by the minute its analysis started: "2026-11-08-0346"; a summary by the
+/// minute it was asked.
+pub(crate) const MINUTE_NAME: &str = "%Y-%m-%d-%H%M";
 const MINUTE_NAME_LEN: usize = "2026-11-08-0346".len();
 /// The second report of a minute is "-2"; the first has no suffix.
 const FIRST_SUFFIX: u32 = 2;
@@ -48,7 +49,11 @@ fn write_pair(
     fs::create_dir_all(&dir)?;
     let json = serde_json::to_string_pretty(report).map_err(io::Error::other)?;
     let markdown = markdown(report, started_at);
-    let name = free_name(&dir, &started_at.format(MINUTE_NAME).to_string());
+    let name = free_stem(
+        &dir,
+        &started_at.format(MINUTE_NAME).to_string(),
+        &["md", "json"],
+    );
     let (json_path, md_path) = (
         dir.join(format!("{name}.json")),
         dir.join(format!("{name}.md")),
@@ -72,10 +77,11 @@ fn write_pair(
     Ok(format!("{REPORTS_DIR}/{name}.md"))
 }
 
-/// `base`, or `base-2`, `base-3`… when a report of that minute is already there in either form.
-fn free_name(dir: &Path, base: &str) -> String {
+/// `base`, or `base-2`, `base-3`… when a file of that minute is already there with any of
+/// `extensions`.
+pub(crate) fn free_stem(dir: &Path, base: &str, extensions: &[&str]) -> String {
     let taken = |name: &str| {
-        ["md", "json"]
+        extensions
             .iter()
             .any(|extension| fs::symlink_metadata(dir.join(format!("{name}.{extension}"))).is_ok())
     };
@@ -206,7 +212,7 @@ pub fn latest_report(root: &Path) -> Result<Option<SavedReport>, SyncError> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter_map(|name| {
             let stem = name.strip_suffix(".json")?;
-            Some((report_order(stem)?, stem.to_string()))
+            Some((minute_order(stem)?, stem.to_string()))
         })
         .max();
     let Some((_, stem)) = newest else {
@@ -243,13 +249,7 @@ pub fn open_report_citation(
 /// is saved under in `REPORTS_DIR`, reached through no link, since the path may come from the
 /// window.
 pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncError> {
-    let is_report = path
-        .strip_prefix(REPORTS_DIR)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .and_then(|name| name.strip_suffix(".md"))
-        .and_then(report_order)
-        .is_some();
-    if !is_report {
+    if !is_report(path) {
         return Err(unreadable(
             path.to_string(),
             "это не отчёт о несоответствиях",
@@ -266,6 +266,15 @@ pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncErr
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
+/// Whether `path`, relative to the project, is the Markdown name a report is saved under.
+pub(crate) fn is_report(path: &str) -> bool {
+    path.strip_prefix(REPORTS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|name| name.strip_suffix(".md"))
+        .and_then(minute_order)
+        .is_some()
+}
+
 fn unreadable(path: String, reason: impl std::fmt::Display) -> SyncError {
     SyncError::ReportUnreadable {
         path,
@@ -274,8 +283,8 @@ fn unreadable(path: String, reason: impl std::fmt::Display) -> SyncError {
 }
 
 /// "2026-11-08-0346" → (that minute, 1), "2026-11-08-0346-2" → (that minute, 2); `None` for a
-/// name no report is saved under.
-fn report_order(stem: &str) -> Option<(NaiveDateTime, u32)> {
+/// name no report or summary is saved under.
+pub(crate) fn minute_order(stem: &str) -> Option<(NaiveDateTime, u32)> {
     let minute = stem.get(..MINUTE_NAME_LEN)?;
     let started = NaiveDateTime::parse_from_str(minute, MINUTE_NAME).ok()?;
     let suffix = match &stem[MINUTE_NAME_LEN..] {

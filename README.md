@@ -68,7 +68,7 @@ notebooklm auth check --test           # живая проверка входа
 
 ## Данные приложения
 
-`%APPDATA%\dev.livingdocs.desktop`: `settings.json` (провайдер и путь к CLI), `manifests\<провайдер>\`, `media\<провайдер>\<проект>\` (`infographic.png`, `podcast.m4a`), `background\<провайдер>\` (итог последней фоновой синхронизации), `sync.lock`.
+`%APPDATA%\dev.livingdocs.desktop`: `settings.json` (провайдер и путь к CLI), `manifests\<провайдер>\`, `media\<провайдер>\<проект>\` (все созданные инфографики, подкасты и видео, время — в имени файла), `background\<провайдер>\` (итог последней фоновой синхронизации), `sync.lock`.
 
 ## Тесты
 

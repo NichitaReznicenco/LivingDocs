@@ -23,6 +23,44 @@ fn project_without_the_file_has_not_allowed_the_upload() {
 }
 
 #[test]
+fn project_never_asked_has_no_answer_yet() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), r#"{ "language": "ru" }"#).unwrap();
+
+    assert_eq!(consent::read_answer(&root).unwrap(), None);
+    assert_eq!(consent::read_edit_model_answer(&root).unwrap(), None);
+}
+
+#[test]
+fn written_refusal_is_an_answer() {
+    let (_dir, root) = project();
+
+    consent::write(&root, false).unwrap();
+    consent::write_edit_model(&root, false).unwrap();
+
+    assert_eq!(consent::read_answer(&root).unwrap(), Some(false));
+    assert_eq!(consent::read_edit_model_answer(&root).unwrap(), Some(false));
+}
+
+#[test]
+fn written_consent_is_an_answer() {
+    let (_dir, root) = project();
+
+    consent::write(&root, true).unwrap();
+
+    assert_eq!(consent::read_answer(&root).unwrap(), Some(true));
+    assert_eq!(consent::read_edit_model_answer(&root).unwrap(), None);
+}
+
+#[test]
+fn damaged_file_is_an_error_rather_than_no_answer() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+
+    assert!(consent::read_answer(&root).is_err());
+}
+
+#[test]
 fn file_without_the_mark_has_not_allowed_the_upload() {
     let (_dir, root) = project();
     fs::write(root.join(".livingdocs.json"), "{}").unwrap();

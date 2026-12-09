@@ -1,0 +1,832 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ChatEntry, Discussion, KnowledgeStatus, Settings } from "./api";
+import { Shell } from "./Shell";
+import {
+  FAKE_SETTINGS,
+  FIRST_CHAT,
+  FRESH,
+  GIVEN,
+  PROJECT,
+  REAL_SETTINGS,
+  REFUSED,
+  UNASKED,
+  callsOf,
+  mockWindow,
+} from "./test-backend";
+
+const KEPT: Discussion = {
+  remarks: [
+    { kind: "question", text: "Почему ядро на Rust?", citations: [], at: "2026-12-09T10:00:00+02:00" },
+    { kind: "answer", text: "Так решил автор.", citations: [], at: "2026-12-09T10:00:05+02:00" },
+  ],
+};
+
+async function renderShell() {
+  const user = userEvent.setup();
+  const view = render(<Shell />);
+  await screen.findByRole("button", { name: "Знания актуальны" });
+  await waitFor(() => expect(screen.queryByText("Открываю чат…")).not.toBeInTheDocument());
+  await screen.findByLabelText("Вопрос");
+  return { user, ...view };
+}
+
+const leftPane = () => screen.getByRole("complementary", { name: "Чаты и файлы" });
+const rightPane = () => screen.getByRole("complementary", { name: "Создать" });
+
+async function openSettings(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Профиль и настройки" }));
+  return screen.getByRole("dialog", { name: "Профиль и настройки" });
+}
+
+afterEach(() => {
+  localStorage.clear();
+});
+
+describe("Shell", () => {
+  describe("window", () => {
+    it("puts chats and files on the left, the chat in the middle and «Создать» on the right", async () => {
+      mockWindow();
+      await renderShell();
+
+      expect(within(leftPane()).getByText((_, element) => element?.classList.contains("wordmark") === true)).toHaveTextContent(
+        /^LivingDocs$/,
+      );
+      expect(within(screen.getByRole("main")).getByRole("region", { name: "Чат с блокнотом" })).toBeInTheDocument();
+      expect(within(rightPane()).getByRole("heading", { name: "Создать" })).toBeInTheDocument();
+      expect(await within(rightPane()).findByRole("region", { name: "Лента" })).toBeInTheDocument();
+    });
+
+    it("shows the feed under «Создать» with the chat's actions in its row", async () => {
+      mockWindow({
+        project_feed: () => [
+          { kind: "report", path: "docs/mismatches/2026-12-09-0930.md", at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true },
+        ],
+      });
+      await renderShell();
+
+      const feed = await within(rightPane()).findByRole("region", { name: "Лента" });
+      expect(await within(feed).findByText("2026-12-09-0930.md")).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Сводка" })).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Сверка" })).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Документ" })).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Видео" })).toBeInTheDocument();
+      expect(within(screen.getByRole("main")).queryByRole("button", { name: "Сводка" })).not.toBeInTheDocument();
+    });
+
+    it("opens the chat a summary card came from", async () => {
+      const second: ChatEntry = { ...FIRST_CHAT, id: "2", title: "Про сводки" };
+      mockWindow({
+        chats: () => [FIRST_CHAT, second],
+        project_feed: () => [
+          { kind: "summary", path: "docs/summaries/2026-12-09-1041.md", at: "2026-12-09T10:41:00+02:00", chat: "2", deletable: true },
+        ],
+      });
+      const { user } = await renderShell();
+
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сводка/ }));
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Про сводки" })).toBeInTheDocument();
+    });
+
+    it("marks the open chat's summary «файл удалён» once the feed deletes its file", async () => {
+      const SUMMARY_FILE = "docs/summaries/2026-12-09-1041.md";
+      let deleted = false;
+      mockWindow({
+        discussion: () => ({
+          remarks: [
+            {
+              kind: "summary",
+              text: "Всё сделано.",
+              citations: [],
+              at: "2026-12-09T10:41:00+02:00",
+              file: SUMMARY_FILE,
+              ...(deleted ? { file_deleted: true } : {}),
+            },
+          ],
+        }),
+        project_feed: () =>
+          deleted
+            ? []
+            : [{ kind: "summary", path: SUMMARY_FILE, at: "2026-12-09T10:41:00+02:00", chat: FIRST_CHAT.id, deletable: true }],
+        delete_feed_item: () => {
+          deleted = true;
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+      expect(await chat.findByRole("button", { name: SUMMARY_FILE })).toBeInTheDocument();
+
+      await user.click(await within(rightPane()).findByRole("button", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+
+      expect(await chat.findByText("файл удалён")).toBeInTheDocument();
+      expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
+    });
+
+    it("drops the chat's «Последний отчёт» card once the feed deletes that report", async () => {
+      const REPORT = "docs/mismatches/2026-12-09-0930.md";
+      let deleted = false;
+      mockWindow({
+        latest_report: () =>
+          deleted
+            ? null
+            : {
+                path: REPORT,
+                report: { started_at: "2026-12-09T09:30:00+02:00", commit: null, uncommitted: false, pairs: [], warnings: [] },
+              },
+        project_feed: () =>
+          deleted ? [] : [{ kind: "report", path: REPORT, at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true }],
+        delete_feed_item: () => {
+          deleted = true;
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+      expect(await chat.findByText("Последний отчёт")).toBeInTheDocument();
+
+      await user.click(await within(rightPane()).findByRole("button", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+
+      await waitFor(() => expect(chat.queryByText("Последний отчёт")).not.toBeInTheDocument());
+    });
+
+    it("has neither a sync button nor a folder field nor consent boxes", async () => {
+      mockWindow();
+      await renderShell();
+
+      expect(screen.queryByRole("button", { name: /Синхронизировать/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "Папка проекта" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    });
+
+    it("shows the project's chats under «Чаты» and the project's files under «Файлы»", async () => {
+      mockWindow();
+      const { user } = await renderShell();
+
+      expect(within(leftPane()).getByRole("tab", { name: "Чаты" })).toHaveAttribute("aria-selected", "true");
+      expect(await within(leftPane()).findByRole("region", { name: "Чаты проекта" })).toBeInTheDocument();
+      expect(within(leftPane()).queryByRole("region", { name: "Файлы проекта" })).not.toBeInTheDocument();
+
+      await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+
+      expect(within(leftPane()).getByRole("region", { name: "Файлы проекта" })).toBeInTheDocument();
+      expect(within(leftPane()).queryByRole("region", { name: "Чаты проекта" })).not.toBeInTheDocument();
+    });
+
+    it("collapses either side into a rail and remembers it after the window reopens", async () => {
+      mockWindow();
+      const { user, unmount } = await renderShell();
+
+      await user.click(screen.getByRole("button", { name: "Свернуть левую панель" }));
+      await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+
+      expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+      expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+      unmount();
+      await renderShell();
+      expect(screen.getByRole("button", { name: "Развернуть левую панель" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Развернуть панель создания" })).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Развернуть левую панель" }));
+      await user.click(screen.getByRole("button", { name: "Развернуть панель создания" }));
+
+      expect(within(leftPane()).getByRole("tablist")).toBeInTheDocument();
+      expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+    });
+
+    it("opens the files from the collapsed rail", async () => {
+      mockWindow();
+      const { user } = await renderShell();
+      await user.click(screen.getByRole("button", { name: "Свернуть левую панель" }));
+
+      await user.click(within(leftPane()).getByRole("button", { name: "Файлы проекта" }));
+
+      expect(within(leftPane()).getByRole("region", { name: "Файлы проекта" })).toBeInTheDocument();
+    });
+  });
+
+  describe("knowledge", () => {
+    it("opens the default project once settings are known and polls its knowledge, never syncing itself", async () => {
+      const calls = mockWindow();
+      await renderShell();
+
+      expect(callsOf(calls, "open_project")).toEqual([{ root: PROJECT }]);
+      await waitFor(() => expect(callsOf(calls, "knowledge_status")).toContainEqual({ root: PROJECT }), { timeout: 2500 });
+      const cmds = calls.map((call) => call.cmd);
+      expect(cmds).not.toContain("sync");
+      expect(cmds).not.toContain("notebook_freshness");
+      expect(cmds).not.toContain("last_background_sync");
+    });
+
+    it("lets a question go while knowledge is being updated, but holds the analysis", async () => {
+      const syncing: KnowledgeStatus = { state: "syncing", summary: null, error: null, finished_at: null };
+      mockWindow({ open_project: () => syncing, knowledge_status: () => syncing });
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      expect(await screen.findByRole("button", { name: "Обновляю знания…" })).toBeInTheDocument();
+      await user.type(await screen.findByLabelText("Вопрос"), "Что такое пакет?");
+      expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Сверка" })).toBeDisabled();
+    });
+
+    it("asks for the project's files again once a sync finishes", async () => {
+      let finished = FRESH.finished_at;
+      const calls = mockWindow({ knowledge_status: () => ({ ...FRESH, finished_at: finished }) });
+      const { user } = await renderShell();
+      await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(0));
+      const before = callsOf(calls, "project_files").length;
+
+      finished = "2026-12-09T10:45:00+02:00";
+
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(before), { timeout: 3000 });
+    });
+
+    it("captions chat questions with the project folder and the provider in use", async () => {
+      mockWindow();
+      const { user } = await renderShell();
+
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+
+      expect(await screen.findByText("LivingDocs · Фейковый")).toBeInTheDocument();
+    });
+  });
+
+  describe("chats", () => {
+    const chat = (id: string, title: string, last_at = "2026-12-09T10:00:00+02:00", archived = false): ChatEntry => ({
+      id,
+      title,
+      created_at: last_at,
+      last_at,
+      archived,
+    });
+    const RUST = chat("7", "Почему ядро на Rust?");
+    const MANIFEST = chat("8", "Что такое манифест?", "2026-12-08T10:00:00+02:00");
+    const remarksOf = (question: string, answer: string): Discussion => ({
+      remarks: [
+        { kind: "question", text: question, citations: [], at: "2026-12-09T10:00:00+02:00" },
+        { kind: "answer", text: answer, citations: [], at: "2026-12-09T10:00:05+02:00" },
+      ],
+    });
+    const history: Record<string, Discussion> = {
+      "7": remarksOf("Почему ядро на Rust?", "Так решил автор."),
+      "8": remarksOf("Что такое манифест?", "Манифест — запись пакетов."),
+    };
+    const centerTitle = () => screen.getByRole("heading", { level: 1 });
+
+    it("creates the first chat of a project with none and opens it", async () => {
+      const calls = mockWindow({ chats: () => [], create_chat: () => chat("1", "Новый чат") });
+      render(<Shell />);
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Новый чат" })).toBeInTheDocument();
+      expect(callsOf(calls, "create_chat")).toEqual([{ root: PROJECT }]);
+      await screen.findByLabelText("Вопрос");
+      expect(callsOf(calls, "discussion")).toEqual([{ root: PROJECT, chat: "1" }]);
+    });
+
+    it("opens the newest active chat and names the middle after it", async () => {
+      const calls = mockWindow({ chats: ({ archived }) => (archived ? [] : [RUST, MANIFEST]), discussion: ({ chat: id }) => history[id as string] });
+      render(<Shell />);
+
+      expect(await screen.findByText("Так решил автор.")).toBeInTheDocument();
+      expect(centerTitle()).toHaveTextContent("Почему ядро на Rust?");
+      expect(callsOf(calls, "create_chat")).toEqual([]);
+      expect(await within(leftPane()).findByRole("button", { name: "Почему ядро на Rust?" })).toHaveAttribute("aria-current", "true");
+    });
+
+    it("opens the newest archived chat rather than a new one when no chat is active", async () => {
+      const archived = chat("5", "Старый разговор", "2026-11-01T10:00:00+02:00", true);
+      const calls = mockWindow({ chats: ({ archived: wanted }) => (wanted ? [archived] : []), discussion: () => remarksOf("Старый вопрос", "Старый ответ") });
+      render(<Shell />);
+
+      expect(await screen.findByText("Старый ответ")).toBeInTheDocument();
+      expect(callsOf(calls, "create_chat")).toEqual([]);
+      expect(callsOf(calls, "discussion")).toEqual([{ root: PROJECT, chat: "5" }]);
+    });
+
+    it("keeps the archive in the project settings and puts a returned chat back into the list on the left", async () => {
+      let archived = [chat("5", "Старый разговор", "2026-11-01T10:00:00+02:00", true)];
+      let active = [RUST];
+      const calls = mockWindow({
+        chats: ({ archived: wanted }) => (wanted ? archived : active),
+        archive_chat: () => {
+          active = [...active, { ...archived[0], archived: false }];
+          archived = [];
+          return null;
+        },
+        discussion: ({ chat: id }) => history[id as string] ?? remarksOf("Вопрос", "Ответ"),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await screen.findByText("Так решил автор.");
+      expect(within(leftPane()).queryByRole("button", { name: "Старый разговор" })).not.toBeInTheDocument();
+      expect(within(leftPane()).queryByRole("radio", { name: "Архив" })).not.toBeInTheDocument();
+
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(await within(settings).findByRole("button", { name: "Вернуть «Старый разговор»" }));
+
+      expect(await within(leftPane()).findByRole("button", { name: "Старый разговор" })).toBeInTheDocument();
+      expect(callsOf(calls, "archive_chat")).toEqual([{ root: PROJECT, chat: "5", archived: false }]);
+    });
+
+    it("shows the history of the chat picked in the list, not of the one before", async () => {
+      const calls = mockWindow({ chats: ({ archived }) => (archived ? [] : [RUST, MANIFEST]), discussion: ({ chat: id }) => history[id as string] });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await screen.findByText("Так решил автор.");
+
+      await user.click(await within(leftPane()).findByRole("button", { name: "Что такое манифест?" }));
+
+      expect(await screen.findByText("Манифест — запись пакетов.")).toBeInTheDocument();
+      expect(screen.queryByText("Так решил автор.")).not.toBeInTheDocument();
+      expect(centerTitle()).toHaveTextContent("Что такое манифест?");
+      expect(callsOf(calls, "discussion")).toEqual([
+        { root: PROJECT, chat: "7" },
+        { root: PROJECT, chat: "8" },
+      ]);
+    });
+
+    it("opens the next active chat once the open one is deleted", async () => {
+      let chats = [RUST, MANIFEST];
+      const calls = mockWindow({
+        chats: ({ archived }) => (archived ? [] : chats),
+        delete_chat: ({ chat: id }) => {
+          chats = chats.filter((entry) => entry.id !== id);
+          return null;
+        },
+        discussion: ({ chat: id }) => history[id as string],
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await screen.findByText("Так решил автор.");
+
+      await user.click((await within(leftPane()).findAllByRole("button", { name: "Действия с чатом" }))[0]);
+      await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+
+      expect(await screen.findByText("Манифест — запись пакетов.")).toBeInTheDocument();
+      expect(callsOf(calls, "delete_chat")).toEqual([{ root: PROJECT, chat: "7" }]);
+      expect(centerTitle()).toHaveTextContent("Что такое манифест?");
+    });
+
+    it("starts a new chat once the only one is deleted", async () => {
+      let chats = [RUST];
+      const calls = mockWindow({
+        chats: ({ archived }) => (archived ? [] : chats),
+        delete_chat: () => {
+          chats = [];
+          return null;
+        },
+        create_chat: () => {
+          chats = [chat("9", "Новый чат")];
+          return chats[0];
+        },
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await screen.findByRole("heading", { level: 1, name: "Почему ядро на Rust?" });
+
+      await user.click(await within(leftPane()).findByRole("button", { name: "Действия с чатом" }));
+      await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Новый чат" })).toBeInTheDocument();
+      expect(callsOf(calls, "create_chat")).toEqual([{ root: PROJECT }]);
+    });
+
+    it("reads the list again after an answer, so the chat takes the name of its first question", async () => {
+      let asked = false;
+      mockWindow({
+        chats: ({ archived }) => (archived ? [] : [asked ? chat("1", "Что такое пакет?") : chat("1", "Новый чат")]),
+        ask_in_discussion: () => {
+          asked = true;
+          return { answer: "Пакет — набор файлов.", citations: [] };
+        },
+      });
+      const { user } = await renderShell();
+
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Что такое пакет?" })).toBeInTheDocument();
+      expect(await within(leftPane()).findByRole("button", { name: "Что такое пакет?" })).toBeInTheDocument();
+    });
+
+    it("shows the file of a chip in the tree: the «Файлы» tab, the tree opened to it, the file focused and numbered", async () => {
+      const path = "crates/livingdocs-core/src/sync.rs";
+      mockWindow({
+        project_files: () => [{ name: "Код: crates", kind: "code", files: [path, "src/App.tsx"], state: "in_notebook" }],
+        ask_in_discussion: () => ({
+          answer: "Синхронизация описана в коде [1].",
+          citations: [],
+          sources: [{ number: 1, path, package: "Код: crates", kind: "code", lines: [{ from: 1, to: 9 }], footnotes: [1] }],
+        }),
+      });
+      const { user } = await renderShell();
+      await user.type(screen.getByLabelText("Вопрос"), "Как синхронизируется проект?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+
+      await user.click(await screen.findByRole("button", { name: "1 sync.rs" }));
+
+      expect(within(leftPane()).getByRole("tab", { name: "Файлы" })).toHaveAttribute("aria-selected", "true");
+      const item = await within(leftPane()).findByRole("treeitem", { name: path });
+      await waitFor(() => expect(within(item).getByRole("button")).toHaveFocus());
+      expect(within(item).getByLabelText("Источник 1")).toHaveTextContent("1");
+    });
+
+    it("lights the files of the selected answer, and none when the chat has no answer", async () => {
+      const path = "src/App.tsx";
+      mockWindow({
+        project_files: () => [{ name: "Код: src", kind: "code", files: [path], state: "in_notebook" }],
+        discussion: () => ({
+          remarks: [
+            { kind: "question", text: "Что в App?", citations: [], at: "2026-12-09T10:00:00+02:00" },
+            {
+              kind: "answer",
+              text: "Корень окна [1].",
+              citations: [],
+              at: "2026-12-09T10:00:05+02:00",
+              sources: [{ number: 1, path, package: "Код: src", kind: "code", lines: [], footnotes: [1] }],
+            },
+          ],
+        }),
+      });
+      const { user } = await renderShell();
+      await screen.findByText("Корень окна [1].");
+
+      await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+
+      expect(await within(await within(leftPane()).findByRole("treeitem", { name: path })).findByLabelText("Источник 1")).toBeInTheDocument();
+      expect(within(leftPane()).getByRole("radio", { name: "В ответе 1" })).toBeInTheDocument();
+    });
+    it("picks a chat again from the new provider's store when the provider changes", async () => {
+      let store: Settings["provider"] = "fake";
+      const calls = mockWindow({
+        save_settings: ({ settings }) => {
+          store = (settings as Settings).provider;
+          return null;
+        },
+        chats: ({ archived }) => (archived ? [] : [store === "fake" ? chat("1", "Чат фейка") : chat("5", "Чат блокнота")]),
+        discussion: ({ chat: id }) => remarksOf(id === "5" ? "Вопрос блокнота" : "Вопрос фейка", "Ответ"),
+      });
+      const { user } = await renderShell();
+      expect(centerTitle()).toHaveTextContent("Чат фейка");
+      const settings = await openSettings(user);
+
+      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Чат блокнота" })).toBeInTheDocument();
+      await screen.findByText("Вопрос блокнота");
+      const reads = callsOf(calls, "discussion");
+      expect(reads[reads.length - 1]).toEqual({ root: PROJECT, chat: "5" });
+    });
+
+    it("gives no badge in a project's tree to the sources of another project's answer", async () => {
+      const path = "src/App.tsx";
+      mockWindow({
+        "plugin:dialog|open": () => "D:\\Other",
+        chats: ({ root, archived }) => (root !== PROJECT ? new Promise(() => {}) : archived ? [] : [RUST]),
+        project_files: () => [{ name: "Код: src", kind: "code", files: [path], state: "in_notebook" }],
+        discussion: () => ({
+          remarks: [
+            { kind: "question", text: "Что в App?", citations: [], at: "2026-12-09T10:00:00+02:00" },
+            {
+              kind: "answer",
+              text: "Корень окна [1].",
+              citations: [],
+              at: "2026-12-09T10:00:05+02:00",
+              sources: [{ number: 1, path, package: "Код: src", kind: "code", lines: [], footnotes: [1] }],
+            },
+          ],
+        }),
+      });
+      const { user } = await renderShell();
+      await screen.findByText("Корень окна [1].");
+      await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+      expect(await within(await within(leftPane()).findByRole("treeitem", { name: path })).findByLabelText("Источник 1")).toBeInTheDocument();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
+
+      const other = await within(leftPane()).findByRole("treeitem", { name: path });
+      expect(within(other).queryByLabelText(/Источник/)).not.toBeInTheDocument();
+    });
+
+    it("shows an answer that came after the chat was left and opened again", async () => {
+      let saved = false;
+      let release: () => void = () => {};
+      mockWindow({
+        chats: ({ archived }) => (archived ? [] : [RUST, MANIFEST]),
+        discussion: ({ chat: id }) => (id === "7" && saved ? remarksOf("Вопрос", "Ответ пришёл") : { remarks: [] }),
+        ask_in_discussion: () =>
+          new Promise((resolve) => {
+            release = () => {
+              saved = true;
+              resolve({ answer: "Ответ пришёл", citations: [] });
+            };
+          }),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await screen.findByRole("heading", { level: 1, name: "Почему ядро на Rust?" });
+      await user.type(await screen.findByLabelText("Вопрос"), "Вопрос");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+      await screen.findByText("Блокнот думает…");
+
+      await user.click(await within(leftPane()).findByRole("button", { name: "Что такое манифест?" }));
+      await user.click(await within(leftPane()).findByRole("button", { name: "Почему ядро на Rust?" }));
+      await act(async () => release());
+
+      expect(await screen.findByText("Ответ пришёл")).toBeInTheDocument();
+    });
+
+    it("shows a damaged record of chats, and starts over from «Начать заново»", async () => {
+      let damaged = true;
+      const calls = mockWindow({
+        chats: () => {
+          if (damaged) throw { kind: "internal", message: "Ошибка обсуждения: обсуждение chats.json повреждено: EOF" };
+          return [];
+        },
+        start_chats_over: () => {
+          damaged = false;
+          return "D:\\LivingDocs\\chats.damaged.json";
+        },
+        create_chat: () => chat("1", "Новый чат"),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      expect((await screen.findAllByText(/обсуждение chats.json повреждено/)).length).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByText("Открываю чат…")).not.toBeInTheDocument();
+
+      await user.click(await within(leftPane()).findByRole("button", { name: "Начать заново" }));
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Новый чат" })).toBeInTheDocument();
+      expect(callsOf(calls, "start_chats_over")).toEqual([{ root: PROJECT }]);
+      expect(screen.getByText("Повреждённый файл сохранён: D:\\LivingDocs\\chats.damaged.json")).toBeInTheDocument();
+      expect(screen.queryByText(/обсуждение chats.json повреждено/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("notebook consent", () => {
+    it("neither asks nor reads it with the fake provider", async () => {
+      const calls = mockWindow({ get_consent: () => UNASKED });
+      await renderShell();
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(callsOf(calls, "get_consent")).toEqual([]);
+    });
+
+    it("asks a project never asked before on opening it, and saves the yes", async () => {
+      let consent = UNASKED;
+      const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        get_consent: () => consent,
+        set_consent: ({ allowed }) => (consent = { allowed: allowed as boolean, answered: true, problem: null }),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      const prompt = await screen.findByRole("dialog", { name: "Разрешить отправлять проект в Gemini Notebook?" });
+      await user.click(within(prompt).getByRole("button", { name: "Разрешить" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true }]);
+      expect(screen.getByRole("region", { name: "Чат с блокнотом" }).closest("[inert]")).toBeNull();
+    });
+
+    it("does not ask a project that already has the answer", async () => {
+      const calls = mockWindow({ get_settings: () => REAL_SETTINGS, get_consent: () => GIVEN });
+      await renderShell();
+
+      expect(callsOf(calls, "get_consent")).toContainEqual({ root: PROJECT });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("keeps a refusal, dims the chat, files and feed, and leads from the header to the project settings", async () => {
+      let consent = UNASKED;
+      const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        get_consent: () => consent,
+        set_consent: ({ allowed }) => (consent = { allowed: allowed as boolean, answered: true, problem: null }),
+        open_project: () => ({ state: "not_sent", summary: null, error: null, finished_at: null }),
+        knowledge_status: () => ({ state: "not_sent", summary: null, error: null, finished_at: null }),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      await user.click(await screen.findByRole("button", { name: "Не разрешать" }));
+
+      const allow = await screen.findByRole("button", { name: "Знания не отправляются — разрешить" });
+      expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: false }]);
+      expect(screen.getByRole("region", { name: "Чат с блокнотом" }).closest("[inert]")).not.toBeNull();
+      expect(rightPane().querySelector("[inert]")).not.toBeNull();
+      expect(leftPane().querySelector("[inert]")).not.toBeNull();
+
+      await user.click(allow);
+
+      const settings = screen.getByRole("dialog", { name: "Профиль и настройки" });
+      expect(within(settings).getByRole("tab", { name: "Проект" })).toHaveAttribute("aria-selected", "true");
+      expect(within(settings).getByRole("switch", { name: /Gemini Notebook/ })).not.toBeChecked();
+    });
+
+    it("says nothing is sent while the project refused even before the backend says so", async () => {
+      mockWindow({ get_settings: () => REAL_SETTINGS, get_consent: () => REFUSED });
+      render(<Shell />);
+
+      expect(await screen.findByRole("button", { name: "Знания не отправляются — разрешить" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("turns the refusal into consent from the settings and opens the project again", async () => {
+      const calls = mockWindow({ get_settings: () => REAL_SETTINGS, get_consent: () => REFUSED });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await user.click(await screen.findByRole("button", { name: "Знания не отправляются — разрешить" }));
+
+      await user.click(screen.getByRole("switch", { name: /Gemini Notebook/ }));
+
+      await waitFor(() => expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true }]));
+      await waitFor(() => expect(callsOf(calls, "open_project").length).toBeGreaterThan(1));
+      expect(screen.getByRole("region", { name: "Чат с блокнотом" }).closest("[inert]")).toBeNull();
+    });
+  });
+
+  describe("Claude Code consent", () => {
+    const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
+
+    function mockUnasked() {
+      let consent = UNASKED;
+      return mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        discussion: () => KEPT,
+        get_edit_model_consent: () => consent,
+        set_edit_model_consent: ({ allowed }) => (consent = { allowed: allowed as boolean, answered: true, problem: null }),
+        propose_edits: () => ({ edits: [], file_hashes: {}, warnings: [] }),
+      });
+    }
+
+    it("asks on the first «Внести договорённости в проект» and runs the edit model once allowed", async () => {
+      const calls = mockUnasked();
+      const { user } = await renderShell();
+      await screen.findByText("Почему ядро на Rust?");
+
+      await user.click(editsButton());
+      const card = screen.getByRole("dialog", { name: "Разрешить Claude Code читать проект?" });
+      expect(callsOf(calls, "propose_edits")).toEqual([]);
+      await user.click(within(card).getByRole("button", { name: "Разрешить и продолжить" }));
+
+      await waitFor(() => expect(callsOf(calls, "propose_edits")).toEqual([{ root: PROJECT, chat: "1" }]));
+      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true }]);
+    });
+
+    it("keeps «Не сейчас» as a refusal and does not ask again", async () => {
+      const calls = mockUnasked();
+      const { user } = await renderShell();
+      await screen.findByText("Почему ядро на Rust?");
+
+      await user.click(editsButton());
+      await user.click(screen.getByRole("button", { name: "Не сейчас" }));
+
+      await waitFor(() => expect(editsButton()).toBeDisabled());
+      expect(editsButton()).toHaveAccessibleDescription(/запрещена в настройках проекта/);
+      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: false }]);
+      expect(callsOf(calls, "propose_edits")).toEqual([]);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("settings", () => {
+    it("shows the accounts in the profile and opens the app settings from it", async () => {
+      mockWindow();
+      const { user } = await renderShell();
+
+      expect(within(leftPane()).getByText("аккаунты подключены")).toBeInTheDocument();
+      const settings = await openSettings(user);
+
+      expect(within(settings).getByRole("tab", { name: "Приложение" })).toHaveAttribute("aria-selected", "true");
+      expect(within(settings).getByText("me@example.com")).toBeInTheDocument();
+    });
+
+    it("says in the profile when an account needs a login", async () => {
+      mockWindow({ accounts: () => ({ notebook: { state: "unknown" }, claude_code: { state: "found", version: "2.1.3" } }) });
+      await renderShell();
+
+      expect(await within(leftPane()).findByText("нужен вход")).toBeInTheDocument();
+    });
+
+    it("switches to the real provider, saving the whole settings, and asks about consent then", async () => {
+      const calls = mockWindow();
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+
+      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+
+      await waitFor(() =>
+        expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, provider: "notebooklm" } }]),
+      );
+      await waitFor(() => expect(callsOf(calls, "get_consent")).toContainEqual({ root: PROJECT }));
+    });
+
+    it("holds notebook actions until a provider switch is saved", async () => {
+      let finishSaving: (value: null) => void = () => {};
+      const calls = mockWindow({ save_settings: () => new Promise<null>((resolve) => (finishSaving = resolve)) });
+      const { user } = await renderShell();
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      const infographic = await screen.findByRole("button", { name: "Инфографика" });
+      const settings = await openSettings(user);
+
+      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+
+      await waitFor(() => expect(callsOf(calls, "save_settings")).toHaveLength(1));
+      expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled();
+      expect(infographic).toBeDisabled();
+      expect(within(settings).getByRole("combobox", { name: "Провайдер" })).toBeDisabled();
+
+      await act(async () => finishSaving(null));
+
+      await user.type(await screen.findByLabelText("Вопрос"), "Что такое пакет?");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled());
+    });
+
+    it("keeps showing the provider in use when saving the choice fails", async () => {
+      mockWindow({
+        save_settings: () => {
+          throw { kind: "internal", message: "Внутренняя ошибка: настройки не сохранены" };
+        },
+      });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+
+      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+
+      expect(await within(settings).findByText("Внутренняя ошибка: настройки не сохранены")).toBeInTheDocument();
+      expect(within(settings).getByRole("combobox", { name: "Провайдер" })).toHaveValue("fake");
+      expect(within(settings).getByRole("combobox", { name: "Провайдер" })).toBeEnabled();
+    });
+
+    it("saves the CLI path once the field loses focus", async () => {
+      const calls = mockWindow({ get_settings: (): Settings => REAL_SETTINGS });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+
+      await user.type(within(settings).getByLabelText("Путь к notebooklm"), "C:\\venv\\notebooklm.exe");
+      expect(callsOf(calls, "save_settings")).toEqual([]);
+      await user.tab();
+
+      await waitFor(() =>
+        expect(callsOf(calls, "save_settings")).toEqual([
+          { settings: { ...REAL_SETTINGS, notebooklm_path: "C:\\venv\\notebooklm.exe" } },
+        ]),
+      );
+    });
+
+    it("opens another folder through the system picker", async () => {
+      const calls = mockWindow({ "plugin:dialog|open": () => "D:\\Other" });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
+
+      await waitFor(() => expect(callsOf(calls, "open_project")).toContainEqual({ root: "D:\\Other" }));
+      expect(within(settings).getByText("D:\\Other")).toBeInTheDocument();
+    });
+
+    it("keeps the folder when the picker is closed without choosing", async () => {
+      const calls = mockWindow({ "plugin:dialog|open": () => null });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
+
+      await waitFor(() => expect(callsOf(calls, "plugin:dialog|open")).toHaveLength(1));
+      expect(within(settings).getByText(PROJECT)).toBeInTheDocument();
+      expect(callsOf(calls, "open_project")).toEqual([{ root: PROJECT }]);
+    });
+
+    it("shows why a consent file could not be read", async () => {
+      const problem = "Файл .livingdocs.json не читается: expected value at line 1 — отправка не разрешена";
+      mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        get_consent: () => GIVEN,
+        get_edit_model_consent: () => ({ allowed: false, answered: true, problem }),
+      });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+
+      expect(within(settings).getByText(problem)).toBeInTheDocument();
+    });
+  });
+});

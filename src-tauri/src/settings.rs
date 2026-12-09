@@ -16,12 +16,22 @@ pub enum ProviderChoice {
     NotebookLm,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub provider: ProviderChoice,
     /// Path to the `notebooklm` executable; `None` looks it up on `PATH`.
     pub notebooklm_path: Option<String>,
+    pub theme: Theme,
 }
 
 impl ProviderChoice {
@@ -100,6 +110,7 @@ mod tests {
         let chosen = Settings {
             provider: ProviderChoice::NotebookLm,
             notebooklm_path: Some("C:\\venv\\Scripts\\notebooklm.exe".into()),
+            theme: Theme::System,
         };
 
         store.save(&chosen).unwrap();
@@ -115,6 +126,7 @@ mod tests {
         let with_path = |path: &str| Settings {
             provider: ProviderChoice::NotebookLm,
             notebooklm_path: Some(path.into()),
+            ..Settings::default()
         };
 
         assert_eq!(Settings::default().notebooklm_program(), "notebooklm");
@@ -122,6 +134,58 @@ mod tests {
         assert_eq!(
             with_path(r#""C:\venv\notebooklm.exe" "#).notebooklm_program(),
             r"C:\venv\notebooklm.exe"
+        );
+    }
+
+    #[test]
+    fn first_launch_follows_the_system_theme() {
+        let (_dir, store) = store();
+
+        assert_eq!(store.load().theme, Theme::System);
+    }
+
+    #[test]
+    fn chosen_theme_survives_a_restart() {
+        let (dir, store) = store();
+        let chosen = Settings {
+            theme: Theme::Dark,
+            ..Settings::default()
+        };
+
+        store.save(&chosen).unwrap();
+
+        assert_eq!(
+            SettingsStore::new(dir.path().join("settings.json"))
+                .load()
+                .theme,
+            Theme::Dark
+        );
+    }
+
+    #[test]
+    fn settings_saved_before_themes_keep_their_provider_and_follow_the_system() {
+        let (dir, store) = store();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{ "provider": "notebooklm", "notebooklm_path": null }"#,
+        )
+        .unwrap();
+
+        let loaded = store.load();
+
+        assert_eq!(loaded.provider, ProviderChoice::NotebookLm);
+        assert_eq!(loaded.theme, Theme::System);
+    }
+
+    #[test]
+    fn theme_is_saved_by_its_name() {
+        assert_eq!(
+            serde_json::to_value(Settings {
+                theme: Theme::Light,
+                ..Settings::default()
+            })
+            .unwrap()["theme"],
+            "light"
         );
     }
 

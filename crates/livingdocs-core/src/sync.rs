@@ -113,7 +113,7 @@ pub enum SyncError {
     Manifest(#[from] ManifestError),
     #[error("Ошибка обсуждения: {0}")]
     Discussion(#[from] DiscussionError),
-    #[error("Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»")]
+    #[error("Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата")]
     NotSynced,
     #[error(
         "Блокнот проекта создан под аккаунтом {recorded}, а вход в Gemini Notebook выполнен \

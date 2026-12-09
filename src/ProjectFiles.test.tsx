@@ -1,28 +1,37 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import type { CommandError, DocumentView, PackageFiles } from "./api";
+import type { AnswerSource, CommandError, DocumentView, PackageFiles } from "./api";
 import { ProjectFiles } from "./ProjectFiles";
 
 type FilesHandler = (root: string) => PackageFiles[] | Promise<PackageFiles[]>;
 
-function mockFiles(onFiles: FilesHandler, onOpen?: (path: string) => DocumentView) {
+function mockFiles(
+  onFiles: FilesHandler,
+  onOpen?: (path: string) => DocumentView,
+  changed: string[] | (() => string[]) = [],
+) {
   const calls: string[] = [];
   const opened: string[] = [];
+  const changedCalls: string[] = [];
   mockIPC((cmd, args) => {
     if (cmd === "open_file" && onOpen) {
       const path = (args as { path: string }).path;
       opened.push(path);
       return onOpen(path);
     }
+    if (cmd === "changed_files") {
+      changedCalls.push((args as { root: string }).root);
+      return typeof changed === "function" ? changed() : changed;
+    }
     if (cmd !== "project_files") throw new Error(`unexpected command ${cmd}`);
     const root = (args as { root: string }).root;
     calls.push(root);
     return onFiles(root);
   });
-  return Object.assign(calls, { opened });
+  return Object.assign(calls, { opened, changedCalls });
 }
 
 const listed: PackageFiles[] = [
@@ -48,19 +57,21 @@ describe("ProjectFiles", () => {
     render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
 
     const glossary = await fileItem("CONTEXT.md");
-    expect(within(glossary).getByText("в блокноте")).toBeInTheDocument();
-    expect(within(glossary).getByText("док")).toBeInTheDocument();
+    expect(glossary).not.toHaveTextContent("в блокноте");
+    expect(glossary).toHaveAttribute("title", "Техническая документация");
+    expect(glossary.querySelector(".tree-dot")).toHaveClass("tree-dot--docs");
 
     const decision = await fileItem("docs/adr/0001-rust-core.md");
     expect(within(decision).getByText("0001-rust-core.md")).toBeInTheDocument();
-    expect(within(decision).getByText("изменён — синхронизируйте")).toBeInTheDocument();
+    expect(within(decision).getByText("изменён")).toBeInTheDocument();
     expect(screen.getByText("adr")).toBeInTheDocument();
 
-    expect(within(await fileItem("src/api.ts")).getByText("код")).toBeInTheDocument();
+    expect(await fileItem("src/api.ts")).toHaveAttribute("title", "Код");
+    expect(screen.queryByText("в блокноте")).not.toBeInTheDocument();
 
     const requirements = await fileItem("docs/client/project.md");
-    expect(within(requirements).getByText("заказчик")).toHaveClass("kind-badge--client");
-    expect(within(await fileItem("docs/architecture.md")).getByText("док")).toBeInTheDocument();
+    expect(requirements.querySelector(".tree-dot")).toHaveClass("tree-dot--client");
+    expect(requirements).toHaveAttribute("title", "Документация заказчика");
     expect(screen.getByText("client")).toBeInTheDocument();
 
     expect(await fileItem("docs/issues/015-podcast-button.md")).toHaveTextContent("не в блокноте");
@@ -122,10 +133,10 @@ describe("ProjectFiles", () => {
 
     const scan = await fileItem("docs/client/scan.pdf");
     expect(within(scan).getByText("пропущен")).toBeInTheDocument();
-    expect(within(scan).getByText("заказчик")).toBeInTheDocument();
+    expect(scan.querySelector(".tree-dot")).toHaveClass("tree-dot--client");
     expect(within(scan).queryByRole("button")).not.toBeInTheDocument();
     const requirements = await fileItem("docs/client/project.md");
-    expect(within(requirements).getByText("в блокноте")).toBeInTheDocument();
+    expect(requirements).not.toHaveTextContent("в блокноте");
     expect(within(requirements).getByRole("button")).toBeInTheDocument();
     expect(screen.queryByText(/Документация заказчика — пропущен/)).not.toBeInTheDocument();
   });
@@ -152,12 +163,13 @@ describe("ProjectFiles", () => {
       synced ? listed.map((item) => (item.state === "changed" ? { ...item, state: "in_notebook" as const } : item)) : listed,
     );
     const { rerender } = render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
-    expect(within(await fileItem("docs/adr/0001-rust-core.md")).getByText("изменён — синхронизируйте")).toBeInTheDocument();
+    expect(within(await fileItem("docs/adr/0001-rust-core.md")).getByText("изменён")).toBeInTheDocument();
 
     synced = true;
     rerender(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={1} />);
 
-    expect(await within(await fileItem("docs/adr/0001-rust-core.md")).findByText("в блокноте")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("изменён")).not.toBeInTheDocument());
+    expect(await fileItem("docs/adr/0001-rust-core.md")).not.toHaveTextContent("в блокноте");
     expect([...calls]).toEqual(["D:\\LivingDocs", "D:\\LivingDocs"]);
   });
 
@@ -201,5 +213,212 @@ describe("ProjectFiles", () => {
 
     expect(await screen.findByText("Укажите папку проекта")).toBeInTheDocument();
     expect([...calls]).toEqual([]);
+  });
+});
+
+const SOURCES: AnswerSource[] = [
+  { number: 1, path: "src/api.ts", package: "Код: src", kind: "code", lines: [{ from: 1, to: 9 }], footnotes: [1, 2] },
+  { number: 2, path: "docs/architecture.md", package: "Описание проекта", kind: "docs", lines: [], footnotes: [3] },
+  { number: 3, path: null, package: "Глоссарий домена", kind: null, lines: [], footnotes: [4] },
+];
+
+const SHOWN = "D:\\LivingDocs";
+const treeItems = () => screen.queryAllByRole("treeitem").map((item) => item.getAttribute("aria-label"));
+const segment = (name: string) => screen.getByRole("radio", { name });
+const folderItem = (name: string) => screen.getByText(name).closest("li") as HTMLElement;
+
+describe("ProjectFiles tree", () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("counts the files of «Все», «В ответе» and «Изменены» and shows only the chosen ones", async () => {
+    mockFiles(() => listed, undefined, ["src/App.tsx", "CONTEXT.md", "gone/deleted.md"]);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+    await fileItem("CONTEXT.md");
+
+    expect(segment("Все 8")).toBeChecked();
+    expect(segment("В ответе 2")).not.toBeChecked();
+    expect(segment("Изменены 2")).not.toBeChecked();
+
+    await user.click(segment("В ответе 2"));
+    expect(treeItems().sort()).toEqual(["docs/architecture.md", "src/api.ts"]);
+
+    await user.click(segment("Изменены 2"));
+    expect(treeItems().sort()).toEqual(["CONTEXT.md", "src/App.tsx"]);
+    expect(screen.queryByText("docs")).not.toBeInTheDocument();
+  });
+
+  it("says there are no sources when the last answer has none, and shows an empty tree", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={[]} />);
+    await fileItem("CONTEXT.md");
+
+    await user.click(segment("В ответе 0"));
+
+    expect(screen.getByText("В последнем ответе нет источников")).toBeInTheDocument();
+    expect(treeItems()).toEqual([]);
+  });
+
+  it("marks the answer's files with the number of their source and the folders on the way to them", async () => {
+    mockFiles(() => listed);
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+
+    const api = await fileItem("src/api.ts");
+    expect(within(api).getByLabelText("Источник 1")).toHaveTextContent("1");
+    expect(api).toHaveClass("tree-file--cited");
+    const architecture = await fileItem("docs/architecture.md");
+    expect(within(architecture).getByLabelText("Источник 2")).toHaveTextContent("2");
+    expect(folderItem("src")).toHaveClass("tree-folder--cited");
+    expect(folderItem("docs")).toHaveClass("tree-folder--cited");
+    expect(folderItem("adr")).not.toHaveClass("tree-folder--cited");
+    const other = await fileItem("src/App.tsx");
+    expect(other).not.toHaveClass("tree-file--cited");
+    expect(within(other).queryByLabelText(/Источник/)).not.toBeInTheDocument();
+  });
+
+  it("turns the highlight off and back on, and remembers it", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    const { unmount } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+    const api = await fileItem("src/api.ts");
+    const toggle = screen.getByRole("button", { name: "Подсветка" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(within(api).queryByLabelText(/Источник/)).not.toBeInTheDocument();
+    expect(api).not.toHaveClass("tree-file--cited");
+    expect(folderItem("src")).not.toHaveClass("tree-folder--cited");
+    unmount();
+
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+    await fileItem("src/api.ts");
+    expect(screen.getByRole("button", { name: "Подсветка" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("hides a layer with its checkbox and counts the layers shown", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    await fileItem("src/api.ts");
+
+    const layersButton = screen.getByRole("button", { name: "Слои" });
+    expect(layersButton).toHaveTextContent("3/3");
+    expect(layersButton).toHaveAttribute("aria-haspopup");
+    await user.click(layersButton);
+    const layers = screen.getByRole("group", { name: "Слои" });
+    expect(within(layers).getByRole("checkbox", { name: "Документация заказчика" })).toBeChecked();
+    expect(within(layers).getByRole("checkbox", { name: "Техническая документация" })).toBeChecked();
+    await user.click(within(layers).getByRole("checkbox", { name: "Код" }));
+
+    expect(layersButton).toHaveTextContent("2/3");
+    expect(screen.queryByRole("treeitem", { name: "src/api.ts" })).not.toBeInTheDocument();
+    expect(screen.queryByText("src")).not.toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: "docs/client/project.md" })).toBeInTheDocument();
+    expect(within(layers).getByRole("checkbox", { name: "Код" })).not.toBeChecked();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: "Слои" })).not.toBeInTheDocument();
+  });
+
+  it("marks the last child of each level, where the guide line turns into a corner", async () => {
+    mockFiles(() => listed);
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+
+    expect(await fileItem("src/App.tsx")).toHaveClass("tree-node--last");
+    expect(await fileItem("src/api.ts")).not.toHaveClass("tree-node--last");
+    expect(await fileItem("CONTEXT.md")).toHaveClass("tree-node--last");
+    expect(folderItem("src")).not.toHaveClass("tree-node--last");
+    expect(await fileItem("docs/architecture.md")).toHaveClass("tree-node--last");
+  });
+
+  it("marks the guide lines that lead to the answer's files, and drops them with the highlight", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+    const api = await fileItem("src/api.ts");
+
+    expect(api).toHaveClass("tree-node--hot");
+    expect(folderItem("src")).toHaveClass("tree-node--hot");
+    expect(folderItem("docs")).toHaveClass("tree-node--hot-after");
+    expect(folderItem("adr")).not.toHaveClass("tree-node--hot");
+
+    await user.click(screen.getByRole("button", { name: "Подсветка" }));
+    expect(api).not.toHaveClass("tree-node--hot");
+  });
+
+  it("searches by path, keeping the folders on the way to a match", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    await fileItem("src/api.ts");
+
+    await user.type(screen.getByRole("searchbox", { name: "Поиск по пути" }), "adr/0001");
+
+    expect(treeItems()).toEqual(["docs/adr/0001-rust-core.md"]);
+    expect(screen.getByText("adr")).toBeInTheDocument();
+    expect(screen.getByText("docs")).toBeInTheDocument();
+    expect(screen.queryByText("src")).not.toBeInTheDocument();
+
+    await user.clear(screen.getByRole("searchbox", { name: "Поиск по пути" }));
+    await user.type(screen.getByRole("searchbox", { name: "Поиск по пути" }), "нет такого");
+    expect(treeItems()).toEqual([]);
+    expect(screen.getByText("Ничего не найдено")).toBeInTheDocument();
+  });
+
+  it("reads the changed files again with the tree", async () => {
+    let changed: string[] = [];
+    const calls = mockFiles(() => listed, undefined, () => changed);
+    const { rerender } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    expect(await screen.findByRole("radio", { name: "Изменены 0" })).toBeInTheDocument();
+
+    changed = ["src/api.ts"];
+    rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={1} />);
+
+    expect(await screen.findByRole("radio", { name: "Изменены 1" })).toBeInTheDocument();
+    expect(calls.changedCalls).toHaveLength(2);
+  });
+
+  it("still shows the tree when the changed files cannot be read", async () => {
+    mockFiles(() => listed, undefined, () => {
+      throw { kind: "internal", message: "git не отвечает" };
+    });
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+
+    expect(await fileItem("src/api.ts")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Изменены 0" })).toBeInTheDocument();
+  });
+
+  it("opens the folders to a file, scrolls to it and focuses it when asked to show it", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    const { rerender } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    await fileItem("src/api.ts");
+    await user.click(screen.getByText("src"));
+    const folder = screen.getByText("src").closest("details") as HTMLDetailsElement;
+    expect(folder.open).toBe(false);
+
+    rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={0} focusPath={{ path: "src/api.ts", id: 1 }} />);
+
+    await waitFor(() => expect(within(screen.getByRole("treeitem", { name: "src/api.ts" })).getByRole("button")).toHaveFocus());
+    expect(folder.open).toBe(true);
+  });
+
+  it("shows a file the filters hide when asked to show it", async () => {
+    mockFiles(() => listed);
+    const user = userEvent.setup();
+    const { rerender } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    await fileItem("src/api.ts");
+    await user.type(screen.getByRole("searchbox", { name: "Поиск по пути" }), "adr");
+    expect(screen.queryByRole("treeitem", { name: "src/api.ts" })).not.toBeInTheDocument();
+
+    rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={0} focusPath={{ path: "src/api.ts", id: 1 }} />);
+
+    await waitFor(() => expect(within(screen.getByRole("treeitem", { name: "src/api.ts" })).getByRole("button")).toHaveFocus());
+    expect(screen.getByRole("searchbox", { name: "Поиск по пути" })).toHaveValue("");
   });
 });
