@@ -1,6 +1,6 @@
 // Ticket and ADR numbers are assigned right before a PR: files created on a branch as
 // NNN-<slug>.md (NNNN for ADRs) get the next free numbers after rebasing on main, and every
-// reference to them in docs/ is rewritten. `--check` only reports duplicates and leftovers.
+// reference to them in docs/ is rewritten, the local JSON of journals included. `--check` only reports duplicates and leftovers.
 //
 //   npm run renumber                          assign numbers and rewrite references
 //   node scripts/renumber.mjs --check         fail on duplicates or placeholders
@@ -123,11 +123,24 @@ function filesIn(dir) {
     .sort();
 }
 
-function markdownFilesUnder(dir) {
+const JOURNAL_ROOT = "docs/journal/";
+
+/**
+ * Files whose references to renamed tickets and ADRs are rewritten: every Markdown file under docs, and the JSON a
+ * journal is rendered from (`<slug>.json`, `.facts.json`), kept only on its author's disk, since the next render
+ * rebuilds the journal's `.md` from it.
+ */
+export function isReferenceFile(path) {
+  const normalized = path.replaceAll("\\", "/");
+  return normalized.endsWith(".md") || (normalized.startsWith(JOURNAL_ROOT) && normalized.endsWith(".json"));
+}
+
+function referenceFilesUnder(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true, recursive: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => join(entry.parentPath ?? entry.path, entry.name));
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath ?? entry.path, entry.name))
+    .filter(isReferenceFile);
 }
 
 /** When git first saw the file; files git does not know yet come last. */
@@ -179,7 +192,7 @@ function renumber() {
   if (renames.size === 0) {
     console.log("Заглушек NNN нет — перенумеровывать нечего");
   }
-  for (const path of markdownFilesUnder(DOCS_ROOT)) {
+  for (const path of referenceFilesUnder(DOCS_ROOT)) {
     const text = readFileSync(path, "utf8");
     const rewritten = rewriteReferences(text, renames);
     if (rewritten !== text) writeFileSync(path, rewritten);
