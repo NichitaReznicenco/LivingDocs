@@ -6,6 +6,7 @@ import type { ChatEntry, Discussion, KnowledgeStatus, Settings } from "./api";
 import { Shell } from "./Shell";
 import {
   FAKE_SETTINGS,
+  FIRST_CHAT,
   FRESH,
   GIVEN,
   PROJECT,
@@ -55,7 +56,103 @@ describe("Shell", () => {
       );
       expect(within(screen.getByRole("main")).getByRole("region", { name: "Чат с блокнотом" })).toBeInTheDocument();
       expect(within(rightPane()).getByRole("heading", { name: "Создать" })).toBeInTheDocument();
-      expect(await within(rightPane()).findByRole("region", { name: "Медиа" })).toBeInTheDocument();
+      expect(await within(rightPane()).findByRole("region", { name: "Лента" })).toBeInTheDocument();
+    });
+
+    it("shows the feed under «Создать» with the chat's actions in its row", async () => {
+      mockWindow({
+        project_feed: () => [
+          { kind: "report", path: "docs/mismatches/2026-12-09-0930.md", at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true },
+        ],
+      });
+      await renderShell();
+
+      const feed = await within(rightPane()).findByRole("region", { name: "Лента" });
+      expect(await within(feed).findByText("2026-12-09-0930.md")).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Сводка" })).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Сверка" })).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Документ" })).toBeInTheDocument();
+      expect(within(feed).getByRole("button", { name: "Видео" })).toBeInTheDocument();
+      expect(within(screen.getByRole("main")).queryByRole("button", { name: "Сводка" })).not.toBeInTheDocument();
+    });
+
+    it("opens the chat a summary card came from", async () => {
+      const second: ChatEntry = { ...FIRST_CHAT, id: "2", title: "Про сводки" };
+      mockWindow({
+        chats: () => [FIRST_CHAT, second],
+        project_feed: () => [
+          { kind: "summary", path: "docs/summaries/2026-12-09-1041.md", at: "2026-12-09T10:41:00+02:00", chat: "2", deletable: true },
+        ],
+      });
+      const { user } = await renderShell();
+
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сводка/ }));
+
+      expect(await screen.findByRole("heading", { level: 1, name: "Про сводки" })).toBeInTheDocument();
+    });
+
+    it("marks the open chat's summary «файл удалён» once the feed deletes its file", async () => {
+      const SUMMARY_FILE = "docs/summaries/2026-12-09-1041.md";
+      let deleted = false;
+      mockWindow({
+        discussion: () => ({
+          remarks: [
+            {
+              kind: "summary",
+              text: "Всё сделано.",
+              citations: [],
+              at: "2026-12-09T10:41:00+02:00",
+              file: SUMMARY_FILE,
+              ...(deleted ? { file_deleted: true } : {}),
+            },
+          ],
+        }),
+        project_feed: () =>
+          deleted
+            ? []
+            : [{ kind: "summary", path: SUMMARY_FILE, at: "2026-12-09T10:41:00+02:00", chat: FIRST_CHAT.id, deletable: true }],
+        delete_feed_item: () => {
+          deleted = true;
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+      expect(await chat.findByRole("button", { name: SUMMARY_FILE })).toBeInTheDocument();
+
+      await user.click(await within(rightPane()).findByRole("button", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+
+      expect(await chat.findByText("файл удалён")).toBeInTheDocument();
+      expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
+    });
+
+    it("drops the chat's «Последний отчёт» card once the feed deletes that report", async () => {
+      const REPORT = "docs/mismatches/2026-12-09-0930.md";
+      let deleted = false;
+      mockWindow({
+        latest_report: () =>
+          deleted
+            ? null
+            : {
+                path: REPORT,
+                report: { started_at: "2026-12-09T09:30:00+02:00", commit: null, uncommitted: false, pairs: [], warnings: [] },
+              },
+        project_feed: () =>
+          deleted ? [] : [{ kind: "report", path: REPORT, at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true }],
+        delete_feed_item: () => {
+          deleted = true;
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+      expect(await chat.findByText("Последний отчёт")).toBeInTheDocument();
+
+      await user.click(await within(rightPane()).findByRole("button", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+
+      await waitFor(() => expect(chat.queryByText("Последний отчёт")).not.toBeInTheDocument());
     });
 
     it("has neither a sync button nor a folder field nor consent boxes", async () => {
@@ -89,7 +186,7 @@ describe("Shell", () => {
       await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
 
       expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
-      expect(within(rightPane()).queryByRole("region", { name: "Медиа" })).not.toBeInTheDocument();
+      expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
       unmount();
       await renderShell();
       expect(screen.getByRole("button", { name: "Развернуть левую панель" })).toBeInTheDocument();
@@ -99,7 +196,7 @@ describe("Shell", () => {
       await user.click(screen.getByRole("button", { name: "Развернуть панель создания" }));
 
       expect(within(leftPane()).getByRole("tablist")).toBeInTheDocument();
-      expect(within(rightPane()).getByRole("region", { name: "Медиа" })).toBeInTheDocument();
+      expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
     });
 
     it("opens the files from the collapsed rail", async () => {
@@ -135,7 +232,7 @@ describe("Shell", () => {
       expect(await screen.findByRole("button", { name: "Обновляю знания…" })).toBeInTheDocument();
       await user.type(await screen.findByLabelText("Вопрос"), "Что такое пакет?");
       expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled();
-      expect(screen.getByRole("button", { name: "Найти несоответствия" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Сверка" })).toBeDisabled();
     });
 
     it("asks for the project's files again once a sync finishes", async () => {

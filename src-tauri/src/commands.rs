@@ -21,6 +21,7 @@ use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::feed::{self, FeedItem, FeedKind};
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
@@ -87,10 +88,10 @@ pub struct AppState {
     /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
     /// on a project's manifest. A file lock, since the hook runs in a process of its own.
     sync_lock_path: PathBuf,
-    /// The kept file a generation is writing, if one runs. One at a time, whatever the kind, since
-    /// each spends the provider's media quota for minutes; it outlives a window reload, so the
-    /// window asks here.
-    generating: Mutex<Option<PathBuf>>,
+    /// The project's media folder and the kind a generation is making, if one runs. One at a
+    /// time, whatever the kind, since each spends the provider's media quota for minutes; it
+    /// outlives a window reload, so the window asks here.
+    generating: Mutex<Option<Generating>>,
     /// The analysis running now and the last failure of each project's; both outlive a window
     /// reload, so the window asks here. Kept in memory only: a restart forgets the failures.
     analyses: Mutex<Analyses>,
@@ -227,8 +228,15 @@ pub enum AnalysisState {
     Idle,
 }
 
+/// A running generation: the media folder of the project and provider it is for, and its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Generating {
+    folder: PathBuf,
+    kind: MediaKind,
+}
+
 /// Clears the running generation when it ends, however it ends.
-struct GeneratingMark<'a>(&'a Mutex<Option<PathBuf>>);
+struct GeneratingMark<'a>(&'a Mutex<Option<Generating>>);
 
 impl Drop for GeneratingMark<'_> {
     fn drop(&mut self) {
@@ -1003,9 +1011,11 @@ impl AppState {
         let key = core_sync::project_key(root)?;
         let (path, kept) = self.with_provider(|provider, manifests, choice| {
             let media = self.media_for(choice);
-            let _generating = self.start_generating(media.path(&key, kind))?;
-            let path = media::project_media(root, kind, provider, manifests, &media)?;
-            Ok::<_, CommandError>((path, media.kept(&key, kind)))
+            let _generating = self.start_generating(media.dir(&key), kind)?;
+            let at = chrono::Local::now().fixed_offset();
+            let path = media::project_media(root, kind, provider, manifests, &media, at)?;
+            let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
+            Ok::<_, CommandError>((path, kept))
         })?;
         kept.ok_or_else(|| {
             CommandError::internal(format!(
@@ -1027,10 +1037,11 @@ impl AppState {
             };
         };
         let media = self.media_for(self.settings().provider);
-        let target = lock(&self.generating).clone();
-        let generating = MediaKind::ALL
-            .into_iter()
-            .find(|&kind| target.as_deref() == Some(media.path(&key, kind).as_path()));
+        let folder = media.dir(&key);
+        let generating = lock(&self.generating)
+            .as_ref()
+            .filter(|running| running.folder == folder)
+            .map(|running| running.kind);
         let infographic = media
             .kept(&key, MediaKind::Infographic)
             .and_then(|kept| infographic_image(&kept).ok());
@@ -1048,13 +1059,35 @@ impl AppState {
         }
     }
 
-    fn start_generating(&self, target: PathBuf) -> Result<GeneratingMark<'_>, CommandError> {
+    fn start_generating(
+        &self,
+        folder: PathBuf,
+        kind: MediaKind,
+    ) -> Result<GeneratingMark<'_>, CommandError> {
         let mut generating = lock(&self.generating);
         if generating.is_some() {
             return Err(CommandError::busy(MEDIA_BUSY));
         }
-        *generating = Some(target);
+        *generating = Some(Generating { folder, kind });
         Ok(GeneratingMark(&self.generating))
+    }
+
+    /// Reads only what is on disk, so it needs no consent and spends nothing.
+    fn project_feed(&self, root: &Path) -> Result<Vec<FeedItem>, CommandError> {
+        let choice = self.settings().provider;
+        feed::project_feed(root, &self.media_for(choice), &self.discussions_for(choice))
+            .map_err(CommandError::from)
+    }
+
+    fn delete_feed_item(
+        &self,
+        root: &Path,
+        kind: FeedKind,
+        path: &str,
+    ) -> Result<(), CommandError> {
+        let choice = self.settings().provider;
+        feed::delete_feed_item(root, &self.media_for(choice), kind, path)
+            .map_err(CommandError::from)
     }
 
     fn media_supported(&self) -> bool {
@@ -1628,6 +1661,48 @@ pub async fn media_state(
     tauri::async_runtime::spawn_blocking(move || state.media_state(Path::new(&root)))
         .await
         .map_err(CommandError::internal)
+}
+
+/// Everything made in the project, newest first, read anew from disk.
+#[tauri::command]
+pub async fn project_feed(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<FeedItem>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.project_feed(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// Deletes one thing of the feed: media from the app's data, a report or a summary from the
+/// project; a document is refused.
+#[tauri::command]
+pub async fn delete_feed_item(
+    root: String,
+    kind: FeedKind,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.delete_feed_item(Path::new(&root), kind, &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// A report or a summary of the feed, whole.
+#[tauri::command]
+pub async fn open_created(
+    root: String,
+    kind: FeedKind,
+    path: String,
+) -> Result<DocumentView, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || feed::open_created(Path::new(&root), kind, &path))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
 }
 
 /// What the last `Stop`-hook sync did to this project, for the window's poll.
@@ -2494,7 +2569,10 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from("another project's image"))
+            .start_generating(
+                PathBuf::from("another project's media"),
+                MediaKind::Infographic,
+            )
             .unwrap();
 
         let error = state.infographic(&root).unwrap_err();
@@ -2564,7 +2642,10 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
         let kept = state.infographic(&root).unwrap();
-        let _generating = state.start_generating(PathBuf::from(&kept.path)).unwrap();
+        let folder = Path::new(&kept.path).parent().unwrap().to_path_buf();
+        let _generating = state
+            .start_generating(folder, MediaKind::Infographic)
+            .unwrap();
 
         let answer = state.media_state(&root);
 
@@ -2580,8 +2661,9 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&other_root).unwrap();
         let other_image = state.infographic(&other_root).unwrap();
+        let folder = Path::new(&other_image.path).parent().unwrap().to_path_buf();
         let _generating = state
-            .start_generating(PathBuf::from(&other_image.path))
+            .start_generating(folder, MediaKind::Infographic)
             .unwrap();
 
         assert!(
@@ -2638,7 +2720,11 @@ mod tests {
             "{}",
             podcast.path
         );
-        assert_eq!(path.file_name().unwrap(), "podcast.m4a");
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with("podcast-") && name.ends_with(".m4a"),
+            "{name}"
+        );
         assert!(path.is_file(), "{}", podcast.path);
         assert!(
             chrono::DateTime::parse_from_rfc3339(&podcast.made_at).is_ok(),
@@ -2665,7 +2751,12 @@ mod tests {
         let state = AppState::new(data.path());
         state.sync(&root).unwrap();
         let image = state.infographic(&root).unwrap();
-        let _generating = state.start_generating(PathBuf::from(&image.path)).unwrap();
+        let _generating = state
+            .start_generating(
+                Path::new(&image.path).parent().unwrap().to_path_buf(),
+                MediaKind::Infographic,
+            )
+            .unwrap();
 
         let error = state.podcast(&root).unwrap_err();
 
@@ -2680,7 +2771,10 @@ mod tests {
         state.sync(&root).unwrap();
         let generated = state.podcast(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from(&generated.path))
+            .start_generating(
+                Path::new(&generated.path).parent().unwrap().to_path_buf(),
+                MediaKind::Podcast,
+            )
             .unwrap();
 
         let answer = state.media_state(&root);
@@ -2706,7 +2800,11 @@ mod tests {
             "{}",
             video.path
         );
-        assert_eq!(path.file_name().unwrap(), "video.mp4");
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with("video-") && name.ends_with(".mp4"),
+            "{name}"
+        );
         assert!(path.is_file(), "{}", video.path);
         assert!(
             chrono::DateTime::parse_from_rfc3339(&video.made_at).is_ok(),
@@ -2734,7 +2832,10 @@ mod tests {
         state.sync(&root).unwrap();
         let podcast = state.podcast(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from(&podcast.path))
+            .start_generating(
+                Path::new(&podcast.path).parent().unwrap().to_path_buf(),
+                MediaKind::Podcast,
+            )
             .unwrap();
 
         let error = state.video(&root).unwrap_err();
@@ -2750,7 +2851,10 @@ mod tests {
         state.sync(&root).unwrap();
         let generated = state.video(&root).unwrap();
         let _generating = state
-            .start_generating(PathBuf::from(&generated.path))
+            .start_generating(
+                Path::new(&generated.path).parent().unwrap().to_path_buf(),
+                MediaKind::Video,
+            )
             .unwrap();
 
         let answer = state.media_state(&root);
@@ -4406,5 +4510,77 @@ mod tests {
 
         assert_eq!(answer["knowledge_may_be_stale"], true);
         assert!(answer["answer"].is_string(), "{answer}");
+    }
+
+    #[test]
+    fn two_videos_are_both_kept_in_the_feed() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+
+        let first = state.video(&root).unwrap();
+        let second = state.video(&root).unwrap();
+
+        assert_ne!(first.path, second.path);
+        let feed = state.project_feed(&root).unwrap();
+        let videos: Vec<&str> = feed
+            .iter()
+            .filter(|item| item.kind == FeedKind::Video)
+            .map(|item| item.path.as_str())
+            .collect();
+        assert_eq!(videos.len(), 2, "{feed:?}");
+        assert!(videos.contains(&first.path.as_str()), "{feed:?}");
+        assert!(videos.contains(&second.path.as_str()), "{feed:?}");
+        assert!(Path::new(&first.path).is_file());
+    }
+
+    #[test]
+    fn a_summary_deleted_from_the_feed_leaves_its_remark_marked() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let summary = state.summarize_project(&root, &chat).unwrap();
+        let path = summary
+            .path
+            .clone()
+            .expect("the summary is saved in a file");
+
+        let feed = serde_json::to_value(state.project_feed(&root).unwrap()).unwrap();
+        assert_eq!(
+            feed[0],
+            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": chat, "deletable": true })
+        );
+        state
+            .delete_feed_item(&root, FeedKind::Summary, &path)
+            .unwrap();
+
+        assert!(!root.join(&path).exists());
+        let remarks = discussion_json(&state, &root)["remarks"].clone();
+        assert_eq!(remarks[0]["file"], json!(path));
+        assert_eq!(remarks[0]["file_deleted"], json!(true));
+        assert!(
+            state
+                .project_feed(&root)
+                .unwrap()
+                .iter()
+                .all(|item| item.kind != FeedKind::Summary)
+        );
+    }
+
+    #[test]
+    fn a_document_is_refused_by_the_feed_delete_command() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        let error = state
+            .delete_feed_item(&root, FeedKind::Document, "CONTEXT.md")
+            .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Refused);
+        assert!(root.join("CONTEXT.md").is_file());
     }
 }

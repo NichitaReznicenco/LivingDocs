@@ -1,4 +1,5 @@
 import { FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import {
   AnswerSource,
@@ -26,6 +27,7 @@ import {
   isCommandError,
   latestReport,
   openCitation,
+  openCreated,
   openReportCitation,
   proposeEdits,
   readDiscussion,
@@ -48,7 +50,7 @@ import {
 } from "./kinds";
 
 type Outcome =
-  | { state: "answered"; answer: ChatAnswer; warnings?: string[] }
+  | { state: "answered"; answer: ChatAnswer; warnings?: string[]; file?: string; fileDeleted?: boolean }
   | { state: "reported"; saved: SavedReport }
   | { state: "written" }
   | { state: "failed"; message: string; notSynced: boolean };
@@ -95,6 +97,9 @@ const ANALYSIS_COST_ID = "analysis-cost";
 const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
 const DRAFT_NO_CONSENT_ID = "draft-no-consent";
+const DRAFT_EMPTY_ID = "draft-empty";
+const ANALYSIS_SLOT_LABEL = "Сверка";
+const DRAFT_SLOT_LABEL = "Документ";
 const DRAFT_WAIT = "Блокнот пишет документ…";
 const PLAN_WAIT = "Блокнот составляет план…";
 const INTRO_WAIT = "Блокнот пишет вступление…";
@@ -450,6 +455,7 @@ function TurnView({
   onOpen,
   onOpenSource,
   onShowFile,
+  onOpenSummary,
 }: {
   turn: Turn;
   selected: boolean;
@@ -457,6 +463,7 @@ function TurnView({
   onOpen: OpenCitation;
   onOpenSource: OpenSource;
   onShowFile?: (path: string) => void;
+  onOpenSummary?: (file: string) => void;
 }) {
   if (turn.kind === "document") {
     return (
@@ -510,6 +517,17 @@ function TurnView({
             </p>
           ))}
         {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} onShowFile={onShowFile} />}
+        {turn.kind === "summary" && turn.state === "answered" && turn.fileDeleted === true && (
+          <p className="chat-hint">файл удалён</p>
+        )}
+        {turn.kind === "summary" && turn.state === "answered" && turn.file !== undefined && turn.fileDeleted !== true && (
+          <p className="chat-saved">
+            Сохранено:{" "}
+            <button type="button" className="citation-open" onClick={() => onOpenSummary?.(turn.file!)}>
+              {turn.file}
+            </button>
+          </p>
+        )}
         {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
@@ -528,7 +546,7 @@ function TurnView({
 
 type Kept =
   | { kind: "question"; question: string; answer: ChatAnswer }
-  | { kind: "summary"; answer: ChatAnswer }
+  | { kind: "summary"; answer: ChatAnswer; file?: string; fileDeleted?: boolean }
   | { kind: "document"; path: string }
   | { kind: "edits"; summary: string };
 
@@ -541,7 +559,16 @@ function keptRemarks(discussion: Discussion): Kept[] {
   return remarks.flatMap((remark, index): Kept[] => {
     if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
     if (remark.kind === "edits") return [{ kind: "edits", summary: remark.text }];
-    if (remark.kind === "summary") return [{ kind: "summary", answer: { answer: remark.text, citations: remark.citations } }];
+    if (remark.kind === "summary") {
+      return [
+        {
+          kind: "summary",
+          answer: { answer: remark.text, citations: remark.citations },
+          file: remark.file,
+          fileDeleted: remark.file_deleted === true,
+        },
+      ];
+    }
     const next = remarks[index + 1];
     if (remark.kind !== "question" || next?.kind !== "answer") return [];
     return [
@@ -625,6 +652,9 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
  * document written into the project. `syncing` is the knowledge being updated: a question still goes, the app waits
  * for the sync itself. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
  * `onAskEditModelConsent` and runs only on a yes.
+ * With `actionsSlot`, the analysis (named «Сверка»), the summary and the document («Документ») are drawn into that
+ * element, the feed's row of actions; `onRunning` hears the line of what the chat is generating now, or null, and
+ * `onCreated` hears of every summary, analysis and document that was made.
  */
 export function ChatPanel({
   root,
@@ -640,6 +670,9 @@ export function ChatPanel({
   onShowFile,
   onChatChanged,
   reread = 0,
+  actionsSlot = null,
+  onRunning,
+  onCreated,
 }: {
   root: string;
   chat: string;
@@ -654,6 +687,9 @@ export function ChatPanel({
   onShowFile?: (path: string) => void;
   onChatChanged?: (chat: string, panelOpen: boolean) => void;
   reread?: number;
+  actionsSlot?: HTMLElement | null;
+  onRunning?: (text: string | null) => void;
+  onCreated?: () => void;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
@@ -722,6 +758,7 @@ export function ChatPanel({
   const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
   const proposing = proposingFor === project;
   const editing = proposing || shownEdits !== null;
+  const discussed = shownTurns.some(isKept);
   const canDraft =
     !waiting &&
     !blocked &&
@@ -730,8 +767,29 @@ export function ChatPanel({
     !drafting &&
     draftForm === null &&
     shownDraft === null &&
-    !editing;
-  const discussed = shownTurns.some(isKept);
+    !editing &&
+    discussed;
+  const draftDescription =
+    [consentMissing && DRAFT_NO_CONSENT_ID, project !== "" && !discussed && DRAFT_EMPTY_ID].filter(Boolean).join(" ") ||
+    undefined;
+  const pendingSummary = shownTurns.find((turn) => turn.kind === "summary" && turn.state === "pending");
+  const runningLine = analyzing
+    ? shownRunning?.step == null
+      ? `${ANALYSIS_SLOT_LABEL}…`
+      : `${ANALYSIS_SLOT_LABEL}: ${shownRunning.step}`
+    : pendingSummary
+      ? `${SUMMARY_LABEL} — ${pendingSummary.wait}`
+      : drafting
+        ? `${DRAFT_SLOT_LABEL} — ${draftWait}`
+        : null;
+  const reportRunning = useRef(onRunning);
+  reportRunning.current = onRunning;
+  const reportCreated = useRef(onCreated);
+  reportCreated.current = onCreated;
+  useEffect(() => {
+    reportRunning.current?.(runningLine);
+  }, [runningLine]);
+  useEffect(() => () => reportRunning.current?.(null), []);
   const editsElapsed = useElapsedSeconds(proposing);
   const editsSpendSubscription = provider === "notebooklm";
   const editsDescription =
@@ -793,6 +851,19 @@ export function ChatPanel({
   }, [project]);
 
   useEffect(() => {
+    if (reread === 0 || project === "") return;
+    const requested = project;
+    latestReport(requested)
+      .then((saved) => {
+        if (shownProject.current !== requested) return;
+        setLatest((current) =>
+          current.state !== "shown" ? current : saved === null ? { state: "none" } : { state: "shown", saved },
+        );
+      })
+      .catch(() => {});
+  }, [reread]);
+
+  useEffect(() => {
     if (!analyzing || project === "") return;
     let cancelled = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
@@ -807,6 +878,7 @@ export function ChatPanel({
           } else if (resumed) {
             setRunning((current) => without(current, project));
             if (found.state === "failed") setStopped(found);
+            else reportCreated.current?.();
             showLatest(project);
             return;
           }
@@ -860,6 +932,7 @@ export function ChatPanel({
             wait: summary ? SUMMARY_WAIT : QUESTION_WAIT,
             state: "answered",
             answer: remark.answer,
+            ...(remark.kind === "summary" ? { file: remark.file, fileDeleted: remark.fileDeleted } : {}),
           };
         });
         setTurns((current) => withKept(current, project, kept));
@@ -933,7 +1006,8 @@ export function ChatPanel({
         const summary = await summarizeProject(askedFor, chat);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
         onChatChanged?.(chat, alive.current);
-        return { state: "answered", answer: summary.answer, warnings: summary.warnings };
+        reportCreated.current?.();
+        return { state: "answered", answer: summary.answer, warnings: summary.warnings, file: summary.path ?? undefined };
       } finally {
         stopWatching();
       }
@@ -986,6 +1060,7 @@ export function ChatPanel({
       await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
         const saved = await analyzeProject(startedFor);
         if (shownProject.current === startedFor) setLatest({ state: "none" });
+        reportCreated.current?.();
         return { state: "reported", saved };
       });
     } finally {
@@ -1054,6 +1129,7 @@ export function ChatPanel({
       ]);
       if (shownProject.current === writtenFor) setShownDraft(null);
       onDocumentWritten?.();
+      reportCreated.current?.();
     } catch (failure) {
       if (shownProject.current === writtenFor) setShownDraft({ draft, writing: false, failure: errorMessage(failure) });
     }
@@ -1116,7 +1192,7 @@ export function ChatPanel({
   }
 
   /** Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. */
-  async function openView(title: string, cited: string, open: () => Promise<DocumentView>) {
+  async function openView(title: string, cited: string | null, open: () => Promise<DocumentView>) {
     const id = ++lastOpen.current;
     setOpened({ state: "loading", title, cited });
     try {
@@ -1125,6 +1201,10 @@ export function ChatPanel({
     } catch (failure) {
       if (id === lastOpen.current) setOpened({ state: "failed", title, message: errorMessage(failure) });
     }
+  }
+
+  function openSummaryFile(file: string) {
+    void openView(file, null, () => openCreated(project, "summary", file));
   }
 
   function openSource(pkg: string, cited: string) {
@@ -1141,6 +1221,68 @@ export function ChatPanel({
     lastOpen.current++;
     setOpened(null);
   }
+
+  const actions = (
+    <>
+      {shownRunning && !actionsSlot ? (
+        <p role="status" className="analysis-step">
+          {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
+        </p>
+      ) : (
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canAnalyze}
+          title={actionsSlot ? "Найти несоответствия: 3 вопроса блокноту" : undefined}
+          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+          onClick={() => void analyze()}
+        >
+          {actionsSlot ? ANALYSIS_SLOT_LABEL : ANALYSIS_LABEL}
+        </button>
+      )}
+      <p id={ANALYSIS_COST_ID} className={`chat-prepared-note${actionsSlot ? " visually-hidden" : ""}`}>
+        3 вопроса блокноту
+      </p>
+      {consentMissing && (
+        <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
+          Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
+        </p>
+      )}
+      <button
+        type="button"
+        className="chat-prepared-button"
+        disabled={!canSummarize}
+        aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+        onClick={() => void summarize()}
+      >
+        {SUMMARY_LABEL}
+      </button>
+      {consentMissing && (
+        <p id={SUMMARY_NO_CONSENT_ID} className="hint">
+          Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.
+        </p>
+      )}
+      <button
+        type="button"
+        className="chat-prepared-button"
+        disabled={!canDraft}
+        aria-describedby={draftDescription}
+        onClick={openDraftForm}
+      >
+        {actionsSlot ? DRAFT_SLOT_LABEL : DRAFT_LABEL}
+      </button>
+      {consentMissing && (
+        <p id={DRAFT_NO_CONSENT_ID} className="hint">
+          Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.
+        </p>
+      )}
+      {project !== "" && !discussed && (
+        <p id={DRAFT_EMPTY_ID} className="hint">
+          Оформлять не из чего: чат пуст.
+        </p>
+      )}
+    </>
+  );
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">
@@ -1177,7 +1319,7 @@ export function ChatPanel({
           discussionError === null && (
           <p className="chat-empty">
             Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
-            {ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
+            {actionsSlot ? ANALYSIS_SLOT_LABEL : ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
             соберёт отчёт с точными строками. «{SUMMARY_LABEL}» расскажет, что сейчас с проектом.
           </p>
           )
@@ -1192,63 +1334,14 @@ export function ChatPanel({
                 onOpen={openCited}
                 onOpenSource={(pkg, cited) => void openSource(pkg, cited)}
                 onShowFile={onShowFile}
+                onOpenSummary={openSummaryFile}
               />
             ))}
           </ol>
         )}
       </div>
       <div className="chat-prepared">
-        {shownRunning ? (
-          <p role="status" className="analysis-step">
-            {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
-          </p>
-        ) : (
-          <button
-            type="button"
-            className="chat-prepared-button"
-            disabled={!canAnalyze}
-            aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-            onClick={() => void analyze()}
-          >
-            {ANALYSIS_LABEL}
-          </button>
-        )}
-        <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
-          3 вопроса блокноту
-        </p>
-        {consentMissing && (
-          <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
-            Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.
-          </p>
-        )}
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canSummarize}
-          aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-          onClick={() => void summarize()}
-        >
-          {SUMMARY_LABEL}
-        </button>
-        {consentMissing && (
-          <p id={SUMMARY_NO_CONSENT_ID} className="hint">
-            Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.
-          </p>
-        )}
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canDraft}
-          aria-describedby={consentMissing ? DRAFT_NO_CONSENT_ID : undefined}
-          onClick={openDraftForm}
-        >
-          {DRAFT_LABEL}
-        </button>
-        {consentMissing && (
-          <p id={DRAFT_NO_CONSENT_ID} className="hint">
-            Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.
-          </p>
-        )}
+        {actionsSlot ? createPortal(actions, actionsSlot) : actions}
         <button
           type="button"
           className="chat-prepared-button"

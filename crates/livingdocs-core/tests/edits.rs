@@ -1241,6 +1241,8 @@ fn the_discussion_keeps_the_outcome_with_its_numbers_and_rejected_edits_and_a_cl
                 new_text: "REQ-001. Документ пишется после подтверждения.".to_string(),
             }],
             sources: Vec::new(),
+            file: None,
+            file_deleted: false,
         }
     );
 }

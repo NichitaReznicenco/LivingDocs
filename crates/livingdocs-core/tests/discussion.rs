@@ -198,6 +198,8 @@ fn remark(kind: RemarkKind, text: &str, at: &str) -> Remark {
         at: at.into(),
         rejected: Vec::new(),
         sources: Vec::new(),
+        file: None,
+        file_deleted: false,
     }
 }
 

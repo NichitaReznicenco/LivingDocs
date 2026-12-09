@@ -1389,6 +1389,8 @@ fn writing_a_draft_creates_the_file_with_its_folders_and_marks_the_discussion() 
             at: "2026-11-27T12:00:00+02:00".into(),
             rejected: Vec::new(),
             sources: Vec::new(),
+            file: None,
+            file_deleted: false,
         }
     );
 

@@ -29,6 +29,7 @@ use crate::provider::{Answer, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::secrets::{REDACTED_LINE, redact};
 use crate::store_file::{project_key_name, write_json_atomically};
+use crate::summary_files;
 use crate::sync::{
     Freshness, SyncError, lost_notebook, notebook_freshness, project_key, synced_notebook,
 };
@@ -52,6 +53,16 @@ pub struct Remark {
     pub rejected: Vec<RejectedEdit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<AnswerSource>,
+    /// The file a summary was saved in, relative to the project; `None` when it could not be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Whether `file` is gone from the project: found anew on every read, never kept.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub file_deleted: bool,
 }
 
 /// An edit the person rejected, as the model proposed it.
@@ -235,6 +246,19 @@ impl FileDiscussionStore {
         Ok(kept)
     }
 
+    /// Every chat of the project, archived ones too, as (id, remarks).
+    pub(crate) fn chat_remarks(
+        &self,
+        project_key: &Path,
+    ) -> Result<Vec<(String, Vec<Remark>)>, DiscussionError> {
+        Ok(self
+            .load_chats(project_key)?
+            .chats
+            .into_iter()
+            .map(|chat| (chat.id, chat.remarks))
+            .collect())
+    }
+
     fn chats_path(&self, project_key: &Path) -> PathBuf {
         self.dir
             .join(format!("{}.chats.json", project_key_name(project_key)))
@@ -315,8 +339,16 @@ fn io_error(path: PathBuf, error: &io::Error) -> DiscussionError {
     }
 }
 
+/// The chat's remarks, each saved summary marked when its file is no longer in the project.
 pub fn read_discussion(root: &Path, chat: &ChatStore<'_>) -> Result<Discussion, SyncError> {
-    Ok(chat.load(&project_key(root)?)?)
+    let mut discussion = chat.load(&project_key(root)?)?;
+    for remark in &mut discussion.remarks {
+        remark.file_deleted = remark
+            .file
+            .as_deref()
+            .is_some_and(|file| !root.join(file).is_file());
+    }
+    Ok(discussion)
 }
 
 /// The project's chats `query` picks, newest last remark first.
@@ -475,6 +507,8 @@ pub fn ask_in_discussion(
         at: at.clone(),
         rejected: Vec::new(),
         sources: Vec::new(),
+        file: None,
+        file_deleted: false,
     };
     let reply = Remark {
         kind: RemarkKind::Answer,
@@ -483,6 +517,8 @@ pub fn ask_in_discussion(
         at,
         rejected: Vec::new(),
         sources: answer.sources.clone(),
+        file: None,
+        file_deleted: false,
     };
     chat.keep(&key, vec![question, reply])?;
     Ok(answer)
@@ -554,6 +590,8 @@ pub enum DiscussionStep {
 pub struct ProjectSummary {
     pub answer: ChatAnswer,
     pub warnings: Vec<String>,
+    /// The file the summary was saved in, relative to the project; `None` when it could not be.
+    pub path: Option<String>,
 }
 
 /// Asks the notebook the prepared question of the summary by the project's packages and, when
@@ -575,7 +613,7 @@ pub fn summarize_project(
     discussions.load(&key)?;
     let manifest = manifests.load(&key)?;
     let latest = report_files::latest_report(root)?;
-    let warnings = behind_warnings(root, manifests, &manifest)?;
+    let mut warnings = behind_warnings(root, manifests, &manifest)?;
     let report = match &latest {
         None => None,
         Some(saved) => Some(ReportMaterials {
@@ -592,6 +630,9 @@ pub fn summarize_project(
     let question = summary_question(latest.as_ref(), &manifest);
     on_step(DiscussionStep::Asking);
     let answer = chat::ask_project_with(root, &question, report, provider, manifests)?;
+    let path = summary_files::save(root, &answer.answer, at)
+        .inspect_err(|error| warnings.push(format!("{SUMMARY_NOT_SAVED}: {error}")))
+        .ok();
     discussions.keep(
         &key,
         vec![Remark {
@@ -601,10 +642,19 @@ pub fn summarize_project(
             at: at.to_rfc3339(),
             rejected: Vec::new(),
             sources: Vec::new(),
+            file: path.clone(),
+            file_deleted: false,
         }],
     )?;
-    Ok(ProjectSummary { answer, warnings })
+    Ok(ProjectSummary {
+        answer,
+        warnings,
+        path,
+    })
 }
+
+/// Told beside an answered summary whose file could not be written: the answer stays in the chat.
+const SUMMARY_NOT_SAVED: &str = "Сводка не сохранена в файл";
 
 /// Told before the notebook is asked, so a manifest that cannot be read costs no question. The
 /// commits are counted only when HEAD has some the synced commit lacks: after checking out an
@@ -650,7 +700,7 @@ const SUMMARY_TASK: &str = "Составь сводку о состоянии п
 
 const NO_ANALYSIS: &str = "Анализа несоответствий ещё не было: отчёта о несоответствиях в проекте \
                            нет. В разделе «Что расходится» так и скажи и посоветуй нажать \
-                           «Найти несоответствия».";
+                           «Сверка».";
 
 /// The materials a summary stands on, in the form tried on the live notebook: the report as
 /// people read it, every secret-looking line cut out, since the web version shows the materials.
@@ -673,7 +723,7 @@ fn summary_question(latest: Option<&SavedReport>, manifest: &Manifest) -> String
             "Последний отчёт о несоответствиях составлен {started}, раньше последней \
              синхронизации: проект с тех пор менялся. Он лежит в источнике «{MATERIALS_TITLE}». \
              В разделе «Что расходится» опирайся на этот отчёт, но предупреди, что он мог \
-             устареть, и посоветуй запустить «Найти несоответствия» заново."
+             устареть, и посоветуй запустить «Сверка» заново."
         ),
         None => format!(
             "Последний отчёт о несоответствиях лежит в источнике «{MATERIALS_TITLE}». В разделе \
@@ -1044,6 +1094,8 @@ pub fn write_draft(
             at: at.to_rfc3339(),
             rejected: Vec::new(),
             sources: Vec::new(),
+            file: None,
+            file_deleted: false,
         }],
     )?)
 }

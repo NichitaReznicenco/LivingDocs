@@ -27,8 +27,8 @@ import {
 import { ChatList } from "./ChatList";
 import { ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
+import { FeedPanel } from "./FeedPanel";
 import { KnowledgeStatus } from "./KnowledgeStatus";
-import { MediaPanel } from "./MediaPanel";
 import { FocusRequest, ProjectFiles } from "./ProjectFiles";
 import { SettingsPopover, SettingsTab } from "./SettingsPopover";
 import { useVisibleTheme } from "./theme";
@@ -386,6 +386,10 @@ export function Shell() {
   const [foundAccounts, setFoundAccounts] = useState<Accounts | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
+  const [feedRefresh, setFeedRefresh] = useState(0);
+  const [feedSlot, setFeedSlot] = useState<HTMLElement | null>(null);
+  const [chatRunning, setChatRunning] = useState<string | null>(null);
+  const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
   const [answerSources, setAnswerSources] = useState<AnswerSource[] | null>(null);
@@ -623,7 +627,13 @@ export function Shell() {
               consentMissing={notebook.needed && !sendAllowed}
               editModelConsent={editModelState}
               onAskEditModelConsent={askEditModelConsent}
-              onDocumentWritten={() => setFilesRefresh((current) => current + 1)}
+              onDocumentWritten={() => {
+                setFilesRefresh((current) => current + 1);
+                feedChanged();
+              }}
+              actionsSlot={feedSlot}
+              onRunning={setChatRunning}
+              onCreated={feedChanged}
               onSourcesChange={setAnswerSources}
               onShowFile={showFile}
               onChatChanged={chatSaved}
@@ -644,7 +654,14 @@ export function Shell() {
       <aside aria-label="Создать" className={`pane pane--right${rightOpen ? "" : " pane--collapsed"}`}>
         {!rightOpen && (
           <nav aria-label="Свёрнутая панель создания" className="rail">
-            <IconButton label="Развернуть панель создания" icon="expandRight" onClick={() => setRightOpen(true)} />
+            <IconButton
+              label="Развернуть панель создания"
+              icon="expandRight"
+              onClick={() => {
+                setRightOpen(true);
+                feedChanged();
+              }}
+            />
           </nav>
         )}
         <div className="pane-content" hidden={!rightOpen}>
@@ -653,7 +670,18 @@ export function Shell() {
             <IconButton label="Свернуть правую панель" icon="collapseRight" onClick={() => setRightOpen(false)} />
           </div>
           <div className={`pane-body studio${refused ? " is-dimmed" : ""}`} inert={refused}>
-            <MediaPanel root={root} provider={provider} blocked={blocking} />
+            <FeedPanel
+              root={root}
+              provider={provider}
+              blocked={blocking}
+              refresh={feedRefresh}
+              running={chatRunning}
+              actionsSlot={setFeedSlot}
+              onOpenChat={chats.select}
+              onDeleted={(item) => {
+                if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+              }}
+            />
           </div>
         </div>
       </aside>

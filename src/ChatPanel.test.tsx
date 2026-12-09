@@ -1373,8 +1373,16 @@ const draftButton = () => screen.getByRole("button", { name: "Оформить �
 const draftDialog = () => screen.getByRole("dialog", { name: "Черновик: docs/decision.md" });
 const draftPath = () => screen.getByLabelText("Путь документа");
 
+/** Drafting needs a chat that keeps something, so these tests read one. */
+const withKept = (handlers: Handlers = {}) => mockCommands({ discussion: () => kept, ...handlers });
+
+async function enabledDraft() {
+  await screen.findByText("Кто выбрал Rust?");
+  return draftButton();
+}
+
 async function draftAt(user: ReturnType<typeof userEvent.setup>, path: string) {
-  await user.click(draftButton());
+  await user.click(await enabledDraft());
   await user.type(draftPath(), path);
   await user.click(screen.getByRole("button", { name: "Оформить" }));
 }
@@ -1382,7 +1390,7 @@ async function draftAt(user: ReturnType<typeof userEvent.setup>, path: string) {
 describe("ChatPanel document from the discussion", () => {
   it("drafts a new document at the path typed and shows it whole with its warnings", async () => {
     let release: (draft: DocumentDraft) => void = () => {};
-    const calls = mockCommands({ draft_document: () => new Promise((resolve) => (release = resolve)) });
+    const calls = withKept({ draft_document: () => new Promise((resolve) => (release = resolve)) });
     const user = renderPanel();
 
     await draftAt(user, "docs/decision.md");
@@ -1400,7 +1408,7 @@ describe("ChatPanel document from the discussion", () => {
   });
 
   it("writes the draft, closes it, marks the feed and has the project's files read again", async () => {
-    const calls = mockCommands({ draft_document: () => DRAFT, write_draft: () => null });
+    const calls = withKept({ draft_document: () => DRAFT, write_draft: () => null });
     const written = vi.fn();
     const user = userEvent.setup();
     render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onDocumentWritten={written} />);
@@ -1420,7 +1428,7 @@ describe("ChatPanel document from the discussion", () => {
       kind: "refused",
       message: "docs/decision.md: файл изменился после оформления — оформите заново",
     };
-    mockCommands({
+    withKept({
       draft_document: () => DRAFT,
       write_draft: () => {
         throw refused;
@@ -1436,7 +1444,7 @@ describe("ChatPanel document from the discussion", () => {
   });
 
   it.each(["Доработать", "Отказаться"])("closes the draft on «%s» without writing it", async (button) => {
-    const calls = mockCommands({ draft_document: () => DRAFT });
+    const calls = withKept({ draft_document: () => DRAFT });
     const user = renderPanel();
 
     await draftAt(user, "docs/decision.md");
@@ -1452,7 +1460,7 @@ describe("ChatPanel document from the discussion", () => {
       kind: "refused",
       message: "docs/client/originals/x.md: оригиналы заказчика в docs/client/originals не меняются",
     };
-    mockCommands({
+    withKept({
       draft_document: () => {
         throw refused;
       },
@@ -1467,10 +1475,10 @@ describe("ChatPanel document from the discussion", () => {
   });
 
   it("offers the project's documents to rewrite and puts the chosen one into the path", async () => {
-    const calls = mockCommands({ draftable_documents: () => ["docs/adr/0001-core.md", UPDATE_PATH] });
+    const calls = withKept({ draftable_documents: () => ["docs/adr/0001-core.md", UPDATE_PATH] });
     const user = renderPanel();
 
-    await user.click(draftButton());
+    await user.click(await enabledDraft());
     const existing = await screen.findByRole("combobox", { name: "Существующий документ" });
     await screen.findByRole("option", { name: UPDATE_PATH });
     await user.selectOptions(existing, UPDATE_PATH);
@@ -1480,14 +1488,14 @@ describe("ChatPanel document from the discussion", () => {
   });
 
   it("shows the draft of a document there as its diff, unchanged lines folded, with the twin warning", async () => {
-    const calls = mockCommands({
+    const calls = withKept({
       draftable_documents: () => [UPDATE_PATH],
       draft_document: () => UPDATE,
       write_draft: () => null,
     });
     const user = renderPanel();
 
-    await user.click(draftButton());
+    await user.click(await enabledDraft());
     await user.selectOptions(await screen.findByRole("combobox", { name: "Существующий документ" }), UPDATE_PATH);
     await user.click(screen.getByRole("button", { name: "Оформить" }));
 
@@ -1509,33 +1517,34 @@ describe("ChatPanel document from the discussion", () => {
   });
 
   it("says the project's documents are being looked for while the list comes", async () => {
-    mockCommands({ draftable_documents: () => new Promise<string[]>(() => {}) });
+    withKept({ draftable_documents: () => new Promise<string[]>(() => {}) });
     const user = renderPanel();
 
-    await user.click(draftButton());
+    await user.click(await enabledDraft());
 
     expect(screen.getByRole("status")).toHaveTextContent("Ищу документы проекта…");
     expect(draftPath()).toBeEnabled();
   });
 
   it("says why the project's documents could not be listed and still takes a path", async () => {
-    mockCommands({
+    withKept({
       draftable_documents: () => {
         throw { kind: "manifest", message: "манифест повреждён" } satisfies CommandError;
       },
     });
     const user = renderPanel();
 
-    await user.click(draftButton());
+    await user.click(await enabledDraft());
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Список документов не получен: манифест повреждён");
     await user.type(draftPath(), "docs/decision.md");
     expect(screen.getByRole("button", { name: "Оформить" })).toBeEnabled();
   });
 
-  it("keeps drafting off without consent and says why", () => {
-    mockCommands({});
+  it("keeps drafting off without consent and says why", async () => {
+    withKept({});
     render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing />);
+    await screen.findByText("Кто выбрал Rust?");
 
     expect(draftButton()).toBeDisabled();
     expect(draftButton()).toHaveAccessibleDescription(
@@ -1544,7 +1553,7 @@ describe("ChatPanel document from the discussion", () => {
   });
 
   it("shows a document written earlier as a mark in the kept discussion, in its place", async () => {
-    mockCommands({
+    withKept({
       discussion: () => ({
         remarks: [
           ...kept.remarks.slice(0, 2),
@@ -1571,7 +1580,7 @@ describe("ChatPanel discussion while a document is drafted", () => {
     try {
       let step: DiscussionStep | null = null;
       let release: (draft: DocumentDraft) => void = () => {};
-      const calls = mockCommands({
+      const calls = withKept({
         draft_document: () => new Promise<DocumentDraft>((resolve) => (release = resolve)),
         discussion_step: () => step,
       });
@@ -1699,7 +1708,7 @@ describe("ChatPanel project summary", () => {
     expect(calls).toContainEqual({ cmd: "discussion_step", args: { root: PROJECT } });
 
     step = null;
-    await act(async () => finish({ answer: decision, warnings: [] }));
+    await act(async () => finish({ answer: decision, warnings: [], path: null }));
     const polls = calls.filter((call) => call.cmd === "discussion_step").length;
     await act(async () => {
       vi.advanceTimersByTime(3_000);
@@ -1722,7 +1731,7 @@ describe("ChatPanel project summary", () => {
     expect(askButton()).toBeDisabled();
     expect(calls).toContainEqual({ cmd: "summarize_project", args: { root: PROJECT, chat: "c1" } });
 
-    release({ answer: decision, warnings: [] });
+    release({ answer: decision, warnings: [], path: null });
 
     expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
     expect(summaryMark()).toBeInTheDocument();
@@ -2625,5 +2634,103 @@ describe("ChatPanel answer sources", () => {
 
     await screen.findByText(/Ядро на Rust по выбору автора/);
     expect(onChatChanged).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ChatPanel in the feed's action row", () => {
+  const SAVED_AT = "2026-12-09T10:41:00+02:00";
+  const summaryFile = "docs/summaries/2026-12-09-1041.md";
+  const keptSummary = (extra: Partial<Discussion["remarks"][number]> = {}): Discussion => ({
+    remarks: [{ kind: "summary", text: decision.answer, citations: decision.citations, at: SAVED_AT, ...extra }],
+  });
+
+  it("holds «Оформить документ» in an empty chat and says why", async () => {
+    mockCommands({});
+    renderPanel();
+
+    const button = screen.getByRole("button", { name: "Оформить документ" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription("Оформлять не из чего: чат пуст.");
+    expect(screen.getByRole("button", { name: "Внести договорённости в проект" })).toBeDisabled();
+  });
+
+  it("offers «Оформить документ» once the chat keeps something", async () => {
+    mockCommands({ discussion: () => keptSummary() });
+    renderPanel();
+
+    await screen.findByText(/Ядро на Rust по выбору автора/);
+
+    expect(screen.getByRole("button", { name: "Оформить документ" })).toBeEnabled();
+  });
+
+  it("links a summary to the file it was saved in and opens it whole", async () => {
+    const calls = mockCommands({
+      discussion: () => keptSummary({ file: summaryFile }),
+      open_created: () => ({ path: summaryFile, kind: "report", page: null, before: "Текст сводки целиком", marked: null, after: "" }),
+    });
+    const user = renderPanel();
+
+    await user.click(await screen.findByRole("button", { name: summaryFile }));
+
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Текст сводки целиком");
+    expect(calls).toContainEqual({ cmd: "open_created", args: { root: PROJECT, kind: "summary", path: summaryFile } });
+  });
+
+  it("marks a summary whose file is gone instead of linking it", async () => {
+    mockCommands({ discussion: () => keptSummary({ file: summaryFile, file_deleted: true }) });
+    renderPanel();
+
+    expect(await screen.findByText("файл удалён")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: summaryFile })).not.toBeInTheDocument();
+  });
+
+  it("links a fresh summary to the path the app saved it at and tells the window something was created", async () => {
+    mockCommands({ summarize_project: () => ({ answer: decision, warnings: [], path: summaryFile }) });
+    const onCreated = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onCreated={onCreated} />);
+
+    await user.click(summaryButton());
+
+    expect(await screen.findByRole("button", { name: summaryFile })).toBeInTheDocument();
+    expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws the actions into the slot it is given, named as the feed names them", async () => {
+    mockCommands({ discussion: () => keptSummary() });
+    const slot = document.createElement("div");
+    document.body.append(slot);
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" actionsSlot={slot} />);
+
+    await screen.findByText(/Ядро на Rust по выбору автора/);
+
+    expect(within(slot).getByRole("button", { name: "Сверка" })).toBeEnabled();
+    expect(within(slot).getByRole("button", { name: "Сводка" })).toBeEnabled();
+    expect(within(slot).getByRole("button", { name: "Документ" })).toBeEnabled();
+    expect(within(slot).queryByRole("button", { name: "Внести договорённости в проект" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Внести договорённости в проект" })).toBeInTheDocument();
+    slot.remove();
+  });
+
+  it("tells the window what it is running: the summary's wait, then nothing", async () => {
+    let release: (summary: ProjectSummary) => void = () => {};
+    mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });
+    const onRunning = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onRunning={onRunning} />);
+
+    await user.click(summaryButton());
+    await vi.waitFor(() => expect(onRunning).toHaveBeenLastCalledWith("Сводка — Блокнот составляет сводку…"));
+
+    await act(async () => release({ answer: decision, warnings: [], path: null }));
+    await vi.waitFor(() => expect(onRunning).toHaveBeenLastCalledWith(null));
+  });
+
+  it("tells the window a running analysis with its step", async () => {
+    mockCommands({ analysis_state: () => ({ state: "running", step: "точные строки" }) as AnalysisState });
+    const onRunning = vi.fn();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onRunning={onRunning} />);
+
+    await vi.waitFor(() => expect(onRunning).toHaveBeenLastCalledWith("Сверка: точные строки"));
   });
 });

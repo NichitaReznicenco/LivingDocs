@@ -11,7 +11,11 @@ import type {
   DocumentView,
   EditProposal,
   EditsWritten,
+  FeedItem,
+  InfographicImage,
   KnowledgeStatus,
+  MediaFile,
+  MediaKind,
   PackageFiles,
   Remark,
   Settings,
@@ -90,8 +94,20 @@ function loadSettings(params: URLSearchParams): Settings {
   return { provider, notebooklm_path: stored.notebooklm_path ?? null, theme: stored.theme ?? "system" };
 }
 
+/** RFC 3339 in the machine's local time with its offset, as the app's core writes times. */
+function localIso(date: Date): string {
+  const pad = (value: number) => String(Math.trunc(Math.abs(value))).padStart(2, "0");
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${pad(offset / 60)}:${pad(offset % 60)}`
+  );
+}
+
 function now(): string {
-  return new Date().toISOString();
+  return localIso(new Date());
 }
 
 const TITLE_CHARS = 40;
@@ -179,13 +195,13 @@ function demoAnswer(): ChatAnswer {
 
 function atLocal(daysAgo: number, hour: number, minute: number): string {
   const date = new Date();
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo, hour, minute).toISOString();
+  return localIso(new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo, hour, minute));
 }
 
 /** Two chats with a history, one of them from yesterday, so the list shows its day groups. */
 function seededChats(): StoredChat[] {
   const earlier = atLocal(1, 15, 30);
-  const today = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const today = localIso(new Date(Date.now() - 5 * 60 * 1000));
   return [
     {
       id: "1",
@@ -218,6 +234,42 @@ function seededChats(): StoredChat[] {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const MEDIA_MS = 3000;
+const MEDIA_DIR = "C:\\demo\\AppData\\media\\demo";
+const MEDIA_EXT: Record<MediaKind, string> = { infographic: "png", podcast: "m4a", video: "mp4" };
+const TINY_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** RFC 3339 in the window's own zone, as the app writes the times of the feed. */
+function localRfc3339(date: Date): string {
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  const zone = `${sign}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return `${day}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}${zone}`;
+}
+
+/** A thing made in the project as the browser backend keeps it: `made` is its time as a number, for the order. */
+type MadeItem = Omit<FeedItem, "at"> & { made: number };
+
+const hoursAgo = (hours: number) => Date.now() - hours * 60 * 60 * 1000;
+
+function seededFeed(): MadeItem[] {
+  return [
+    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-07-103000.mp4`, made: hoursAgo(50), chat: null, deletable: true },
+    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-08-153000.mp4`, made: hoursAgo(26), chat: null, deletable: true },
+    { kind: "report", path: "docs/mismatches/2026-12-09-0930.md", made: hoursAgo(2), chat: null, deletable: true },
+    { kind: "document", path: "docs/decision.md", made: hoursAgo(1), chat: "1", deletable: false },
+  ];
+}
+
+/** A file name as the app picks it: the date and the minute, e.g. `2026-12-09-1041`. */
+function stamp(date: Date): string {
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}`;
+}
+
 export function installBrowserBackend(params: URLSearchParams) {
   let settings = loadSettings(params);
   const failing = params.get("sync") === "fail";
@@ -226,6 +278,29 @@ export function installBrowserBackend(params: URLSearchParams) {
   const syncs = new Map<string, { startedAt: number; finishedAt: string | null }>();
   const chatsByRoot = new Map<string, StoredChat[]>([[ROOT, seededChats()]]);
   let nextChatId = 3;
+  const feedByRoot = new Map<string, MadeItem[]>([[ROOT, seededFeed()]]);
+  const generating = new Map<string, MediaKind>();
+
+  const feedOf = (root: unknown): MadeItem[] => {
+    const key = String(root);
+    if (!feedByRoot.has(key)) feedByRoot.set(key, []);
+    return feedByRoot.get(key) as MadeItem[];
+  };
+  const made = (root: unknown, item: Omit<MadeItem, "made">) => {
+    const list = feedOf(root).filter((one) => !(one.kind === item.kind && one.path === item.path));
+    list.push({ ...item, made: Date.now() });
+    feedByRoot.set(String(root), list);
+  };
+  async function makeMedia(root: unknown, kind: MediaKind): Promise<InfographicImage | MediaFile> {
+    generating.set(String(root), kind);
+    await pause(MEDIA_MS);
+    generating.delete(String(root));
+    const moment = new Date();
+    const path = `${MEDIA_DIR}\\${kind}-${stamp(moment)}${two(moment.getSeconds())}.${MEDIA_EXT[kind]}`;
+    made(root, { kind, path, chat: null, deletable: true });
+    const file = { path, made_at: localRfc3339(moment) };
+    return kind === "infographic" ? { ...file, data_url: TINY_PNG } : file;
+  }
 
   const chatsOf = (root: unknown): StoredChat[] => {
     const key = String(root);
@@ -369,8 +444,10 @@ export function installBrowserBackend(params: URLSearchParams) {
     summarize_project: async ({ root, chat }) => {
       await pause(800);
       const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
-      keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now() });
-      return { answer, warnings: [] };
+      const path = `docs/summaries/${stamp(new Date())}.md`;
+      keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
+      made(root, { kind: "summary", path, chat: String(chat), deletable: true });
+      return { answer, warnings: [], path };
     },
     draft_document: async ({ path }): Promise<DocumentDraft> => {
       await pause(800);
@@ -378,7 +455,9 @@ export function installBrowserBackend(params: URLSearchParams) {
       return { path: String(path), text, base_hash: null, diff: [{ kind: "added", lines: text.trimEnd().split("\n") }], warnings: [] };
     },
     write_draft: ({ root, chat, draft }) => {
-      keep(root, chat, { kind: "document", text: (draft as DocumentDraft).path, citations: [], at: now() });
+      const path = (draft as DocumentDraft).path;
+      keep(root, chat, { kind: "document", text: path, citations: [], at: now() });
+      made(root, { kind: "document", path, chat: String(chat), deletable: false });
       return null;
     },
     write_edits: ({ root, chat, proposal }): EditsWritten => {
@@ -401,7 +480,36 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     cancel_edits: () => null,
     media_supported: () => true,
-    media_state: () => ({ infographic: null, podcast: null, video: null, generating: null }),
+    media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
+    infographic: ({ root }) => makeMedia(root, "infographic"),
+    podcast: ({ root }) => makeMedia(root, "podcast"),
+    video: ({ root }) => makeMedia(root, "video"),
+    project_feed: ({ root }): FeedItem[] =>
+      [...feedOf(root)]
+        .sort((a, b) => b.made - a.made)
+        .map(({ made: moment, ...item }) => ({ ...item, at: localRfc3339(new Date(moment)) })),
+    delete_feed_item: ({ root, kind, path }) => {
+      const item = feedOf(root).find((one) => one.kind === kind && one.path === path);
+      if (!item?.deletable) throw { kind: "refused", message: "Этот элемент ленты удалить нельзя" };
+      feedByRoot.set(
+        String(root),
+        feedOf(root).filter((one) => one !== item),
+      );
+      if (kind === "summary") {
+        for (const chat of chatsOf(root)) {
+          for (const remark of chat.remarks) if (remark.file === path) remark.file_deleted = true;
+        }
+      }
+      return null;
+    },
+    open_created: ({ path, kind }): DocumentView => ({
+      path: String(path),
+      kind: kind === "report" ? "report" : "docs",
+      page: null,
+      before: `# ${String(path)}\n\nДемонстрационный файл браузерного режима.\n`,
+      marked: null,
+      after: "",
+    }),
     "plugin:dialog|open": () => OTHER_ROOT,
   };
 

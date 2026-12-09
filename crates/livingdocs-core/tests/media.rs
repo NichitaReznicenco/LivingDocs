@@ -2,8 +2,9 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
+use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
 use common::built_at;
 use common::denying::Denying;
 use common::signed_in::SignedIn;
@@ -49,6 +50,24 @@ fn project(name: &str) -> (tempfile::TempDir, PathBuf) {
     )
     .unwrap();
     (dir, root)
+}
+
+fn at() -> DateTime<FixedOffset> {
+    at_time(NOON)
+}
+
+/// The machine's local time, as media files are named by it.
+fn at_time(local: &str) -> DateTime<FixedOffset> {
+    let time = NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M:%S").unwrap();
+    Local
+        .from_local_datetime(&time)
+        .earliest()
+        .unwrap()
+        .fixed_offset()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 fn synced(root: &Path, provider: &dyn NotebookProvider, app: &App) {
@@ -128,7 +147,7 @@ impl MediaGenerator for UntouchableMedia {
 }
 
 #[test]
-fn infographic_of_a_synced_project_is_kept_in_the_media_store() {
+fn infographic_of_a_synced_project_is_kept_in_the_media_store_named_by_its_time() {
     let app = app();
     let (_project, root) = project("LivingDocs");
     let provider = FakeProvider::new();
@@ -140,24 +159,13 @@ fn infographic_of_a_synced_project_is_kept_in_the_media_store() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
 
     assert!(path.starts_with(&app.media_dir), "{}", path.display());
-    assert_eq!(path.file_name().unwrap(), "infographic.png");
+    assert_eq!(file_name(&path), "infographic-2026-12-09-120000.png");
     assert!(fs::read(&path).unwrap().starts_with(PNG_SIGNATURE));
-    assert_eq!(
-        project_media(
-            &root,
-            MediaKind::Infographic,
-            &provider,
-            &app.manifests,
-            &app.media
-        )
-        .unwrap(),
-        path,
-        "the same project keeps one infographic"
-    );
 }
 
 #[test]
@@ -173,6 +181,7 @@ fn podcast_of_a_synced_project_is_kept_as_m4a_beside_the_infographic() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
     let infographic = project_media(
@@ -181,10 +190,11 @@ fn podcast_of_a_synced_project_is_kept_as_m4a_beside_the_infographic() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
 
-    assert_eq!(podcast.file_name().unwrap(), "podcast.m4a");
+    assert_eq!(file_name(&podcast), "podcast-2026-12-09-120000.m4a");
     assert_eq!(podcast.parent(), infographic.parent());
     assert_eq!(&fs::read(&podcast).unwrap()[4..8], MP4_FILE_TYPE_BOX);
     let kept = app
@@ -207,6 +217,7 @@ fn video_of_a_synced_project_is_kept_as_mp4_beside_the_podcast() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
     let podcast = project_media(
@@ -215,10 +226,11 @@ fn video_of_a_synced_project_is_kept_as_mp4_beside_the_podcast() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
 
-    assert_eq!(video.file_name().unwrap(), "video.mp4");
+    assert_eq!(file_name(&video), "video-2026-12-09-120000.mp4");
     assert_eq!(video.parent(), podcast.parent());
     assert_eq!(&fs::read(&video).unwrap()[4..8], MP4_FILE_TYPE_BOX);
     assert_ne!(fs::read(&video).unwrap(), fs::read(&podcast).unwrap());
@@ -235,7 +247,15 @@ fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
     let (_project, root) = project("LivingDocs");
     let fake = FakeProvider::new();
     synced(&root, &fake, &app);
-    let path = project_media(&root, MediaKind::Podcast, &fake, &app.manifests, &app.media).unwrap();
+    let path = project_media(
+        &root,
+        MediaKind::Podcast,
+        &fake,
+        &app.manifests,
+        &app.media,
+        at(),
+    )
+    .unwrap();
     let previous = fs::read(&path).unwrap();
     let broken = WithMedia {
         fake: &fake,
@@ -248,6 +268,7 @@ fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
         &broken,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap_err();
 
@@ -257,7 +278,7 @@ fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(leftovers, vec!["podcast.m4a"]);
+    assert_eq!(leftovers, vec![path.file_name().unwrap().to_owned()]);
 }
 
 #[test]
@@ -275,6 +296,7 @@ fn each_project_has_its_own_infographic() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
     let second_path = project_media(
@@ -283,6 +305,7 @@ fn each_project_has_its_own_infographic() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
 
@@ -305,6 +328,7 @@ fn project_never_synced_is_not_synced_and_the_provider_is_not_asked() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     );
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
@@ -322,6 +346,7 @@ fn failed_generation_keeps_the_previous_infographic_and_leaves_no_partial_file()
         &fake,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
     let previous = fs::read(&path).unwrap();
@@ -336,6 +361,7 @@ fn failed_generation_keeps_the_previous_infographic_and_leaves_no_partial_file()
         &broken,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap_err();
 
@@ -345,7 +371,7 @@ fn failed_generation_keeps_the_previous_infographic_and_leaves_no_partial_file()
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(leftovers, vec!["infographic.png"]);
+    assert_eq!(leftovers, vec![path.file_name().unwrap().to_owned()]);
 }
 
 #[test]
@@ -365,6 +391,7 @@ fn provider_without_media_is_reported_unsupported() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     );
 
     assert!(
@@ -389,6 +416,7 @@ fn notebook_gone_from_the_provider_is_not_synced() {
         &restarted,
         &app.manifests,
         &app.media,
+        at(),
     );
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
@@ -419,6 +447,7 @@ fn generated_infographic_is_found_again_with_the_time_it_was_made() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
 
@@ -428,10 +457,7 @@ fn generated_infographic_is_found_again_with_the_time_it_was_made() {
         .expect("the generated infographic is kept");
 
     assert_eq!(kept.path, path);
-    let age = SystemTime::now()
-        .duration_since(kept.made_at)
-        .unwrap_or_default();
-    assert!(age < Duration::from_secs(60), "made {age:?} ago");
+    assert_eq!(kept.made_at, SystemTime::from(at()));
 }
 
 #[test]
@@ -447,6 +473,7 @@ fn another_project_does_not_see_the_infographic() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     )
     .unwrap();
 
@@ -462,7 +489,12 @@ fn folder_in_place_of_the_image_is_not_an_infographic() {
     let app = app();
     let (_project, root) = project("LivingDocs");
     let key = project_key(&root).unwrap();
-    fs::create_dir_all(app.media.path(&key, MediaKind::Infographic)).unwrap();
+    fs::create_dir_all(
+        app.media
+            .dir(&key)
+            .join("infographic-2026-12-09-120000.png"),
+    )
+    .unwrap();
 
     assert_eq!(app.media.kept(&key, MediaKind::Infographic), None);
 }
@@ -473,10 +505,9 @@ fn image_that_cannot_be_put_in_place_leaves_no_partial_file() {
     let (_project, root) = project("LivingDocs");
     let provider = FakeProvider::new();
     synced(&root, &provider, &app);
-    let kept = app
-        .media
-        .path(&fs::canonicalize(&root).unwrap(), MediaKind::Infographic);
-    fs::create_dir_all(kept.join("blocker")).unwrap();
+    let folder = app.media.dir(&project_key(&root).unwrap());
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    fs::write(&folder, b"not a folder").unwrap();
 
     let result = project_media(
         &root,
@@ -484,13 +515,14 @@ fn image_that_cannot_be_put_in_place_leaves_no_partial_file() {
         &provider,
         &app.manifests,
         &app.media,
+        at(),
     );
 
     assert!(
         matches!(result, Err(SyncError::MediaStore(_))),
         "{result:?}"
     );
-    assert!(!kept.with_extension("png.part").exists());
+    assert_eq!(fs::read(&folder).unwrap(), b"not a folder");
 }
 
 #[test]
@@ -511,6 +543,7 @@ fn media_of_a_notebook_lost_under_another_account_names_both_accounts() {
         &colleague,
         &app.manifests,
         &app.media,
+        at(),
     );
 
     assert!(
@@ -537,6 +570,7 @@ fn infographic_of_a_denied_notebook(account: &str) -> Result<PathBuf, SyncError>
         &SignedIn::as_email(account, &denying),
         &app.manifests,
         &app.media,
+        at(),
     )
 }
 
@@ -579,6 +613,7 @@ fn media_of_a_notebook_lost_under_the_same_account_asks_to_sync_again() {
         &owner,
         &app.manifests,
         &app.media,
+        at(),
     );
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
@@ -623,7 +658,7 @@ fn generation_failure(kind: MediaKind, media: &(dyn MediaGenerator + Sync)) -> S
         media: Some(media),
     };
 
-    project_media(&root, kind, &provider, &app.manifests, &app.media)
+    project_media(&root, kind, &provider, &app.manifests, &app.media, at())
         .unwrap_err()
         .to_string()
 }
@@ -690,4 +725,169 @@ fn not_generated_without_login_is_still_an_unavailable_notebook() {
         message.starts_with("Блокнот недоступен: вход в Gemini Notebook истёк"),
         "{message}"
     );
+}
+
+fn generate(
+    app: &App,
+    root: &Path,
+    provider: &FakeProvider,
+    kind: MediaKind,
+    time: &str,
+) -> PathBuf {
+    project_media(
+        root,
+        kind,
+        provider,
+        &app.manifests,
+        &app.media,
+        at_time(time),
+    )
+    .unwrap()
+}
+
+const NOON: &str = "2026-12-09T12:00:00";
+
+#[test]
+fn two_videos_two_days_apart_are_both_kept_and_listed_newest_first() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+    let key = project_key(&root).unwrap();
+
+    let first = generate(
+        &app,
+        &root,
+        &provider,
+        MediaKind::Video,
+        "2026-12-08T18:30:00",
+    );
+    let second = generate(
+        &app,
+        &root,
+        &provider,
+        MediaKind::Video,
+        "2026-12-09T09:05:07",
+    );
+
+    assert_eq!(file_name(&first), "video-2026-12-08-183000.mp4");
+    assert_eq!(file_name(&second), "video-2026-12-09-090507.mp4");
+    assert!(first.is_file() && second.is_file());
+    let listed: Vec<(MediaKind, PathBuf)> = app
+        .media
+        .list(&key)
+        .into_iter()
+        .map(|media| (media.kind, media.path))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            (MediaKind::Video, second.clone()),
+            (MediaKind::Video, first)
+        ]
+    );
+    assert_eq!(app.media.kept(&key, MediaKind::Video).unwrap().path, second);
+}
+
+#[test]
+fn two_generations_in_the_same_second_keep_both_files() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+
+    let first = generate(&app, &root, &provider, MediaKind::Podcast, NOON);
+    let second = generate(&app, &root, &provider, MediaKind::Podcast, NOON);
+
+    assert_eq!(file_name(&first), "podcast-2026-12-09-120000.m4a");
+    assert_eq!(file_name(&second), "podcast-2026-12-09-120000-2.m4a");
+    assert_eq!(app.media.list(&project_key(&root).unwrap()).len(), 2);
+}
+
+#[test]
+fn media_kept_by_an_earlier_version_is_listed_beside_the_new() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+    let key = project_key(&root).unwrap();
+    let folder = app.media.dir(&key);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("video.mp4"), b"....ftyp old").unwrap();
+    fs::write(folder.join("notes.txt"), b"not media").unwrap();
+    fs::write(folder.join("video-2026-12-09-120000.mp4.part"), b"cut off").unwrap();
+
+    let new = generate(
+        &app,
+        &root,
+        &provider,
+        MediaKind::Video,
+        "2026-12-09T13:00:00",
+    );
+
+    let mut listed: Vec<String> = app
+        .media
+        .list(&key)
+        .iter()
+        .map(|media| file_name(&media.path))
+        .collect();
+    listed.sort();
+    assert_eq!(listed, vec![file_name(&new), "video.mp4".to_string()]);
+    assert!(
+        app.media
+            .list(&key)
+            .iter()
+            .all(|media| media.kind == MediaKind::Video)
+    );
+}
+
+#[test]
+fn deleting_media_removes_its_file_and_leaves_the_others() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+    let key = project_key(&root).unwrap();
+    let gone = generate(&app, &root, &provider, MediaKind::Video, NOON);
+    let stays = generate(&app, &root, &provider, MediaKind::Podcast, NOON);
+
+    app.media.delete(&key, &gone).unwrap();
+
+    assert!(!gone.exists());
+    assert!(stays.is_file());
+    let listed: Vec<PathBuf> = app
+        .media
+        .list(&key)
+        .into_iter()
+        .map(|media| media.path)
+        .collect();
+    assert_eq!(listed, vec![stays]);
+}
+
+#[test]
+fn deleting_a_file_that_is_not_this_projects_media_is_refused_and_touches_nothing() {
+    let app = app();
+    let provider = FakeProvider::new();
+    let (_one, first) = project("LivingDocs");
+    let (_two, second) = project("Other");
+    synced(&first, &provider, &app);
+    synced(&second, &provider, &app);
+    let others = generate(&app, &second, &provider, MediaKind::Video, NOON);
+    let key = project_key(&first).unwrap();
+    let context = first.join("CONTEXT.md");
+
+    for path in [
+        others.clone(),
+        context.clone(),
+        app.media.dir(&key).join("video-x.mp4"),
+    ] {
+        let result = app.media.delete(&key, &path);
+        assert!(
+            matches!(result, Err(SyncError::Refused(_))),
+            "{}: {result:?}",
+            path.display()
+        );
+    }
+    assert!(others.is_file());
+    assert!(context.is_file());
 }

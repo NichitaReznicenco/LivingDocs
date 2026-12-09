@@ -101,6 +101,10 @@ export type Remark = {
   citations: Citation[];
   at: string;
   sources?: AnswerSource[];
+  /** The file a summary was saved in, relative to the project; absent when it could not be saved. */
+  file?: string;
+  /** Present and true when `file` is no longer in the project: found anew on every read. */
+  file_deleted?: boolean;
 };
 
 /** One chat of the project as the app keeps it, so it outlives the window. */
@@ -394,7 +398,7 @@ export function askInDiscussion(root: string, chat: string, question: string): P
 }
 
 /** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
-export type ProjectSummary = { answer: ChatAnswer; warnings: string[] };
+export type ProjectSummary = { answer: ChatAnswer; warnings: string[]; path: string | null };
 
 /**
  * Asks the notebook for the summary of the project, the latest mismatch report put into the discussion materials
@@ -534,6 +538,36 @@ export function mediaState(root: string): Promise<MediaState> {
 
 export function mediaSupported(): Promise<boolean> {
   return invoke<boolean>("media_supported");
+}
+
+export type FeedKind = "infographic" | "podcast" | "video" | "report" | "summary" | "document";
+
+/**
+ * One thing made in the project. `path` is a media file's own path on disk (played through the asset protocol), or
+ * the file's path relative to the project; `at` is when it was made (RFC 3339, local time); `chat` is the chat a
+ * summary or a document came from while that chat is there; a document is never `deletable`.
+ */
+export type FeedItem = {
+  kind: FeedKind;
+  path: string;
+  at: string;
+  chat: string | null;
+  deletable: boolean;
+};
+
+/** Everything made in the project, newest first, read anew from disk each time. */
+export function projectFeed(root: string): Promise<FeedItem[]> {
+  return invoke<FeedItem[]>("project_feed", { root });
+}
+
+/** Deletes media from the app's data, or a report's or summary's file from the project; a document is refused. */
+export function deleteFeedItem(root: string, kind: FeedKind, path: string): Promise<void> {
+  return invoke<void>("delete_feed_item", { root, kind, path });
+}
+
+/** A report or a summary of the feed, whole. */
+export function openCreated(root: string, kind: FeedKind, path: string): Promise<DocumentView> {
+  return invoke<DocumentView>("open_created", { root, kind, path });
 }
 
 /** Normalizes an invoke rejection: a serialized CommandError or anything else. */

@@ -1,0 +1,373 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { CommandError, DocumentView, FeedItem, MediaFile, MediaState } from "./api";
+import { FeedPanel } from "./FeedPanel";
+import { Call, callsOf, mockWindow } from "./test-backend";
+
+const ROOT = "D:\\LivingDocs";
+
+const video = (path: string, at: string): FeedItem => ({ kind: "video", path, at, chat: null, deletable: true });
+const summary = (path: string, chat: string | null): FeedItem => ({
+  kind: "summary",
+  path,
+  at: "2026-12-09T10:41:00+02:00",
+  chat,
+  deletable: true,
+});
+const report: FeedItem = {
+  kind: "report",
+  path: "docs/mismatches/2026-12-09-0930.md",
+  at: "2026-12-09T09:30:00+02:00",
+  chat: null,
+  deletable: true,
+};
+const document_: FeedItem = {
+  kind: "document",
+  path: "docs/decision.md",
+  at: "2026-12-09T08:15:00+02:00",
+  chat: "1",
+  deletable: false,
+};
+const todayVideo = video("C:\\data\\media\\video-2026-12-09-120000.mp4", "2026-12-09T12:00:00+02:00");
+const yesterdayVideo = video("C:\\data\\media\\video-2026-12-08-120000.mp4", "2026-12-08T12:00:00+02:00");
+const earlierVideo = video("C:\\data\\media\\video-2026-12-07-090000.mp4", "2026-12-07T09:00:00+02:00");
+
+const noMedia: MediaState = { infographic: null, podcast: null, video: null, generating: null };
+const viewOf = (path: string): DocumentView => ({ path, kind: "report", page: null, before: "Текст файла", marked: null, after: "" });
+
+function mockFeed(feed: () => FeedItem[] | Promise<FeedItem[]>, extra: Record<string, (args: Record<string, unknown>) => unknown> = {}): Call[] {
+  return mockWindow({ project_feed: feed, ...extra });
+}
+
+function renderPanel(props: Partial<Parameters<typeof FeedPanel>[0]> = {}) {
+  return render(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} {...props} />);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-09T15:00:00+02:00"));
+  mockConvertFileSrc("windows");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("FeedPanel", () => {
+  it("groups what was made into «Сегодня» and «Раньше», each card with its kind, name and time", async () => {
+    mockFeed(() => [report, summary("docs/summaries/2026-12-09-1041.md", null), yesterdayVideo]);
+    renderPanel();
+
+    const today = await screen.findByRole("group", { name: "Сегодня" });
+    const earlier = screen.getByRole("group", { name: "Раньше" });
+
+    expect(within(today).getByText("2026-12-09-0930.md")).toBeInTheDocument();
+    expect(within(today).getByText("10:41")).toBeInTheDocument();
+    expect(within(today).getByText("Сводка")).toBeInTheDocument();
+    expect(within(earlier).getByText("Видео")).toBeInTheDocument();
+    expect(within(earlier).getByText("08.12 12:00")).toBeInTheDocument();
+  });
+
+  it("leaves an empty group out and tells an empty feed what it will hold", async () => {
+    mockFeed(() => [yesterdayVideo]);
+    const { unmount } = renderPanel();
+    await screen.findByRole("group", { name: "Раньше" });
+    expect(screen.queryByRole("group", { name: "Сегодня" })).not.toBeInTheDocument();
+    unmount();
+
+    mockFeed(() => []);
+    renderPanel();
+    expect(await screen.findByText(/Здесь появится всё, что вы создадите/)).toBeInTheDocument();
+  });
+
+  it("keeps both videos of two days in the feed (С5а)", async () => {
+    mockFeed(() => [todayVideo, yesterdayVideo, earlierVideo]);
+    renderPanel();
+
+    expect(await screen.findAllByRole("button", { name: /^Открыть: Видео/ })).toHaveLength(3);
+  });
+
+  it("shows a failed read as an alert without falling over", async () => {
+    mockFeed(() => Promise.reject({ kind: "internal", message: "Диск недоступен" } satisfies CommandError));
+    renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Диск недоступен");
+  });
+
+  it("drops a card that is gone from the next answer without an error (С7)", async () => {
+    let items = [report, summary("docs/summaries/2026-12-09-1041.md", null)];
+    mockFeed(() => items);
+    const { rerender } = renderPanel({ refresh: 0 });
+    expect(await screen.findByText("2026-12-09-1041.md")).toBeInTheDocument();
+
+    items = [report];
+    rerender(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} refresh={1} />);
+
+    await vi.waitFor(() => expect(screen.queryByText("2026-12-09-1041.md")).not.toBeInTheDocument());
+    expect(screen.getByText("2026-12-09-0930.md")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  describe("deleting", () => {
+    it("asks first and warns that a summary's file leaves the project, then deletes it and reads the feed again", async () => {
+      let items = [summary("docs/summaries/2026-12-09-1041.md", "1")];
+      const calls = mockFeed(() => items, {
+        delete_feed_item: () => {
+          items = [];
+          return null;
+        },
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Удалить" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(dialog).toHaveTextContent("Вы точно уверены?");
+      expect(dialog).toHaveTextContent("Файл будет удалён из проекта");
+      expect(callsOf(calls, "delete_feed_item")).toHaveLength(0);
+
+      await user.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+      await vi.waitFor(() => expect(screen.queryByText("2026-12-09-1041.md")).not.toBeInTheDocument());
+      expect(callsOf(calls, "delete_feed_item")).toEqual([
+        { root: ROOT, kind: "summary", path: "docs/summaries/2026-12-09-1041.md" },
+      ]);
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+
+    it("tells a media file leaves the app's data", async () => {
+      mockFeed(() => [todayVideo]);
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Удалить" }));
+
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent("данных приложения");
+    });
+
+    it("does not delete when the person cancels", async () => {
+      const calls = mockFeed(() => [report]);
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Удалить" }));
+      await user.click(await screen.findByRole("button", { name: "Отмена" }));
+
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(callsOf(calls, "delete_feed_item")).toHaveLength(0);
+    });
+
+    it("has no «Удалить» on a document", async () => {
+      mockFeed(() => [document_]);
+      renderPanel();
+
+      await screen.findByText("decision.md");
+      expect(screen.queryByRole("button", { name: "Удалить" })).not.toBeInTheDocument();
+    });
+
+    it("shows a refused delete as an alert", async () => {
+      mockFeed(() => [report], {
+        delete_feed_item: () => Promise.reject({ kind: "internal", message: "Файл занят" } satisfies CommandError),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Удалить" }));
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Файл занят");
+    });
+  });
+
+  describe("opening a card", () => {
+    it("opens a summary's chat when it has one", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "7")]);
+      const onOpenChat = vi.fn();
+      const user = userEvent.setup();
+      renderPanel({ onOpenChat });
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
+
+      expect(onOpenChat).toHaveBeenCalledWith("7");
+    });
+
+    it("opens a summary without a chat as a whole file", async () => {
+      const calls = mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", null)], {
+        open_created: ({ path }) => viewOf(path as string),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
+
+      expect(await screen.findByRole("dialog")).toHaveTextContent("Текст файла");
+      expect(callsOf(calls, "open_created")).toEqual([
+        { root: ROOT, kind: "summary", path: "docs/summaries/2026-12-09-1041.md" },
+      ]);
+    });
+
+    it("opens a report through the app's reader", async () => {
+      const calls = mockFeed(() => [report], { open_created: ({ path }) => viewOf(path as string) });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сверка/ }));
+
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+      expect(callsOf(calls, "open_created")).toEqual([{ root: ROOT, kind: "report", path: report.path }]);
+    });
+
+    it("opens a document in the file viewer", async () => {
+      const calls = mockFeed(() => [document_], { open_file: ({ path }) => viewOf(path as string) });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Документ/ }));
+
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+      expect(callsOf(calls, "open_file")).toEqual([{ root: ROOT, path: "docs/decision.md" }]);
+    });
+
+    it("plays a video in a window that Escape closes", async () => {
+      mockFeed(() => [todayVideo]);
+      const user = userEvent.setup();
+      const { container } = renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Видео/ }));
+
+      const player = await screen.findByRole("dialog");
+      const element = container.ownerDocument.querySelector("video");
+      expect(element).not.toBeNull();
+      expect(element?.getAttribute("src")).toContain("video-2026-12-09-120000.mp4");
+      expect(player).toBeInTheDocument();
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("making media", () => {
+    it("runs one generation at a time and shows it as the first line with its time", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      let release: (file: MediaFile) => void = () => {};
+      const calls = mockFeed(() => [], { video: () => new Promise<MediaFile>((resolve) => (release = resolve)) });
+      renderPanel();
+      await act(async () => {});
+
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {
+        vi.advanceTimersByTime(42_000);
+      });
+
+      expect(screen.getByRole("status")).toHaveTextContent("Видео генерируется — обычно 5–15 минут · 0:42");
+      expect(screen.getByRole("button", { name: "Подкаст" })).toBeDisabled();
+      expect(callsOf(calls, "video")).toEqual([{ root: ROOT }]);
+
+      await act(async () => release({ path: "C:\\data\\video.mp4", made_at: "2026-12-09T15:00:00+02:00" }));
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(callsOf(calls, "project_feed").length).toBeGreaterThanOrEqual(2);
+    });
+
+    it("names the kinds in full for those who hear the short buttons", async () => {
+      mockFeed(() => []);
+      renderPanel();
+
+      expect(await screen.findByRole("button", { name: "Инфографика" })).toHaveTextContent("Инфо");
+    });
+
+    it("explains a hit limit as an alert", async () => {
+      mockFeed(() => [], {
+        podcast: () => Promise.reject({ kind: "provider", message: "Gemini Notebook исчерпал лимит генерации" } satisfies CommandError),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Подкаст" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("исчерпал лимит генерации");
+      expect(screen.getByRole("button", { name: "Подкаст" })).toBeEnabled();
+    });
+
+    it("hints to sync first when the project is not synced", async () => {
+      mockFeed(() => [], {
+        infographic: () =>
+          Promise.reject({ kind: "not_synced", message: "Проект ещё не синхронизирован" } satisfies CommandError),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Инфографика" }));
+
+      expect(await screen.findByRole("status")).toHaveTextContent("Проект ещё не синхронизирован");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("picks up a generation started before the window was reloaded and reads the feed when it ends", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let generating: MediaState["generating"] = "podcast";
+      const calls = mockFeed(() => [], { media_state: () => ({ ...noMedia, generating }) });
+      renderPanel();
+      await act(async () => {});
+
+      expect(screen.getByRole("status")).toHaveTextContent("Подкаст генерируется");
+      expect(screen.getByRole("button", { name: "Видео" })).toBeDisabled();
+
+      generating = null;
+      const feedReads = callsOf(calls, "project_feed").length;
+      await act(async () => {
+        vi.advanceTimersByTime(3_100);
+      });
+
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      expect(callsOf(calls, "project_feed").length).toBeGreaterThan(feedReads);
+    });
+
+    it("has no media buttons when the provider cannot make media", async () => {
+      mockFeed(() => [], { media_supported: () => false });
+      renderPanel();
+
+      await screen.findByText(/Здесь появится всё/);
+      await act(async () => {});
+      expect(screen.queryByRole("button", { name: "Видео" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Инфографика" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("what is running in the chat", () => {
+    it("puts it first, above the days", async () => {
+      mockFeed(() => [report]);
+      renderPanel({ running: "Сводка — Блокнот составляет сводку…" });
+
+      const line = await screen.findByRole("status");
+      expect(line).toHaveTextContent("Сводка — Блокнот составляет сводку…");
+      const first = document.querySelector(".feed-body")?.firstElementChild;
+      expect(first).toBe(line);
+    });
+
+    it("reads the feed again when the window asks", async () => {
+      const calls = mockFeed(() => []);
+      const { rerender } = renderPanel({ refresh: 0 });
+      await screen.findByText(/Здесь появится всё/);
+      const reads = callsOf(calls, "project_feed").length;
+
+      rerender(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} refresh={1} />);
+
+      await vi.waitFor(() => expect(callsOf(calls, "project_feed").length).toBe(reads + 1));
+    });
+  });
+
+  it("hands the slot of the action row out as an element", async () => {
+    mockFeed(() => []);
+    const slot = vi.fn();
+    renderPanel({ actionsSlot: slot });
+
+    await screen.findByText(/Здесь появится всё/);
+    expect(slot).toHaveBeenCalledWith(expect.any(HTMLElement));
+    expect(slot.mock.calls[0][0]).toHaveClass("feed-actions-slot");
+  });
+});

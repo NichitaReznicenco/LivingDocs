@@ -290,6 +290,8 @@ pub fn write_accepted(
             at: at.to_rfc3339(),
             rejected,
             sources: Vec::new(),
+            file: None,
+            file_deleted: false,
         }],
     )?;
     Ok(EditsWritten {
