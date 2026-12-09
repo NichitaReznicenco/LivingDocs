@@ -1,0 +1,88 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
+
+import type { Accounts, ConsentState, KnowledgeStatus, Settings } from "./api";
+
+/** Test-only: the backend the whole window talks to, each command overridable by a test. */
+export type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
+export type Call = { cmd: string; args: unknown };
+
+export const PROJECT = "D:\\LivingDocs";
+export const FAKE_SETTINGS: Settings = { provider: "fake", notebooklm_path: null, theme: "system" };
+export const REAL_SETTINGS: Settings = { provider: "notebooklm", notebooklm_path: null, theme: "system" };
+export const GIVEN: ConsentState = { allowed: true, answered: true, problem: null };
+export const REFUSED: ConsentState = { allowed: false, answered: true, problem: null };
+export const UNASKED: ConsentState = { allowed: false, answered: false, problem: null };
+
+export const FRESH: KnowledgeStatus = {
+  state: "fresh",
+  summary: { project: "LivingDocs", packages: [{ name: "Обзор проекта", kind: "docs", status: "unchanged", source_id: "s1" }] },
+  error: null,
+  finished_at: "2026-12-09T10:41:00+02:00",
+};
+
+export const SIGNED_IN: Accounts = {
+  notebook: { state: "known", email: "me@example.com" },
+  claude_code: { state: "found", version: "2.1.3" },
+};
+
+const consentAnswer = ({ allowed }: Record<string, unknown>): ConsentState => ({
+  allowed: allowed as boolean,
+  answered: true,
+  problem: null,
+});
+
+export const WINDOW: Handlers = {
+  default_project_root: () => PROJECT,
+  get_settings: () => FAKE_SETTINGS,
+  save_settings: () => null,
+  get_consent: () => GIVEN,
+  set_consent: consentAnswer,
+  get_edit_model_consent: () => GIVEN,
+  set_edit_model_consent: consentAnswer,
+  open_project: () => FRESH,
+  knowledge_status: () => FRESH,
+  accounts: () => SIGNED_IN,
+  project_files: () => [],
+  discussion: () => ({ remarks: [] }),
+  latest_report: () => null,
+  analysis_state: () => ({ state: "idle" }),
+  draftable_documents: () => [],
+  discussion_step: () => null,
+  media_supported: () => true,
+  media_state: () => ({ infographic: null, podcast: null, video: null, generating: null }),
+  ask_in_discussion: () => ({ answer: "Ответ блокнота", citations: [] }),
+};
+
+/** Mocks every command of the window; an unknown one throws, so a test sees a command it did not expect. */
+export function mockWindow(handlers: Handlers = {}): Call[] {
+  const calls: Call[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args });
+    const handler = { ...WINDOW, ...handlers }[cmd];
+    if (!handler) throw new Error(`unexpected command ${cmd}`);
+    return handler((args ?? {}) as Record<string, unknown>);
+  });
+  return calls;
+}
+
+export const callsOf = (calls: Call[], cmd: string) => calls.filter((call) => call.cmd === cmd).map((call) => call.args);
+
+/** A `matchMedia` whose `prefers-color-scheme: dark` answer the test sets and changes. */
+export function mockColorScheme(dark: boolean) {
+  const listeners = new Set<(event: { matches: boolean }) => void>();
+  const query = {
+    get matches() {
+      return dark;
+    },
+    media: "(prefers-color-scheme: dark)",
+    addEventListener: (_: string, listener: (event: { matches: boolean }) => void) => listeners.add(listener),
+    removeEventListener: (_: string, listener: (event: { matches: boolean }) => void) => listeners.delete(listener),
+  };
+  window.matchMedia = (() => query) as unknown as typeof window.matchMedia;
+  return {
+    set(next: boolean) {
+      dark = next;
+      listeners.forEach((listener) => listener({ matches: next }));
+    },
+  };
+}

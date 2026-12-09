@@ -60,16 +60,30 @@ pub fn write_edit_model(root: &Path, allowed: bool) -> io::Result<()> {
     write_mark(root, EDIT_MODEL_KEY, allowed)
 }
 
-/// No file or no mark is a plain "no"; a file that cannot be understood is an error, so the
-/// window can name it instead of silently refusing.
-fn read_mark(root: &Path, key: &str) -> Result<bool, ConsentError> {
+/// The person's answer about the notebook: `None` until they said yes or no, so the window
+/// knows whether to ask. The stored file is the same one `read` gives a plain "no" for.
+pub fn read_answer(root: &Path) -> Result<Option<bool>, ConsentError> {
+    read_answer_mark(root, UPLOAD_KEY)
+}
+
+pub fn read_edit_model_answer(root: &Path) -> Result<Option<bool>, ConsentError> {
+    read_answer_mark(root, EDIT_MODEL_KEY)
+}
+
+fn read_answer_mark(root: &Path, key: &str) -> Result<Option<bool>, ConsentError> {
     match read_settings(root)?.get(key) {
-        None => Ok(false),
-        Some(Value::Bool(allowed)) => Ok(*allowed),
+        None => Ok(None),
+        Some(Value::Bool(allowed)) => Ok(Some(*allowed)),
         Some(other) => Err(ConsentError(format!(
             "«{key}» должно быть true или false, а не {other}"
         ))),
     }
+}
+
+/// No file or no mark is a plain "no"; a file that cannot be understood is an error, so the
+/// window can name it instead of silently refusing.
+fn read_mark(root: &Path, key: &str) -> Result<bool, ConsentError> {
+    read_answer_mark(root, key).map(|answer| answer.unwrap_or(false))
 }
 
 /// Changes the mark alone: whatever else the file holds stays. A withdrawal is written too, never

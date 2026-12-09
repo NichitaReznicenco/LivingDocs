@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod auto_sync;
 pub mod bounded_process;
 pub mod chat;
 mod citing;

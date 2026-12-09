@@ -1,3 +1,4 @@
+mod auto_sync;
 mod background;
 mod cli;
 mod commands;
@@ -74,13 +75,19 @@ fn app_data_dir(identifier: &str) -> Option<PathBuf> {
 
 fn run_window(context: tauri::Context<tauri::Wry>) {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            app.manage(Arc::new(AppState::new(&data_dir)));
+            let state = Arc::new(AppState::new(&data_dir));
+            AppState::run_auto_sync(Arc::clone(&state));
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::default_project_root,
+            commands::open_project,
+            commands::knowledge_status,
+            commands::accounts,
             commands::sync,
             commands::notebook_freshness,
             commands::project_files,

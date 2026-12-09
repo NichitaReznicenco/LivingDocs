@@ -888,7 +888,7 @@ fn a_notebook_behind_the_project_is_marked_with_the_commits_it_lacks() {
         behind.warnings,
         vec![
             "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних \
-             изменениях — нажмите «Синхронизировать»"
+             изменениях — дождитесь «Знания актуальны» в шапке чата и повторите"
                 .to_string()
         ]
     );
@@ -969,7 +969,7 @@ fn a_notebook_synced_on_a_later_commit_than_the_one_checked_out_is_marked_withou
         summary.warnings,
         vec![
             "Блокнот собран не по текущему коммиту: сводка может не знать о последних \
-             изменениях — нажмите «Синхронизировать»"
+             изменениях — дождитесь «Знания актуальны» в шапке чата и повторите"
                 .to_string()
         ]
     );

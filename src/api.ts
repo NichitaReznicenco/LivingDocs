@@ -30,9 +30,13 @@ export type SyncSummary = {
   packages: PackageSummary[];
 };
 
+/** `system` follows the OS; the quick switch beside the profile picks light or dark. */
+export type Theme = "system" | "light" | "dark";
+
 export type Settings = {
   provider: "fake" | "notebooklm";
   notebooklm_path: string | null;
+  theme: Theme;
 };
 
 /** The PDF and its 1-based page a citation quotes. */
@@ -60,9 +64,11 @@ export type Citation = {
   report?: CitedReport;
 };
 
+/** `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out. */
 export type ChatAnswer = {
   answer: string;
   citations: Citation[];
+  knowledge_may_be_stale?: boolean;
 };
 
 /**
@@ -222,8 +228,50 @@ export type CommandError = {
   message: string;
 };
 
-/** Whether the project lets its files go to the real notebook; `problem` tells why its consent file could not be read. */
-export type ConsentState = { allowed: boolean; problem: string | null };
+/**
+ * Whether the project lets its files go to the real notebook; `answered` is false until the person said yes or no,
+ * `problem` tells why its consent file could not be read.
+ */
+export type ConsentState = { allowed: boolean; answered: boolean; problem: string | null };
+
+/**
+ * What the window knows of the open project's knowledge in the notebook: `idle` before the first sync, `syncing`
+ * while one runs (the window's own or the `Stop` hook's), `fresh` after a sync, `not_sent` without the notebook
+ * consent, `failed` after a failed sync. `summary` and `finished_at` are of the last finished sync, `error` of the
+ * failed one.
+ */
+export type KnowledgeStatus = {
+  state: "idle" | "syncing" | "fresh" | "not_sent" | "failed";
+  summary: SyncSummary | null;
+  error: CommandError | null;
+  finished_at: string | null;
+};
+
+/** Opens the project in the window: syncs it at once and then after each quiet pause in its files. */
+export function openProject(root: string): Promise<KnowledgeStatus> {
+  return invoke<KnowledgeStatus>("open_project", { root });
+}
+
+export function knowledgeStatus(root: string): Promise<KnowledgeStatus> {
+  return invoke<KnowledgeStatus>("knowledge_status", { root });
+}
+
+/** The accounts the app works through, read-only: logging in happens in a terminal. */
+export type Accounts = {
+  notebook: { state: "known"; email: string } | { state: "unknown" } | { state: "not_supported" };
+  claude_code: { state: "found"; version: string } | { state: "missing" };
+};
+
+export function accounts(): Promise<Accounts> {
+  return invoke<Accounts>("accounts");
+}
+
+/** The system folder picker; null when the person closes it without choosing. */
+export async function pickFolder(): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: true, multiple: false });
+  return typeof picked === "string" ? picked : null;
+}
 
 export function getConsent(root: string): Promise<ConsentState> {
   return invoke<ConsentState>("get_consent", { root });

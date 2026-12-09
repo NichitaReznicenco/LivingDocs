@@ -1,6 +1,6 @@
-import { SyncPanel } from "./SyncPanel";
+import { Shell } from "./Shell";
 import "./App.css";
 
 export default function App() {
-  return <SyncPanel />;
+  return <Shell />;
 }

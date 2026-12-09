@@ -101,6 +101,24 @@ describe("ChatPanel", () => {
     expect(screen.getByText("Что такое манифест?")).toBeInTheDocument();
   });
 
+  it("marks an answer given after a failed sync as maybe stale, and only that one", async () => {
+    mockAsk((question) => ({
+      answer: `Ответ на «${question}»`,
+      citations: [],
+      knowledge_may_be_stale: question === "Что такое пакет?",
+    }));
+    const user = renderPanel();
+
+    await ask(user, "Что такое пакет?");
+    await screen.findByText("Ответ на «Что такое пакет?»");
+    await ask(user, "Что такое манифест?");
+    await screen.findByText("Ответ на «Что такое манифест?»");
+
+    const [stale, fresh] = screen.getAllByRole("listitem").filter((item) => item.classList.contains("chat-turn"));
+    expect(within(stale).getByText(/Знания могли устареть/)).toBeInTheDocument();
+    expect(within(fresh).queryByText(/Знания могли устареть/)).not.toBeInTheDocument();
+  });
+
   it("shows a provider error in the chat next to its question", async () => {
     mockAsk(() => {
       const error: CommandError = { kind: "provider", message: "Блокнот недоступен: нет связи с Gemini Notebook" };
@@ -146,7 +164,7 @@ describe("ChatPanel", () => {
     mockAsk(() => {
       const error: CommandError = {
         kind: "not_synced",
-        message: "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»",
+        message: "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата",
       };
       throw error;
     });
@@ -155,7 +173,7 @@ describe("ChatPanel", () => {
     await ask(user, "Почему ядро на Rust?");
 
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»",
+      "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата",
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -956,7 +974,7 @@ describe("ChatPanel mismatch analysis", () => {
 
   it("shows a kept failure for want of a sync as the hint to sync first, as the chat does", async () => {
     const message =
-      "Анализ остановился на шаге «вопрос 1 из 3: документация заказчика ↔ техническая документация»: Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»";
+      "Анализ остановился на шаге «вопрос 1 из 3: документация заказчика ↔ техническая документация»: Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата";
     mockCommands({ analysis_state: (): AnalysisState => ({ state: "failed", kind: "not_synced", message }) });
     renderPanel();
 
@@ -1281,6 +1299,20 @@ describe("ChatPanel discussion", () => {
     expect(await screen.findByText(/Спросите о проекте/)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(calls).toContainEqual({ cmd: "new_discussion", args: { root: PROJECT } });
+  });
+
+  it("asks «Вы точно уверены?» before a new discussion, and Escape keeps the feed", async () => {
+    const calls = mockCommands({ discussion: () => kept });
+    const user = renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(newDiscussionButton());
+
+    expect(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).toHaveAccessibleDescription(CONFIRM_NEW);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+    expect(calls.filter((call) => call.cmd === "new_discussion")).toEqual([]);
   });
 
   it("keeps a new discussion off while a question waits for its answer", async () => {
@@ -1799,7 +1831,7 @@ describe("ChatPanel project summary", () => {
   });
 
   it("shows how far the notebook is behind the project beside the summary", async () => {
-    const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях — нажмите «Синхронизировать»";
+    const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях — дождитесь «Знания актуальны» в шапке чата и повторите";
     mockCommands({ summarize_project: () => ({ answer: decision, warnings: [behind] }) });
     const user = renderPanel();
 
@@ -1811,7 +1843,7 @@ describe("ChatPanel project summary", () => {
   it("asks to sync first when the project was never synced", async () => {
     const notSynced: CommandError = {
       kind: "not_synced",
-      message: "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»",
+      message: "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата",
     };
     mockCommands({
       summarize_project: () => {
@@ -1974,12 +2006,12 @@ const PROPOSAL: EditProposal = {
 };
 
 const EDITS_WAIT = "Модель правок ищет правки…";
-const editsButton = () => screen.getByRole("button", { name: "Предложить правки" });
+const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
 /** What opening the project reads, which proposing and closing the list must not add to. */
 const READS = ["latest_report", "analysis_state", "discussion", "draftable_documents"];
 
 describe("ChatPanel edits from the discussion", () => {
-  it("keeps «Предложить правки» off in an empty discussion and says why", async () => {
+  it("keeps «Внести договорённости в проект» off in an empty discussion and says why", async () => {
     mockCommands({});
     renderPanel();
     await act(async () => {});
@@ -2383,7 +2415,7 @@ describe("ChatPanel accepting and writing edits", () => {
 });
 
 const EDIT_MODEL_CONSENT_HINT =
-  "Правки недоступны: отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)» под папкой проекта.";
+  "Правки недоступны: отправка в Claude Code запрещена в настройках проекта.";
 const SUBSCRIPTION_NOTE = "Расходует лимит подписки Claude";
 const CANCELLED: CommandError = { kind: "edit_model", message: "Прогон модели правок отменён" };
 
@@ -2392,7 +2424,7 @@ describe("ChatPanel edits by Claude Code", () => {
     vi.useRealTimers();
   });
 
-  it("keeps «Предложить правки» off without the edit model's consent and names where to give it", async () => {
+  it("keeps «Внести договорённости в проект» off without the edit model's consent and names where to give it", async () => {
     mockCommands({ discussion: () => kept });
     render(<ChatPanel root={PROJECT} provider="notebooklm" editModelConsent="missing" />);
     await screen.findByText("Кто выбрал Rust?");
@@ -2401,7 +2433,38 @@ describe("ChatPanel edits by Claude Code", () => {
     expect(editsButton()).toHaveAccessibleDescription(`${SUBSCRIPTION_NOTE} ${EDIT_MODEL_CONSENT_HINT}`);
   });
 
-  it("holds «Предложить правки» without naming a refusal while the edit model's consent is unknown", async () => {
+  it("asks for the edit model's consent on the first press and runs it once given", async () => {
+    const calls = mockCommands({ discussion: () => kept, propose_edits: () => PROPOSAL });
+    const onAsk = vi.fn(async () => true);
+    const user = userEvent.setup();
+    render(<ChatPanel root={PROJECT} provider="notebooklm" editModelConsent="unasked" onAskEditModelConsent={onAsk} />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(editsButton()).toBeEnabled();
+    expect(editsButton()).toHaveAccessibleDescription(SUBSCRIPTION_NOTE);
+    await user.click(editsButton());
+
+    expect(onAsk).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("dialog", { name: "Предложенные правки" })).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "propose_edits", args: { root: PROJECT } });
+  });
+
+  it("proposes nothing when the edit model's consent is refused at the question", async () => {
+    const calls = mockCommands({ discussion: () => kept, propose_edits: () => PROPOSAL });
+    const onAsk = vi.fn(async () => false);
+    const user = userEvent.setup();
+    render(<ChatPanel root={PROJECT} provider="notebooklm" editModelConsent="unasked" onAskEditModelConsent={onAsk} />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    await user.click(editsButton());
+    await act(async () => {});
+
+    expect(onAsk).toHaveBeenCalledTimes(1);
+    expect(calls.filter((call) => call.cmd === "propose_edits")).toEqual([]);
+    expect(screen.queryByText(EDITS_WAIT)).not.toBeInTheDocument();
+  });
+
+  it("holds «Внести договорённости в проект» without naming a refusal while the edit model's consent is unknown", async () => {
     mockCommands({ discussion: () => kept });
     render(<ChatPanel root={PROJECT} provider="notebooklm" editModelConsent="unknown" />);
     await screen.findByText("Кто выбрал Rust?");

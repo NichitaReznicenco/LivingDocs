@@ -124,7 +124,7 @@ describe("MediaPanel", () => {
   it("hints to sync first when the project has not been synced", async () => {
     const notSynced: CommandError = {
       kind: "not_synced",
-      message: "Проект ещё не синхронизирован — сначала нажмите «Синхронизировать»",
+      message: "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата",
     };
     mockMedia(() => Promise.reject(notSynced));
     const user = userEvent.setup();
@@ -132,7 +132,7 @@ describe("MediaPanel", () => {
 
     await user.click(await generateButton());
 
-    expect(await screen.findByRole("status")).toHaveTextContent("сначала нажмите «Синхронизировать»");
+    expect(await screen.findByRole("status")).toHaveTextContent("дождитесь «Знания актуальны» в шапке чата");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 

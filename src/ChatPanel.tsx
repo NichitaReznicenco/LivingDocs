@@ -34,6 +34,7 @@ import {
   writeDraft,
   writeEdits,
 } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
@@ -60,9 +61,10 @@ type Outcome =
  */
 /**
  * The edit model's consent as the window knows it: `unknown` while it is read or could not be, which holds
- * «Предложить правки» without claiming a refusal. The fake model needs none, so it is `given`.
+ * «Внести договорённости в проект» without claiming a refusal; `unasked` lets the button ask for it first.
+ * The fake model needs none, so it is `given`.
  */
-export type EditModelConsent = "given" | "missing" | "unknown";
+export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
 type Turn = {
   id: number;
@@ -84,6 +86,7 @@ const PROVIDER_NAMES: Record<Settings["provider"], string> = {
 const ANALYSIS_LABEL = "Найти несоответствия";
 const NEW_DISCUSSION_LABEL = "Новое обсуждение";
 const NEW_DISCUSSION_QUESTION = "Начать новое обсуждение? Текущее удалится без возврата.";
+const STALE_KNOWLEDGE = "Знания могли устареть: последняя синхронизация проекта не удалась.";
 const QUESTION_WAIT = "Блокнот думает…";
 const SUMMARY_LABEL = "Сводка";
 const SUMMARY_WAIT = "Блокнот составляет сводку…";
@@ -106,14 +109,13 @@ function draftWaitAt(step: DiscussionStep | null): string {
   return DRAFT_WAIT;
 }
 
-const EDITS_LABEL = "Предложить правки";
+const EDITS_LABEL = "Внести договорённости в проект";
 const EDITS_EMPTY_ID = "edits-empty";
 const EDITS_WAIT = "Модель правок ищет правки…";
 const EDITS_COST_ID = "edits-cost";
 const EDITS_COST = "Расходует лимит подписки Claude";
 const EDITS_NO_CONSENT_ID = "edits-no-consent";
-const EDITS_NO_CONSENT =
-  "Правки недоступны: отправка в Claude Code не разрешена для этого проекта — поставьте галку «Разрешаю отправлять этот проект в Claude Code (Anthropic)» под папкой проекта.";
+const EDITS_NO_CONSENT = "Правки недоступны: отправка в Claude Code запрещена в настройках проекта.";
 const STEP_POLL_MS = 1000;
 const SHORT_SHA_CHARS = 7;
 /** Worded as the commit label of a package built from uncommitted edits. */
@@ -252,6 +254,11 @@ function AnswerView({ answer, onOpen }: { answer: ChatAnswer; onOpen: OpenCitati
   const comparison = comparisonLine(answer.citations);
   return (
     <>
+      {answer.knowledge_may_be_stale && (
+        <p role="status" className="stale">
+          {STALE_KNOWLEDGE}
+        </p>
+      )}
       {comparison && <p className="chat-compare">{comparison}</p>}
       <p className="chat-answer">
         <NotebookText text={answer.answer} citations={answer.citations} onOpen={onOpen} />
@@ -515,7 +522,9 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
  * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
  * the analysis, which syncs the project first. `consentMissing` holds the summary too, which sends the latest report,
  * and drafting a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every
- * document written into the project.
+ * document written into the project. `syncing` is the knowledge being updated: a question still goes, the app waits
+ * for the sync itself. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
+ * `onAskEditModelConsent` and runs only on a yes.
  */
 export function ChatPanel({
   root,
@@ -524,6 +533,7 @@ export function ChatPanel({
   syncing = false,
   consentMissing = false,
   editModelConsent = "given",
+  onAskEditModelConsent,
   onDocumentWritten,
 }: {
   root: string;
@@ -532,6 +542,7 @@ export function ChatPanel({
   syncing?: boolean;
   consentMissing?: boolean;
   editModelConsent?: EditModelConsent;
+  onAskEditModelConsent?: () => Promise<boolean>;
   onDocumentWritten?: () => void;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
@@ -615,7 +626,7 @@ export function ChatPanel({
     !blocked &&
     project !== "" &&
     discussed &&
-    editModelConsent === "given" &&
+    (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
     !drafting &&
     draftForm === null &&
@@ -945,6 +956,10 @@ export function ChatPanel({
   async function proposeShownEdits() {
     if (!canProposeEdits) return;
     const proposedFor = project;
+    if (editModelConsent === "unasked") {
+      const allowed = (await onAskEditModelConsent?.()) ?? false;
+      if (!allowed || shownProject.current !== proposedFor) return;
+    }
     cancelledFor.current = null;
     setProposingFor(proposedFor);
     setEditsFailure(null);
@@ -1151,26 +1166,14 @@ export function ChatPanel({
             {editsFailure}
           </p>
         )}
-        {confirmingNew ? (
-          <div className="chat-confirm">
-            <p>{NEW_DISCUSSION_QUESTION}</p>
-            <button type="button" disabled={!canStartNew} onClick={() => void startNewDiscussion()}>
-              Начать новое
-            </button>
-            <button type="button" onClick={() => setConfirmingNew(false)}>
-              Отмена
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="chat-prepared-button"
-            disabled={!canStartNew}
-            onClick={() => setConfirmingNew(true)}
-          >
-            {NEW_DISCUSSION_LABEL}
-          </button>
-        )}
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canStartNew}
+          onClick={() => setConfirmingNew(true)}
+        >
+          {NEW_DISCUSSION_LABEL}
+        </button>
       </div>
       {draftForm !== null && (
         <form className="draft-form" onSubmit={submitDraft}>
@@ -1250,6 +1253,15 @@ export function ChatPanel({
           </button>
         </div>
       </form>
+      {confirmingNew && (
+        <ConfirmDialog
+          message={NEW_DISCUSSION_QUESTION}
+          confirmLabel="Начать новое"
+          busy={!canStartNew}
+          onConfirm={() => void startNewDiscussion()}
+          onCancel={() => setConfirmingNew(false)}
+        />
+      )}
       {opened && <DocumentModal opened={opened} onClose={closeDocument} />}
       {shownDraft && (
         <DraftModal
