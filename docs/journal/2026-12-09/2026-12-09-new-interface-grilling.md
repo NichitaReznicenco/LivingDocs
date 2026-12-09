@@ -12,7 +12,7 @@
 
 - Заявка F-004 прошла допрос: 19 решений о чатах, сносках, синхронизации, разрешениях, ленте и настройках.
 - Глоссарий: обсуждений в проекте много (в окне — чаты), «Студия» заменена «Лентой», «Сверка» — только подпись кнопки, сводка хранится файлом.
-- ADR `NNNN-several-discussions-per-project.md`: каждый вопрос несёт хвост своего чата, потому что серверный разговор блокнота один.
+- ADR `0010-several-discussions-per-project.md`: каждый вопрос несёт хвост своего чата, потому что серверный разговор блокнота один.
 - Заявка F-004 дополнена REQ-016…018 и ACC-10…11 со слов заказчика, протокол 09.12, PDF пересобран с макетом на третьей странице.
 - Бриф и spec в `docs/specs/new-interface.md`, три тикета в `docs/issues/` с цепочкой 1 → 2 → 3.
 
@@ -28,7 +28,7 @@ node scripts/renumber.mjs --check --allow-placeholders
 
 1. Открыть `docs/client/features/F-004-new-interface.pdf` — заявка с уточнениями и макетом окна.
 2. Открыть `docs/specs/new-interface.md` — бриф со сценариями С1–С5, ниже spec со сценариями С6–С9.
-3. Взять первый тикет `docs/issues/NNN-window-settings-knowledge.md` командой `implement` в новой сессии.
+3. Взять первый тикет `docs/issues/062-window-settings-knowledge.md` командой `implement` в новой сессии.
 
 ## Техника
 
@@ -54,14 +54,14 @@ node scripts/renumber.mjs --check --allow-placeholders
 |---|---|---|
 | `CONTEXT.md` | +6 −6 | «Обсуждение», «Сводка», «Лента», пометка «Сверка» у «Анализа несоответствий» |
 | `docs/adr/0006-discussion-document-written-by-notebook.md` | +1 −1 | ссылка на новый ADR в статусе |
-| `docs/adr/NNNN-several-discussions-per-project.md` (новый) | +19 −0 | ADR о нескольких обсуждениях и хвосте чата в вопросе |
+| `docs/adr/0010-several-discussions-per-project.md` (новый) | +19 −0 | ADR о нескольких обсуждениях и хвосте чата в вопросе |
 | `docs/client/README.md` | +1 −1 | F-004 — «в работе» |
 | `docs/client/features/F-004-new-interface.md` | +8 −2 | REQ-016…018, ACC-10…11, история, источник |
 | `docs/client/features/F-004-new-interface.pdf` | +0 −0 | пересобран: 2 страницы заявки + страница с макетом |
 | `docs/client/meetings/2026-12-09-new-interface-details.md` (новый) | +16 −0 | протокол уточнений заказчика |
-| `docs/issues/NNN-chats-and-answer-sources.md` (новый) | +29 −0 | тикет 2: чаты, дерево, источники ответа |
-| `docs/issues/NNN-create-feed.md` (новый) | +27 −0 | тикет 3: лента «Создать» |
-| `docs/issues/NNN-window-settings-knowledge.md` (новый) | +30 −0 | тикет 1: окно, настройки, авто-синхронизация, разрешения |
+| `docs/issues/063-chats-and-answer-sources.md` (новый) | +29 −0 | тикет 2: чаты, дерево, источники ответа |
+| `docs/issues/064-create-feed.md` (новый) | +27 −0 | тикет 3: лента «Создать» |
+| `docs/issues/062-window-settings-knowledge.md` (новый) | +30 −0 | тикет 1: окно, настройки, авто-синхронизация, разрешения |
 | `docs/specs/new-interface.md` (новый) | +180 −0 | бриф (С1–С5, Р1–Р3) и spec (С6–С9, реализация, швы тестов) |
 
 ### Решения
@@ -131,6 +131,6 @@ node scripts/renumber.mjs --check --allow-placeholders
 ### Ссылки
 
 - Spec: `docs/specs/new-interface.md`
-- ADR: `docs/adr/NNNN-several-discussions-per-project.md`
+- ADR: `docs/adr/0010-several-discussions-per-project.md`
 - Заявка: `docs/client/features/F-004-new-interface.md`
 - Протокол: `docs/client/meetings/2026-12-09-new-interface-details.md`

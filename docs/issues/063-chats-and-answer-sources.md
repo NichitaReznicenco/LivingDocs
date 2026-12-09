@@ -1,13 +1,13 @@
-# NNN: Несколько чатов и источники ответа в дереве
+# 063: Несколько чатов и источники ответа в дереве
 
 Status: done — e17af2e
 Spec: ../specs/new-interface.md
-Blocked by: NNN-window-settings-knowledge.md
+Blocked by: 062-window-settings-knowledge.md
 Touches: core/discussion, core/chat, core/project_files, tauri/discussion, ui/chat, ui/chat-list, ui/tree
 Type: AFK
 Triage: ready-for-agent
 
-**Откуда:** F-004, REQ-008, REQ-009, REQ-010, REQ-016, REQ-017 (в части чатов); ACC-06, ACC-07, ACC-10 (в части чатов). Сценарии spec С1, С2, С9. Решение — `../adr/NNNN-several-discussions-per-project.md`.
+**Откуда:** F-004, REQ-008, REQ-009, REQ-010, REQ-016, REQ-017 (в части чатов); ACC-06, ACC-07, ACC-10 (в части чатов). Сценарии spec С1, С2, С9. Решение — `../adr/0010-several-discussions-per-project.md`.
 
 **Что сделать:** в проекте много чатов, у каждого своя история и свой контекст, а дерево файлов показывает, на что опирается ответ.
 

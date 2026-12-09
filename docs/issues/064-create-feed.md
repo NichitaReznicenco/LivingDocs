@@ -1,8 +1,8 @@
-# NNN: Лента «Создать»
+# 064: Лента «Создать»
 
 Status: done — 6ccc8e9
 Spec: ../specs/new-interface.md
-Blocked by: NNN-chats-and-answer-sources.md
+Blocked by: 063-chats-and-answer-sources.md
 Touches: core/media, core/summary, core/feed, ui/feed
 Type: AFK
 Triage: ready-for-agent

@@ -1,10 +1,10 @@
 # Бриф: Новый интерфейс (F-004)
 
-- **Status:** sliced — NNN-window-settings-knowledge.md, NNN-chats-and-answer-sources.md, NNN-create-feed.md
+- **Status:** sliced — 062-window-settings-knowledge.md, 063-chats-and-answer-sources.md, 064-create-feed.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-004 — REQ-007…018, ACC-05…11; связанные F-002, F-003, NFR-002, NFR-003, NFR-006
-- **ADR:** ../adr/NNNN-several-discussions-per-project.md, ../adr/0006-discussion-document-written-by-notebook.md, ../adr/0005-mismatch-report-from-citations.md
+- **ADR:** ../adr/0010-several-discussions-per-project.md, ../adr/0006-discussion-document-written-by-notebook.md, ../adr/0005-mismatch-report-from-citations.md
 
 # Зачем
 
@@ -60,7 +60,7 @@
 
 # Решения
 
-**Р1. Откуда чат берёт контекст?** Серверный разговор блокнота один, разделить его по чатам нельзя (`../adr/NNNN-several-discussions-per-project.md`).\
+**Р1. Откуда чат берёт контекст?** Серверный разговор блокнота один, разделить его по чатам нельзя (`../adr/0010-several-discussions-per-project.md`).\
 [ ] **А.** Общий серверный разговор. ⚠️ *уточнение в одном чате отвечается по другому*\
 [x] **Б.** Хвост своего чата в каждом вопросе. ➡️ *контекст верный, механизм уже есть у «Оформить документ»*
 
@@ -169,7 +169,7 @@
 
 - Вход и выход из аккаунтов в окне, список недавних проектов — отдельной заявкой при надобности.
 - Снимок синхронизации и пакет изменений (ADR 0003).
-- Отдельный серверный разговор блокнота на чат — невозможен (`../adr/NNNN-several-discussions-per-project.md`).
+- Отдельный серверный разговор блокнота на чат — невозможен (`../adr/0010-several-discussions-per-project.md`).
 - Архив созданного в ленте — архив есть только у чатов.
 - Перевод интерфейса и мобильная вёрстка.
 
