@@ -231,6 +231,33 @@ describe("FeedPanel", () => {
       expect(callsOf(calls, "open_file")).toEqual([{ root: ROOT, path: "docs/decision.md" }]);
     });
 
+    it("opens an infographic alone over the window, switching to its natural size on a click", async () => {
+      const infographic: FeedItem = {
+        kind: "infographic",
+        path: "C:\\data\\media\\infographic-2026-12-09-110000.png",
+        at: "2026-12-09T11:00:00+02:00",
+        chat: null,
+        deletable: true,
+      };
+      mockFeed(() => [infographic]);
+      const user = userEvent.setup();
+      renderPanel();
+      const card = await screen.findByRole("button", { name: /^Открыть: Инфографика/ });
+
+      await user.click(card);
+
+      const dialog = screen.getByRole("dialog");
+      expect(within(dialog).queryAllByRole("button")).toHaveLength(0);
+      const image = within(dialog).getByRole("img");
+      expect(image.getAttribute("src")).toContain("infographic-2026-12-09-110000.png");
+      await user.click(image);
+      expect(dialog).toHaveClass("image-modal--natural");
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(card).toHaveFocus();
+    });
+
     it("plays a video in a window that Escape closes", async () => {
       mockFeed(() => [todayVideo]);
       const user = userEvent.setup();

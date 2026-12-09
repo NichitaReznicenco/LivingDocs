@@ -22,6 +22,7 @@ import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
+import { ImageModal } from "./ImageModal";
 
 /** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
 type Run =
@@ -161,7 +162,6 @@ function MediaViewer({ item, onClose }: { item: FeedItem & { kind: MediaKind }; 
             Закрыть
           </button>
         </header>
-        {item.kind === "infographic" && <img src={source} alt={title} />}
         {item.kind === "podcast" && <audio controls preload="metadata" src={source} aria-label={title} />}
         {item.kind === "video" && <video controls preload="metadata" src={source} aria-label={title} />}
       </div>
@@ -448,7 +448,10 @@ export function FeedPanel({
           onCancel={() => setDeleting(null)}
         />
       )}
-      {playing && <MediaViewer item={playing} onClose={() => setPlaying(null)} />}
+      {playing?.kind === "infographic" && (
+        <ImageModal src={convertFileSrc(playing.path)} alt={KIND_NAMES.infographic} onClose={() => setPlaying(null)} />
+      )}
+      {playing && playing.kind !== "infographic" && <MediaViewer item={playing} onClose={() => setPlaying(null)} />}
       {opened && (
         <DocumentModal
           opened={opened}
