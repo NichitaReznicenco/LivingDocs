@@ -1673,12 +1673,57 @@ body {
   text-decoration: underline;
 }
 
+/* The chips above the question field keep clear of the hairline over it. */
 .chat-prepared {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 6px 0 0;
+  padding: 6px 0 12px;
+}
+
+.chat-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-starters .chat-prepared-button[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+/* The task typed on «Предложить правки…»: unfolds under the chips, above the question field. */
+.chat-task {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 8px;
+  animation: rise-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.chat-task textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  resize: vertical;
+}
+
+.chat-task textarea:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.chat-task-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .chat-prepared-button {

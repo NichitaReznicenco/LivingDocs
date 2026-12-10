@@ -85,6 +85,8 @@ pub enum RemarkKind {
     Document,
     /// The outcome of writing accepted edits, worded as the window shows it.
     Edits,
+    /// A task for the edit model typed on a chip of an empty chat, kept before the model is asked.
+    Task,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -439,7 +441,7 @@ fn chat_entry(chat: &StoredChat) -> ChatEntry {
     let title = chat.title.clone().unwrap_or_else(|| {
         chat.remarks
             .iter()
-            .find(|remark| remark.kind == RemarkKind::Question)
+            .find(|remark| matches!(remark.kind, RemarkKind::Question | RemarkKind::Task))
             .map_or_else(|| NEW_CHAT_TITLE.to_string(), |first| title_of(&first.text))
     });
     ChatEntry {
@@ -522,6 +524,35 @@ pub fn ask_in_discussion(
     };
     chat.keep(&key, vec![question, reply])?;
     Ok(answer)
+}
+
+/// Keeps a task for the edit model, typed on a chip, as the next remark of the chat, so the edit
+/// model reads it as it reads a discussion and its edits point at it by number. Kept before the
+/// model is asked: a run that fails or is cancelled leaves the task to be proposed from again.
+pub fn keep_task(
+    root: &Path,
+    task: &str,
+    chat: &ChatStore<'_>,
+    at: DateTime<FixedOffset>,
+) -> Result<(), SyncError> {
+    let task = task.trim();
+    if task.is_empty() {
+        return Err(SyncError::Refused(
+            "Напишите, что изменить в проекте".to_string(),
+        ));
+    }
+    let remark = Remark {
+        kind: RemarkKind::Task,
+        text: task.to_string(),
+        citations: Vec::new(),
+        at: at.to_rfc3339(),
+        rejected: Vec::new(),
+        sources: Vec::new(),
+        file: None,
+        file_deleted: false,
+    };
+    chat.keep(&project_key(root)?, vec![remark])?;
+    Ok(())
 }
 
 /// The pairs of question and answer a question carries at most.
@@ -1275,6 +1306,7 @@ pub(crate) fn remark_line(remark: &Remark) -> String {
         RemarkKind::Summary => format!("Сводка: {}", citing::without_footnotes(&remark.text)),
         RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
         RemarkKind::Edits => remark.text.clone(),
+        RemarkKind::Task => format!("Задание для правок: {}", remark.text),
     }
 }
 

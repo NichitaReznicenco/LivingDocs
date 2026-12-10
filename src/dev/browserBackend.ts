@@ -478,6 +478,11 @@ export function installBrowserBackend(params: URLSearchParams) {
       await pause(1200);
       return { edits: [], file_hashes: {}, warnings: [] };
     },
+    propose_task_edits: async ({ root, chat, task }): Promise<EditProposal> => {
+      keep(root, chat, { kind: "task", text: String(task).trim(), citations: [], at: now() });
+      await pause(1200);
+      return { edits: [], file_hashes: {}, warnings: [] };
+    },
     cancel_edits: () => null,
     media_supported: () => true,
     media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),

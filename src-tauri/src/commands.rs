@@ -864,20 +864,51 @@ impl AppState {
     /// notebook's neither stands in for it nor is needed. One run at a time, cancelled by
     /// `cancel_edits`. Reads and writes nothing a sync does, so no sync lock.
     fn propose_edits(&self, root: &Path, chat: &str) -> Result<EditProposal, CommandError> {
+        self.propose(root, chat, None)
+    }
+
+    /// As `propose_edits`, from a task typed on a chip of the chat: the task is kept as the
+    /// chat's next remark only once consent and the one-run guard have let the run go on, so a
+    /// refusal leaves the chat as it was.
+    fn propose_task_edits(
+        &self,
+        root: &Path,
+        chat: &str,
+        task: &str,
+    ) -> Result<EditProposal, CommandError> {
+        self.propose(root, chat, Some(task))
+    }
+
+    fn propose(
+        &self,
+        root: &Path,
+        chat: &str,
+        task: Option<&str>,
+    ) -> Result<EditProposal, CommandError> {
         let choice = self.settings().provider;
         let manifests = self.manifests_for(choice);
         let store = self.discussions_for(choice);
         let discussions = store.chat(chat);
+        let keep_task = || match task {
+            Some(task) => discussion::keep_task(
+                root,
+                task,
+                &discussions,
+                chrono::Local::now().fixed_offset(),
+            ),
+            None => Ok(()),
+        };
         let proposal = match choice {
-            ProviderChoice::Fake => {
+            ProviderChoice::Fake => keep_task().and_then(|()| {
                 edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
-            }
+            }),
             ProviderChoice::NotebookLm => {
                 self.require_edit_model_consent(root)?;
                 let running = self.start_editing(core_sync::project_key(root)?)?;
                 let runner = claude_runner(&self.edit_model_program, running.cancel.clone());
                 let model = ClaudeCodeEditModel::new(runner);
-                edits::propose_edits(root, &model, &manifests, &discussions)
+                keep_task()
+                    .and_then(|()| edits::propose_edits(root, &model, &manifests, &discussions))
             }
         };
         proposal.map_err(CommandError::from)
@@ -1564,6 +1595,23 @@ pub async fn propose_edits(
     tauri::async_runtime::spawn_blocking(move || state.propose_edits(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)?
+}
+
+/// The edit model's edits of the project from a task typed on a chip of the chat, the task kept
+/// in the chat first.
+#[tauri::command]
+pub async fn propose_task_edits(
+    root: String,
+    chat: String,
+    task: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<EditProposal, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.propose_task_edits(Path::new(&root), &chat, &task)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// Ends the edit model's run for this project, if one goes on; its `propose_edits` then fails as
@@ -2318,6 +2366,51 @@ mod tests {
         }
         state.set_settings(real_provider_without_cli()).unwrap();
         (state, project, root)
+    }
+
+    #[test]
+    fn a_task_from_an_empty_chat_is_kept_as_its_first_remark_and_proposed_from() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let (_project, root) = discussed_project_with_a_decision(&state);
+        let chat = state.create_chat(&root).unwrap().id;
+
+        let proposal = state
+            .propose_task_edits(&root, &chat, "  Обнови ADR про ядро  ")
+            .unwrap();
+
+        assert!(!proposal.edits.is_empty());
+        let remarks = state.discussion(&root, &chat).unwrap().remarks;
+        assert_eq!(remarks.len(), 1);
+        assert_eq!(remarks[0].kind, discussion::RemarkKind::Task);
+        assert_eq!(remarks[0].text, "Обнови ADR про ядро");
+        assert_eq!(
+            serde_json::to_value(&remarks[0]).unwrap()["kind"],
+            json!("task")
+        );
+    }
+
+    #[test]
+    fn a_task_refused_for_want_of_consent_or_while_a_run_goes_on_is_not_kept() {
+        let data = tempfile::tempdir().unwrap();
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
+        let chat = state.create_chat(&root).unwrap().id;
+
+        let refused = state
+            .propose_task_edits(&root, &chat, "Обнови README")
+            .unwrap_err();
+        state.set_edit_model_consent(&root, true).unwrap();
+        let running = state
+            .start_editing(core_sync::project_key(&root).unwrap())
+            .unwrap();
+        let busy = state
+            .propose_task_edits(&root, &chat, "Обнови README")
+            .unwrap_err();
+        drop(running);
+
+        assert_eq!(refused.kind, ErrorKind::NoConsent, "{}", refused.message);
+        assert_eq!(busy.kind, ErrorKind::Busy, "{}", busy.message);
+        assert!(state.discussion(&root, &chat).unwrap().remarks.is_empty());
     }
 
     #[test]
