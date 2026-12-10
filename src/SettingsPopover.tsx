@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { Accounts, ChatEntry, ConsentState, Settings, archiveChat, deleteChat, errorMessage, listChats } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -246,20 +246,20 @@ function ArchivedChats({
   );
 }
 
-const SECTIONS: { group: string; items: { id: SettingsTab; label: string }[] }[] = [
+const SECTIONS: { group: string; items: { id: SettingsTab; label: string; icon: string }[] }[] = [
   {
     group: "Приложение",
     items: [
-      { id: "profile", label: "Профиль" },
-      { id: "notebook", label: "Блокнот" },
+      { id: "profile", label: "Профиль", icon: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0" },
+      { id: "notebook", label: "Блокнот", icon: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11" },
     ],
   },
   {
     group: "Проект",
     items: [
-      { id: "folder", label: "Папка" },
-      { id: "consents", label: "Разрешения" },
-      { id: "archive", label: "Архив чатов" },
+      { id: "folder", label: "Папка", icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" },
+      { id: "consents", label: "Разрешения", icon: "M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" },
+      { id: "archive", label: "Архив чатов", icon: "M3 5h18v4H3zM5 9v10h14V9M10 13h4" },
     ],
   },
 ];
@@ -312,6 +312,20 @@ export function SettingsPopover({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const shownTab = useRef<HTMLButtonElement>(null);
+  const marker = useRef<HTMLSpanElement>(null);
+
+  /** Puts the marker under the chosen section; after the first placement it slides there (see .settings-marker). */
+  useLayoutEffect(() => {
+    const mark = marker.current;
+    const chosen = shownTab.current;
+    if (!mark || !chosen) return;
+    mark.style.transform = `translateY(${chosen.offsetTop}px)`;
+    mark.style.height = `${chosen.offsetHeight}px`;
+    if (!mark.classList.contains("settings-marker--moving")) {
+      const frame = requestAnimationFrame(() => mark.classList.add("settings-marker--moving"));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [tab]);
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
@@ -334,6 +348,7 @@ export function SettingsPopover({
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="Профиль и настройки" className="modal settings">
         <div role="tablist" aria-label="Разделы настроек" aria-orientation="vertical" className="settings-menu">
+          <span ref={marker} aria-hidden="true" className="settings-marker" />
           {SECTIONS.map((section) => (
             <div key={section.group} role="presentation" className="settings-menu-group">
               <span role="presentation" className="settings-caption">
@@ -351,6 +366,9 @@ export function SettingsPopover({
                   className="settings-menu-item"
                   onClick={() => onTab(item.id)}
                 >
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={item.icon} />
+                  </svg>
                   {item.label}
                 </button>
               ))}
@@ -358,7 +376,7 @@ export function SettingsPopover({
           ))}
         </div>
 
-        <div role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="settings-panel">
+        <div key={tab} role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="settings-panel">
           <div className="settings-head">
             <h2 className="settings-title">
               {LABELS[tab]}

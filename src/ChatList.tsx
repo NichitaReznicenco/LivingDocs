@@ -1,4 +1,4 @@
-import { KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { KeyboardEvent, RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import {
   ChatEntry,
@@ -13,6 +13,34 @@ import { ConfirmDialog } from "./ConfirmDialog";
 
 /** Typing a search fires a change per keystroke; each lookup reads every chat of the project. */
 const TYPING_PAUSE_MS = 250;
+const SLIDE_MS = 220;
+
+/**
+ * Slides each chat row from where it stood to its new place when the order changes, e.g. a chat asked again moving
+ * up to «Сегодня». Places are measured against the list itself, so scrolling between orders does not count; a hidden
+ * list and a system asking for less motion get no slide.
+ */
+function useSlidingRows(list: RefObject<HTMLElement | null>, order: string) {
+  const places = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!box || box.offsetHeight === 0) return;
+    const top = box.getBoundingClientRect().top;
+    const rows = [...box.querySelectorAll<HTMLElement>("[data-chat]")];
+    const next = new Map(rows.map((row) => [row.dataset.chat ?? "", row.getBoundingClientRect().top - top]));
+    const calm = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const row of rows) {
+      const was = places.current.get(row.dataset.chat ?? "");
+      const now = next.get(row.dataset.chat ?? "") ?? 0;
+      if (calm || was === undefined || was === now || typeof row.animate !== "function") continue;
+      row.animate([{ transform: `translateY(${was - now}px)` }, { transform: "none" }], {
+        duration: SLIDE_MS,
+        easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+      });
+    }
+    places.current = next;
+  }, [list, order]);
+}
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
@@ -278,9 +306,11 @@ export function ChatList({
   const shown = listing !== null && listing.root === project && listing.text === text;
   const groups = shown ? groupByDay(listing.chats, new Date()) : [];
   const empty = shown && listing.chats.length === 0;
+  const box = useRef<HTMLElement>(null);
+  useSlidingRows(box, groups.map((group) => `${group.label}:${group.chats.map((entry) => entry.id).join(",")}`).join("|"));
 
   return (
-    <section aria-label="Чаты проекта" className="chats">
+    <section ref={box} aria-label="Чаты проекта" className="chats">
       <div className="chats-tools">
         <input
           type="search"
@@ -308,7 +338,7 @@ export function ChatList({
           </h3>
           <ul className="chat-list">
             {group.chats.map((entry) => (
-              <li key={entry.id} className="chat-row">
+              <li key={entry.id} data-chat={entry.id} className="chat-row">
                 {renaming?.id === entry.id ? (
                   <RenameField
                     title={entry.title}
