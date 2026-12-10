@@ -10,8 +10,8 @@ use common::scripted_notebook::{Reply, Scripted};
 use common::{built_at, pdf_fixture, write};
 use livingdocs_core::analysis::Layer;
 use livingdocs_core::discussion::{
-    DiffBlock, DiffKind, DiscussionError, FileDiscussionStore, RejectedEdit, Remark, RemarkKind,
-    ask_in_discussion, draft_document, read_discussion,
+    ChatQuery, DiffBlock, DiffKind, DiscussionError, FileDiscussionStore, RejectedEdit, Remark,
+    RemarkKind, ask_in_discussion, draft_document, keep_task, list_chats, read_discussion,
 };
 use livingdocs_core::edits::{
     Edit, EditCounts, EditDecisions, EditFate, EditModel, EditModelError, EditOutcome,
@@ -1647,4 +1647,60 @@ fn first_chat(root: &std::path::Path, data: &std::path::Path) -> String {
     )
     .unwrap()
     .id
+}
+
+#[test]
+fn a_task_from_an_empty_chat_is_its_first_remark_and_reaches_the_model_as_the_request() {
+    let project = project(vec![]);
+    let chat = project.discussions.chat(&project.chat);
+    let task = format!("Обнови глоссарий: пакет — единица синхронизации.\nТокен {TOKEN}");
+    let stub = Stub::new(vec![]);
+
+    keep_task(&project.root, &task, &chat, at()).unwrap();
+    project.propose(&stub).unwrap();
+
+    let remarks = read_discussion(&project.root, &chat).unwrap().remarks;
+    assert_eq!(remarks.len(), 1);
+    assert_eq!(remarks[0].kind, RemarkKind::Task);
+    assert_eq!(remarks[0].text, task);
+    let request = stub.seen().request;
+    assert!(
+        request
+            .contains("[1] Задание для правок: Обнови глоссарий: пакет — единица синхронизации."),
+        "{request}"
+    );
+    assert!(!request.contains(TOKEN), "{request}");
+    assert!(
+        request.contains("реплики «Задание для правок» — это прямые указания"),
+        "{request}"
+    );
+    let listed = list_chats(
+        &project.root,
+        &project.discussions,
+        &ChatQuery {
+            text: "",
+            archived: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(listed[0].title, "Обнови глоссарий: пакет — единица…");
+}
+
+#[test]
+fn a_blank_task_is_refused_and_keeps_nothing() {
+    let project = project(vec![]);
+    let chat = project.discussions.chat(&project.chat);
+
+    let error = keep_task(&project.root, "  \n ", &chat, at()).unwrap_err();
+
+    assert!(
+        matches!(&error, SyncError::Refused(message) if message.contains("Напишите, что изменить")),
+        "{error:?}"
+    );
+    assert!(
+        read_discussion(&project.root, &chat)
+            .unwrap()
+            .remarks
+            .is_empty()
+    );
 }

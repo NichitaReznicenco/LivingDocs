@@ -250,7 +250,9 @@ describe("ChatPanel", () => {
     mockAsk(() => decision);
     const user = renderPanel();
 
-    expect(screen.getByText(/Спросите о проекте/)).toBeInTheDocument();
+    expect(screen.getByText("Спросите о проекте")).toBeInTheDocument();
+    expect(screen.getByText("Ответ придёт со сносками на документацию и код.")).toBeInTheDocument();
+    expect(screen.queryByText(/найдёт несоответствия/)).not.toBeInTheDocument();
 
     await ask(user, "Почему ядро на Rust?");
 
@@ -1921,13 +1923,153 @@ const editsButton = () => screen.getByRole("button", { name: "Внести до�
 const READS = ["latest_report", "analysis_state", "discussion", "draftable_documents"];
 
 describe("ChatPanel edits from the discussion", () => {
-  it("keeps «Внести договорённости в проект» off in an empty discussion and says why", async () => {
+  it("starts an empty chat with three chips instead of «Внести договорённости в проект»", async () => {
     mockCommands({});
     renderPanel();
     await act(async () => {});
 
-    expect(editsButton()).toBeDisabled();
-    expect(editsButton()).toHaveAccessibleDescription("Предлагать правки не из чего: обсуждение пусто.");
+    const chips = screen.getByRole("group", { name: "С чего начать" });
+    expect(within(chips).getAllByRole("button").map((chip) => chip.textContent)).toEqual([
+      "Предложить правки…",
+      "Что сейчас с проектом?",
+      "Где документы расходятся с кодом?",
+    ]);
+    expect(screen.queryByRole("button", { name: "Внести договорённости в проект" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Предлагать правки не из чего/)).not.toBeInTheDocument();
+  });
+
+  it("asks the notebook a chip's question, then hides the chips and offers «Внести договорённости в проект»", async () => {
+    const calls = mockCommands({ ask_in_discussion: () => decision });
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Что сейчас с проектом?" }));
+
+    expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "ask_in_discussion",
+      args: { root: PROJECT, chat: "c1", question: "Что сейчас с проектом?" },
+    });
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+    expect(editsButton()).toBeEnabled();
+  });
+
+  it("proposes edits from a task typed on the chip and shows the task in the chat", async () => {
+    const task = "Обнови README под новый интерфейс";
+    const calls = mockCommands({ propose_task_edits: () => PROPOSAL });
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    const field = screen.getByRole("textbox", { name: "Что изменить в проекте?" });
+    const send = screen.getByRole("button", { name: "Предложить правки" });
+    expect(field).toHaveFocus();
+    expect(send).toBeDisabled();
+    await user.type(field, task);
+    await user.click(send);
+
+    expect(await screen.findByRole("dialog", { name: "Предложенные правки" })).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "propose_task_edits", args: { root: PROJECT, chat: "c1", task } });
+    expect(calls.filter((call) => call.cmd === "propose_edits")).toEqual([]);
+    expect(screen.getByText("Задание для правок")).toBeInTheDocument();
+    expect(screen.getByText(task)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+  });
+
+  it("folds the task field back on «Отмена» and on Escape without sending anything", async () => {
+    const calls = mockCommands({});
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.queryByRole("textbox", { name: "Что изменить в проекте?" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("textbox", { name: "Что изменить в проекте?" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Предложить правки…" })).toHaveFocus();
+    expect(calls.filter((call) => call.cmd === "propose_task_edits")).toEqual([]);
+  });
+
+  it("shows no chips while the chat's discussion is still being read", async () => {
+    let release: (discussion: Discussion) => void = () => {};
+    mockCommands({ discussion: () => new Promise((resolve) => (release = resolve)) });
+    renderPanel();
+    await act(async () => {});
+
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+    await act(async () => release(kept));
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the chips after a first question that failed", async () => {
+    mockCommands({
+      ask_in_discussion: () => {
+        throw { kind: "not_synced", message: "Проект ещё не синхронизирован" };
+      },
+    });
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Что сейчас с проектом?" }));
+
+    expect(await screen.findByText(/Проект ещё не синхронизирован/)).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "С чего начать" })).toBeInTheDocument();
+  });
+
+  it("gives the typed task back when the edit model refuses it", async () => {
+    mockCommands({
+      propose_task_edits: () => {
+        throw { kind: "busy", message: "Модель правок уже работает" };
+      },
+    });
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Обнови README");
+    await user.click(screen.getByRole("button", { name: "Предложить правки" }));
+
+    expect(await screen.findByText("Модель правок уже работает")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Что изменить в проекте?" })).toHaveValue("Обнови README");
+  });
+
+  it("drops a half-typed task and a late proposal when another chat is opened", async () => {
+    let release: (proposal: EditProposal) => void = () => {};
+    mockCommands({ propose_task_edits: () => new Promise((resolve) => (release = resolve)) });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Наполовину");
+    rerender(<ChatPanel chat="c2" root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    expect(screen.queryByRole("textbox", { name: "Что изменить в проекте?" })).not.toBeInTheDocument();
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Обнови README");
+    await user.click(screen.getByRole("button", { name: "Предложить правки" }));
+    rerender(<ChatPanel chat="c2" root={PROJECT} provider="fake" />);
+    await act(async () => release(PROPOSAL));
+
+    expect(screen.queryByRole("dialog", { name: "Предложенные правки" })).not.toBeInTheDocument();
+  });
+
+  it("shows a kept task as the chat's first remark, with no chips", async () => {
+    mockCommands({
+      discussion: () => ({
+        remarks: [{ kind: "task", text: "Обнови README", citations: [], at: "2026-12-10T10:00:00+02:00" }],
+      }),
+    });
+    renderPanel();
+
+    expect(await screen.findByText("Обнови README")).toBeInTheDocument();
+    expect(screen.getByText("Задание для правок")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+    expect(editsButton()).toBeInTheDocument();
   });
 
   it("proposes edits from the kept discussion and lists each with its file, layer, diff, rationale and remark", async () => {
@@ -2651,7 +2793,7 @@ describe("ChatPanel in the feed's action row", () => {
     const button = screen.getByRole("button", { name: "Оформить документ" });
     expect(button).toBeDisabled();
     expect(button).toHaveAccessibleDescription("Оформлять не из чего: чат пуст.");
-    expect(screen.getByRole("button", { name: "Внести договорённости в проект" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Внести договорённости в проект" })).not.toBeInTheDocument();
   });
 
   it("offers «Оформить документ» once the chat keeps something", async () => {

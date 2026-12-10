@@ -110,6 +110,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::draftable_documents,
             commands::write_draft,
             commands::propose_edits,
+            commands::propose_task_edits,
             commands::cancel_edits,
             commands::write_edits,
             commands::analyze,

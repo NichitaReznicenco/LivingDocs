@@ -93,10 +93,10 @@ export type ChatAnswer = {
  * A remark of a chat; `citations` are empty for a question, a document and edits, `at` is RFC 3339; `sources` are an
  * answer's files as found when it came, absent when there are none. The text of a document is the path it was written
  * to, that of edits the outcome of writing them as the app worded it; a summary is kept without the prepared question
- * it answers.
+ * it answers; a task is what the edit model was asked to change from a chip of an empty chat.
  */
 export type Remark = {
-  kind: "question" | "answer" | "summary" | "document" | "edits";
+  kind: "question" | "answer" | "summary" | "document" | "edits" | "task";
   text: string;
   citations: Citation[];
   at: string;
@@ -513,6 +513,11 @@ export function writeEdits(
   rejected: number[],
 ): Promise<EditsWritten> {
   return invoke<EditsWritten>("write_edits", { root, chat, proposal, accepted, rejected });
+}
+
+/** Keeps `task` as the chat's next remark and asks the edit model for edits of the project from it; writes no file. */
+export function proposeTaskEdits(root: string, chat: string, task: string): Promise<EditProposal> {
+  return invoke<EditProposal>("propose_task_edits", { root, chat, task });
 }
 
 /** Ends the edit model's run for this folder, if one goes on; its `proposeEdits` then fails as cancelled. */

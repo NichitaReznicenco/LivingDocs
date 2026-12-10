@@ -30,6 +30,7 @@ import {
   openCreated,
   openReportCitation,
   proposeEdits,
+  proposeTaskEdits,
   readDiscussion,
   SourceKind,
   summarizeProject,
@@ -70,7 +71,7 @@ export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
 type Turn = {
   id: number;
-  kind: "question" | "summary" | "analysis" | "document" | "edits";
+  kind: "question" | "summary" | "analysis" | "document" | "edits" | "task";
   project: string;
   question: string;
   askedOf: string;
@@ -120,7 +121,11 @@ function draftWaitAt(step: DiscussionStep | null): string {
 }
 
 const EDITS_LABEL = "Внести договорённости в проект";
-const EDITS_EMPTY_ID = "edits-empty";
+const TASK_CHIP = "Предложить правки…";
+const TASK_LABEL = "Что изменить в проекте?";
+const TASK_CAPTION = "Задание для правок";
+/** The questions an empty chat offers to start with, asked of the notebook as typed. */
+const STARTER_QUESTIONS = ["Что сейчас с проектом?", "Где документы расходятся с кодом?"];
 const EDITS_WAIT = "Модель правок ищет правки…";
 const EDITS_COST_ID = "edits-cost";
 const EDITS_COST = "Расходует лимит подписки Claude";
@@ -487,6 +492,16 @@ function TurnView({
       </li>
     );
   }
+  if (turn.kind === "task") {
+    return (
+      <li className="chat-turn">
+        <div className="chat-mine">
+          <p className="chat-asked-of">{TASK_CAPTION}</p>
+          <p className="chat-question">{turn.question}</p>
+        </div>
+      </li>
+    );
+  }
   return (
     <li className="chat-turn">
       <div className="chat-mine">
@@ -554,7 +569,8 @@ type Kept =
   | { kind: "question"; question: string; answer: ChatAnswer }
   | { kind: "summary"; answer: ChatAnswer; file?: string; fileDeleted?: boolean }
   | { kind: "document"; path: string }
-  | { kind: "edits"; summary: string };
+  | { kind: "edits"; summary: string }
+  | { kind: "task"; text: string };
 
 /**
  * The kept discussion in order: each question with the answer after it, the summaries, and the marks of documents
@@ -565,6 +581,7 @@ function keptRemarks(discussion: Discussion): Kept[] {
   return remarks.flatMap((remark, index): Kept[] => {
     if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
     if (remark.kind === "edits") return [{ kind: "edits", summary: remark.text }];
+    if (remark.kind === "task") return [{ kind: "task", text: remark.text }];
     if (remark.kind === "summary") {
       return [
         {
@@ -599,7 +616,12 @@ function asksNotebook(turn: Turn): boolean {
 
 /** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
 function isKept(turn: Turn): boolean {
-  return turn.kind === "document" || turn.kind === "edits" || (asksNotebook(turn) && turn.state === "answered");
+  return (
+    turn.kind === "document" ||
+    turn.kind === "edits" ||
+    turn.kind === "task" ||
+    (asksNotebook(turn) && turn.state === "answered")
+  );
 }
 
 /**
@@ -617,6 +639,10 @@ function documentTurn(id: number, project: string, path: string, caption: string
 
 function editsTurn(id: number, project: string, summary: string, caption: string): Turn {
   return { id, kind: "edits", project, question: summary, askedOf: caption, wait: "", state: "written" };
+}
+
+function taskTurn(id: number, project: string, task: string): Turn {
+  return { id, kind: "task", project, question: task, askedOf: TASK_CAPTION, wait: "", state: "written" };
 }
 
 /** The path being typed or picked for a document, and why the last try was refused. */
@@ -699,6 +725,18 @@ export function ChatPanel({
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
+  /** The task typed on the chip of an empty chat; null while its field is folded. */
+  const [task, setTask] = useState<string | null>(null);
+  const taskChip = useRef<HTMLButtonElement>(null);
+  const refocusChip = useRef(false);
+
+  useEffect(() => {
+    if (task !== null || !refocusChip.current) return;
+    refocusChip.current = false;
+    taskChip.current?.focus();
+  }, [task]);
+
+  useEffect(() => setTask(null), [root, chat]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [latest, setLatest] = useState<Latest>({ state: "none" });
@@ -734,6 +772,12 @@ export function ChatPanel({
   const project = root.trim();
   const shownProject = useRef(project);
   shownProject.current = project;
+  const shownChat = useRef(chat);
+  shownChat.current = chat;
+  /** The folders whose task is on its way to the edit model: a read of their discussion waits for it. */
+  const taskRuns = useRef(new Set<string>());
+  /** The project and chat whose discussion was last read, so an empty chat is told from one still loading. */
+  const [readFor, setReadFor] = useState<string | null>(null);
   const shownTurns = turns.filter((turn) => turn.project === project);
   const answerTurns = shownTurns.filter(isSelectable);
   const selectedTurn = answerTurns.find((turn) => turn.id === selectedId) ?? answerTurns[answerTurns.length - 1] ?? null;
@@ -801,7 +845,6 @@ export function ChatPanel({
   const editsDescription =
     [
       editsSpendSubscription && EDITS_COST_ID,
-      project !== "" && !discussed && EDITS_EMPTY_ID,
       editModelConsentMissing && EDITS_NO_CONSENT_ID,
     ]
       .filter(Boolean)
@@ -811,6 +854,18 @@ export function ChatPanel({
     !blocked &&
     project !== "" &&
     discussed &&
+    (editModelConsent === "given" || editModelConsent === "unasked") &&
+    !editing &&
+    !drafting &&
+    draftForm === null &&
+    shownDraft === null;
+  /** An empty chat starts from chips; once anything is in it, «Внести договорённости в проект» takes their place. */
+  const read = readFor === `${project}\n${chat}`;
+  const starting = project !== "" && read && !discussed;
+  const canProposeTask =
+    !waiting &&
+    !blocked &&
+    starting &&
     (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
     !drafting &&
@@ -918,9 +973,9 @@ export function ChatPanel({
           setRereads((count) => count + 1);
           return;
         }
-        const waitsHere = turnsNow.current.some(
-          (turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending",
-        );
+        const waitsHere =
+          taskRuns.current.has(project) ||
+          turnsNow.current.some((turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending");
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
@@ -928,6 +983,7 @@ export function ChatPanel({
         const kept: Turn[] = keptRemarks(discussion).map((remark): Turn => {
           if (remark.kind === "document") return documentTurn(++lastId.current, project, remark.path, caption);
           if (remark.kind === "edits") return editsTurn(++lastId.current, project, remark.summary, caption);
+          if (remark.kind === "task") return taskTurn(++lastId.current, project, remark.text);
           const summary = remark.kind === "summary";
           return {
             id: ++lastId.current,
@@ -942,10 +998,12 @@ export function ChatPanel({
           };
         });
         setTurns((current) => withKept(current, project, kept));
+        setReadFor(`${project}\n${chat}`);
       })
       .catch((failure) => {
         if (cancelled) return;
         setTurns((current) => withKept(current, project, []));
+        setReadFor(`${project}\n${chat}`);
         if (!isCommandError(failure, "root_not_found")) setDiscussionError(errorMessage(failure));
       });
     return () => {
@@ -982,6 +1040,12 @@ export function ChatPanel({
     const asked = question.trim();
     if (asked === "" || !canAsk) return;
     setQuestion("");
+    await askQuestion(asked);
+  }
+
+  /** Asks the notebook `asked`, typed in the field or offered on a chip of an empty chat. */
+  async function askQuestion(asked: string) {
+    if (!canAsk) return;
     const askedFor = project;
     await start("question", asked, QUESTION_WAIT, async () => {
       try {
@@ -1147,6 +1211,52 @@ export function ChatPanel({
     setShownDraft(null);
   }
 
+  /**
+   * Proposes edits from the task typed on the chip of an empty chat. The task shows in the chat at once, as the app
+   * keeps it; a refusal before it was kept (consent, a run going on) is set right by reading the chat again.
+   */
+  async function proposeTask(event: FormEvent) {
+    event.preventDefault();
+    const typed = task?.trim() ?? "";
+    if (typed === "" || !canProposeTask) return;
+    const proposedFor = project;
+    const proposedIn = chat;
+    const stillShown = () => shownProject.current === proposedFor && shownChat.current === proposedIn;
+    if (editModelConsent === "unasked") {
+      const allowed = (await onAskEditModelConsent?.()) ?? false;
+      if (!allowed || !stillShown()) return;
+    }
+    setTask(null);
+    setTurns((current) => [...current, taskTurn(++lastId.current, proposedFor, typed)]);
+    cancelledFor.current = null;
+    taskRuns.current.add(proposedFor);
+    setProposingFor(proposedFor);
+    setEditsFailure(null);
+    try {
+      const proposal = await proposeTaskEdits(proposedFor, proposedIn, typed);
+      answeredIn.current[proposedFor] = (answeredIn.current[proposedFor] ?? 0) + 1;
+      onChatChanged?.(proposedIn, alive.current);
+      if (stillShown()) setShownEdits(proposal);
+    } catch (failure) {
+      const cancelledHere = cancelledFor.current === proposedFor;
+      if (stillShown() && !cancelledHere) {
+        setEditsFailure(errorMessage(failure));
+        setTask(typed);
+      }
+      setRereads((count) => count + 1);
+    } finally {
+      taskRuns.current.delete(proposedFor);
+      cancelledFor.current = null;
+      setProposingFor((running) => (running === proposedFor ? null : running));
+      rereadIfDeferred(proposedFor);
+    }
+  }
+
+  function foldTask() {
+    refocusChip.current = true;
+    setTask(null);
+  }
+
   /** A proposal or refusal that comes for a folder no longer shown is dropped, and so is the end of a run cancelled here. */
   async function proposeShownEdits() {
     if (!canProposeEdits) return;
@@ -1158,12 +1268,14 @@ export function ChatPanel({
     cancelledFor.current = null;
     setProposingFor(proposedFor);
     setEditsFailure(null);
+    const proposedIn = chat;
+    const stillShown = () => shownProject.current === proposedFor && shownChat.current === proposedIn;
     try {
-      const proposal = await proposeEdits(proposedFor, chat);
-      if (shownProject.current === proposedFor) setShownEdits(proposal);
+      const proposal = await proposeEdits(proposedFor, proposedIn);
+      if (stillShown()) setShownEdits(proposal);
     } catch (failure) {
       const cancelledHere = cancelledFor.current === proposedFor;
-      if (shownProject.current === proposedFor && !cancelledHere) setEditsFailure(errorMessage(failure));
+      if (stillShown() && !cancelledHere) setEditsFailure(errorMessage(failure));
     } finally {
       cancelledFor.current = null;
       setProposingFor((running) => (running === proposedFor ? null : running));
@@ -1368,11 +1480,10 @@ export function ChatPanel({
         {shownTurns.length === 0 ? (
           latest.state === "none" &&
           discussionError === null && (
-          <p className="chat-empty">
-            Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
-            {actionsSlot ? ANALYSIS_SLOT_LABEL : ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
-            соберёт отчёт с точными строками. «{SUMMARY_LABEL}» расскажет, что сейчас с проектом.
-          </p>
+          <div className="chat-empty">
+            <p className="chat-empty-title">Спросите о проекте</p>
+            <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
+          </div>
           )
         ) : (
           <ol className="chat-history">
@@ -1393,23 +1504,75 @@ export function ChatPanel({
       </div>
       <div className="chat-prepared">
         {actionsSlot ? createPortal(actions, actionsSlot) : actions}
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canProposeEdits}
-          aria-describedby={editsDescription}
-          onClick={() => void proposeShownEdits()}
-        >
-          {EDITS_LABEL}
-        </button>
+        {starting ? (
+          <div role="group" aria-label="С чего начать" className="chat-starters">
+            <button
+              ref={taskChip}
+              type="button"
+              className="chat-prepared-button"
+              aria-expanded={task !== null}
+              aria-describedby={editsDescription}
+              disabled={!canProposeTask}
+              onClick={() => (task === null ? setTask("") : foldTask())}
+            >
+              {TASK_CHIP}
+            </button>
+            {STARTER_QUESTIONS.map((starter) => (
+              <button
+                key={starter}
+                type="button"
+                className="chat-prepared-button"
+                disabled={!canAsk}
+                onClick={() => void askQuestion(starter)}
+              >
+                {starter}
+              </button>
+            ))}
+          </div>
+        ) : (
+          (read || project === "") && (
+            <button
+              type="button"
+              className="chat-prepared-button"
+              disabled={!canProposeEdits}
+              aria-describedby={editsDescription}
+              onClick={() => void proposeShownEdits()}
+            >
+              {EDITS_LABEL}
+            </button>
+          )
+        )}
+        {starting && task !== null && (
+          <form
+            className="chat-task"
+            onSubmit={(event) => void proposeTask(event)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.stopPropagation();
+              foldTask();
+            }}
+          >
+            <textarea
+              autoFocus
+              rows={2}
+              aria-label={TASK_LABEL}
+              placeholder={TASK_LABEL}
+              value={task}
+              onChange={(event) => setTask(event.currentTarget.value)}
+            />
+            <div className="chat-task-actions">
+              <button type="button" className="button-quiet" onClick={foldTask}>
+                Отмена
+              </button>
+              <button type="submit" className="button-primary" disabled={task.trim() === "" || !canProposeTask}>
+                Предложить правки
+              </button>
+            </div>
+          </form>
+        )}
         {editsSpendSubscription && (
           <p id={EDITS_COST_ID} className="chat-prepared-note">
             {EDITS_COST}
-          </p>
-        )}
-        {project !== "" && !discussed && (
-          <p id={EDITS_EMPTY_ID} className="hint">
-            Предлагать правки не из чего: обсуждение пусто.
           </p>
         )}
         {editModelConsentMissing && (

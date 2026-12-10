@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -199,6 +199,58 @@ describe("Shell", () => {
       expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
     });
 
+    describe("small windows", () => {
+      const wide = window.innerWidth;
+      const resize = (width: number) =>
+        act(() => {
+          window.innerWidth = width;
+          window.dispatchEvent(new Event("resize"));
+        });
+
+      afterEach(() => {
+        window.innerWidth = wide;
+        localStorage.clear();
+      });
+
+      it("folds «Создать» into its rail in a middle window and opens it over the chat, keeping the choice", async () => {
+        mockWindow();
+        const { user } = await renderShell();
+        resize(900);
+
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        expect(within(leftPane()).getByRole("tablist")).toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "Развернуть панель создания" }));
+
+        expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+        expect(rightPane()).toHaveClass("pane--over");
+        await user.keyboard("{Escape}");
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+
+        resize(1300);
+        expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+        expect(rightPane()).not.toHaveClass("pane--over");
+      });
+
+      it("folds both sides in a narrow window and opens one at a time over the chat, closed by a click beside it", async () => {
+        mockWindow();
+        const { user } = await renderShell();
+        resize(700);
+
+        expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        await user.click(within(leftPane()).getByRole("button", { name: "Файлы проекта" }));
+        expect(within(leftPane()).getByRole("region", { name: "Файлы проекта" })).toBeInTheDocument();
+        expect(leftPane()).toHaveClass("pane--over");
+
+        await user.click(screen.getByRole("button", { name: "Развернуть панель создания" }));
+        expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+
+        fireEvent.mouseDown(screen.getByTestId("pane-scrim"));
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+      });
+    });
+
     it("opens the files from the collapsed rail", async () => {
       mockWindow();
       const { user } = await renderShell();
@@ -330,7 +382,7 @@ describe("Shell", () => {
       expect(within(leftPane()).queryByRole("radio", { name: "Архив" })).not.toBeInTheDocument();
 
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(within(settings).getByRole("tab", { name: "Архив чатов" }));
       await user.click(await within(settings).findByRole("button", { name: "Вернуть «Старый разговор»" }));
 
       expect(await within(leftPane()).findByRole("button", { name: "Старый разговор" })).toBeInTheDocument();
@@ -480,6 +532,7 @@ describe("Shell", () => {
       const { user } = await renderShell();
       expect(centerTitle()).toHaveTextContent("Чат фейка");
       const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
 
       await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
 
@@ -513,7 +566,7 @@ describe("Shell", () => {
       await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
       expect(await within(await within(leftPane()).findByRole("treeitem", { name: path })).findByLabelText("Источник 1")).toBeInTheDocument();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
 
       await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
 
@@ -635,7 +688,7 @@ describe("Shell", () => {
       await user.click(allow);
 
       const settings = screen.getByRole("dialog", { name: "Профиль и настройки" });
-      expect(within(settings).getByRole("tab", { name: "Проект" })).toHaveAttribute("aria-selected", "true");
+      expect(within(settings).getByRole("tab", { name: "Разрешения" })).toHaveAttribute("aria-selected", "true");
       expect(within(settings).getByRole("switch", { name: /Gemini Notebook/ })).not.toBeChecked();
     });
 
@@ -713,7 +766,7 @@ describe("Shell", () => {
       expect(within(leftPane()).getByText("аккаунты подключены")).toBeInTheDocument();
       const settings = await openSettings(user);
 
-      expect(within(settings).getByRole("tab", { name: "Приложение" })).toHaveAttribute("aria-selected", "true");
+      expect(within(settings).getByRole("tab", { name: "Профиль" })).toHaveAttribute("aria-selected", "true");
       expect(within(settings).getByText("me@example.com")).toBeInTheDocument();
     });
 
@@ -728,6 +781,7 @@ describe("Shell", () => {
       const calls = mockWindow();
       const { user } = await renderShell();
       const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
 
       await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
 
@@ -744,6 +798,7 @@ describe("Shell", () => {
       await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
       const infographic = await screen.findByRole("button", { name: "Инфографика" });
       const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
 
       await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
 
@@ -766,6 +821,7 @@ describe("Shell", () => {
       });
       const { user } = await renderShell();
       const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
 
       await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
 
@@ -778,6 +834,7 @@ describe("Shell", () => {
       const calls = mockWindow({ get_settings: (): Settings => REAL_SETTINGS });
       const { user } = await renderShell();
       const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
 
       await user.type(within(settings).getByLabelText("Путь к notebooklm"), "C:\\venv\\notebooklm.exe");
       expect(callsOf(calls, "save_settings")).toEqual([]);
@@ -794,7 +851,7 @@ describe("Shell", () => {
       const calls = mockWindow({ "plugin:dialog|open": () => "D:\\Other" });
       const { user } = await renderShell();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
 
       await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
 
@@ -806,7 +863,7 @@ describe("Shell", () => {
       const calls = mockWindow({ "plugin:dialog|open": () => null });
       const { user } = await renderShell();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
 
       await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
 
@@ -824,7 +881,7 @@ describe("Shell", () => {
       });
       const { user } = await renderShell();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Проект" }));
+      await user.click(within(settings).getByRole("tab", { name: "Разрешения" }));
 
       expect(within(settings).getByText(problem)).toBeInTheDocument();
     });

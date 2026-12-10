@@ -89,6 +89,30 @@ function useStoredOpen(key: string): [boolean, (open: boolean) => void] {
   return [open, change];
 }
 
+/**
+ * How much room the window has for its side panels: «Создать» folds below `MIDDLE_BELOW`, both sides below
+ * `NARROW_BELOW`, so the chat keeps a readable width.
+ */
+type Room = "wide" | "middle" | "narrow";
+const MIDDLE_BELOW = 1000;
+const NARROW_BELOW = 760;
+type Side = "left" | "right";
+
+function roomOf(width: number): Room {
+  if (width < NARROW_BELOW) return "narrow";
+  return width < MIDDLE_BELOW ? "middle" : "wide";
+}
+
+function useRoom(): Room {
+  const [room, setRoom] = useState(() => roomOf(window.innerWidth));
+  useEffect(() => {
+    const measure = () => setRoom(roomOf(window.innerWidth));
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  return room;
+}
+
 type ConsentApi = {
   read: (root: string) => Promise<ConsentState>;
   write: (root: string, allowed: boolean) => Promise<ConsentState>;
@@ -381,6 +405,33 @@ export function Shell() {
 
   const [leftOpen, setLeftOpen] = useStoredOpen(LEFT_OPEN_KEY);
   const [rightOpen, setRightOpen] = useStoredOpen(RIGHT_OPEN_KEY);
+  const room = useRoom();
+  /** The side opened over the chat while the window is too small for it to stand beside; the stored choice stays. */
+  const [over, setOver] = useState<Side | null>(null);
+  const folded = (side: Side) => (side === "right" ? room !== "wide" : room === "narrow");
+  const leftShown = folded("left") ? over === "left" : leftOpen;
+  const rightShown = folded("right") ? over === "right" : rightOpen;
+  const openSide = (side: Side) => {
+    if (folded(side)) setOver(side);
+    else if (side === "left") setLeftOpen(true);
+    else setRightOpen(true);
+  };
+  const closeSide = (side: Side) => {
+    if (folded(side)) setOver(null);
+    else if (side === "left") setLeftOpen(false);
+    else setRightOpen(false);
+  };
+
+  useEffect(() => setOver(null), [room]);
+
+  useEffect(() => {
+    if (over === null) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !document.querySelector('[role="dialog"], [role="alertdialog"]')) setOver(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [over]);
   const [tab, setTab] = useState<"chats" | "files">("chats");
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [foundAccounts, setFoundAccounts] = useState<Accounts | null>(null);
@@ -442,7 +493,7 @@ export function Shell() {
 
   function showFile(path: string) {
     setTab("files");
-    setLeftOpen(true);
+    openSide("left");
     setFocusRequest({ path, id: ++focusRequests.current });
   }
 
@@ -486,20 +537,25 @@ export function Shell() {
   const quickTheme = visibleTheme === "dark" ? "light" : "dark";
   const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
   const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
-  const toggleSettings = () => (settingsTab === null ? openSettings("app") : setSettingsTab(null));
+  const toggleSettings = () => (settingsTab === null ? openSettings("profile") : setSettingsTab(null));
 
   return (
     <div className="shell">
-      <aside aria-label="Чаты и файлы" className={`pane pane--left${leftOpen ? "" : " pane--collapsed"}`}>
-        {!leftOpen && (
+      {over !== null && <div className="pane-scrim" data-testid="pane-scrim" onMouseDown={() => setOver(null)} />}
+      {folded("left") && over === "left" && <div aria-hidden="true" className="pane-spacer" />}
+      <aside
+        aria-label="Чаты и файлы"
+        className={`pane pane--left${leftShown ? "" : " pane--collapsed"}${folded("left") && leftShown ? " pane--over" : ""}`}
+      >
+        {!leftShown && (
           <nav aria-label="Свёрнутая левая панель" className="rail">
-            <IconButton label="Развернуть левую панель" icon="expandLeft" onClick={() => setLeftOpen(true)} />
+            <IconButton label="Развернуть левую панель" icon="expandLeft" onClick={() => openSide("left")} />
             <IconButton
               label="Чаты"
               icon="chats"
               onClick={() => {
                 setTab("chats");
-                setLeftOpen(true);
+                openSide("left");
               }}
             />
             <IconButton
@@ -507,17 +563,17 @@ export function Shell() {
               icon="files"
               onClick={() => {
                 setTab("files");
-                setLeftOpen(true);
+                openSide("left");
               }}
             />
           </nav>
         )}
-        <div className="pane-content" hidden={!leftOpen}>
+        <div className="pane-content" hidden={!leftShown}>
           <div className="pane-head">
             <span className="wordmark">
               Living<em>Docs</em>
             </span>
-            <IconButton label="Свернуть левую панель" icon="collapseLeft" onClick={() => setLeftOpen(false)} />
+            <IconButton label="Свернуть левую панель" icon="collapseLeft" onClick={() => closeSide("left")} />
           </div>
           <div role="tablist" aria-label="Чаты и файлы" className="segmented pane-tabs">
             {(
@@ -612,7 +668,7 @@ export function Shell() {
               Открыть папку проекта…
             </button>
           ) : (
-            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("project")} />
+            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} />
           )}
         </header>
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>
@@ -651,23 +707,27 @@ export function Shell() {
         </div>
       </main>
 
-      <aside aria-label="Создать" className={`pane pane--right${rightOpen ? "" : " pane--collapsed"}`}>
-        {!rightOpen && (
+      {folded("right") && over === "right" && <div aria-hidden="true" className="pane-spacer" />}
+      <aside
+        aria-label="Создать"
+        className={`pane pane--right${rightShown ? "" : " pane--collapsed"}${folded("right") && rightShown ? " pane--over" : ""}`}
+      >
+        {!rightShown && (
           <nav aria-label="Свёрнутая панель создания" className="rail">
             <IconButton
               label="Развернуть панель создания"
               icon="expandRight"
               onClick={() => {
-                setRightOpen(true);
+                openSide("right");
                 feedChanged();
               }}
             />
           </nav>
         )}
-        <div className="pane-content" hidden={!rightOpen}>
+        <div className="pane-content" hidden={!rightShown}>
           <div className="pane-head">
             <h2 className="pane-title">Создать</h2>
-            <IconButton label="Свернуть правую панель" icon="collapseRight" onClick={() => setRightOpen(false)} />
+            <IconButton label="Свернуть правую панель" icon="collapseRight" onClick={() => closeSide("right")} />
           </div>
           <div className={`pane-body studio${refused ? " is-dimmed" : ""}`} inert={refused}>
             <FeedPanel
