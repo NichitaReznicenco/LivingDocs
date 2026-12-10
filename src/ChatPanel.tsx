@@ -728,6 +728,15 @@ export function ChatPanel({
   /** The task typed on the chip of an empty chat; null while its field is folded. */
   const [task, setTask] = useState<string | null>(null);
   const taskChip = useRef<HTMLButtonElement>(null);
+  const refocusChip = useRef(false);
+
+  useEffect(() => {
+    if (task !== null || !refocusChip.current) return;
+    refocusChip.current = false;
+    taskChip.current?.focus();
+  }, [task]);
+
+  useEffect(() => setTask(null), [root, chat]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [latest, setLatest] = useState<Latest>({ state: "none" });
@@ -763,6 +772,12 @@ export function ChatPanel({
   const project = root.trim();
   const shownProject = useRef(project);
   shownProject.current = project;
+  const shownChat = useRef(chat);
+  shownChat.current = chat;
+  /** The folders whose task is on its way to the edit model: a read of their discussion waits for it. */
+  const taskRuns = useRef(new Set<string>());
+  /** The project and chat whose discussion was last read, so an empty chat is told from one still loading. */
+  const [readFor, setReadFor] = useState<string | null>(null);
   const shownTurns = turns.filter((turn) => turn.project === project);
   const answerTurns = shownTurns.filter(isSelectable);
   const selectedTurn = answerTurns.find((turn) => turn.id === selectedId) ?? answerTurns[answerTurns.length - 1] ?? null;
@@ -845,7 +860,8 @@ export function ChatPanel({
     draftForm === null &&
     shownDraft === null;
   /** An empty chat starts from chips; once anything is in it, «Внести договорённости в проект» takes their place. */
-  const starting = project !== "" && shownTurns.length === 0;
+  const read = readFor === `${project}\n${chat}`;
+  const starting = project !== "" && read && !discussed;
   const canProposeTask =
     !waiting &&
     !blocked &&
@@ -957,9 +973,9 @@ export function ChatPanel({
           setRereads((count) => count + 1);
           return;
         }
-        const waitsHere = turnsNow.current.some(
-          (turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending",
-        );
+        const waitsHere =
+          taskRuns.current.has(project) ||
+          turnsNow.current.some((turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending");
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
@@ -982,10 +998,12 @@ export function ChatPanel({
           };
         });
         setTurns((current) => withKept(current, project, kept));
+        setReadFor(`${project}\n${chat}`);
       })
       .catch((failure) => {
         if (cancelled) return;
         setTurns((current) => withKept(current, project, []));
+        setReadFor(`${project}\n${chat}`);
         if (!isCommandError(failure, "root_not_found")) setDiscussionError(errorMessage(failure));
       });
     return () => {
@@ -1202,32 +1220,41 @@ export function ChatPanel({
     const typed = task?.trim() ?? "";
     if (typed === "" || !canProposeTask) return;
     const proposedFor = project;
+    const proposedIn = chat;
+    const stillShown = () => shownProject.current === proposedFor && shownChat.current === proposedIn;
     if (editModelConsent === "unasked") {
       const allowed = (await onAskEditModelConsent?.()) ?? false;
-      if (!allowed || shownProject.current !== proposedFor) return;
+      if (!allowed || !stillShown()) return;
     }
     setTask(null);
     setTurns((current) => [...current, taskTurn(++lastId.current, proposedFor, typed)]);
     cancelledFor.current = null;
+    taskRuns.current.add(proposedFor);
     setProposingFor(proposedFor);
     setEditsFailure(null);
     try {
-      const proposal = await proposeTaskEdits(proposedFor, chat, typed);
-      onChatChanged?.(chat, alive.current);
-      if (shownProject.current === proposedFor) setShownEdits(proposal);
+      const proposal = await proposeTaskEdits(proposedFor, proposedIn, typed);
+      answeredIn.current[proposedFor] = (answeredIn.current[proposedFor] ?? 0) + 1;
+      onChatChanged?.(proposedIn, alive.current);
+      if (stillShown()) setShownEdits(proposal);
     } catch (failure) {
       const cancelledHere = cancelledFor.current === proposedFor;
-      if (shownProject.current === proposedFor && !cancelledHere) setEditsFailure(errorMessage(failure));
+      if (stillShown() && !cancelledHere) {
+        setEditsFailure(errorMessage(failure));
+        setTask(typed);
+      }
       setRereads((count) => count + 1);
     } finally {
+      taskRuns.current.delete(proposedFor);
       cancelledFor.current = null;
       setProposingFor((running) => (running === proposedFor ? null : running));
+      rereadIfDeferred(proposedFor);
     }
   }
 
   function foldTask() {
+    refocusChip.current = true;
     setTask(null);
-    requestAnimationFrame(() => taskChip.current?.focus());
   }
 
   /** A proposal or refusal that comes for a folder no longer shown is dropped, and so is the end of a run cancelled here. */
@@ -1241,12 +1268,14 @@ export function ChatPanel({
     cancelledFor.current = null;
     setProposingFor(proposedFor);
     setEditsFailure(null);
+    const proposedIn = chat;
+    const stillShown = () => shownProject.current === proposedFor && shownChat.current === proposedIn;
     try {
-      const proposal = await proposeEdits(proposedFor, chat);
-      if (shownProject.current === proposedFor) setShownEdits(proposal);
+      const proposal = await proposeEdits(proposedFor, proposedIn);
+      if (stillShown()) setShownEdits(proposal);
     } catch (failure) {
       const cancelledHere = cancelledFor.current === proposedFor;
-      if (shownProject.current === proposedFor && !cancelledHere) setEditsFailure(errorMessage(failure));
+      if (stillShown() && !cancelledHere) setEditsFailure(errorMessage(failure));
     } finally {
       cancelledFor.current = null;
       setProposingFor((running) => (running === proposedFor ? null : running));
@@ -1501,15 +1530,17 @@ export function ChatPanel({
             ))}
           </div>
         ) : (
-          <button
-            type="button"
-            className="chat-prepared-button"
-            disabled={!canProposeEdits}
-            aria-describedby={editsDescription}
-            onClick={() => void proposeShownEdits()}
-          >
-            {EDITS_LABEL}
-          </button>
+          (read || project === "") && (
+            <button
+              type="button"
+              className="chat-prepared-button"
+              disabled={!canProposeEdits}
+              aria-describedby={editsDescription}
+              onClick={() => void proposeShownEdits()}
+            >
+              {EDITS_LABEL}
+            </button>
+          )
         )}
         {starting && task !== null && (
           <form

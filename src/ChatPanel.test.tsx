@@ -1992,6 +1992,72 @@ describe("ChatPanel edits from the discussion", () => {
     expect(calls.filter((call) => call.cmd === "propose_task_edits")).toEqual([]);
   });
 
+  it("shows no chips while the chat's discussion is still being read", async () => {
+    let release: (discussion: Discussion) => void = () => {};
+    mockCommands({ discussion: () => new Promise((resolve) => (release = resolve)) });
+    renderPanel();
+    await act(async () => {});
+
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+    await act(async () => release(kept));
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the chips after a first question that failed", async () => {
+    mockCommands({
+      ask_in_discussion: () => {
+        throw { kind: "not_synced", message: "Проект ещё не синхронизирован" };
+      },
+    });
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Что сейчас с проектом?" }));
+
+    expect(await screen.findByText(/Проект ещё не синхронизирован/)).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "С чего начать" })).toBeInTheDocument();
+  });
+
+  it("gives the typed task back when the edit model refuses it", async () => {
+    mockCommands({
+      propose_task_edits: () => {
+        throw { kind: "busy", message: "Модель правок уже работает" };
+      },
+    });
+    const user = renderPanel();
+    await act(async () => {});
+
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Обнови README");
+    await user.click(screen.getByRole("button", { name: "Предложить правки" }));
+
+    expect(await screen.findByText("Модель правок уже работает")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Что изменить в проекте?" })).toHaveValue("Обнови README");
+  });
+
+  it("drops a half-typed task and a late proposal when another chat is opened", async () => {
+    let release: (proposal: EditProposal) => void = () => {};
+    mockCommands({ propose_task_edits: () => new Promise((resolve) => (release = resolve)) });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Наполовину");
+    rerender(<ChatPanel chat="c2" root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    expect(screen.queryByRole("textbox", { name: "Что изменить в проекте?" })).not.toBeInTheDocument();
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await act(async () => {});
+    await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+    await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Обнови README");
+    await user.click(screen.getByRole("button", { name: "Предложить правки" }));
+    rerender(<ChatPanel chat="c2" root={PROJECT} provider="fake" />);
+    await act(async () => release(PROPOSAL));
+
+    expect(screen.queryByRole("dialog", { name: "Предложенные правки" })).not.toBeInTheDocument();
+  });
+
   it("shows a kept task as the chat's first remark, with no chips", async () => {
     mockCommands({
       discussion: () => ({
