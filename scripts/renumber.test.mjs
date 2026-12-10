@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { blockersIn, creationOrder, findProblems, numberHeading, planRenumber, rewriteReferences } from "./renumber.mjs";
+import {
+  blockersIn,
+  creationOrder,
+  findProblems,
+  isReferenceFile,
+  numberHeading,
+  planRenumber,
+  rewriteReferences,
+} from "./renumber.mjs";
 
 const ISSUES = { width: 3 };
 const ADR = { width: 4 };
@@ -57,6 +65,48 @@ describe("rewriteReferences", () => {
     const text = "Blocked by: NNN-client-package-ui.md, XNNN-client-package.md";
 
     assert.equal(rewriteReferences(text, renames), text);
+  });
+});
+
+describe("isReferenceFile", () => {
+  test("every Markdown file under docs carries references", () => {
+    assert.equal(isReferenceFile("docs/specs/new-interface.md"), true);
+    assert.equal(isReferenceFile("docs/journal/2026-12-09/2026-12-09-new-interface-grilling.md"), true);
+  });
+
+  test("a journal's meaning and facts JSON carry them too, or the next render brings NNN back into its .md", () => {
+    assert.equal(isReferenceFile("docs/journal/2026-12-09/2026-12-09-new-interface-grilling.json"), true);
+    assert.equal(isReferenceFile("docs/journal/2026-12-09/2026-12-09-new-interface-grilling.facts.json"), true);
+  });
+
+  test("other JSON and other files are left alone", () => {
+    assert.equal(isReferenceFile("docs/mismatches/2026-12-09-0930.json"), false);
+    assert.equal(isReferenceFile("docs/journal/2026-12-09/2026-12-09-new-interface-grilling.html"), false);
+    assert.equal(isReferenceFile("docs/client/features/F-004-new-interface.pdf"), false);
+  });
+
+  test("Windows separators are read as slashes", () => {
+    assert.equal(isReferenceFile("docs\\journal\\2026-12-09\\x.json"), true);
+  });
+});
+
+describe("rewriteReferences in a journal's JSON", () => {
+  test("names inside JSON strings are rewritten like in Markdown", () => {
+    const json = '{"links":[{"label":"Тикет","text":"docs/issues/NNN-create-feed.md"}],"files":[{"path":"docs/adr/NNNN-several-discussions-per-project.md"}]}';
+
+    const rewritten = rewriteReferences(
+      json,
+      new Map([
+        ["NNN-create-feed.md", "064-create-feed.md"],
+        ["NNNN-several-discussions-per-project.md", "0010-several-discussions-per-project.md"],
+      ]),
+    );
+
+    assert.equal(
+      rewritten,
+      '{"links":[{"label":"Тикет","text":"docs/issues/064-create-feed.md"}],"files":[{"path":"docs/adr/0010-several-discussions-per-project.md"}]}',
+    );
+    assert.doesNotThrow(() => JSON.parse(rewritten));
   });
 });
 
