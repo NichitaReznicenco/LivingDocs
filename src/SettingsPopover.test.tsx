@@ -93,6 +93,23 @@ describe("SettingsPopover", () => {
     expect(props.onClose).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps Tab and Shift+Tab inside the window", async () => {
+    const outside = document.createElement("button");
+    outside.textContent = "За окном";
+    document.body.append(outside);
+    const { user, dialog } = renderPopover();
+    const first = within(dialog).getByRole("tab", { name: "Профиль" });
+    const last = within(dialog).getByRole("button", { name: "Закрыть" });
+    expect(first).toHaveFocus();
+
+    await user.tab({ shift: true });
+    expect(last).toHaveFocus();
+
+    await user.tab();
+    expect(first).toHaveFocus();
+    outside.remove();
+  });
+
   describe("app", () => {
     it("shows the accounts read-only: the notebook's email and the Claude Code version", () => {
       const { dialog } = renderPopover();
