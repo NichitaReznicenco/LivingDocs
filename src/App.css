@@ -113,6 +113,37 @@ body {
   width: 60px;
 }
 
+/* A small window: a side opens over the chat instead of squeezing it; a spacer keeps its rail's place. */
+.pane--over {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 6;
+  max-width: calc(100% - 60px);
+  box-shadow: var(--shadow);
+}
+
+.pane--left.pane--over {
+  left: 0;
+}
+
+.pane--right.pane--over {
+  right: 0;
+}
+
+.pane-spacer {
+  flex: none;
+  width: 60px;
+}
+
+.pane-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: rgb(0 0 0 / 25%);
+  animation: fade-in 0.18s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pane,
   .settings-marker--moving {

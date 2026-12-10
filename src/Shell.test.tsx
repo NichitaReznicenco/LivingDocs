@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -197,6 +197,58 @@ describe("Shell", () => {
 
       expect(within(leftPane()).getByRole("tablist")).toBeInTheDocument();
       expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+    });
+
+    describe("small windows", () => {
+      const wide = window.innerWidth;
+      const resize = (width: number) =>
+        act(() => {
+          window.innerWidth = width;
+          window.dispatchEvent(new Event("resize"));
+        });
+
+      afterEach(() => {
+        window.innerWidth = wide;
+        localStorage.clear();
+      });
+
+      it("folds «Создать» into its rail in a middle window and opens it over the chat, keeping the choice", async () => {
+        mockWindow();
+        const { user } = await renderShell();
+        resize(900);
+
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        expect(within(leftPane()).getByRole("tablist")).toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "Развернуть панель создания" }));
+
+        expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+        expect(rightPane()).toHaveClass("pane--over");
+        await user.keyboard("{Escape}");
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+
+        resize(1300);
+        expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+        expect(rightPane()).not.toHaveClass("pane--over");
+      });
+
+      it("folds both sides in a narrow window and opens one at a time over the chat, closed by a click beside it", async () => {
+        mockWindow();
+        const { user } = await renderShell();
+        resize(700);
+
+        expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        await user.click(within(leftPane()).getByRole("button", { name: "Файлы проекта" }));
+        expect(within(leftPane()).getByRole("region", { name: "Файлы проекта" })).toBeInTheDocument();
+        expect(leftPane()).toHaveClass("pane--over");
+
+        await user.click(screen.getByRole("button", { name: "Развернуть панель создания" }));
+        expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(within(rightPane()).getByRole("region", { name: "Лента" })).toBeInTheDocument();
+
+        fireEvent.mouseDown(screen.getByTestId("pane-scrim"));
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+      });
     });
 
     it("opens the files from the collapsed rail", async () => {
