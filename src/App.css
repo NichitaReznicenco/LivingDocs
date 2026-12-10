@@ -505,8 +505,8 @@ body {
   flex: 1;
   box-sizing: border-box;
   min-width: 0;
-  height: 34px;
-  padding: 0 10px;
+  height: 40px;
+  padding: 0 10px 0 13px;
   border: 1px solid var(--focus);
   border-radius: 8px;
   background: var(--card);
