@@ -250,7 +250,9 @@ describe("ChatPanel", () => {
     mockAsk(() => decision);
     const user = renderPanel();
 
-    expect(screen.getByText(/Спросите о проекте/)).toBeInTheDocument();
+    expect(screen.getByText("Спросите о проекте")).toBeInTheDocument();
+    expect(screen.getByText("Ответ придёт со сносками на документацию и код.")).toBeInTheDocument();
+    expect(screen.queryByText(/найдёт несоответствия/)).not.toBeInTheDocument();
 
     await ask(user, "Почему ядро на Rust?");
 

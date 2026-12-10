@@ -258,8 +258,25 @@ describe("ProjectFiles tree", () => {
 
     await user.click(segment("В ответе 0"));
 
-    expect(screen.getByText("В последнем ответе нет источников")).toBeInTheDocument();
+    expect(screen.getByText("Источников нет")).toBeInTheDocument();
+    expect(screen.getByText("В последнем ответе нет сносок на файлы")).toBeInTheDocument();
     expect(treeItems()).toEqual([]);
+    expect(screen.queryByRole("tree", { name: "Дерево файлов" })).not.toBeInTheDocument();
+  });
+
+  it("shows an empty «Изменены» without the project's root folder", async () => {
+    mockFiles(() => listed, undefined, []);
+    const user = userEvent.setup();
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} sources={SOURCES} />);
+    await fileItem("CONTEXT.md");
+    expect(screen.getByText("LivingDocs")).toBeInTheDocument();
+
+    await user.click(segment("Изменены 0"));
+
+    expect(screen.getByText("Изменений нет")).toBeInTheDocument();
+    expect(screen.getByText("Всё закоммичено")).toBeInTheDocument();
+    expect(screen.queryByText("LivingDocs")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tree", { name: "Дерево файлов" })).not.toBeInTheDocument();
   });
 
   it("marks the answer's files with the number of their source and the folders on the way to them", async () => {

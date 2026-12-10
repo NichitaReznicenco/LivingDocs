@@ -169,6 +169,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 0 12px 12px;
 }
 
@@ -274,7 +275,7 @@ body {
   align-items: center;
   width: 100%;
   min-height: 40px;
-  padding: 0 10px;
+  padding: 0 10px 0 14px;
   border: 0;
   border-radius: 8px;
   background: none;
@@ -285,9 +286,21 @@ body {
 }
 
 .chat-list-item[aria-current="true"] {
+  position: relative;
   background: var(--hover);
   font-weight: 500;
-  box-shadow: inset 3px 0 var(--accent);
+}
+
+/* The open chat's mark: a short rounded bar inside the row, clear of its rounded corners. */
+.chat-list-item[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  bottom: 11px;
+  left: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 /* The «Чаты» tab: search, «Активные / Архив», and the chats grouped by day. */
@@ -750,36 +763,84 @@ body {
   color: var(--fg2);
 }
 
-/* The profile's settings popover. */
-.popover-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 7;
-}
-
-.settings {
-  position: absolute;
-  bottom: 72px;
-  left: 12px;
-  z-index: 8;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  box-sizing: border-box;
-  width: min(360px, calc(100% - 24px));
-  max-height: calc(100% - 96px);
-  overflow-y: auto;
-  padding: 16px;
-  border: 1px solid var(--border);
+/* The profile's settings: a modal window, the sections' menu on the left and the chosen section on the right. */
+.modal.settings {
+  flex-direction: row;
+  width: min(640px, 100%);
+  height: min(480px, calc(100vh - 32px));
+  overflow: hidden;
   border-radius: 16px;
   background: var(--surface);
   box-shadow: var(--shadow);
 }
 
-.settings-panel {
+.settings-menu {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 14px;
+  width: 176px;
+  box-sizing: border-box;
+  padding: 18px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  overflow-y: auto;
+}
+
+.settings-menu-group {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+}
+
+.settings-menu-group > .settings-caption {
+  padding: 0 10px 4px;
+}
+
+.settings-menu-item {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-menu-item:hover {
+  background: var(--hover);
+}
+
+.settings-menu-item[aria-selected="true"] {
+  background: var(--card);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+}
+
+.settings-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .settings-profile {
@@ -1165,6 +1226,41 @@ body {
   margin: 20vh auto 0;
   text-align: center;
   color: var(--muted);
+}
+
+.chat-empty-title {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.chat-empty-sub {
+  margin: 0;
+}
+
+/* An empty filter of the files: no tree, an icon and two lines in the middle of the column. */
+.files-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 48px 12px;
+  text-align: center;
+  color: var(--fg3);
+}
+
+.files-empty p {
+  margin: 0;
+}
+
+.files-empty-title {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.files-empty-sub {
+  font-size: 12.5px;
 }
 
 .chat-form {
@@ -1992,9 +2088,11 @@ button.tree-open:hover {
   color: var(--fg3);
 }
 
+/* The ring sits inside the field, as on the chats' search, so the scrolling column never clips it. */
 .files-find:focus-within {
-  outline: 2px solid var(--focus);
-  outline-offset: -1px;
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .files-find svg {
@@ -2019,6 +2117,7 @@ button.tree-open:hover {
   padding: 0 2px;
   border-radius: 7px;
   font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
 }
 

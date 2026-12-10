@@ -395,7 +395,7 @@ export function FeedPanel({
             {deleteFailure}
           </p>
         )}
-        {quiet && <p className="feed-empty">Здесь появится всё, что вы создадите: сводки, сверки, документы, инфографика, подкасты и видео.</p>}
+        {quiet && <p className="feed-empty">Здесь появится всё, что вы создадите.</p>}
         {groups.map((group) => (
           <section key={group.title} role="group" aria-label={group.title} className="feed-day">
             <h3 className="feed-day-title">{group.title}</h3>

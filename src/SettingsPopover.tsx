@@ -11,7 +11,7 @@ export type ConsentControl = {
   change: (allowed: boolean) => void;
 };
 
-export type SettingsTab = "app" | "project";
+export type SettingsTab = "profile" | "notebook" | "folder" | "consents" | "archive";
 
 function NotebookAccount({ account }: { account: Accounts["notebook"] }) {
   if (account.state === "known") return <span className="account-state">{account.email}</span>;
@@ -197,7 +197,7 @@ function ArchivedChats({
 
   return (
     <section className="settings-section" aria-labelledby={headingId}>
-      <h3 id={headingId} className="settings-caption">
+      <h3 id={headingId} className="visually-hidden">
         Архив чатов
       </h3>
       {failure !== null && (
@@ -246,10 +246,34 @@ function ArchivedChats({
   );
 }
 
+const SECTIONS: { group: string; items: { id: SettingsTab; label: string }[] }[] = [
+  {
+    group: "Приложение",
+    items: [
+      { id: "profile", label: "Профиль" },
+      { id: "notebook", label: "Блокнот" },
+    ],
+  },
+  {
+    group: "Проект",
+    items: [
+      { id: "folder", label: "Папка" },
+      { id: "consents", label: "Разрешения" },
+      { id: "archive", label: "Архив чатов" },
+    ],
+  },
+];
+
+const LABELS = Object.fromEntries(SECTIONS.flatMap((section) => section.items.map((item) => [item.id, item.label]))) as Record<
+  SettingsTab,
+  string
+>;
+
 /**
- * The profile's popover: the app's settings (read-only accounts, provider) and the open project's (its folder,
- * picked through the system dialog, both upload consents and the archive of its chats). Consents are null with the fake provider, which sends
- * nothing anywhere. Escape and a click outside close it.
+ * The profile's settings as a modal window: a menu of the app's sections (profile with read-only accounts, the
+ * notebook's provider) and the open project's (its folder, picked through the system dialog, both upload consents
+ * and the archive of its chats) beside the chosen one. Consents are null with the fake provider, which sends nothing
+ * anywhere. Escape, «Закрыть» and a click beside the window close it.
  */
 export function SettingsPopover({
   tab,
@@ -287,11 +311,11 @@ export function SettingsPopover({
   const ids = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const firstTab = useRef<HTMLButtonElement>(null);
+  const shownTab = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
-    firstTab.current?.focus();
+    shownTab.current?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !document.querySelector('[role="alertdialog"]')) onCloseRef.current();
     };
@@ -307,34 +331,46 @@ export function SettingsPopover({
   const panelId = `${ids}-panel`;
 
   return (
-    <>
-      <div className="popover-backdrop" onMouseDown={onClose} />
-      <div role="dialog" aria-label="Профиль и настройки" className="settings">
-        <div role="tablist" aria-label="Настройки" className="segmented">
-          {(
-            [
-              ["app", "Приложение"],
-              ["project", "Проект"],
-            ] as const
-          ).map(([name, label]) => (
-            <button
-              key={name}
-              ref={name === "app" ? firstTab : undefined}
-              id={tabId(name)}
-              type="button"
-              role="tab"
-              aria-selected={tab === name}
-              aria-controls={panelId}
-              className="segmented-item"
-              onClick={() => onTab(name)}
-            >
-              {label}
-            </button>
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label="Профиль и настройки" className="modal settings">
+        <div role="tablist" aria-label="Разделы настроек" aria-orientation="vertical" className="settings-menu">
+          {SECTIONS.map((section) => (
+            <div key={section.group} role="presentation" className="settings-menu-group">
+              <span role="presentation" className="settings-caption">
+                {section.group}
+              </span>
+              {section.items.map((item) => (
+                <button
+                  key={item.id}
+                  ref={item.id === tab ? shownTab : undefined}
+                  id={tabId(item.id)}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  aria-controls={panelId}
+                  className="settings-menu-item"
+                  onClick={() => onTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
 
         <div role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="settings-panel">
-          {tab === "app" ? (
+          <div className="settings-head">
+            <h2 className="settings-title">
+              {LABELS[tab]}
+            </h2>
+            <button type="button" className="icon-button" aria-label="Закрыть" title="Закрыть" onClick={onClose}>
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+
+          {tab === "profile" && (
             <>
               <div className="settings-profile">
                 <span aria-hidden="true" className="avatar avatar--large">
@@ -366,50 +402,57 @@ export function SettingsPopover({
                   </ul>
                 )}
               </section>
-              <section className="settings-section">
-                <h3 className="settings-caption">Блокнот</h3>
-                {settings ? (
-                  <ProviderSettings settings={settings} saving={saving} onSave={onSave} />
-                ) : (
-                  !settingsError && <p className="settings-loading">Загрузка настроек…</p>
-                )}
-                {settingsError && <p className="error">{settingsError}</p>}
-              </section>
-            </>
-          ) : (
-            <>
-              <section className="settings-section">
-                <p className="settings-project-name">{folder || "Папка не выбрана"}</p>
-                {root !== "" && <p className="settings-path">{root}</p>}
-                <button type="button" className="button-quiet" onClick={onPickFolder}>
-                  Открыть другую папку…
-                </button>
-                {pickError && (
-                  <p role="alert" className="error">
-                    {pickError}
-                  </p>
-                )}
-              </section>
-              <section className="settings-section">
-                <h3 className="settings-caption">Можно отправлять файлы проекта</h3>
-                {notebookConsent && editModelConsent ? (
-                  <ul className="consents">
-                    <ConsentSwitch
-                      name="Gemini Notebook"
-                      sub="Ответы, сводка, сверка, документ, медиа"
-                      control={notebookConsent}
-                    />
-                    <ConsentSwitch name="Claude Code" sub="Правки в документации и коде" control={editModelConsent} />
-                  </ul>
-                ) : (
-                  <p className="settings-sub">Фейковый провайдер ничего не отправляет — разрешения не нужны.</p>
-                )}
-              </section>
-              {root.trim() !== "" && <ArchivedChats root={root.trim()} onChanged={onChatsChanged} onDeleted={onChatDeleted} />}
             </>
           )}
+
+          {tab === "notebook" && (
+            <section className="settings-section">
+              {settings ? (
+                <ProviderSettings settings={settings} saving={saving} onSave={onSave} />
+              ) : (
+                !settingsError && <p className="settings-loading">Загрузка настроек…</p>
+              )}
+              {settingsError && <p className="error">{settingsError}</p>}
+            </section>
+          )}
+
+          {tab === "folder" && (
+            <section className="settings-section">
+              <p className="settings-project-name">{folder || "Папка не выбрана"}</p>
+              {root !== "" && <p className="settings-path">{root}</p>}
+              <button type="button" className="button-quiet" onClick={onPickFolder}>
+                Открыть другую папку…
+              </button>
+              {pickError && (
+                <p role="alert" className="error">
+                  {pickError}
+                </p>
+              )}
+            </section>
+          )}
+
+          {tab === "consents" && (
+            <section className="settings-section">
+              <p className="settings-sub">Можно отправлять файлы проекта</p>
+              {notebookConsent && editModelConsent ? (
+                <ul className="consents">
+                  <ConsentSwitch name="Gemini Notebook" sub="Ответы, сводка, сверка, документ, медиа" control={notebookConsent} />
+                  <ConsentSwitch name="Claude Code" sub="Правки в документации и коде" control={editModelConsent} />
+                </ul>
+              ) : (
+                <p className="settings-sub">Фейковый провайдер ничего не отправляет — разрешения не нужны.</p>
+              )}
+            </section>
+          )}
+
+          {tab === "archive" &&
+            (root.trim() !== "" ? (
+              <ArchivedChats root={root.trim()} onChanged={onChatsChanged} onDeleted={onChatDeleted} />
+            ) : (
+              <p className="settings-sub">Сначала выберите папку проекта</p>
+            ))}
         </div>
       </div>
-    </>
+    </div>
   );
 }

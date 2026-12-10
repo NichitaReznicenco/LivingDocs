@@ -486,7 +486,7 @@ export function Shell() {
   const quickTheme = visibleTheme === "dark" ? "light" : "dark";
   const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
   const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
-  const toggleSettings = () => (settingsTab === null ? openSettings("app") : setSettingsTab(null));
+  const toggleSettings = () => (settingsTab === null ? openSettings("profile") : setSettingsTab(null));
 
   return (
     <div className="shell">
@@ -612,7 +612,7 @@ export function Shell() {
               Открыть папку проекта…
             </button>
           ) : (
-            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("project")} />
+            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} />
           )}
         </header>
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>

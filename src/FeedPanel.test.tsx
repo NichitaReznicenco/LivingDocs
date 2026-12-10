@@ -80,7 +80,7 @@ describe("FeedPanel", () => {
 
     mockFeed(() => []);
     renderPanel();
-    expect(await screen.findByText(/Здесь появится всё, что вы создадите/)).toBeInTheDocument();
+    expect(await screen.findByText("Здесь появится всё, что вы создадите.")).toBeInTheDocument();
   });
 
   it("keeps both videos of two days in the feed (С5а)", async () => {

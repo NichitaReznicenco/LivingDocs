@@ -411,15 +411,15 @@ export function ProjectFiles({
         )
       : [];
   const folderName = requestedRoot.split(/[\\/]/).filter(Boolean).pop() ?? requestedRoot;
-  const emptyNote =
+  const empty: { title: string; sub: string } | null =
     leaves.length === 0
       ? null
       : filter === "answer" && counts.answer === 0
-        ? "В последнем ответе нет источников"
+        ? { title: "Источников нет", sub: "В последнем ответе нет сносок на файлы" }
         : filter === "changed" && counts.changed === 0
-          ? "Нет изменений без коммита"
+          ? { title: "Изменений нет", sub: "Всё закоммичено" }
           : visible.length === 0
-            ? "Ничего не найдено"
+            ? { title: "Ничего не найдено", sub: "Измените запрос или слои" }
             : null;
 
   return (
@@ -490,7 +490,7 @@ export function ProjectFiles({
           </div>
         </div>
       )}
-      {listed && (
+      {listed && empty === null && (
         <div role="tree" aria-label="Дерево файлов" className="tree" ref={tree}>
           <details open className="tree-root">
             <FolderSummary name={folderName} cited={false} />
@@ -498,7 +498,16 @@ export function ProjectFiles({
           </details>
         </div>
       )}
-      {emptyNote && <p className="files-note">{emptyNote}</p>}
+      {empty && (
+        <div className="files-empty">
+          <svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+            <circle cx="12" cy="12" r="3.5" />
+            <path d="M3 12h5.5M15.5 12H21" />
+          </svg>
+          <p className="files-empty-title">{empty.title}</p>
+          <p className="files-empty-sub">{empty.sub}</p>
+        </div>
+      )}
       {left.length > 0 && (
         <ul className="files-left">
           {left.map((line) => (

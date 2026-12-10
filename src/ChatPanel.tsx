@@ -1368,11 +1368,10 @@ export function ChatPanel({
         {shownTurns.length === 0 ? (
           latest.state === "none" &&
           discussionError === null && (
-          <p className="chat-empty">
-            Спросите о проекте — блокнот знает и документацию, и код проекта и ответит со сносками на них. «
-            {actionsSlot ? ANALYSIS_SLOT_LABEL : ANALYSIS_LABEL}» найдёт несоответствия между документацией заказчика, технической документацией и кодом и
-            соберёт отчёт с точными строками. «{SUMMARY_LABEL}» расскажет, что сейчас с проектом.
-          </p>
+          <div className="chat-empty">
+            <p className="chat-empty-title">Спросите о проекте</p>
+            <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
+          </div>
           )
         ) : (
           <ol className="chat-history">
