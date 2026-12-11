@@ -248,7 +248,9 @@ impl<R: LoginRunner> NotebookLogin<R> {
         }
     }
 
-    /// A plain refresh: never opens the browser profile, which only `restore` may do.
+    /// A plain refresh: never opens the browser profile, which only `restore` may do. Only an
+    /// explicit `verified: false` or an `AUTH_*` envelope is an expired login; an unreadable reply
+    /// is a failure, since a false expiry would start the browser repair.
     pub fn keep_alive(&self) -> KeepAlive {
         let output = match self.runner.run(&KEEP_ALIVE_ARGS) {
             Ok(output) => output,
@@ -265,13 +267,12 @@ impl<R: LoginRunner> NotebookLogin<R> {
         };
         let reply = serde_json::from_str::<Value>(&output.stdout).ok();
         if output.exit_code == Some(0) {
-            let verified = reply
-                .as_ref()
-                .is_some_and(|reply| reply["verified"] == Value::Bool(true));
-            return if verified {
-                KeepAlive::Kept
-            } else {
-                KeepAlive::Expired
+            return match reply.as_ref().map(|reply| &reply["verified"]) {
+                Some(Value::Bool(true)) => KeepAlive::Kept,
+                Some(Value::Bool(false)) => KeepAlive::Expired,
+                _ => KeepAlive::Failed {
+                    reason: unreadable(&output),
+                },
             };
         }
         match reply.as_ref().and_then(envelope) {

@@ -317,6 +317,56 @@ fn a_refresh_the_server_did_not_verify_is_an_expired_login() {
     assert_eq!(login(&runner, 30).keep_alive(), KeepAlive::Expired);
 }
 
+fn refreshed(stdout: &str) -> CliOutput {
+    CliOutput {
+        exit_code: Some(0),
+        stdout: stdout.into(),
+        stderr: String::new(),
+    }
+}
+
+#[test]
+fn a_refresh_reply_that_is_not_json_is_a_failure_not_an_expired_login() {
+    let runner = ScriptedLogin::replying([Ok(refreshed("Refreshed OK\n"))]);
+
+    assert_eq!(
+        login(&runner, 30).keep_alive(),
+        KeepAlive::Failed {
+            reason: "notebooklm вернул неожиданный ответ (код выхода 0): Refreshed OK".into()
+        }
+    );
+}
+
+#[test]
+fn a_refresh_reply_with_a_warning_before_its_json_is_a_failure() {
+    let runner = ScriptedLogin::replying([Ok(refreshed(
+        "Warning: cookies are old\n{\"status\": \"ok\", \"verified\": true}\n",
+    ))]);
+
+    assert_eq!(
+        login(&runner, 30).keep_alive(),
+        KeepAlive::Failed {
+            reason: r#"notebooklm вернул неожиданный ответ (код выхода 0): {"status": "ok", "verified": true}"#
+                .into()
+        }
+    );
+}
+
+#[test]
+fn a_refresh_reply_without_verified_is_a_failure() {
+    let runner = ScriptedLogin::replying([Ok(refreshed(
+        r#"{"status": "ok", "storage_path": "storage_state.json"}"#,
+    ))]);
+
+    assert_eq!(
+        login(&runner, 30).keep_alive(),
+        KeepAlive::Failed {
+            reason: r#"notebooklm вернул неожиданный ответ (код выхода 0): {"status": "ok", "storage_path": "storage_state.json"}"#
+                .into()
+        }
+    );
+}
+
 #[test]
 fn a_refresh_without_network_waits_for_the_next_tick() {
     let runner = ScriptedLogin::replying([Ok(exit(1, "17-network-error"))]);
