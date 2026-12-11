@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   Accounts,
@@ -7,18 +8,25 @@ import {
   CommandError,
   ConsentState,
   KnowledgeStatus as Status,
+  Mode,
+  Provider,
   Settings,
   accounts as readAccounts,
   createChat,
   defaultProjectRoot,
   errorMessage,
+  isCommandError,
   getConsent,
   getEditModelConsent,
   getSettings,
   knowledgeStatus,
   listChats,
   openProject,
+  openTestProject,
   pickFolder,
+  providerOf,
+  resetTestProject,
+  runningOperation,
   saveSettings,
   setConsent,
   setEditModelConsent,
@@ -128,7 +136,7 @@ const EDIT_MODEL_CONSENT: ConsentApi = { read: getEditModelConsent, write: setEd
  * `consent` is null until the answer for the open folder has come, so nothing is ever sent on another folder's
  * consent. Only the latest request may update the result; `change` tells whether the answer was kept.
  */
-function useConsent(root: string, provider: Settings["provider"] | null, { read, write }: ConsentApi) {
+function useConsent(root: string, provider: Provider | null, { read, write }: ConsentApi) {
   const [answer, setAnswer] = useState<{ root: string; state: ConsentState } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -198,7 +206,7 @@ function useSettings() {
 
   async function save(next: Settings) {
     if (savingNow.current || settings === null) return;
-    const blocks = next.provider !== settings.provider || next.notebooklm_path !== settings.notebooklm_path;
+    const blocks = next.mode !== settings.mode || next.notebooklm_path !== settings.notebooklm_path;
     savingNow.current = true;
     setError(null);
     setSaving(true);
@@ -218,6 +226,97 @@ function useSettings() {
   return { settings, error, saving, blocking, save };
 }
 
+/**
+ * The project the mode brings: the test mode opens the test project by itself (its failure kept for «Повторить»);
+ * leaving it closes the project; the normal mode starts with the folder the app runs from, as before.
+ */
+function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<string>>) {
+  const [failure, setFailure] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const shownMode = useRef<Mode | null>(null);
+
+  useEffect(() => {
+    if (mode === null) return;
+    const before = shownMode.current;
+    shownMode.current = mode;
+    let cancelled = false;
+    if (mode === "test") {
+      setRoot("");
+      setFailure(null);
+      openTestProject()
+        .then((found) => {
+          if (!cancelled) setRoot(found);
+        })
+        .catch((error) => {
+          if (!cancelled) setFailure(errorMessage(error));
+        });
+    } else if (before === "test") {
+      setRoot("");
+    } else if (before === null) {
+      defaultProjectRoot()
+        .then((found) => {
+          if (!cancelled && found) setRoot((current) => current || found);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, attempt, setRoot]);
+
+  /**
+   * Resets the test project, then opens it anew so its chats, files and knowledge are read again. The closing is
+   * rendered at once: left to a timer, it may merge with the reopening into no change at all, and the window would
+   * keep the chats and the feed of the project as it was before the reset. A reset that failed midway may have
+   * changed the project all the same, so it is opened anew then too; one refused as busy changed nothing.
+   */
+  const reset = useCallback(async () => {
+    const reopen = (found: string) => {
+      flushSync(() => setRoot(""));
+      setRoot(found);
+    };
+    try {
+      reopen(await resetTestProject());
+    } catch (error) {
+      if (!isCommandError(error, "busy")) {
+        const found = await openTestProject().catch(() => null);
+        if (found) reopen(found);
+      }
+      throw error;
+    }
+  }, [setRoot]);
+
+  return { failure, retry: () => setAttempt((count) => count + 1), reset };
+}
+
+/** What runs now in the app, asked every second while the settings are open, so the mode and the reset hold. */
+function useRunningOperation(asking: boolean) {
+  const [running, setRunning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!asking) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      runningOperation()
+        .then((now) => {
+          if (!cancelled) setRunning(now);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) timer = setTimeout(poll, STATUS_POLL_MS);
+        });
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [asking]);
+
+  return asking ? running : null;
+}
+
 function asCommandError(failure: unknown): CommandError {
   if (typeof failure === "object" && failure !== null && "kind" in failure && "message" in failure) {
     return failure as CommandError;
@@ -229,7 +328,7 @@ function asCommandError(failure: unknown): CommandError {
  * Opens the project in the app, which syncs it at once and after each quiet pause, then polls what the app knows of
  * its knowledge while it stays open. Opened again when the provider or the notebook consent changes.
  */
-function useKnowledge(root: string, ready: boolean, provider: Settings["provider"] | null, sendAllowed: boolean) {
+function useKnowledge(root: string, ready: boolean, provider: Provider | null, sendAllowed: boolean) {
   const [known, setKnown] = useState<{ root: string; status: Status } | null>(null);
 
   useEffect(() => {
@@ -273,7 +372,7 @@ async function chatToOpen(root: string, fromArchive: boolean): Promise<ChatEntry
 }
 
 /** The chat open in a project under a provider: its id, and its name until the list brings the current one. */
-type OpenChat = { root: string; provider: Settings["provider"]; id: string; title: string };
+type OpenChat = { root: string; provider: Provider; id: string; title: string };
 
 /**
  * The chats of the open project: which one is open, and the project's chats (active and archived) for its name.
@@ -282,18 +381,25 @@ type OpenChat = { root: string; provider: Settings["provider"]; id: string; titl
  * open chat once it is gone. A record of chats that cannot be read is told as `failure`; `startOver` sets it aside
  * and opens a new one, and `moved` tells where it is kept.
  */
-function useChats(root: string, provider: Settings["provider"] | null) {
+function useChats(root: string, provider: Provider | null) {
   const [open, setOpen] = useState<OpenChat | null>(null);
-  const [known, setKnown] = useState<{ root: string; provider: Settings["provider"]; chats: ChatEntry[] } | null>(null);
+  const [known, setKnown] = useState<{ root: string; provider: Provider; chats: ChatEntry[] } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
-  const [setAside, setSetAside] = useState<{ root: string; provider: Settings["provider"]; path: string } | null>(null);
+  const [setAside, setSetAside] = useState<{ root: string; provider: Provider; path: string } | null>(null);
   const choosing = useRef<{ key: string; chat: Promise<ChatEntry> } | null>(null);
   const shownRoot = useRef(root);
   shownRoot.current = root;
   const openId = useRef<string | null>(null);
   const ready = root !== "" && provider !== null;
+
+  /** A project closed even for a moment (a mode switch, a reset) may come back with other chats: nothing is kept. */
+  useEffect(() => {
+    if (root !== "") return;
+    setOpen(null);
+    choosing.current = null;
+  }, [root]);
 
   useEffect(() => {
     if (!ready) return;
@@ -408,7 +514,9 @@ function profileState(found: Accounts | null, login: LoginOutcome | null): Profi
 export function Shell() {
   const [root, setRoot] = useState("");
   const { settings, error: settingsError, saving, blocking, save } = useSettings();
-  const provider = settings?.provider ?? null;
+  const mode = settings?.mode ?? null;
+  const provider = mode === null ? null : providerOf(mode);
+  const testProject = useTestProject(mode, setRoot);
   const visibleTheme = useVisibleTheme(settings?.theme ?? null);
   const notebook = useConsent(root, provider, NOTEBOOK_CONSENT);
   const editModel = useConsent(root, provider, EDIT_MODEL_CONSENT);
@@ -466,6 +574,7 @@ export function Shell() {
   }, [over]);
   const [tab, setTab] = useState<"chats" | "files">("chats");
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const running = useRunningOperation(settingsTab !== null);
   const [foundAccounts, setFoundAccounts] = useState<Accounts | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
@@ -492,18 +601,6 @@ export function Shell() {
   const focusRequests = useRef(0);
   const [askingEditModel, setAskingEditModel] = useState(false);
   const answerEditModel = useRef<((allowed: boolean) => void) | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    defaultProjectRoot()
-      .then((found) => {
-        if (!cancelled && found) setRoot((current) => current || found);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const loadAccounts = useCallback(() => {
     readAccounts()
@@ -586,7 +683,7 @@ export function Shell() {
 
   /** Without `notebooklm` no login helps: the header leads to where its path is set. */
   function backToLogin() {
-    if (login === "not_installed") openSettings("notebook");
+    if (login === "not_installed") openSettings("mode");
     else if (login === "expired" || login === "unchecked") setLoginAgain(login);
   }
 
@@ -714,7 +811,20 @@ export function Shell() {
       <main className="center">
         <header className="center-head">
           <h1 className="center-title">{chats.title ?? NO_CHAT_TITLE}</h1>
-          {root === "" ? (
+          {root === "" && mode === "test" ? (
+            testProject.failure !== null ? (
+              <span role="alert" className="error test-project-error">
+                {testProject.failure}
+                <button type="button" className="button-quiet" onClick={testProject.retry}>
+                  Повторить
+                </button>
+              </span>
+            ) : (
+              <span role="status" className="settings-sub">
+                Открываю тестовый проект…
+              </span>
+            )
+          ) : root === "" ? (
             <button type="button" className="button-quiet" onClick={() => void pickProjectFolder()}>
               Открыть папку проекта…
             </button>
@@ -812,6 +922,8 @@ export function Shell() {
           pickError={pickError}
           onChatsChanged={chats.bump}
           onChatDeleted={(id) => void chats.deleted(id)}
+          running={running}
+          onResetTestProject={testProject.reset}
           notebookConsent={notebook.needed ? notebook : null}
           editModelConsent={editModel.needed ? editModel : null}
         />

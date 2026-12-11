@@ -86,6 +86,9 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
         })
         .invoke_handler(tauri::generate_handler![
             commands::default_project_root,
+            commands::open_test_project,
+            commands::reset_test_project,
+            commands::running_operation,
             commands::open_project,
             commands::knowledge_status,
             commands::accounts,

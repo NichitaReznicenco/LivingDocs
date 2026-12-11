@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { Accounts, ChatEntry, ConsentState, Settings, archiveChat, deleteChat, errorMessage, listChats } from "./api";
+import { Accounts, ChatEntry, ConsentState, Mode, Settings, archiveChat, deleteChat, errorMessage, listChats } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 /** One of the project's upload consents as the window holds it: null while it is read or could not be. */
@@ -11,11 +11,11 @@ export type ConsentControl = {
   change: (allowed: boolean) => void;
 };
 
-export type SettingsTab = "profile" | "notebook" | "folder" | "consents" | "archive";
+export type SettingsTab = "profile" | "mode" | "folder" | "consents" | "archive";
 
 function NotebookAccount({ account }: { account: Accounts["notebook"] }) {
   if (account.state === "known") return <span className="account-state">{account.email}</span>;
-  if (account.state === "not_supported") return <span className="account-state">фейковый провайдер — вход не нужен</span>;
+  if (account.state === "not_supported") return <span className="account-state">тестовый режим — вход не нужен</span>;
   return (
     <>
       <span className="account-state account-state--missing">вход не выполнен</span>
@@ -38,14 +38,24 @@ function ClaudeAccount({ account }: { account: Accounts["claude_code"] }) {
   );
 }
 
-/** Settings of the provider; the path is saved on blur so typing does not write settings per keystroke. */
-function ProviderSettings({
+const MODES: { value: Mode; name: string; sub: string }[] = [
+  { value: "normal", name: "Обычный", sub: "Свои проекты, Gemini Notebook и Claude Code" },
+  { value: "test", name: "Тестовый", sub: "Встроенный тестовый проект, ничего не уходит наружу" },
+];
+
+/**
+ * The mode and, in the normal one, the path to the notebook CLI; the path is saved on blur so typing does not write
+ * settings per keystroke. The mode holds while something runs, since a switch would cut it off.
+ */
+function ModeSettings({
   settings,
   saving,
+  running,
   onSave,
 }: {
   settings: Settings;
   saving: boolean;
+  running: string | null;
   onSave: (next: Settings) => void;
 }) {
   const [path, setPath] = useState(settings.notebooklm_path ?? "");
@@ -61,6 +71,7 @@ function ProviderSettings({
   /** Saves a changed path once: a blur and the close that follows it never write it twice. */
   const savePath = useCallback(() => {
     const { path: typed, settings: current, onSave: save } = latest.current;
+    if (current.mode !== "normal") return;
     const trimmed = typed.trim() || null;
     if (trimmed === current.notebooklm_path || trimmed === savedPath.current) return;
     savedPath.current = trimmed;
@@ -70,19 +81,32 @@ function ProviderSettings({
   /** Escape and a click outside unmount the form without a blur, so the path is saved on the way out. */
   useEffect(() => savePath, [savePath]);
 
+  const ids = useId();
   return (
     <div className="provider-settings">
-      <label htmlFor="provider">Провайдер</label>
-      <select
-        id="provider"
-        value={settings.provider}
-        disabled={saving}
-        onChange={(event) => onSave({ ...settings, provider: event.currentTarget.value as Settings["provider"] })}
-      >
-        <option value="fake">Фейковый (без сети)</option>
-        <option value="notebooklm">Gemini Notebook (notebooklm-py)</option>
-      </select>
-      {settings.provider === "notebooklm" && (
+      <div role="radiogroup" aria-label="Режим" className="mode-choice">
+        {MODES.map((mode) => (
+          <label key={mode.value} className="mode-option">
+            <input
+              type="radio"
+              name={`${ids}-mode`}
+              value={mode.value}
+              checked={settings.mode === mode.value}
+              disabled={saving || running !== null}
+              aria-describedby={`${ids}-${mode.value}`}
+              onChange={() => onSave({ ...settings, mode: mode.value })}
+            />
+            <span className="mode-option-text">
+              <span className="mode-option-name">{mode.name}</span>
+              <span id={`${ids}-${mode.value}`} className="mode-option-sub">
+                {mode.sub}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+      {running !== null && <p className="settings-sub">{running} — режим можно сменить после неё</p>}
+      {settings.mode === "normal" && (
         <>
           <label htmlFor="notebooklm-path">Путь к notebooklm</label>
           <input
@@ -97,6 +121,60 @@ function ProviderSettings({
         </>
       )}
     </div>
+  );
+}
+
+/** The test project's folder and its reset, after «Вы точно уверены?»; held while something runs. */
+function TestProjectFolder({
+  root,
+  running,
+  onReset,
+}: {
+  root: string;
+  running: string | null;
+  onReset: () => Promise<void>;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  async function reset() {
+    setResetting(true);
+    setFailure(null);
+    try {
+      await onReset();
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setResetting(false);
+      setAsking(false);
+    }
+  }
+
+  return (
+    <section className="settings-section">
+      <p className="settings-project-name">Тестовый проект</p>
+      {root !== "" && <p className="settings-path">{root}</p>}
+      <p className="settings-sub">В тестовом режиме открыт только он. Свои проекты — в обычном режиме.</p>
+      <button type="button" className="button-quiet" disabled={running !== null || resetting} onClick={() => setAsking(true)}>
+        Сбросить тестовый проект
+      </button>
+      {running !== null && <p className="settings-sub">{running} — сбросить можно после неё</p>}
+      {failure && (
+        <p role="alert" className="error">
+          {failure}
+        </p>
+      )}
+      {asking && (
+        <ConfirmDialog
+          message="Файлы тестового проекта вернутся к исходным, его чаты, медиа и отчёты удалятся."
+          confirmLabel="Сбросить"
+          busy={resetting}
+          onConfirm={() => void reset()}
+          onCancel={() => setAsking(false)}
+        />
+      )}
+    </section>
   );
 }
 
@@ -251,7 +329,7 @@ const SECTIONS: { group: string; items: { id: SettingsTab; label: string; icon: 
     group: "Приложение",
     items: [
       { id: "profile", label: "Профиль", icon: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0" },
-      { id: "notebook", label: "Блокнот", icon: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11" },
+      { id: "mode", label: "Режим", icon: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11" },
     ],
   },
   {
@@ -273,9 +351,10 @@ const LABELS =Object.fromEntries(SECTIONS.flatMap((section) => section.items.map
 
 /**
  * The profile's settings as a modal window: a menu of the app's sections (profile with read-only accounts, the
- * notebook's provider) and the open project's (its folder, picked through the system dialog, both upload consents
- * and the archive of its chats) beside the chosen one. Consents are null with the fake provider, which sends nothing
- * anywhere. Escape, «Закрыть» and a click beside the window close it.
+ * mode) and the open project's (its folder — picked through the system dialog, or the test project with its reset in
+ * the test mode —, both upload consents and the archive of its chats) beside the chosen one. Consents are null in the
+ * test mode, which sends nothing anywhere. `running` names what runs now, holding the mode and the reset. Escape,
+ * «Закрыть» and a click beside the window close it.
  */
 export function SettingsPopover({
   tab,
@@ -291,6 +370,8 @@ export function SettingsPopover({
   pickError = null,
   onChatsChanged,
   onChatDeleted,
+  running,
+  onResetTestProject,
   notebookConsent,
   editModelConsent,
 }: {
@@ -307,6 +388,8 @@ export function SettingsPopover({
   pickError?: string | null;
   onChatsChanged: () => void;
   onChatDeleted: (id: string) => void;
+  running: string | null;
+  onResetTestProject: () => Promise<void>;
   notebookConsent: ConsentControl | null;
   editModelConsent: ConsentControl | null;
 }) {
@@ -447,10 +530,10 @@ export function SettingsPopover({
             </>
           )}
 
-          {tab === "notebook" && (
+          {tab === "mode" && (
             <section className="settings-section">
               {settings ? (
-                <ProviderSettings settings={settings} saving={saving} onSave={onSave} />
+                <ModeSettings settings={settings} saving={saving} running={running} onSave={onSave} />
               ) : (
                 !settingsError && <p className="settings-loading">Загрузка настроек…</p>
               )}
@@ -458,7 +541,11 @@ export function SettingsPopover({
             </section>
           )}
 
-          {tab === "folder" && (
+          {tab === "folder" && settings?.mode === "test" && (
+            <TestProjectFolder root={root} running={running} onReset={onResetTestProject} />
+          )}
+
+          {tab === "folder" && settings?.mode !== "test" && (
             <section className="settings-section">
               <p className="settings-project-name">{folder || "Папка не выбрана"}</p>
               {root !== "" && <p className="settings-path">{root}</p>}
@@ -482,7 +569,7 @@ export function SettingsPopover({
                   <ConsentSwitch name="Claude Code" sub="Правки в документации и коде" control={editModelConsent} />
                 </ul>
               ) : (
-                <p className="settings-sub">Фейковый провайдер ничего не отправляет — разрешения не нужны.</p>
+                <p className="settings-sub">Тестовый режим ничего не отправляет — разрешения не нужны.</p>
               )}
             </section>
           )}

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Settings } from "./api";
+import type { Provider } from "./api";
 import { Reopened, Startup } from "./Startup";
 import { callsOf, mockWindow } from "./test-backend";
 
@@ -16,7 +16,7 @@ function pending<T>() {
   return { promise, resolve };
 }
 
-function renderStartup(provider: Settings["provider"] | null, reopened: Reopened = null) {
+function renderStartup(provider: Provider | null, reopened: Reopened = null) {
   const onDone = vi.fn();
   const view = render(<Startup provider={provider} reopened={reopened} onDone={onDone} />);
   return { onDone, user: userEvent.setup(), ...view };

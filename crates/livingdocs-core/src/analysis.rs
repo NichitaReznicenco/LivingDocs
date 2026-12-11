@@ -297,7 +297,15 @@ const PAIRS: [Pair; 3] = [
     },
 ];
 
-const CLEAN_ANSWER: &str = "Несоответствий нет";
+pub(crate) const CLEAN_ANSWER: &str = "Несоответствий нет";
+
+/// The pair of layers `question` is the analysis question of, told by its very wording.
+pub(crate) fn pair_of_question(question: &str) -> Option<(Layer, Layer)> {
+    PAIRS
+        .iter()
+        .find(|pair| pair.question() == question)
+        .map(|pair| (pair.left, pair.right))
+}
 
 impl Pair {
     fn question(&self) -> String {

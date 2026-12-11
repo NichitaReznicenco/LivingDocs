@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 
-import { checkLogin, errorMessage, logInNotebook, restoreLogin, Settings } from "./api";
+import { checkLogin, errorMessage, logInNotebook, Provider, restoreLogin } from "./api";
 
 /** Why the window goes on without the notebook: the session expired, the check failed, or there is no `notebooklm`. */
 export type WithoutNotebook = "expired" | "unchecked" | "not_installed";
@@ -53,7 +53,7 @@ export function Startup({
   reopened,
   onDone,
 }: {
-  provider: Settings["provider"] | null;
+  provider: Provider | null;
   reopened: Reopened;
   onDone: (outcome: LoginOutcome) => void;
 }) {

@@ -5,7 +5,7 @@ import {
   FeedItem,
   FeedKind,
   MediaKind,
-  Settings,
+  Provider,
   deleteFeedItem,
   errorMessage,
   generateInfographic,
@@ -99,7 +99,7 @@ function momentOf(at: string, now: Date): { today: boolean; label: string } {
 }
 
 /** Asked again on every provider switch; unknown counts as unsupported, so the media buttons stay hidden. */
-function useMediaSupported(provider: Settings["provider"] | null): boolean {
+function useMediaSupported(provider: Provider | null): boolean {
   const [supported, setSupported] = useState(false);
 
   useEffect(() => {
@@ -209,7 +209,7 @@ export function FeedPanel({
   onDeleted,
 }: {
   root: string;
-  provider: Settings["provider"] | null;
+  provider: Provider | null;
   blocked?: boolean;
   refresh?: number;
   chatActions?: ActionSet;

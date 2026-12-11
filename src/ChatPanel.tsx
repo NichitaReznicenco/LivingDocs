@@ -11,7 +11,7 @@ import {
   PairReport,
   Place,
   SavedReport,
-  Settings,
+  Provider,
   analysisState,
   analyzeProject,
   askInDiscussion,
@@ -82,7 +82,7 @@ type Turn = {
 
 type PendingTurn = Turn & { state: "pending" };
 
-const PROVIDER_NAMES: Record<Settings["provider"], string> = {
+const PROVIDER_NAMES: Record<Provider, string> = {
   fake: "Фейковый",
   notebooklm: "Gemini Notebook",
 };
@@ -141,7 +141,7 @@ const UNCOMMITTED_MARK = " + незакоммиченные правки";
 const MINUTE_PRECISION_CHARS = 16;
 
 /** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
-function askedOf(root: string, provider: Settings["provider"] | null): string {
+function askedOf(root: string, provider: Provider | null): string {
   const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
   return provider === null ? folder : `${folder} · ${PROVIDER_NAMES[provider]}`;
 }
@@ -711,7 +711,7 @@ export function ChatPanel({
 }: {
   root: string;
   chat: string;
-  provider: Settings["provider"] | null;
+  provider: Provider | null;
   blocked?: boolean;
   syncing?: boolean;
   consentMissing?: boolean;

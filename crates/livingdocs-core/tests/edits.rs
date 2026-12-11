@@ -946,7 +946,7 @@ fn a_damaged_discussion_is_refused_before_the_model_is_asked() {
 fn the_fake_model_proposes_three_fit_a_stale_an_originals_an_overlapping_and_a_code_edit() {
     let project = discussed_project();
 
-    let proposal = project.propose(&FakeEditModel).unwrap();
+    let proposal = project.propose(&FakeEditModel::default()).unwrap();
 
     let states: Vec<(&str, &EditState)> = proposal
         .edits

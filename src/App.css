@@ -1251,6 +1251,65 @@ body {
   margin-top: 0;
 }
 
+/* The mode: two cards to pick from, each saying what it works with. */
+.mode-choice {
+  display: grid;
+  gap: 8px;
+}
+
+.provider-settings .mode-option {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.provider-settings .mode-option:hover {
+  background: var(--hover);
+}
+
+.provider-settings .mode-option:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.provider-settings .mode-option:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.provider-settings .mode-option input {
+  margin: 3px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.mode-option-text {
+  display: grid;
+  gap: 2px;
+}
+
+.mode-option-name {
+  font-weight: 500;
+}
+
+.mode-option-sub {
+  font-size: 12px;
+  color: var(--fg3);
+}
+
+.test-project-error {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 0;
+}
+
 .error {
   margin-top: 16px;
   padding: 10px 12px;

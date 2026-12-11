@@ -166,6 +166,16 @@ impl AutoSync {
         self.wake.notify_all();
     }
 
+    /// Closes the project if it is the open one: what was told of its knowledge no longer holds.
+    pub fn forget(&self, key: &Path) {
+        let mut open = self.lock();
+        if open.as_ref().is_some_and(|current| current.key == key) {
+            *open = None;
+        }
+        drop(open);
+        self.wake.notify_all();
+    }
+
     /// The open project and what `decide` needs of it, but the consent, read by the caller.
     pub fn watch(&self) -> Option<(PathBuf, PathBuf, ProjectWatch)> {
         self.lock().as_ref().map(|open| {
