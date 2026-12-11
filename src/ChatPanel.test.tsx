@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 
 import type {
   AnalysisState,
@@ -19,6 +20,7 @@ import type {
   SavedReport,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
+import type { ActionSet } from "./feedActions";
 
 const IDLE: AnalysisState = { state: "idle" };
 const NO_DISCUSSION: Discussion = { remarks: [] };
@@ -2838,90 +2840,88 @@ describe("ChatPanel in the feed's action row", () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
 
-  it("draws the actions into the slot it is given, named as the feed names them", async () => {
-    mockCommands({ discussion: () => keptSummary() });
-    const slot = document.createElement("div");
-    document.body.append(slot);
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" actionsSlot={slot} />);
+  describe("handing its actions to the window", () => {
+    const ANALYSIS_NO_CONSENT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
+    const SUMMARY_NO_CONSENT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+    const DRAFT_NO_CONSENT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
+    const lastSet = (onActions: Mock) => onActions.mock.lastCall?.[0] as ActionSet | undefined;
+    const actionOf = (onActions: Mock, kind: ActionSet["actions"][number]["kind"]) =>
+      lastSet(onActions)?.actions.find((action) => action.kind === kind);
 
-    await screen.findByText(/Ядро на Rust по выбору автора/);
-
-    expect(within(slot).getByRole("button", { name: "Сверка" })).toBeEnabled();
-    expect(within(slot).getByRole("button", { name: "Сводка" })).toBeEnabled();
-    expect(within(slot).getByRole("button", { name: "Документ" })).toBeEnabled();
-    expect(within(slot).queryByRole("button", { name: "Внести договорённости в проект" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Внести договорённости в проект" })).toBeInTheDocument();
-    slot.remove();
-  });
-
-  describe("as tiles in the slot", () => {
-    const slotted = () => {
-      const slot = document.createElement("div");
-      document.body.append(slot);
-      return slot;
-    };
-
-    it("draws each action as a coloured badge with an icon over a short caption, the full name kept for the ear", async () => {
+    it("draws none of them itself and tells the window «Сводка · Сверка · Документ» in the row's order", async () => {
       mockCommands({ discussion: () => keptSummary() });
-      const slot = slotted();
-      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" actionsSlot={slot} />);
+      const onActions = vi.fn();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
       await screen.findByText(/Ядро на Rust по выбору автора/);
 
-      const captions = ["Сводка", "Сверка", "Док"];
-      const tiles = [
-        within(slot).getByRole("button", { name: "Сводка" }),
-        within(slot).getByRole("button", { name: "Сверка" }),
-        within(slot).getByRole("button", { name: "Документ" }),
-      ];
-      tiles.forEach((tile, index) => {
-        expect(tile).toHaveTextContent(new RegExp(`^${captions[index]}$`));
-        expect(tile.getAttribute("title")).toContain(tile.getAttribute("aria-label"));
-        expect(tile.querySelector(".action-badge svg path")).not.toBeNull();
-      });
-      expect(tiles[0]).toHaveClass("action-tile--sum");
-      expect(tiles[1]).toHaveClass("action-tile--report");
-      expect(tiles[2]).toHaveClass("action-tile--doc");
-      slot.remove();
+      await vi.waitFor(() => expect(lastSet(onActions)?.actions.every((action) => !action.disabled)).toBe(true));
+      expect(lastSet(onActions)!.actions.map(({ kind, caption, label }) => ({ kind, caption, label }))).toEqual([
+        { kind: "sum", caption: "Сводка", label: "Сводка" },
+        { kind: "report", caption: "Сверка", label: "Сверка" },
+        { kind: "doc", caption: "Док", label: "Документ" },
+      ]);
+      expect(screen.queryByRole("button", { name: "Сводка" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Сверка" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Найти несоответствия" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Оформить документ" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Внести договорённости в проект" })).toBeInTheDocument();
     });
 
-    it("keeps the why-not hints out of the row: visually hidden, still the button's description and in its title", async () => {
+    it("says why each is held, in the words the row has always shown", async () => {
       mockCommands({});
-      const slot = slotted();
-      render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing actionsSlot={slot} />);
+      const onActions = vi.fn();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing onActions={onActions} />);
 
-      const hint = within(slot).getByText("Оформлять не из чего: чат пуст.");
-      expect(hint).toHaveClass("visually-hidden");
-      expect(within(slot).getByText("Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.")).toHaveClass("visually-hidden");
-      expect(within(slot).getByText("Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.")).toHaveClass("visually-hidden");
-      expect(within(slot).getByText("Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.")).toHaveClass("visually-hidden");
-      const draft = within(slot).getByRole("button", { name: "Документ" });
-      expect(draft).toHaveAccessibleDescription(expect.stringContaining("Оформлять не из чего: чат пуст."));
-      expect(draft.getAttribute("title")).toContain("Оформлять не из чего: чат пуст.");
-      expect(within(slot).getByRole("button", { name: "Сверка" }).getAttribute("title")).toContain("3 вопроса блокноту");
-      expect(within(slot).getByRole("button", { name: "Сводка" }).getAttribute("title")).toContain("Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.");
-      slot.remove();
+      await vi.waitFor(() => expect(actionOf(onActions, "doc")?.hints).toHaveLength(2));
+      expect(actionOf(onActions, "sum")).toMatchObject({ disabled: true, hints: [SUMMARY_NO_CONSENT] });
+      expect(actionOf(onActions, "report")).toMatchObject({ disabled: true, hints: ["3 вопроса блокноту", ANALYSIS_NO_CONSENT] });
+      expect(actionOf(onActions, "doc")).toMatchObject({
+        disabled: true,
+        hints: [DRAFT_NO_CONSENT, "Оформлять не из чего: чат пуст."],
+      });
+      expect(screen.queryByText("Оформлять не из чего: чат пуст.")).not.toBeInTheDocument();
     });
-  });
 
-  it("tells the window what it is running: the summary's wait, then nothing", async () => {
-    let release: (summary: ProjectSummary) => void = () => {};
-    mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });
-    const onRunning = vi.fn();
-    const user = userEvent.setup();
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onRunning={onRunning} />);
+    it("runs the summary when the window asks, with no row drawn anywhere", async () => {
+      const calls = mockCommands({ summarize_project: () => ({ answer: decision, warnings: [], path: null }) });
+      const onActions = vi.fn();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
+      await vi.waitFor(() => expect(actionOf(onActions, "sum")?.disabled).toBe(false));
 
-    await user.click(summaryButton());
-    await vi.waitFor(() => expect(onRunning).toHaveBeenLastCalledWith("Сводка — Блокнот составляет сводку…"));
+      await act(async () => actionOf(onActions, "sum")!.run());
 
-    await act(async () => release({ answer: decision, warnings: [], path: null }));
-    await vi.waitFor(() => expect(onRunning).toHaveBeenLastCalledWith(null));
-  });
+      expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toBeInTheDocument();
+      expect(calls.filter((call) => call.cmd === "summarize_project")).toHaveLength(1);
+    });
 
-  it("tells the window a running analysis with its step", async () => {
-    mockCommands({ analysis_state: () => ({ state: "running", step: "точные строки" }) as AnalysisState });
-    const onRunning = vi.fn();
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onRunning={onRunning} />);
+    it("tells the window what it is creating — the kind, the step and when it began — then nothing", async () => {
+      let release: (summary: ProjectSummary) => void = () => {};
+      mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });
+      const onActions = vi.fn();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
+      await vi.waitFor(() => expect(actionOf(onActions, "sum")?.disabled).toBe(false));
+      const before = Date.now();
 
-    await vi.waitFor(() => expect(onRunning).toHaveBeenLastCalledWith("Сверка: точные строки"));
+      await act(async () => actionOf(onActions, "sum")!.run());
+
+      await vi.waitFor(() =>
+        expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", step: "Блокнот составляет сводку…" }),
+      );
+      const startedAt = lastSet(onActions)!.creating!.startedAt;
+      expect(startedAt).toBeGreaterThanOrEqual(before);
+      expect(startedAt).toBeLessThanOrEqual(Date.now());
+      await act(async () => release({ answer: decision, warnings: [], path: null }));
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toBeNull());
+    });
+
+    it("tells the window an analysis found running, its start unknown", async () => {
+      mockCommands({ analysis_state: () => ({ state: "running", step: "точные строки" }) as AnalysisState });
+      const onActions = vi.fn();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
+
+      await vi.waitFor(() =>
+        expect(lastSet(onActions)?.creating).toEqual({ kind: "report", step: "точные строки", startedAt: null }),
+      );
+    });
   });
 });

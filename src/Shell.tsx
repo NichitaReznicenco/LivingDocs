@@ -35,6 +35,7 @@ import {
 import { ChatList } from "./ChatList";
 import { ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
+import { ActionSet, NO_ACTIONS } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
 import { LoginOutcome, Reopened, Startup, WithoutNotebook } from "./Startup";
@@ -578,8 +579,8 @@ export function Shell() {
   const [pickError, setPickError] = useState<string | null>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
   const [feedRefresh, setFeedRefresh] = useState(0);
-  const [feedSlot, setFeedSlot] = useState<HTMLElement | null>(null);
-  const [chatRunning, setChatRunning] = useState<string | null>(null);
+  /** The open chat's actions of the feed's row, kept by the window so the row is not the only place that knows them. */
+  const [chatActions, setChatActions] = useState<ActionSet>(NO_ACTIONS);
   const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
@@ -847,8 +848,7 @@ export function Shell() {
                 setFilesRefresh((current) => current + 1);
                 feedChanged();
               }}
-              actionsSlot={feedSlot}
-              onRunning={setChatRunning}
+              onActions={setChatActions}
               onCreated={feedChanged}
               onSourcesChange={setAnswerSources}
               onShowFile={showFile}
@@ -897,8 +897,7 @@ export function Shell() {
               provider={provider}
               blocked={blocking}
               refresh={feedRefresh}
-              running={chatRunning}
-              actionsSlot={setFeedSlot}
+              chatActions={chatActions}
               onOpenChat={chats.select}
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);

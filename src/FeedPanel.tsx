@@ -1,5 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
   FeedItem,
@@ -21,13 +21,14 @@ import {
 import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DocumentModal, Opened } from "./DocumentModal";
-import { formatElapsed, useElapsedSeconds } from "./elapsed";
+import { useElapsedSeconds } from "./elapsed";
+import { ActionSet, Creating, FeedAction, NO_ACTIONS, creatingLine } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 
 /** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
 type Run =
   | { state: "idle" }
-  | { state: "generating"; kind: MediaKind }
+  | { state: "generating"; kind: MediaKind; startedAt: number }
   | { state: "resumed"; kind: MediaKind }
   | { state: "failed"; message: string; notSynced: boolean };
 
@@ -35,8 +36,6 @@ type KindInfo = {
   action: ActionKind;
   short: string;
   full: string;
-  running: string;
-  usually: string;
   generate: (root: string) => Promise<unknown>;
 };
 
@@ -48,24 +47,18 @@ const MEDIA: Record<MediaKind, KindInfo> = {
     action: "info",
     short: "Инфо",
     full: "Инфографика",
-    running: "Инфографика генерируется",
-    usually: "обычно 2–3 минуты",
     generate: generateInfographic,
   },
   podcast: {
     action: "pod",
     short: "Подкаст",
     full: "Подкаст",
-    running: "Подкаст генерируется",
-    usually: "обычно 10–30 минут",
     generate: generatePodcast,
   },
   video: {
     action: "vid",
     short: "Видео",
     full: "Видео",
-    running: "Видео генерируется",
-    usually: "обычно 5–15 минут",
     generate: generateVideo,
   },
 };
@@ -169,6 +162,30 @@ function MediaViewer({ item, onClose }: { item: FeedItem & { kind: MediaKind }; 
   );
 }
 
+/** An action of the row as a tile; its hints stay on the page, visually hidden, as the tile's description. */
+function RowAction({ action }: { action: FeedAction }) {
+  const id = useId();
+  const hintIds = action.hints.map((_, index) => `${id}-hint-${index}`);
+  return (
+    <>
+      <ActionTile
+        kind={action.kind}
+        caption={action.caption}
+        label={action.label}
+        hints={action.hints}
+        describedBy={hintIds.length === 0 ? undefined : hintIds.join(" ")}
+        disabled={action.disabled}
+        onClick={action.run}
+      />
+      {action.hints.map((hint, index) => (
+        <p key={hint} id={hintIds[index]} className="hint visually-hidden">
+          {hint}
+        </p>
+      ))}
+    </>
+  );
+}
+
 function deleteWarning(item: FeedItem): string {
   const name = lastSegment(item.path);
   return isMedia(item.kind)
@@ -178,8 +195,8 @@ function deleteWarning(item: FeedItem): string {
 
 /**
  * The right column: the actions that make something, and below them everything made in the project by day, read
- * from disk on every show. `actionsSlot` hands out the row's slot for the chat's own actions; `running` is what the chat
- * is generating now, shown first with the media run; `refresh` counts the window's requests to read the feed again.
+ * from disk on every show. `chatActions` are the chat's actions, drawn first in the row, and what the chat is creating
+ * now, shown first with the media run; `refresh` counts the window's requests to read the feed again.
  * One media run goes at a time whatever its kind; `blocked` holds it while the provider choice is still being saved.
  */
 export function FeedPanel({
@@ -187,8 +204,7 @@ export function FeedPanel({
   provider,
   blocked = false,
   refresh = 0,
-  running = null,
-  actionsSlot,
+  chatActions = NO_ACTIONS,
   onOpenChat,
   onDeleted,
 }: {
@@ -196,8 +212,7 @@ export function FeedPanel({
   provider: Provider | null;
   blocked?: boolean;
   refresh?: number;
-  running?: string | null;
-  actionsSlot?: (element: HTMLElement | null) => void;
+  chatActions?: ActionSet;
   onOpenChat: (chat: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
@@ -284,7 +299,7 @@ export function FeedPanel({
   async function generate(kind: MediaKind) {
     if (blocked || provider === null || busy) return;
     runsStarted.current += 1;
-    setRun({ state: "generating", kind });
+    setRun({ state: "generating", kind, startedAt: Date.now() });
     try {
       await MEDIA[kind].generate(requestedRoot);
       setRun({ state: "idle" });
@@ -341,38 +356,38 @@ export function FeedPanel({
     { title: "Раньше", cards: items.filter((_, index) => !moments[index].today) },
   ].filter((group) => group.cards.length > 0);
   const momentLabel = (item: FeedItem) => moments[items.indexOf(item)].label;
-  const quiet = items.length === 0 && loadFailure === null && running === null && !busy;
+  const quiet = items.length === 0 && loadFailure === null && chatActions.creating === null && !busy;
+  const mediaActions: FeedAction[] = supported
+    ? (Object.keys(MEDIA) as MediaKind[]).map((kind) => ({
+        kind: MEDIA[kind].action,
+        caption: MEDIA[kind].short,
+        label: MEDIA[kind].full,
+        hints: [],
+        disabled: busy || blocked || requestedRoot === "",
+        run: () => void generate(kind),
+      }))
+    : [];
+  const mediaCreating: Creating | null =
+    run.state === "generating" || run.state === "resumed"
+      ? { kind: MEDIA[run.kind].action, step: null, startedAt: run.state === "generating" ? run.startedAt : null }
+      : null;
 
   return (
     <section aria-label="Лента" className="feed">
       <div className="feed-actions">
-        <div ref={actionsSlot} className="feed-actions-slot" />
-        {supported &&
-          (Object.keys(MEDIA) as MediaKind[]).map((kind) => (
-            <ActionTile
-              key={kind}
-              kind={MEDIA[kind].action}
-              caption={MEDIA[kind].short}
-              label={MEDIA[kind].full}
-              disabled={busy || blocked || requestedRoot === ""}
-              onClick={() => void generate(kind)}
-            />
-          ))}
+        {[...chatActions.actions, ...mediaActions].map((action) => (
+          <RowAction key={action.kind} action={action} />
+        ))}
       </div>
       <div className="feed-body">
-        {running !== null && (
+        {chatActions.creating !== null && (
           <p role="status" className="feed-running">
-            {running}
+            {creatingLine(chatActions.creating, 0)}
           </p>
         )}
-        {run.state === "generating" && (
+        {mediaCreating !== null && (
           <p role="status" className="feed-running">
-            {MEDIA[run.kind].running} — {MEDIA[run.kind].usually} · {formatElapsed(elapsed)}
-          </p>
-        )}
-        {run.state === "resumed" && (
-          <p role="status" className="feed-running">
-            {MEDIA[run.kind].running}…
+            {creatingLine(mediaCreating, elapsed)}
           </p>
         )}
         {run.state === "failed" &&
