@@ -1,8 +1,8 @@
-# NNN: Свёрнутая лента с иконками
+# 069: Свёрнутая лента с иконками
 
 Status: todo
 Spec: ../specs/new-interface.md
-Blocked by: NNN-feed-actions-model.md
+Blocked by: 067-feed-actions-model.md
 Touches: ui/Shell, ui/FeedPanel
 Type: AFK
 Triage: ready-for-agent

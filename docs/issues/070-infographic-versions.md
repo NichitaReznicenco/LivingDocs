@@ -1,4 +1,4 @@
-# NNN: Инфографика с версиями
+# 070: Инфографика с версиями
 
 Status: todo
 Spec: ../specs/new-interface.md

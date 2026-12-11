@@ -1,4 +1,4 @@
-# NNN: Плеер видео «кинотеатр»
+# 072: Плеер видео «кинотеатр»
 
 Status: todo
 Spec: ../specs/new-interface.md

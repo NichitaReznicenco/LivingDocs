@@ -1,4 +1,4 @@
-# NNN: Действия ленты одной моделью
+# 067: Действия ленты одной моделью
 
 Status: todo
 Spec: ../specs/new-interface.md

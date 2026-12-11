@@ -1,4 +1,4 @@
-# NNN: Панель сводки
+# 071: Панель сводки
 
 Status: todo
 Spec: ../specs/new-interface.md

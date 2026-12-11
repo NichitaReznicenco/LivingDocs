@@ -1,6 +1,6 @@
 # Бриф: Новый интерфейс (F-004)
 
-- **Status:** sliced — 062-window-settings-knowledge.md, 063-chats-and-answer-sources.md, 064-create-feed.md; просмотр созданного (С5г–С5к) — NNN-feed-actions-model.md, NNN-video-cinema-player.md, NNN-infographic-versions.md, NNN-summary-drawer.md, NNN-document-tabs.md, NNN-feed-rail-icons.md, NNN-creation-steps.md
+- **Status:** sliced — 062-window-settings-knowledge.md, 063-chats-and-answer-sources.md, 064-create-feed.md; просмотр созданного (С5г–С5к) — 067-feed-actions-model.md, 072-video-cinema-player.md, 070-infographic-versions.md, 071-summary-drawer.md, 066-document-tabs.md, 069-feed-rail-icons.md, 068-creation-steps.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-004 — REQ-007…018, ACC-05…11; связанные F-002, F-003, NFR-002, NFR-003, NFR-006

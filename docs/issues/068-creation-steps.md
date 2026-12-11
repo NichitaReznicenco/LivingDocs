@@ -1,8 +1,8 @@
-# NNN: Этапы создания
+# 068: Этапы создания
 
 Status: todo
 Spec: ../specs/new-interface.md
-Blocked by: NNN-feed-actions-model.md
+Blocked by: 067-feed-actions-model.md
 Touches: core/provider, core/media, tauri/commands, ui/api, ui/FeedPanel, ui/ChatPanel
 Type: AFK
 Triage: ready-for-agent
