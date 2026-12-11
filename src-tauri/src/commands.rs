@@ -631,10 +631,15 @@ impl AppState {
         Some(snapshot)
     }
 
+    /// Only the notebook has a login: the fake provider never needs one, whatever failed before.
+    fn login_needed(&self) -> bool {
+        self.settings().provider() == ProviderChoice::NotebookLm && self.login.awaits_person()
+    }
+
     pub fn knowledge_status(&self, root: &Path) -> KnowledgeStatus {
         let Some(snapshot) = self.latest_knowledge(root) else {
             return KnowledgeStatus {
-                login_needed: self.login.awaits_person(),
+                login_needed: self.login_needed(),
                 ..KnowledgeStatus::idle()
             };
         };
@@ -654,7 +659,7 @@ impl AppState {
             summary: snapshot.summary,
             error: snapshot.error,
             finished_at: snapshot.finished_at,
-            login_needed: self.login.awaits_person(),
+            login_needed: self.login_needed(),
         }
     }
 
@@ -778,7 +783,8 @@ impl AppState {
 
     /// Saved first, applied second: the app never runs on settings it could not keep. A switch
     /// of the mode is refused while anything runs, since it would carry on with the other
-    /// provider's notebook and folders.
+    /// provider's notebook and folders. Another provider or `notebooklm` starts the login over: a
+    /// login that awaited a person was the old one's, and a broken one fails again on its next call.
     pub fn set_settings(&self, settings: Settings) -> Result<(), CommandError> {
         let mode_changed = settings.mode != self.settings().mode;
         let _held = if mode_changed {
@@ -796,6 +802,7 @@ impl AppState {
             changed
         };
         if mode_changed || path_changed {
+            self.login.set_live();
             self.auto.resync();
         }
         Ok(())
@@ -5640,6 +5647,70 @@ mod tests {
         state.keepalive_step(std::time::SystemTime::now());
 
         assert_eq!(cli_calls(cli.path()), Vec::<String>::new());
+    }
+
+    fn notebook_settings(path: &str) -> Settings {
+        Settings {
+            mode: Mode::Normal,
+            notebooklm_path: Some(path.to_string()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn login_gate_needs_no_login_with_the_fake_provider() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.open_project(&root).unwrap();
+
+        state.login.await_person();
+
+        assert!(!state.knowledge_status(&root).login_needed);
+    }
+
+    #[test]
+    fn login_gate_starts_over_with_another_provider() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(notebook_settings("notebooklm")).unwrap();
+        state.login.await_person();
+
+        state.set_settings(Settings::default()).unwrap();
+
+        assert!(!state.login.awaits_person());
+    }
+
+    #[test]
+    fn login_gate_starts_over_with_another_notebooklm_path() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(notebook_settings("notebooklm")).unwrap();
+        state.login.await_person();
+
+        state
+            .set_settings(notebook_settings("C:\\tools\\notebooklm.exe"))
+            .unwrap();
+
+        assert!(!state.login.awaits_person());
+    }
+
+    #[test]
+    fn login_gate_keeps_waiting_when_other_settings_change() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let settings = notebook_settings("notebooklm");
+        state.set_settings(settings.clone()).unwrap();
+        state.login.await_person();
+
+        state
+            .set_settings(Settings {
+                theme: crate::settings::Theme::Dark,
+                ..settings
+            })
+            .unwrap();
+
+        assert!(state.login.awaits_person());
     }
 
     #[test]

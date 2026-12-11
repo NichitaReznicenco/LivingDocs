@@ -2925,3 +2925,81 @@ describe("ChatPanel in the feed's action row", () => {
     });
   });
 });
+
+describe("ChatPanel question waiting for the login", () => {
+  const LOGIN: CommandError = { kind: "login_required", message: "вход в Gemini Notebook истёк" };
+  const REFUSED = "Что такое пакет?";
+  const OTHER_QUESTION = "Почему ядро на Rust?";
+
+  function askedTimes(calls: Array<{ cmd: string; args: unknown }>, question: string) {
+    return calls.filter((call) => call.cmd === "ask_in_discussion" && (call.args as { question: string }).question === question)
+      .length;
+  }
+
+  function refusingOnce(otherAnswer: () => ChatAnswer | Promise<ChatAnswer> = () => decision) {
+    let refused = false;
+    return mockAsk((question) => {
+      if (question !== REFUSED) return otherAnswer();
+      if (refused) return decision;
+      refused = true;
+      throw LOGIN;
+    });
+  }
+
+  async function refuseForLogin() {
+    const user = userEvent.setup();
+    const view = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await ask(user, REFUSED);
+    await vi.waitFor(() => expect(questionBox()).toHaveValue(REFUSED));
+    const restoreLogin = () => view.rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" loginRestored={1} />);
+    return { user, restoreLogin };
+  }
+
+  it("waits in the box while another question is answered, then goes once", async () => {
+    let answerOther: (answer: ChatAnswer) => void = () => {};
+    const calls = refusingOnce(() => new Promise((resolve) => (answerOther = resolve)));
+    const { user, restoreLogin } = await refuseForLogin();
+    await user.clear(questionBox());
+    await ask(user, OTHER_QUESTION);
+    expect(await screen.findByText("Блокнот думает…")).toBeInTheDocument();
+
+    restoreLogin();
+    await act(async () => {});
+
+    expect(askedTimes(calls, REFUSED)).toBe(1);
+    expect(questionBox()).toHaveValue(REFUSED);
+
+    await act(async () => answerOther(decision));
+
+    await vi.waitFor(() => expect(askedTimes(calls, REFUSED)).toBe(2));
+    await vi.waitFor(() => expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument());
+    expect(askedTimes(calls, REFUSED)).toBe(2);
+    expect(questionBox()).toHaveValue("");
+  });
+
+  it("goes at once after the login when the chat is free", async () => {
+    const calls = refusingOnce();
+    const { restoreLogin } = await refuseForLogin();
+
+    restoreLogin();
+
+    await vi.waitFor(() => expect(askedTimes(calls, REFUSED)).toBe(2));
+    await vi.waitFor(() => expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument());
+    expect(askedTimes(calls, REFUSED)).toBe(2);
+    expect(questionBox()).toHaveValue("");
+  });
+
+  it("does not go again after the login when the person already sent it from the box", async () => {
+    const calls = refusingOnce();
+    const { user, restoreLogin } = await refuseForLogin();
+    await user.click(askButton());
+    await vi.waitFor(() => expect(askedTimes(calls, REFUSED)).toBe(2));
+    await vi.waitFor(() => expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument());
+
+    restoreLogin();
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(askedTimes(calls, REFUSED)).toBe(2);
+  });
+});

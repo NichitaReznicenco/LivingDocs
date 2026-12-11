@@ -337,6 +337,33 @@ describe("Shell", () => {
       expect(within(leftPane()).getByText("вход истёк")).toBeInTheDocument();
     });
 
+    it("shows the login over the window once per need, not once per poll", async () => {
+      const EXPIRED_TITLE = "Вход в Gemini Notebook истёк";
+      let needed = false;
+      const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        log_in_notebook: () => ({ state: "not_needed" }),
+        knowledge_status: () => ({ ...FRESH, login_needed: needed }),
+      });
+      const { user } = await renderShell();
+      const polls = () => callsOf(calls, "knowledge_status").length;
+      const pollsPass = async (count: number) => {
+        const from = polls();
+        await waitFor(() => expect(polls()).toBeGreaterThanOrEqual(from + count), { timeout: 5000 });
+      };
+      needed = true;
+      await user.click(await screen.findByRole("button", { name: "Войти в браузере" }, { timeout: 5000 }));
+      await waitFor(() => expect(screen.queryByText(EXPIRED_TITLE)).not.toBeInTheDocument());
+
+      await pollsPass(2);
+      expect(screen.queryByText(EXPIRED_TITLE)).not.toBeInTheDocument();
+
+      needed = false;
+      await pollsPass(1);
+      needed = true;
+      expect(await screen.findByText(EXPIRED_TITLE, {}, { timeout: 5000 })).toBeInTheDocument();
+    }, 20000);
+
     it("a question refused for the login leaves no error in the chat, only the login over it", async () => {
       mockWindow({
         get_settings: () => REAL_SETTINGS,
