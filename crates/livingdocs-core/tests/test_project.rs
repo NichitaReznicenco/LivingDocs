@@ -5,10 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::built_at;
+use livingdocs_core::analysis::{Item, Layer, MismatchReport, PairState, Place, analyze_project};
+use livingdocs_core::discussion::{FileDiscussionStore, create_chat, summarize_project};
+use livingdocs_core::edits::{EditDecisions, EditState, propose_edits, write_accepted};
+use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::package::PackageKind;
+use livingdocs_core::provider::NotebookProvider;
 use livingdocs_core::sync::sync_project;
 use livingdocs_core::test_project;
 
@@ -113,6 +118,260 @@ fn unpacking_lands_whole_or_not_at_all() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["test-project"]);
+}
+
+fn prepared() -> FakeProvider {
+    FakeProvider::with_prepared(&test_project::PREPARED_ANSWERS)
+}
+
+fn analyzed(root: &Path, provider: &FakeProvider, store: &FileManifestStore) -> MismatchReport {
+    analyze_project(root, provider, store, built_at(), &mut |_| {})
+        .unwrap()
+        .report
+}
+
+fn pair(report: &MismatchReport, left: Layer, right: Layer) -> &PairState {
+    &report
+        .pairs
+        .iter()
+        .find(|pair| pair.left == left && pair.right == right)
+        .unwrap_or_else(|| panic!("no pair {left:?} ↔ {right:?}: {report:?}"))
+        .state
+}
+
+fn items(state: &PairState) -> &[Item] {
+    match state {
+        PairState::Checked { items } => items,
+        other => panic!("not checked: {other:?}"),
+    }
+}
+
+/// The lines `place` points at, joined as they stand in the file.
+fn lines_of(root: &Path, place: &Place) -> String {
+    let text = fs::read_to_string(root.join(&place.path)).unwrap();
+    text.lines()
+        .skip(place.line_from - 1)
+        .take(place.line_to - place.line_from + 1)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const LAYER_PAIRS: [(Layer, Layer); 3] = [
+    (Layer::Client, Layer::TechDocs),
+    (Layer::Client, Layer::Code),
+    (Layer::TechDocs, Layer::Code),
+];
+
+#[test]
+fn the_analysis_finds_the_planted_mismatches_at_exact_lines() {
+    let (_dir, root) = unpacked();
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(store_dir.path());
+
+    let report = analyzed(&root, &prepared(), &store);
+
+    let mut kinds = BTreeSet::new();
+    for (left, right) in LAYER_PAIRS {
+        let items = items(pair(&report, left, right));
+        assert!(!items.is_empty(), "{left:?} ↔ {right:?}");
+        for item in items {
+            let kind = item.kind.unwrap_or_else(|| panic!("no kind: {item:?}"));
+            kinds.insert(format!("{kind:?}"));
+            assert!(!item.places.is_empty(), "no places: {item:?}");
+            for place in &item.places {
+                assert!(
+                    lines_of(&root, place).contains(&place.cited_text),
+                    "{place:?} is not verbatim in {}",
+                    place.path
+                );
+            }
+        }
+    }
+    assert_eq!(
+        kinds,
+        BTreeSet::from(
+            [
+                "Contradiction",
+                "OutOfScope",
+                "Unimplemented",
+                "Unrequested"
+            ]
+            .map(String::from)
+        )
+    );
+    let discount = &items(pair(&report, Layer::Client, Layer::Code))[0];
+    let at: Vec<String> = discount
+        .places
+        .iter()
+        .map(|place| format!("{}:{}", place.path, place.line_from))
+        .collect();
+    assert_eq!(
+        at,
+        [
+            "docs/client/features/F-002-regular-guest-discount.md:20",
+            "docs/client/features/F-002-regular-guest-discount.md:21",
+            "src/discount.ts:3",
+            "src/discount.ts:4",
+        ]
+    );
+}
+
+#[test]
+fn a_mismatch_whose_quotes_are_gone_leaves_the_report() {
+    let (_dir, root) = unpacked();
+    let architecture = root.join("docs/architecture.md");
+    let text = fs::read_to_string(&architecture).unwrap();
+    let fixed = text.replace(
+        "Постоянный гость получает скидку 5% на весь заказ.",
+        "Постоянный гость получает скидку 10% с шестого заказа.",
+    );
+    assert_ne!(fixed, text);
+    fs::write(&architecture, fixed).unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(store_dir.path());
+
+    let report = analyzed(&root, &prepared(), &store);
+
+    assert_eq!(
+        pair(&report, Layer::Client, Layer::TechDocs),
+        &PairState::NoMismatches
+    );
+    let docs_and_code = items(pair(&report, Layer::TechDocs, Layer::Code));
+    assert!(
+        docs_and_code
+            .iter()
+            .all(|item| !item.text.contains("скидка") && !item.places.is_empty()),
+        "{docs_and_code:?}"
+    );
+}
+
+#[test]
+fn a_question_without_a_prepared_answer_is_answered_as_before() {
+    let (_dir, root) = unpacked();
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = FileManifestStore::new(store_dir.path());
+    let provider = prepared();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    let notebook = provider.notebooks()[0].id.clone();
+
+    let answer = provider
+        .ask(&notebook, "Как бариста принимает оплату?", &[])
+        .unwrap();
+
+    assert!(
+        answer.text.starts_with("Фейковый блокнот: ответ найден в "),
+        "{answer:?}"
+    );
+    assert!(!answer.references.is_empty());
+}
+
+#[test]
+fn the_summary_names_the_planted_mismatches_and_cites_the_report() {
+    let (dir, root) = unpacked();
+    let store = FileManifestStore::new(dir.path().join("manifests"));
+    let discussions = FileDiscussionStore::new(dir.path().join("discussions"));
+    let provider = prepared();
+    analyzed(&root, &provider, &store);
+    let chat = create_chat(&root, &discussions, built_at()).unwrap().id;
+
+    let summary = summarize_project(
+        &root,
+        &provider,
+        &store,
+        &discussions.chat(&chat),
+        built_at(),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    let text = &summary.answer.answer;
+    for expected in [
+        "## Что просили",
+        "## Что сделано",
+        "## Что расходится",
+        "## Что дальше",
+        "10%",
+        "картой",
+        "доставк",
+        "чаевые",
+    ] {
+        assert!(text.contains(expected), "no «{expected}» in {text}");
+    }
+    let citations = &summary.answer.citations;
+    assert!(
+        citations.iter().any(|citation| citation
+            .report
+            .as_ref()
+            .is_some_and(|report| report.lines.is_some())),
+        "{citations:?}"
+    );
+    assert!(
+        citations
+            .iter()
+            .any(|citation| citation.cited_text == "const REGULAR_DISCOUNT = 0.15;"),
+        "{citations:?}"
+    );
+}
+
+#[test]
+fn the_prepared_edits_fix_the_discount_and_show_two_refusals() {
+    let (dir, root) = unpacked();
+    let store = FileManifestStore::new(dir.path().join("manifests"));
+    let discussions = FileDiscussionStore::new(dir.path().join("discussions"));
+    let provider = prepared();
+    analyzed(&root, &provider, &store);
+    let chat = create_chat(&root, &discussions, built_at()).unwrap().id;
+    let chat = discussions.chat(&chat);
+    summarize_project(&root, &provider, &store, &chat, built_at(), &mut |_| {}).unwrap();
+
+    let proposal = propose_edits(
+        &root,
+        &FakeEditModel::prepared(test_project::PREPARED_EDITS),
+        &store,
+        &chat,
+    )
+    .unwrap();
+
+    let fit: Vec<u32> = proposal
+        .edits
+        .iter()
+        .filter(|edit| edit.state == EditState::Fit)
+        .map(|edit| edit.number)
+        .collect();
+    let refused: Vec<&str> = proposal
+        .edits
+        .iter()
+        .filter(|edit| matches!(edit.state, EditState::Refused { .. }))
+        .map(|edit| edit.path.as_str())
+        .collect();
+    let stale = proposal
+        .edits
+        .iter()
+        .filter(|edit| matches!(edit.state, EditState::Stale { .. }))
+        .count();
+    assert_eq!(fit.len(), 3, "{proposal:?}");
+    assert_eq!(refused, ["docs/client/originals/brief.md"], "{proposal:?}");
+    assert_eq!(stale, 1, "{proposal:?}");
+
+    let decisions = EditDecisions {
+        accepted: fit,
+        rejected: Vec::new(),
+    };
+    let written = write_accepted(&root, &proposal, &decisions, &store, &chat, built_at()).unwrap();
+    assert_eq!(written.counts.written, 3, "{written:?}");
+
+    let report = analyzed(&root, &provider, &store);
+    assert_eq!(
+        pair(&report, Layer::Client, Layer::TechDocs),
+        &PairState::NoMismatches
+    );
+    let client_and_code = items(pair(&report, Layer::Client, Layer::Code));
+    assert!(
+        client_and_code
+            .iter()
+            .all(|item| !item.text.contains("скидк")),
+        "{client_and_code:?}"
+    );
 }
 
 #[test]

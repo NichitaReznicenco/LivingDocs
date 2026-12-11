@@ -7,6 +7,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::analysis::{Layer, MismatchKind};
+use crate::fake_edit_model::PreparedEdit;
+use crate::fake_provider::{
+    PreparedAnswers, PreparedItem, PreparedPair, PreparedPoint, PreparedSection,
+};
 use crate::git;
 
 macro_rules! built_in {
@@ -37,6 +42,192 @@ pub const FILES: &[(&str, &str)] = built_in![
     "src/delivery.ts",
     "src/tips.ts",
 ];
+
+const CLIENT_DISCOUNT_FROM: &str =
+    "Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа";
+const CLIENT_DISCOUNT: &str = "Постоянный гость получает скидку 10% на весь заказ";
+const DOCS_DISCOUNT: &str = "Постоянный гость получает скидку 5% на весь заказ.";
+const CODE_DISCOUNT_FROM: &str = "const REGULAR_AFTER_ORDERS = 3;";
+const CODE_DISCOUNT: &str = "const REGULAR_DISCOUNT = 0.15;";
+const CLIENT_CARD: &str = "Оплата картой через терминал у стойки";
+const DOCS_CARD: &str = "Оплата принимается наличными и картой.";
+const CODE_CASH_ONLY: &str =
+    "export type Payment = { orderId: number; method: \"cash\"; amount: number; change: number };";
+const CLIENT_NO_DELIVERY: &str = "У кофейни нет курьеров, гости забирают заказ сами";
+const CODE_DELIVERY: &str =
+    "export function deliver(order: Order, address: string, distanceKm: number): Delivery {";
+const CODE_TIPS: &str = "export function withTip(total: number, percent: number): number {";
+const DOCS_MODULES: &str = "| `payment` | Оплата заказа |";
+
+const fn point(text: &'static str, quotes: &'static [&'static str]) -> PreparedPoint {
+    PreparedPoint { text, quotes }
+}
+
+const fn item(
+    kind: MismatchKind,
+    text: &'static str,
+    quotes: &'static [&'static str],
+) -> PreparedItem {
+    PreparedItem {
+        kind,
+        point: point(text, quotes),
+    }
+}
+
+/// What the test mode's notebook answers on the test project: the mismatches planted in it, by
+/// pair of layers, and the summary that names them.
+pub static PREPARED_ANSWERS: PreparedAnswers = PreparedAnswers {
+    analysis: &[
+        PreparedPair {
+            left: Layer::Client,
+            right: Layer::TechDocs,
+            items: &[item(
+                MismatchKind::Contradiction,
+                "заказчик даёт постоянному гостю скидку 10%, а в архитектуре записано 5%.",
+                &[CLIENT_DISCOUNT, DOCS_DISCOUNT],
+            )],
+        },
+        PreparedPair {
+            left: Layer::Client,
+            right: Layer::Code,
+            items: &[
+                item(
+                    MismatchKind::Contradiction,
+                    "заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.",
+                    &[
+                        CLIENT_DISCOUNT_FROM,
+                        CLIENT_DISCOUNT,
+                        CODE_DISCOUNT_FROM,
+                        CODE_DISCOUNT,
+                    ],
+                ),
+                item(
+                    MismatchKind::Unimplemented,
+                    "оплаты картой через терминал в коде нет: оплата принимается только наличными.",
+                    &[CLIENT_CARD, CODE_CASH_ONLY],
+                ),
+                item(
+                    MismatchKind::OutOfScope,
+                    "заказчик вынес доставку за рамки, а в коде есть доставка с платой за километры.",
+                    &[CLIENT_NO_DELIVERY, CODE_DELIVERY],
+                ),
+                item(
+                    MismatchKind::Unrequested,
+                    "в коде есть чаевые бариста, о которых заказчик не просил.",
+                    &[CODE_TIPS],
+                ),
+            ],
+        },
+        PreparedPair {
+            left: Layer::TechDocs,
+            right: Layer::Code,
+            items: &[
+                item(
+                    MismatchKind::Contradiction,
+                    "в архитектуре скидка постоянному гостю 5%, а код даёт 15%.",
+                    &[DOCS_DISCOUNT, CODE_DISCOUNT],
+                ),
+                item(
+                    MismatchKind::Unimplemented,
+                    "архитектура обещает оплату картой, а код принимает только наличные.",
+                    &[DOCS_CARD, CODE_CASH_ONLY],
+                ),
+                item(
+                    MismatchKind::Unrequested,
+                    "модуля чаевых нет среди модулей архитектуры, а в коде он есть.",
+                    &[DOCS_MODULES, CODE_TIPS],
+                ),
+            ],
+        },
+    ],
+    summary: &[
+        PreparedSection {
+            heading: "Что просили",
+            points: &[
+                point(
+                    "Заказчик просит скидку 10% постоянным гостям с шестого заказа и оплату наличными и картой.",
+                    &[CLIENT_DISCOUNT_FROM, CLIENT_DISCOUNT, CLIENT_CARD],
+                ),
+                point("Доставку заказчик вынес за рамки.", &[CLIENT_NO_DELIVERY]),
+            ],
+        },
+        PreparedSection {
+            heading: "Что сделано",
+            points: &[point(
+                "Код считает скидку постоянному гостю и принимает оплату наличными со сдачей.",
+                &[CODE_DISCOUNT, CODE_CASH_ONLY],
+            )],
+        },
+        PreparedSection {
+            heading: "Что расходится",
+            points: &[
+                point(
+                    "Последняя сверка нашла расхождения между всеми тремя слоями.",
+                    &[REPORT_DISCOUNT],
+                ),
+                point(
+                    "Скидка: заказчик просит 10% с шестого заказа, в архитектуре — 5%, код даёт 15% уже с четвёртого.",
+                    &[CLIENT_DISCOUNT, DOCS_DISCOUNT, CODE_DISCOUNT],
+                ),
+                point(
+                    "Оплаты картой в коде нет, хотя её ждут и заказчик, и архитектура.",
+                    &[CLIENT_CARD, DOCS_CARD, CODE_CASH_ONLY],
+                ),
+                point(
+                    "В коде есть доставка, которую заказчик вынес за рамки, и чаевые, о которых он не просил.",
+                    &[CODE_DELIVERY, CODE_TIPS],
+                ),
+            ],
+        },
+        PreparedSection {
+            heading: "Что дальше",
+            points: &[point(
+                "Сначала согласовать скидку и привести к ней архитектуру и код, затем добавить оплату картой; доставку и чаевые — убрать или вынести на решение заказчика.",
+                &[],
+            )],
+        },
+    ],
+};
+
+/// What the test mode's edit model proposes on the test project: the discount brought to the
+/// client's word in the architecture and the code, then one edit into the client's originals and
+/// one on a line long gone, so that both kinds of refusal show.
+pub static PREPARED_EDITS: &[PreparedEdit] = &[
+    PreparedEdit {
+        path: "docs/architecture.md",
+        old_text: DOCS_DISCOUNT,
+        new_text: "Постоянный гость получает скидку 10% на весь заказ с шестого заказа.",
+        rationale: "Скидка — как просил заказчик в F-002: 10% с шестого заказа",
+    },
+    PreparedEdit {
+        path: "src/discount.ts",
+        old_text: CODE_DISCOUNT_FROM,
+        new_text: "const REGULAR_AFTER_ORDERS = 5;",
+        rationale: "Постоянный гость — после пяти заказов (REQ-004)",
+    },
+    PreparedEdit {
+        path: "src/discount.ts",
+        old_text: CODE_DISCOUNT,
+        new_text: "const REGULAR_DISCOUNT = 0.1;",
+        rationale: "Скидка постоянному гостю — 10% (REQ-005)",
+    },
+    PreparedEdit {
+        path: "docs/client/originals/brief.md",
+        old_text: "Скидку 10% нашим постоянным гостям",
+        new_text: "Скидку 10% нашим постоянным гостям с шестого заказа",
+        rationale: "Уточнить в письме, с какого заказа скидка",
+    },
+    PreparedEdit {
+        path: "docs/specs/orders.md",
+        old_text: "- **Скидка** — 5% от суммы заказа.",
+        new_text: "- **Скидка** — 10% от суммы заказа с шестого заказа.",
+        rationale: "Записать размер скидки в спеке",
+    },
+];
+
+/// A line of the analysis's report on the discount, which the summary cites as its ground.
+const REPORT_DISCOUNT: &str =
+    "заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.";
 
 const AUTHOR: &str = "LivingDocs";
 const AUTHOR_EMAIL: &str = "test-project@livingdocs.local";

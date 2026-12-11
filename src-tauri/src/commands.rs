@@ -83,8 +83,11 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EDITS_BUSY: &str = "Модель правок уже ищет правки — дождитесь итога или отмените прогон";
 
 pub struct AppState {
-    /// Lives as long as the app, so switching away and back keeps the fake notebook.
+    /// Lives as long as the app, so switching away and back keeps the fake notebook; it answers the
+    /// analysis and the summary of the test project as prepared.
     fake: FakeProvider,
+    /// The test mode's edit model, with the edits prepared for the test project.
+    fake_edits: FakeEditModel,
     /// One manifest folder per provider: a fake notebook id must never reset the real manifest.
     manifest_root: PathBuf,
     /// One discussion folder per provider: demo answers must never reach the real discussion.
@@ -356,7 +359,8 @@ impl AppState {
         let settings_store = SettingsStore::new(data_dir.join(SETTINGS_FILE));
         let settings = settings_store.load();
         Self {
-            fake: FakeProvider::new(),
+            fake: FakeProvider::with_prepared(&test_project::PREPARED_ANSWERS),
+            fake_edits: FakeEditModel::prepared(test_project::PREPARED_EDITS),
             manifest_root: data_dir.join(MANIFEST_DIR),
             discussion_root: data_dir.join(DISCUSSION_DIR),
             media_root: data_dir.join(MEDIA_DIR),
@@ -384,9 +388,13 @@ impl AppState {
         AskingMark(&self.asking)
     }
 
+    /// The prepared answers fit only the test project, so on any folder the fake notebook and
+    /// edit model answer as they do for every project.
     #[cfg(test)]
     pub fn with_any_folder(mut self) -> Self {
         self.any_folder = true;
+        self.fake = FakeProvider::new();
+        self.fake_edits = FakeEditModel::default();
         self
     }
 
@@ -1237,7 +1245,7 @@ impl AppState {
         };
         let proposal = match choice {
             ProviderChoice::Fake => keep_task().and_then(|()| {
-                edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
+                edits::propose_edits(root, &self.fake_edits, &manifests, &discussions)
             }),
             ProviderChoice::NotebookLm => {
                 self.require_edit_model_consent(root)?;
@@ -2421,6 +2429,25 @@ mod tests {
     }
 
     #[test]
+    fn the_test_mode_finds_the_mismatches_planted_in_the_test_project() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+
+        let saved = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
+
+        let pairs = saved["report"]["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), 3, "{saved}");
+        for pair in pairs {
+            assert_eq!(pair["state"], "checked", "{pair}");
+            for item in pair["items"].as_array().unwrap() {
+                assert!(item["kind"].is_string(), "{item}");
+                assert!(!item["places"].as_array().unwrap().is_empty(), "{item}");
+            }
+        }
+    }
+
+    #[test]
     fn the_normal_mode_has_no_test_project() {
         let data = tempfile::tempdir().unwrap();
         let state = AppState::new(data.path());
@@ -2948,7 +2975,7 @@ mod tests {
         let choice = ProviderChoice::NotebookLm;
         let proposal = edits::propose_edits(
             &root,
-            &FakeEditModel,
+            &FakeEditModel::default(),
             &state.manifests_for(choice),
             &state
                 .discussions_for(choice)

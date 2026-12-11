@@ -1,6 +1,7 @@
 # NNN: Заготовки ответов под тестовый проект
 
-Status: todo
+Status: in progress
+Claimed by: feat/test-mode
 Spec: ../specs/test-mode.md
 Blocked by: NNN-test-mode-and-project.md
 Touches: core/fake_provider, core/fake_edit_model, core/test_project (файл заготовок), docs/architecture
@@ -24,3 +25,24 @@ Triage: ready-for-agent
 - [ ] Вопрос без заготовки → нынешний ответ «Фейковый блокнот: ответ найден в …» (С7)
 - [ ] `propose_edits` на тестовом проекте даёт принимаемые правки и два отказа
 - [ ] Живое окно: сверка в тестовом проекте показывает несоответствия с файлами и строками — скриншот в отчёте
+
+## План
+
+- **Base:** `feat/test-mode` @ `7318cf6`
+- **Seams:** ядро — `analyze_project`, `summarize_project`, `propose_edits` и `NotebookProvider::ask` на распакованном тестовом проекте с `FakeProvider::with_prepared(&test_project::PREPARED_ANSWERS)` и `FakeEditModel::prepared(test_project::PREPARED_EDITS)`; окно — живое приложение в тестовом режиме.
+- **Устройство:** заготовки — данные в `test_project.rs` (типы — в `fake_provider.rs` и `fake_edit_model.rs`). Вопрос сверки узнаётся сравнением с вопросами пар `analysis` (надёжнее набора источников: чат по проекту из двух слоёв не спутается со сверкой), сводка — по началу `SUMMARY_TASK`. Цитата заготовки ищется в тексте источников, о которых спрашивают; не найдена — сноска пропадает, пункт без сносок — тоже; пар без пунктов — ответ «Несоответствий нет».
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Сквозной тест: распаковка → `analyze_project` — у каждой из трёх пар пункты, у каждого вид и места, строки файла содержат цитату дословно; все четыре вида встречаются | `crates/livingdocs-core/tests/test_project.rs` | `cargo test -p livingdocs-core --test test_project` → FAIL: нет `with_prepared` / `PREPARED_ANSWERS` (сначала заглушки, затем FAIL на «Вид не определён») |
+| 2 | Типы заготовок, `FakeProvider::with_prepared`, ответ сверки по заготовке; `analysis::pair_of_question`; данные заготовок кофейни | `src/fake_provider.rs`, `src/analysis.rs`, `src/test_project.rs` | тот же тест → PASS |
+| 3 | Тест С9: строка «5%» убрана из `docs/architecture.md` → пара заказчик ↔ техдок «Несоответствий нет», ни одного места на `docs/architecture.md:16` | `tests/test_project.rs`, `src/fake_provider.rs` | шаг 2 сначала без отбрасывания цитат → FAIL: пункт со сноской на ушедшую строку; затем отбрасывание → PASS |
+| 4 | Тест С7: вопрос чата без заготовки → «Фейковый блокнот: ответ найден в …» | `tests/test_project.rs` | → PASS (охрана нынешнего поведения, не RED) |
+| 5 | Тест сводки: после сверки сводка с разделом «Что расходится», называет скидку, оплату картой, доставку, чаевые, есть сноска на отчёт (`report`) | `tests/test_project.rs` | → FAIL: ответ по совпадению слов |
+| 6 | Заготовка сводки в `FakeProvider`; `SUMMARY_TASK` → `pub(crate)` | `src/fake_provider.rs`, `src/discussion.rs`, `src/test_project.rs` | → PASS |
+| 7 | Тест правок: `propose_edits` на тестовом проекте → правки техдока и кода `Fit`, одна `Refused` (оригиналы заказчика) и одна `Stale`; принятые записываются | `tests/test_project.rs` | → FAIL: нет `FakeEditModel::prepared` (компиляция) → заглушка → FAIL по состояниям |
+| 8 | `FakeEditModel` с необязательной заготовкой (`Default` — нынешнее поведение), данные `PREPARED_EDITS` | `src/fake_edit_model.rs`, `src/test_project.rs`, `tests/edits.rs` | → PASS; старый тест фейковой модели зелёный |
+| 9 | Приложение в тестовом режиме — блокнот и модель правок с заготовками | `src-tauri/src/commands.rs` | `cargo test -p livingdocs --lib` → PASS |
+| 10 | Раздел о заготовках в архитектуре | `docs/architecture.md` | разбор глазами |
+
+**Ticket-гейт:** `cargo test -p livingdocs-core --test test_project --test fake_provider --test analysis --test edits --test discussion_summary`; `cargo test --workspace` и `npm test` (задет `commands.rs`); `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` → 0 failures; живое окно в тестовом режиме: «Сверка» → отчёт с видами и `файл:строки` — скриншот.

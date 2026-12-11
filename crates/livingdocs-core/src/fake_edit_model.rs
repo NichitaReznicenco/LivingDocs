@@ -9,7 +9,27 @@ use std::path::Path;
 use crate::edits::{EditModel, EditModelError, SuggestedEdit};
 
 #[derive(Debug, Default, Clone, Copy)]
-pub struct FakeEditModel;
+pub struct FakeEditModel {
+    prepared: Option<&'static [PreparedEdit]>,
+}
+
+/// An edit written ahead for one project, proposed on the first remark.
+#[derive(Debug)]
+pub struct PreparedEdit {
+    pub path: &'static str,
+    pub old_text: &'static str,
+    pub new_text: &'static str,
+    pub rationale: &'static str,
+}
+
+impl FakeEditModel {
+    /// Proposes `prepared` instead of the edits it makes up for any project.
+    pub const fn prepared(prepared: &'static [PreparedEdit]) -> Self {
+        Self {
+            prepared: Some(prepared),
+        }
+    }
+}
 
 const DOCS_PREFIX: &str = "docs/";
 const ORIGINALS_PREFIX: &str = "docs/client/originals/";
@@ -18,6 +38,18 @@ const GONE_FRAGMENT: &str = "Фрагмент, которого в файле у
 
 impl EditModel for FakeEditModel {
     fn propose(&self, mirror: &Path, _request: &str) -> Result<Vec<SuggestedEdit>, EditModelError> {
+        if let Some(prepared) = self.prepared {
+            return Ok(prepared
+                .iter()
+                .map(|edit| SuggestedEdit {
+                    path: edit.path.to_string(),
+                    old_text: edit.old_text.to_string(),
+                    new_text: edit.new_text.to_string(),
+                    rationale: edit.rationale.to_string(),
+                    remark: 1,
+                })
+                .collect());
+        }
         let documents = files(mirror, is_document);
         let mut edits = Vec::new();
         if let Some((first, lines)) = documents.first() {

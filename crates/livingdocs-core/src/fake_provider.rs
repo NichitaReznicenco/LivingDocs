@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::analysis::{self, Layer, MismatchKind};
+use crate::discussion::SUMMARY_TASK;
 use crate::draft_plan::PLAN_REPLY;
 use crate::provider::{
     Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
@@ -52,6 +54,42 @@ pub enum WriteOp {
 #[derive(Default)]
 pub struct FakeProvider {
     state: Mutex<State>,
+    prepared: Option<&'static PreparedAnswers>,
+}
+
+/// Answers written ahead for one project: what the analysis of each pair of layers finds and what
+/// the summary says. Every quote is a verbatim line of the project's files.
+#[derive(Debug)]
+pub struct PreparedAnswers {
+    pub analysis: &'static [PreparedPair],
+    pub summary: &'static [PreparedSection],
+}
+
+#[derive(Debug)]
+pub struct PreparedPair {
+    pub left: Layer,
+    pub right: Layer,
+    pub items: &'static [PreparedItem],
+}
+
+/// One mismatch: its kind, its gist and the quotes its footnotes lead to.
+#[derive(Debug)]
+pub struct PreparedItem {
+    pub kind: MismatchKind,
+    pub point: PreparedPoint,
+}
+
+/// A sentence and the quotes of its footnotes, in order.
+#[derive(Debug)]
+pub struct PreparedPoint {
+    pub text: &'static str,
+    pub quotes: &'static [&'static str],
+}
+
+#[derive(Debug)]
+pub struct PreparedSection {
+    pub heading: &'static str,
+    pub points: &'static [PreparedPoint],
 }
 
 #[derive(Default)]
@@ -75,6 +113,14 @@ struct Source {
 impl FakeProvider {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Answers the analysis and the summary as `prepared` says; any other question as `new` does.
+    pub fn with_prepared(prepared: &'static PreparedAnswers) -> Self {
+        Self {
+            prepared: Some(prepared),
+            ..Self::default()
+        }
     }
 
     pub fn source_content(&self, notebook: &NotebookId, source: &SourceId) -> Option<String> {
@@ -196,6 +242,17 @@ impl NotebookProvider for FakeProvider {
     ) -> Result<Answer, ProviderError> {
         let mut state = self.lock();
         let notebook = state.notebook_mut(notebook)?;
+        let asked: Vec<&Source> = notebook
+            .sources
+            .iter()
+            .filter(|source| sources.is_empty() || sources.contains(&source.info.id))
+            .collect();
+        if let Some(answer) = self
+            .prepared
+            .and_then(|prepared| prepared.answer(question, &asked))
+        {
+            return Ok(answer);
+        }
         if question.contains(PLAN_REPLY) {
             return Ok(Answer {
                 text: PREPARED_PLAN.into(),
@@ -261,6 +318,118 @@ impl MediaGenerator for FakeProvider {
         };
         std::fs::write(destination, prepared)
             .map_err(|error| ProviderError::Failed(format!("{not_saved}: {error}")))
+    }
+}
+
+impl PreparedAnswers {
+    /// The prepared answer to `question` from the `asked` sources, if one is written for it.
+    fn answer(&self, question: &str, asked: &[&Source]) -> Option<Answer> {
+        if question.starts_with(SUMMARY_TASK) {
+            return Some(self.summary_answer(asked));
+        }
+        self.analysis_answer(question, asked)
+    }
+
+    /// The sections in order, each point under its heading as a bullet; a point whose quotes are
+    /// gone is left out, as is the one on the report when there is none to cite.
+    fn summary_answer(&self, asked: &[&Source]) -> Answer {
+        let mut cited = Cited::new(asked);
+        let sections: Vec<String> = self
+            .summary
+            .iter()
+            .map(|section| {
+                let points: Vec<String> = section
+                    .points
+                    .iter()
+                    .filter_map(|point| {
+                        let footnotes = cited.footnotes(point)?;
+                        Some(format!("- {}{footnotes}", point.text))
+                    })
+                    .collect();
+                format!("## {}\n\n{}", section.heading, points.join("\n"))
+            })
+            .collect();
+        Answer {
+            text: sections.join("\n\n"),
+            references: cited.references,
+        }
+    }
+
+    fn analysis_answer(&self, question: &str, asked: &[&Source]) -> Option<Answer> {
+        let (left, right) = analysis::pair_of_question(question)?;
+        let pair = self
+            .analysis
+            .iter()
+            .find(|pair| pair.left == left && pair.right == right)?;
+        let mut cited = Cited::new(asked);
+        let lines: Vec<String> = pair
+            .items
+            .iter()
+            .filter_map(|item| {
+                let footnotes = cited.footnotes(&item.point)?;
+                Some(format!(
+                    "{}: {}{footnotes}",
+                    item.kind.label(),
+                    item.point.text
+                ))
+            })
+            .zip(1..)
+            .map(|(line, number)| format!("{number}. {line}"))
+            .collect();
+        let text = if lines.is_empty() {
+            format!("{}.", analysis::CLEAN_ANSWER)
+        } else {
+            lines.join("\n")
+        };
+        Some(Answer {
+            text,
+            references: cited.references,
+        })
+    }
+}
+
+/// The references of a prepared answer as its points cite them, numbered in order.
+struct Cited<'s> {
+    asked: &'s [&'s Source],
+    references: Vec<Reference>,
+}
+
+impl<'s> Cited<'s> {
+    fn new(asked: &'s [&'s Source]) -> Self {
+        Self {
+            asked,
+            references: Vec::new(),
+        }
+    }
+
+    /// " [1, 2]" for the point's quotes, each a new reference to the asked source holding it; `None`
+    /// when a quote is in none of them any more, since the point no longer holds as written.
+    fn footnotes(&mut self, point: &PreparedPoint) -> Option<String> {
+        let holding: Vec<&Source> = point
+            .quotes
+            .iter()
+            .map(|quote| {
+                self.asked
+                    .iter()
+                    .copied()
+                    .find(|source| source.content.contains(quote))
+            })
+            .collect::<Option<_>>()?;
+        let mut numbers = Vec::new();
+        for (quote, source) in point.quotes.iter().zip(holding) {
+            let number = self.references.len() as u32 + 1;
+            self.references.push(Reference {
+                number,
+                source_id: source.info.id.clone(),
+                cited_text: quote.to_string(),
+            });
+            numbers.push(number.to_string());
+        }
+        Some(if numbers.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", numbers.join(", "))
+        })
     }
 }
 
