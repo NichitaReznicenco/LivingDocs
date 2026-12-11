@@ -425,6 +425,35 @@ fn a_summary_before_any_analysis_says_there_was_none() {
 }
 
 #[test]
+fn a_reset_that_cannot_unpack_keeps_the_project_as_it_was() {
+    let (dir, root) = unpacked();
+    fs::write(root.join("README.md"), "правка до сброса").unwrap();
+    fs::write(dir.path().join("test-project.unpacking"), "не папка").unwrap();
+
+    assert!(test_project::reset(&root).is_err());
+
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "правка до сброса"
+    );
+    assert!(!dir.path().join("test-project.removed").exists());
+}
+
+#[test]
+fn a_leftover_of_an_earlier_reset_never_stops_the_next_one() {
+    let (dir, root) = unpacked();
+    fs::write(dir.path().join("test-project.removed"), "не удалось убрать").unwrap();
+    fs::write(root.join("README.md"), "правка").unwrap();
+
+    test_project::reset(&root).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        test_project::FILES[0].1
+    );
+}
+
+#[test]
 fn a_reset_brings_back_the_original_files_only() {
     let (_dir, root) = unpacked();
     let (first, original) = test_project::FILES[0];

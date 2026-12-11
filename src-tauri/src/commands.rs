@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -81,6 +81,9 @@ const REFUSE_RETRY: Duration = Duration::from_millis(10);
 /// `claude --version` answers at once; a hung one must not hold the settings open.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EDITS_BUSY: &str = "Модель правок уже ищет правки — дождитесь итога или отмените прогон";
+const HELD_STILL: &str =
+    "Идёт сброс тестового проекта или смена режима — повторите, когда они закончатся";
+const ANOTHER_OPERATION: &str = "Идёт другая операция";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook; it answers the
@@ -128,6 +131,18 @@ pub struct AppState {
     test_project: PathBuf,
     /// Lets the test mode work on any folder; only tests of other behaviour set it.
     any_folder: bool,
+    /// Held shared by every operation on a project's data for its whole run, and alone by a
+    /// reset or a switch of the mode: neither starts while one runs, nor one while it holds.
+    quiet: RwLock<()>,
+    /// One unpacking of the test project at a time: an open and a reset, or two opens (the window
+    /// asks twice in development), would otherwise write into one staging folder.
+    unpacking: Mutex<()>,
+}
+
+/// The app held still by a reset or a switch of the mode until this is dropped.
+struct HeldStill<'a> {
+    _quiet: RwLockWriteGuard<'a, ()>,
+    _sync: fs::File,
 }
 
 /// An answer, and whether the project's last auto-sync failed before it was asked, so the
@@ -379,6 +394,8 @@ impl AppState {
             asking: Mutex::new(0),
             test_project: data_dir.join(TEST_PROJECT_DIR),
             any_folder: false,
+            quiet: RwLock::new(()),
+            unpacking: Mutex::new(()),
         }
     }
 
@@ -402,6 +419,7 @@ impl AppState {
     /// it is, edits and all, until a reset.
     pub fn open_test_project(&self) -> Result<PathBuf, CommandError> {
         self.require_test_mode()?;
+        let _unpacking = lock(&self.unpacking);
         if !self.test_project.exists() {
             test_project::unpack(&self.test_project).map_err(|error| {
                 CommandError::internal(format!("тестовый проект не распакован: {error}"))
@@ -412,10 +430,15 @@ impl AppState {
 
     /// Brings the test project back as it was built in and forgets what the test mode kept of it
     /// (manifest, chats, media, background sync), so it opens as new. Refused while anything
-    /// runs, since that would write into what is being removed.
+    /// runs, since that would write into what is being removed. The files go first: a reset that
+    /// cannot bring them back leaves the project as it was, its chats and knowledge with it.
     pub fn reset_test_project(&self) -> Result<PathBuf, CommandError> {
         self.require_test_mode()?;
         let _held = self.hold_still("сбросить тестовый проект можно после неё")?;
+        let _unpacking = lock(&self.unpacking);
+        test_project::reset(&self.test_project).map_err(|error| {
+            CommandError::internal(format!("тестовый проект не сброшен: {error}"))
+        })?;
         if let Ok(key) = core_sync::project_key(&self.test_project) {
             self.auto.forget(&key);
             self.forget_project(ProviderChoice::Fake, &key)
@@ -423,9 +446,6 @@ impl AppState {
                     CommandError::internal(format!("данные тестового проекта не удалены: {error}"))
                 })?;
         }
-        test_project::reset(&self.test_project).map_err(|error| {
-            CommandError::internal(format!("тестовый проект не сброшен: {error}"))
-        })?;
         Ok(self.test_project.clone())
     }
 
@@ -781,18 +801,44 @@ impl AppState {
         Ok(())
     }
 
-    /// Refuses while anything runs and holds the sync lock, so no sync (the window's own, the
-    /// auto-sync's, the `Stop` hook's) starts until the caller is done; `then` says what may
-    /// follow once the running thing ends.
-    fn hold_still(&self, then: &str) -> Result<fs::File, CommandError> {
+    /// Refuses while anything runs and holds the app still until the caller is done: no question,
+    /// summary, draft, edit run or media starts (`stay` refuses them), and no sync either (the
+    /// window's own, the auto-sync's, the `Stop` hook's), the sync lock being held. `then` says
+    /// what may follow once the running thing ends. Taking `quiet` first closes the gap between
+    /// the check and the hold: an operation holds it shared for its whole run.
+    fn hold_still(&self, then: &str) -> Result<HeldStill<'_>, CommandError> {
+        let busy = |running: Option<String>| {
+            let running = running.unwrap_or_else(|| ANOTHER_OPERATION.to_string());
+            CommandError::busy(&format!("{running} — {then}"))
+        };
+        let quiet = match self.quiet.try_write() {
+            Ok(quiet) => quiet,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(busy(self.running_operation())),
+        };
         if let Some(running) = self.running_operation() {
-            return Err(CommandError::busy(&format!("{running} — {then}")));
+            return Err(busy(Some(running)));
         }
-        self.lock_sync(LockWait::Refuse)
+        let sync = self
+            .lock_sync(LockWait::Refuse)
             .map_err(|error| match error.kind {
-                ErrorKind::Busy => CommandError::busy(&format!("Идёт синхронизация — {then}")),
+                ErrorKind::Busy => busy(Some("Идёт синхронизация".into())),
                 _ => error,
-            })
+            })?;
+        Ok(HeldStill {
+            _quiet: quiet,
+            _sync: sync,
+        })
+    }
+
+    /// Lets an operation that reads or writes the project's data run, holding `quiet` shared
+    /// until it ends; refused at once while a reset or a switch of the mode holds the app still.
+    fn stay(&self) -> Result<RwLockReadGuard<'_, ()>, CommandError> {
+        match self.quiet.try_read() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(CommandError::busy(HELD_STILL)),
+        }
     }
 
     fn lock_settings(&self) -> std::sync::MutexGuard<'_, Settings> {
@@ -1063,27 +1109,32 @@ impl AppState {
     }
 
     fn create_chat(&self, root: &Path) -> Result<ChatEntry, CommandError> {
+        let _stay = self.stay()?;
         let at = chrono::Local::now().fixed_offset();
         let discussions = self.discussions_for(self.settings().provider());
         discussion::create_chat(root, &discussions, at).map_err(CommandError::from)
     }
 
     fn rename_chat(&self, root: &Path, chat: &str, title: &str) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::rename_chat(root, &discussions, chat, title).map_err(CommandError::from)
     }
 
     fn archive_chat(&self, root: &Path, chat: &str, archived: bool) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::archive_chat(root, &discussions, chat, archived).map_err(CommandError::from)
     }
 
     fn delete_chat(&self, root: &Path, chat: &str) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)
     }
 
     fn start_chats_over(&self, root: &Path) -> Result<String, CommandError> {
+        let _stay = self.stay()?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::start_chats_over(root, &discussions)
             .map(|kept| kept.display().to_string())
@@ -1102,6 +1153,7 @@ impl AppState {
         chat: &str,
         question: &str,
     ) -> Result<AskedAnswer, CommandError> {
+        let _stay = self.stay()?;
         let _asking = self.mark_asking();
         if lock(&self.analyses).running.is_none() {
             drop(self.lock_sync(LockWait::Wait)?);
@@ -1138,6 +1190,7 @@ impl AppState {
         chat: &str,
         path: &str,
     ) -> Result<DocumentDraft, CommandError> {
+        let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -1159,6 +1212,7 @@ impl AppState {
     /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
     /// until it ends.
     fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
+        let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
         self.with_provider(Recovery::Repair, |provider, manifests, choice| {
@@ -1196,6 +1250,7 @@ impl AppState {
         chat: &str,
         draft: &DocumentDraft,
     ) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
         let discussions = self.discussions_for(self.settings().provider());
@@ -1229,6 +1284,7 @@ impl AppState {
         chat: &str,
         task: Option<&str>,
     ) -> Result<EditProposal, CommandError> {
+        let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let choice = self.settings().provider();
         let manifests = self.manifests_for(choice);
@@ -1269,6 +1325,7 @@ impl AppState {
         accepted: &[u32],
         rejected: &[u32],
     ) -> Result<EditsWritten, CommandError> {
+        let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
         let choice = self.settings().provider();
@@ -1386,6 +1443,7 @@ impl AppState {
 
     /// Refuses at once while another generation of any kind runs, instead of queueing one more.
     fn generate(&self, root: &Path, kind: MediaKind) -> Result<KeptMedia, CommandError> {
+        let _stay = self.stay()?;
         let key = core_sync::project_key(root)?;
         let (path, kept) =
             self.with_provider(Recovery::Repair, |provider, manifests, choice| {
@@ -1464,6 +1522,7 @@ impl AppState {
         kind: FeedKind,
         path: &str,
     ) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let choice = self.settings().provider();
         feed::delete_feed_item(root, &self.media_for(choice), kind, path)
@@ -2584,6 +2643,132 @@ mod tests {
         state.reset_test_project().unwrap();
 
         assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Idle);
+    }
+
+    #[test]
+    fn a_reset_that_cannot_unpack_keeps_the_projects_files_chats_and_knowledge() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(Instant::now());
+        let chat = state.create_chat(&root).unwrap().id;
+        fs::write(root.join("README.md"), "правка").unwrap();
+        fs::write(data.path().join("test-project.unpacking"), "не папка").unwrap();
+
+        assert!(state.reset_test_project().is_err());
+
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "правка"
+        );
+        state.discussion(&root, &chat).unwrap();
+        assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Fresh);
+    }
+
+    #[test]
+    fn the_test_project_opened_twice_at_once_opens_both_times() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let start = std::sync::Barrier::new(4);
+
+        let opened: Vec<_> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        state.open_test_project()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+
+        for outcome in opened {
+            outcome.unwrap();
+        }
+    }
+
+    #[test]
+    fn chats_are_not_changed_while_a_reset_holds_the_app_still() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let chat = state.create_chat(&root).unwrap().id;
+        let held = state.hold_still("сбросить можно после неё").unwrap();
+
+        let refusals = [
+            state.create_chat(&root).map(|_| ()),
+            state.rename_chat(&root, &chat, "Другое имя"),
+            state.delete_chat(&root, &chat).map(|_| ()),
+        ];
+
+        drop(held);
+        for (number, outcome) in refusals.into_iter().enumerate() {
+            let error = outcome.expect_err(&format!("chat operation {number} ran"));
+            assert_eq!(
+                error.kind,
+                ErrorKind::Busy,
+                "chat operation {number}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_starts_while_a_reset_or_a_mode_switch_holds_the_app_still() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.sync(&root).unwrap();
+        let chat = state.create_chat(&root).unwrap().id;
+        state
+            .ask_in_discussion(&root, &chat, "Что такое заказ?")
+            .unwrap();
+        let proposal = state.propose_edits(&root, &chat).unwrap();
+        let (state, root, chat) = (&state, &root, &chat);
+        let held = state.hold_still("сбросить можно после неё").unwrap();
+
+        let (others, asked) = std::thread::scope(|scope| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = sender.send(
+                    state
+                        .ask_in_discussion(root, chat, "Что такое меню?")
+                        .map(|_| ()),
+                );
+            });
+            let others = [
+                state.summarize_project(root, chat).map(|_| ()),
+                state
+                    .draft_document(root, chat, "docs/notes.md")
+                    .map(|_| ()),
+                state.propose_edits(root, chat).map(|_| ()),
+                state
+                    .write_edits(root, chat, &proposal, &[1], &[])
+                    .map(|_| ()),
+                state.generate(root, MediaKind::Infographic).map(|_| ()),
+            ];
+            let asked = receiver.recv_timeout(Duration::from_secs(3));
+            drop(held);
+            (others, asked)
+        });
+
+        for (number, outcome) in others.into_iter().enumerate() {
+            let error = outcome.expect_err(&format!("operation {number} ran"));
+            assert_eq!(error.kind, ErrorKind::Busy, "operation {number}: {error:?}");
+        }
+        match asked {
+            Ok(Err(error)) => assert_eq!(error.kind, ErrorKind::Busy, "{error:?}"),
+            other => panic!("the question was not refused at once: {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("src/discount.ts")).unwrap(),
+            test_project::FILES
+                .iter()
+                .find(|(path, _)| *path == "src/discount.ts")
+                .unwrap()
+                .1
+        );
     }
 
     #[test]

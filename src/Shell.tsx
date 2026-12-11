@@ -1,4 +1,5 @@
 import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   Accounts,
@@ -261,11 +262,15 @@ function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<stri
     };
   }, [mode, attempt, setRoot]);
 
-  /** Resets the test project, then opens it anew so its chats, files and knowledge are read again. */
+  /**
+   * Resets the test project, then opens it anew so its chats, files and knowledge are read again. The closing is
+   * rendered at once: left to a timer, it may merge with the reopening into no change at all, and the window would
+   * keep the chats and the feed of the project as it was before the reset.
+   */
   const reset = useCallback(async () => {
     const found = await resetTestProject();
-    setRoot("");
-    setTimeout(() => setRoot(found), 0);
+    flushSync(() => setRoot(""));
+    setRoot(found);
   }, [setRoot]);
 
   return { failure, retry: () => setAttempt((count) => count + 1), reset };

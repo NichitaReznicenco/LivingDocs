@@ -998,6 +998,41 @@ describe("Shell", () => {
       expect(screen.queryByText(/чата больше нет/)).not.toBeInTheDocument();
     });
 
+    it("after a reset shows the reset project's chat even when it takes the old chat's id", async () => {
+      let reset = false;
+      let created = false;
+      const calls = mockWindow({
+        reset_test_project: () => {
+          reset = true;
+          return PROJECT;
+        },
+        chats: ({ archived }) => (archived || (reset && !created) ? [] : [FIRST_CHAT]),
+        create_chat: () => {
+          created = true;
+          return FIRST_CHAT;
+        },
+        discussion: () =>
+          reset
+            ? { remarks: [] }
+            : {
+                remarks: [
+                  { kind: "question", text: "Старый вопрос", citations: [], at: "2026-12-09T10:00:00+02:00" },
+                  { kind: "answer", text: "Старый ответ до сброса", citations: [], at: "2026-12-09T10:00:05+02:00" },
+                ],
+              },
+      });
+      const { user } = await renderShell();
+      expect(await screen.findByText("Старый ответ до сброса")).toBeInTheDocument();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      await waitFor(() => expect(callsOf(calls, "create_chat")).not.toEqual([]));
+      await waitFor(() => expect(screen.queryByText("Старый ответ до сброса")).not.toBeInTheDocument());
+    });
+
     it("holds the mode while something runs", async () => {
       mockWindow({ running_operation: () => "Идёт синхронизация" });
       const { user } = await renderShell();

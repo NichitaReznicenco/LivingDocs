@@ -300,16 +300,22 @@ pub fn unpack(root: &Path) -> io::Result<()> {
 }
 
 /// Brings `root` back as built in, reports and summaries made there gone with the rest. The old
-/// folder is moved aside first, so a reset cut off midway leaves no half-removed project behind.
+/// folder is moved aside first and moved back when the new one cannot be unpacked, so a reset
+/// that fails leaves the project as it was rather than none. The folder moved aside is named
+/// afresh each time, so one an earlier reset could not delete never stops the next.
 pub fn reset(root: &Path) -> io::Result<()> {
-    let removed = sibling(root, "removed");
-    remove_if_there(&removed)?;
-    match fs::rename(root, &removed) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    let removed = sibling(root, &format!("removed-{}", unique_suffix()));
+    let moved_aside = match fs::rename(root, &removed) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
+    };
+    if let Err(error) = unpack(root) {
+        if moved_aside {
+            fs::rename(&removed, root)?;
+        }
+        return Err(error);
     }
-    unpack(root)?;
     let _ = fs::remove_dir_all(&removed);
     Ok(())
 }
@@ -318,6 +324,14 @@ fn sibling(root: &Path, suffix: &str) -> PathBuf {
     let mut name = root.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{suffix}"));
     root.with_file_name(name)
+}
+
+/// The process and the moment, enough to tell apart two resets on one machine.
+fn unique_suffix() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("{}-{nanos}", std::process::id())
 }
 
 fn remove_if_there(dir: &Path) -> io::Result<()> {
