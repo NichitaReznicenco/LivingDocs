@@ -1,6 +1,6 @@
 # NNN: Тестовый режим с тестовым проектом
 
-Status: done
+Status: done — 7454df2
 Spec: ../specs/test-mode.md
 Blocked by: —
 Touches: tauri/settings, tauri/commands, core/test_project, ui/SettingsPopover, ui/Shell, ui/api, docs/architecture
