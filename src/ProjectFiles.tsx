@@ -4,7 +4,7 @@ import {
   AnswerSource,
   PackageFiles,
   PackageKind,
-  Settings,
+  Provider,
   changedFiles,
   errorMessage,
   openFile,
@@ -217,7 +217,7 @@ function FolderSummary({ name, cited }: { name: string; cited: boolean }) {
 type Answer = { state: "listed"; packages: PackageFiles[]; changed: string[] } | { state: "failed"; message: string };
 
 /** An answer with the folder and provider it was asked for; shown only while both are still current. */
-type Listing = { root: string; provider: Settings["provider"] | null; answer: Answer };
+type Listing = { root: string; provider: Provider | null; answer: Answer };
 
 /** A request to show a file; `id` tells a repeated request for the same path from the one already shown. */
 export type FocusRequest = { path: string; id: number };
@@ -311,7 +311,7 @@ export function ProjectFiles({
   focusPath = null,
 }: {
   root: string;
-  provider: Settings["provider"] | null;
+  provider: Provider | null;
   refresh: number;
   sources?: AnswerSource[] | null;
   focusPath?: FocusRequest | null;

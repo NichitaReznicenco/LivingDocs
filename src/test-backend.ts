@@ -7,8 +7,8 @@ export type Handlers = Record<string, (args: Record<string, unknown>) => unknown
 export type Call = { cmd: string; args: unknown };
 
 export const PROJECT = "D:\\LivingDocs";
-export const FAKE_SETTINGS: Settings = { provider: "fake", notebooklm_path: null, theme: "system" };
-export const REAL_SETTINGS: Settings = { provider: "notebooklm", notebooklm_path: null, theme: "system" };
+export const FAKE_SETTINGS: Settings = { mode: "test", notebooklm_path: null, theme: "system" };
+export const REAL_SETTINGS: Settings = { mode: "normal", notebooklm_path: null, theme: "system" };
 export const GIVEN: ConsentState = { allowed: true, answered: true, problem: null };
 export const REFUSED: ConsentState = { allowed: false, answered: true, problem: null };
 export const UNASKED: ConsentState = { allowed: false, answered: false, problem: null };
@@ -41,6 +41,9 @@ const consentAnswer =({ allowed }: Record<string, unknown>): ConsentState => ({
 
 export const WINDOW: Handlers = {
   default_project_root: () => PROJECT,
+  open_test_project: () => PROJECT,
+  reset_test_project: () => PROJECT,
+  running_operation: () => null,
   get_settings: () => FAKE_SETTINGS,
   save_settings: () => null,
   get_consent: () => GIVEN,

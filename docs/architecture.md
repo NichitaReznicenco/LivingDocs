@@ -42,6 +42,7 @@ crates/livingdocs-core  компоновщик, манифест, синхрон
 | `notebooklm_provider` | CLI-адаптер: аргументы, разбор JSON-ответов, классификация ошибок |
 | `fake_provider` | Блокнот в памяти, журнал записей для тестов, заготовленные медиа |
 | `store_file` | Имена файлов по ключу проекта |
+| `test_project` | Тестовый проект «Учёт заказов кофейни»: три слоя с заложенными несоответствиями, файлы вшиты в программу из `fixtures/test-project` (компоновщик LivingDocs эту папку пропускает); `unpack` — запись в папку и, если есть git, один коммит от имени LivingDocs без глобальной настройки git; `reset` — удалить папку целиком и распаковать заново |
 
 ### Шов `NotebookProvider`
 
@@ -77,12 +78,15 @@ trait MediaGenerator {
 | `lib.rs` | Запуск: окно или `sync` без окна; регистрация команд |
 | `cli.rs` | Разбор аргументов: `sync <папка>`, `pdf-pages`, иначе окно; у консольного бинаря вместо окна — подсказка |
 | `main.rs`, `bin/livingdocs-cli.rs` | Два exe над одной `livingdocs_lib`: `livingdocs.exe` — в release GUI-подсистема, без консоли; `livingdocs-cli.exe` — console-подсистема, оболочка ждёт его и получает вывод и код выхода, окна он не открывает |
-| `commands.rs` | `AppState` и команды: `sync`, `discussion`, `ask_in_discussion`, `new_discussion`, `summarize_project`, `discussion_step`, `draft_document`, `draftable_documents`, `write_draft`, `analyze`, `analysis_state`, `latest_report`, `open_report_citation`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent` |
-| `settings.rs` | `settings.json`: провайдер и путь к `notebooklm.exe` |
+| `commands.rs` | `AppState` и команды: `open_test_project`, `reset_test_project`, `running_operation`, `sync`, `discussion`, `ask_in_discussion`, `new_discussion`, `summarize_project`, `discussion_step`, `draft_document`, `draftable_documents`, `write_draft`, `analyze`, `analysis_state`, `latest_report`, `open_report_citation`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent` |
+| `settings.rs` | `settings.json`: режим (`normal` / `test`), путь к `notebooklm.exe`, тема; провайдер выводится из режима; файл прежних версий с `provider` переводится: `fake` → тестовый, `notebooklm` → обычный |
 | `background.rs` | Итог фоновой синхронизации на диске, коды выхода |
 
 Ключевые инварианты `AppState`:
 
+- **Режим задаёт провайдер и модель правок**: обычный — `notebooklm-py` и Claude Code, тестовый — фейковый блокнот и фейковая модель правок; ничего не уходит наружу.
+- **Тестовый режим не трогает чужие папки**: синхронизация, открытие, сверка, сводка, черновик, правки и удаление из ленты принимают в нём только папку тестового проекта (`test-project` в данных приложения). `open_test_project` распаковывает его при первом открытии и дальше открывает как есть; `reset_test_project` возвращает исходные файлы и удаляет манифест, чаты, медиа и итог фоновой синхронизации этого проекта.
+- **Режим и сброс ждут операций**: пока идут синхронизация, сверка, генерация медиа, модель правок или сводка, смена режима и сброс отказывают с `busy`; `running_operation` называет окну, что идёт.
 - **Провайдер читается заново на каждый вызов**: смена в настройках действует со следующей операции, без перезапуска.
 - **Своя папка на провайдера**: `manifests/<провайдер>`, `discussions/<провайдер>`, `media/<провайдер>`, `background/<провайдер>`. id фейкового блокнота никогда не попадёт в манифест настоящего, а демо-ответы — в настоящее обсуждение.
 - **Одна синхронизация на машину**: файловая блокировка `sync.lock` общая для окна, хука и анализа несоответствий. Анализ держит её от синхронизации до последнего ответа. Окно получает отказ сразу («Синхронизация или анализ уже идут»), хук ждёт.
@@ -108,7 +112,8 @@ trait MediaGenerator {
 
 ```
 %APPDATA%\dev.livingdocs.desktop\
-  settings.json                              провайдер, путь к CLI
+  settings.json                              режим, путь к CLI, тема
+  test-project\                              тестовый проект тестового режима
   sync.lock                                  блокировка синхронизации
   pdf-refusals.json                          отказы PDF по SHA-256 содержимого, общие для окна и хука
   manifests\<провайдер>\<sha256 пути>.json   манифесты проектов: пакеты и материалы обсуждения

@@ -1,4 +1,5 @@
-//! App settings: which notebook provider syncs go through, kept as JSON in the app data folder.
+//! App settings: the mode, which tells the notebook provider and the edit model, kept as JSON in
+//! the app data folder.
 
 use std::fs;
 use std::io;
@@ -16,6 +17,16 @@ pub enum ProviderChoice {
     NotebookLm,
 }
 
+/// Normal: the person's own projects, the real notebook and Claude Code. Test: the built-in test
+/// project only, the fake notebook and the fake edit model; nothing leaves the machine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Normal,
+    #[default]
+    Test,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
@@ -26,12 +37,37 @@ pub enum Theme {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "StoredSettings")]
 pub struct Settings {
-    pub provider: ProviderChoice,
+    pub mode: Mode,
     /// Path to the `notebooklm` executable; `None` looks it up on `PATH`.
     pub notebooklm_path: Option<String>,
     pub theme: Theme,
+}
+
+/// Settings as any version wrote them: before the mode there was only the provider, and the fake
+/// one is what the test mode is now.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredSettings {
+    mode: Option<Mode>,
+    provider: Option<ProviderChoice>,
+    notebooklm_path: Option<String>,
+    theme: Theme,
+}
+
+impl From<StoredSettings> for Settings {
+    fn from(stored: StoredSettings) -> Self {
+        let mode = stored.mode.unwrap_or(match stored.provider {
+            Some(ProviderChoice::NotebookLm) => Mode::Normal,
+            Some(ProviderChoice::Fake) | None => Mode::Test,
+        });
+        Self {
+            mode,
+            notebooklm_path: stored.notebooklm_path,
+            theme: stored.theme,
+        }
+    }
 }
 
 impl ProviderChoice {
@@ -47,6 +83,13 @@ impl ProviderChoice {
 const NOTEBOOKLM_ON_PATH: &str = "notebooklm";
 
 impl Settings {
+    pub fn provider(&self) -> ProviderChoice {
+        match self.mode {
+            Mode::Normal => ProviderChoice::NotebookLm,
+            Mode::Test => ProviderChoice::Fake,
+        }
+    }
+
     /// A blank path means `PATH`; quotes from Explorer's "Copy as path" are dropped.
     pub fn notebooklm_program(&self) -> &str {
         self.notebooklm_path
@@ -91,10 +134,56 @@ mod tests {
     }
 
     #[test]
-    fn first_launch_uses_the_fake_provider() {
+    fn first_launch_is_in_the_test_mode_with_the_fake_provider() {
         let (_dir, store) = store();
 
-        assert_eq!(store.load().provider, ProviderChoice::Fake);
+        assert_eq!(store.load().mode, Mode::Test);
+        assert_eq!(store.load().provider(), ProviderChoice::Fake);
+    }
+
+    #[test]
+    fn the_normal_mode_works_through_the_real_notebook() {
+        let normal = Settings {
+            mode: Mode::Normal,
+            ..Settings::default()
+        };
+
+        assert_eq!(normal.provider(), ProviderChoice::NotebookLm);
+    }
+
+    #[test]
+    fn settings_saved_with_a_provider_open_in_its_mode() {
+        let (dir, store) = store();
+        let saved = |provider: &str| {
+            fs::write(
+                dir.path().join("settings.json"),
+                format!(r#"{{ "provider": "{provider}", "notebooklm_path": "C:\\nb.exe", "theme": "dark" }}"#),
+            )
+            .unwrap();
+            store.load()
+        };
+
+        let fake = saved("fake");
+        let real = saved("notebooklm");
+
+        assert_eq!(fake.mode, Mode::Test);
+        assert_eq!(real.mode, Mode::Normal);
+        assert_eq!(real.notebooklm_path.as_deref(), Some("C:\\nb.exe"));
+        assert_eq!(real.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn mode_is_saved_by_its_name() {
+        let saved = |mode| {
+            serde_json::to_value(Settings {
+                mode,
+                ..Settings::default()
+            })
+            .unwrap()
+        };
+
+        assert_eq!(saved(Mode::Test)["mode"], "test");
+        assert_eq!(saved(Mode::Normal)["mode"], "normal");
     }
 
     #[test]
@@ -108,7 +197,7 @@ mod tests {
     fn saved_settings_survive_a_restart() {
         let (dir, store) = store();
         let chosen = Settings {
-            provider: ProviderChoice::NotebookLm,
+            mode: Mode::Normal,
             notebooklm_path: Some("C:\\venv\\Scripts\\notebooklm.exe".into()),
             theme: Theme::System,
         };
@@ -124,7 +213,7 @@ mod tests {
     #[test]
     fn blank_or_quoted_cli_path_is_normalised() {
         let with_path = |path: &str| Settings {
-            provider: ProviderChoice::NotebookLm,
+            mode: Mode::Normal,
             notebooklm_path: Some(path.into()),
             ..Settings::default()
         };
@@ -173,7 +262,7 @@ mod tests {
 
         let loaded = store.load();
 
-        assert_eq!(loaded.provider, ProviderChoice::NotebookLm);
+        assert_eq!(loaded.mode, Mode::Normal);
         assert_eq!(loaded.theme, Theme::System);
     }
 

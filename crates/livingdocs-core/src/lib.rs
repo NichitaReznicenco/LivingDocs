@@ -37,4 +37,5 @@ pub mod secrets;
 pub mod store_file;
 pub mod summary_files;
 pub mod sync;
+pub mod test_project;
 mod wording;

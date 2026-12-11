@@ -24,12 +24,13 @@ import type {
 
 /**
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
- * URL parameters pick a scenario: `provider=notebooklm`, `consent=unasked|refused|given` (the notebook's),
+ * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given` (the notebook's),
  * `claude=unasked|refused|given`, `sync=fail`. Imported by `main.tsx` only under `import.meta.env.DEV`.
  */
 
 const ROOT = "D:\\demo\\LivingDocs";
 const OTHER_ROOT = "D:\\demo\\Other";
+const TEST_ROOT = "D:\\demo\\test-project";
 const SYNC_MS = 2000;
 const SETTINGS_KEY = "livingdocs.dev.settings";
 
@@ -90,8 +91,8 @@ function loadSettings(params: URLSearchParams): Settings {
   } catch {
     stored = {};
   }
-  const provider = params.get("provider") === "notebooklm" ? "notebooklm" : (stored.provider ?? "fake");
-  return { provider, notebooklm_path: stored.notebooklm_path ?? null, theme: stored.theme ?? "system" };
+  const mode = params.get("mode") === "normal" ? "normal" : stored.mode === "normal" ? "normal" : "test";
+  return { mode, notebooklm_path: stored.notebooklm_path ?? null, theme: stored.theme ?? "system" };
 }
 
 /** RFC 3339 in the machine's local time with its offset, as the app's core writes times. */
@@ -328,7 +329,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     editConsents.get(root) ?? consentFrom(params.get("claude"), { allowed: false, answered: false, problem: null });
 
   function status(root: string): KnowledgeStatus {
-    if (settings.provider === "notebooklm" && !notebookConsent(root).allowed) {
+    if (settings.mode === "normal" && !notebookConsent(root).allowed) {
       return { state: "not_sent", summary: null, error: null, finished_at: null };
     }
     const sync = syncs.get(root);
@@ -354,7 +355,7 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   function accounts(): Accounts {
     return {
-      notebook: settings.provider === "fake" ? { state: "not_supported" } : { state: "known", email: "demo@example.com" },
+      notebook: settings.mode === "test" ? { state: "not_supported" } : { state: "known", email: "demo@example.com" },
       claude_code: { state: "found", version: "2.1.3" },
     };
   }
@@ -374,6 +375,9 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     default_project_root: () => ROOT,
+    open_test_project: () => TEST_ROOT,
+    reset_test_project: () => TEST_ROOT,
+    running_operation: () => null,
     get_settings: () => settings,
     save_settings: ({ settings: next }) => {
       settings = next as Settings;
@@ -398,9 +402,9 @@ export function installBrowserBackend(params: URLSearchParams) {
     knowledge_status: ({ root }) => status(root as string),
     accounts,
     check_login: () =>
-      settings.provider === "fake" ? { state: "not_needed" } : { state: "signed_in", email: "demo@example.com" },
-    restore_login: () => (settings.provider === "fake" ? { state: "not_needed" } : { state: "restored" }),
-    log_in_notebook: () => (settings.provider === "fake" ? { state: "not_needed" } : { state: "done" }),
+      settings.mode === "test" ? { state: "not_needed" } : { state: "signed_in", email: "demo@example.com" },
+    restore_login: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "restored" }),
+    log_in_notebook: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),

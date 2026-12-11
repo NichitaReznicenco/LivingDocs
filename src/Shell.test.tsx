@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ChatEntry, CommandError, Discussion, KnowledgeStatus, Settings } from "./api";
+import type { ChatEntry, CommandError, Discussion, KnowledgeStatus, Mode, Settings } from "./api";
 import { Shell } from "./Shell";
 import {
   FAKE_SETTINGS,
@@ -654,32 +654,34 @@ describe("Shell", () => {
       expect(await within(await within(leftPane()).findByRole("treeitem", { name: path })).findByLabelText("Источник 1")).toBeInTheDocument();
       expect(within(leftPane()).getByRole("radio", { name: "В ответе 1" })).toBeInTheDocument();
     });
-    it("picks a chat again from the new provider's store when the provider changes", async () => {
-      let store: Settings["provider"] = "fake";
+    it("picks a chat again from the test mode's store when the mode changes", async () => {
+      let mode: Mode = "normal";
       const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
         save_settings: ({ settings }) => {
-          store = (settings as Settings).provider;
+          mode = (settings as Settings).mode;
           return null;
         },
-        chats: ({ archived }) => (archived ? [] : [store === "fake" ? chat("1", "Чат фейка") : chat("5", "Чат блокнота")]),
+        chats: ({ archived }) => (archived ? [] : [mode === "test" ? chat("1", "Чат фейка") : chat("5", "Чат блокнота")]),
         discussion: ({ chat: id }) => remarksOf(id === "5" ? "Вопрос блокнота" : "Вопрос фейка", "Ответ"),
       });
       const { user } = await renderShell();
-      expect(centerTitle()).toHaveTextContent("Чат фейка");
+      expect(centerTitle()).toHaveTextContent("Чат блокнота");
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
+      await user.click(within(settings).getByRole("tab", { name: "Режим" }));
 
-      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+      await user.click(within(settings).getByRole("radio", { name: /Тестовый/ }));
 
-      expect(await screen.findByRole("heading", { level: 1, name: "Чат блокнота" })).toBeInTheDocument();
-      await screen.findByText("Вопрос блокнота");
+      expect(await screen.findByRole("heading", { level: 1, name: "Чат фейка" })).toBeInTheDocument();
+      await screen.findByText("Вопрос фейка");
       const reads = callsOf(calls, "discussion");
-      expect(reads[reads.length - 1]).toEqual({ root: PROJECT, chat: "5" });
+      expect(reads[reads.length - 1]).toEqual({ root: PROJECT, chat: "1" });
     });
 
     it("gives no badge in a project's tree to the sources of another project's answer", async () => {
       const path = "src/App.tsx";
       mockWindow({
+        get_settings: () => REAL_SETTINGS,
         "plugin:dialog|open": () => "D:\\Other",
         chats: ({ root, archived }) => (root !== PROJECT ? new Promise(() => {}) : archived ? [] : [RUST]),
         project_files: () => [{ name: "Код: src", kind: "code", files: [path], state: "in_notebook" }],
@@ -912,35 +914,118 @@ describe("Shell", () => {
       expect(await within(leftPane()).findByText("нужен вход")).toBeInTheDocument();
     });
 
-    it("switches to the real provider, saving the whole settings, and asks about consent then", async () => {
+    it("switches to the normal mode, saving the whole settings, with no project open until one is picked", async () => {
       const calls = mockWindow();
       const { user } = await renderShell();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
+      await user.click(within(settings).getByRole("tab", { name: "Режим" }));
 
-      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+      await user.click(within(settings).getByRole("radio", { name: /Обычный/ }));
 
-      await waitFor(() =>
-        expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, provider: "notebooklm" } }]),
-      );
-      await waitFor(() => expect(callsOf(calls, "get_consent")).toContainEqual({ root: PROJECT }));
+      await waitFor(() => expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, mode: "normal" } }]));
+      expect(await screen.findByRole("button", { name: "Открыть папку проекта…" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: /Разрешить отправлять проект/ })).not.toBeInTheDocument();
+      expect(callsOf(calls, "open_project").every((call) => (call as { root: string }).root === PROJECT)).toBe(true);
     });
 
-    it("holds notebook actions until a provider switch is saved", async () => {
+    it("opens the test project by itself in the test mode, never the folder it runs from", async () => {
+      const calls = mockWindow({ open_test_project: () => "C:\\data\\test-project" });
+      render(<Shell />);
+
+      await waitFor(() => expect(callsOf(calls, "open_project")).toContainEqual({ root: "C:\\data\\test-project" }));
+      expect(callsOf(calls, "default_project_root")).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Открыть папку проекта…" })).not.toBeInTheDocument();
+    });
+
+    it("says why the test project did not open and opens it on «Повторить»", async () => {
+      let attempts = 0;
+      const calls = mockWindow({
+        open_test_project: () => {
+          attempts += 1;
+          if (attempts === 1) throw { kind: "internal", message: "Внутренняя ошибка: тестовый проект не распакован: нет места" };
+          return PROJECT;
+        },
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      expect(await screen.findByText("Внутренняя ошибка: тестовый проект не распакован: нет места")).toBeInTheDocument();
+      expect(callsOf(calls, "open_project")).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Повторить" }));
+
+      await waitFor(() => expect(callsOf(calls, "open_project")).toContainEqual({ root: PROJECT }));
+    });
+
+    it("opens the test project anew after a reset", async () => {
+      const calls = mockWindow();
+      const { user } = await renderShell();
+      const opened = callsOf(calls, "open_project").length;
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      await waitFor(() => expect(callsOf(calls, "reset_test_project")).toHaveLength(1));
+      await waitFor(() => expect(callsOf(calls, "open_project").length).toBeGreaterThan(opened));
+    });
+
+    it("after a reset opens the chat the reset project has, never the one it had before", async () => {
+      let reset = false;
+      const fresh: ChatEntry = { ...FIRST_CHAT, id: "2" };
+      const calls = mockWindow({
+        reset_test_project: () => {
+          reset = true;
+          return PROJECT;
+        },
+        chats: ({ archived }) => (archived || reset ? [] : [FIRST_CHAT]),
+        create_chat: () => fresh,
+        discussion: ({ chat: id }) => {
+          if (reset && id === "1") throw { kind: "internal", message: "Ошибка обсуждения: чата больше нет — возможно, его удалили" };
+          return { remarks: [] };
+        },
+      });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      await waitFor(() => expect(callsOf(calls, "discussion")).toContainEqual({ root: PROJECT, chat: "2" }));
+      const afterReset = calls.slice(calls.findIndex((call) => call.cmd === "reset_test_project"));
+      expect(callsOf(afterReset, "discussion")).not.toContainEqual({ root: PROJECT, chat: "1" });
+      expect(screen.queryByText(/чата больше нет/)).not.toBeInTheDocument();
+    });
+
+    it("holds the mode while something runs", async () => {
+      mockWindow({ running_operation: () => "Идёт синхронизация" });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Режим" }));
+
+      await waitFor(() => expect(within(settings).getByRole("radio", { name: /Обычный/ })).toBeDisabled());
+      expect(within(settings).getByText(/Идёт синхронизация/)).toBeInTheDocument();
+    });
+
+    it("holds notebook actions until a mode switch is saved", async () => {
       let finishSaving: (value: null) => void = () => {};
-      const calls = mockWindow({ save_settings: () => new Promise<null>((resolve) => (finishSaving = resolve)) });
+      const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        save_settings: () => new Promise<null>((resolve) => (finishSaving = resolve)),
+      });
       const { user } = await renderShell();
       await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
       const infographic = await screen.findByRole("button", { name: "Инфографика" });
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
+      await user.click(within(settings).getByRole("tab", { name: "Режим" }));
 
-      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+      await user.click(within(settings).getByRole("radio", { name: /Тестовый/ }));
 
       await waitFor(() => expect(callsOf(calls, "save_settings")).toHaveLength(1));
       expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled();
       expect(infographic).toBeDisabled();
-      expect(within(settings).getByRole("combobox", { name: "Провайдер" })).toBeDisabled();
+      expect(within(settings).getByRole("radio", { name: /Тестовый/ })).toBeDisabled();
 
       await act(async () => finishSaving(null));
 
@@ -948,7 +1033,7 @@ describe("Shell", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled());
     });
 
-    it("keeps showing the provider in use when saving the choice fails", async () => {
+    it("keeps showing the mode in use when saving the choice fails", async () => {
       mockWindow({
         save_settings: () => {
           throw { kind: "internal", message: "Внутренняя ошибка: настройки не сохранены" };
@@ -956,20 +1041,20 @@ describe("Shell", () => {
       });
       const { user } = await renderShell();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
+      await user.click(within(settings).getByRole("tab", { name: "Режим" }));
 
-      await user.selectOptions(within(settings).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+      await user.click(within(settings).getByRole("radio", { name: /Обычный/ }));
 
       expect(await within(settings).findByText("Внутренняя ошибка: настройки не сохранены")).toBeInTheDocument();
-      expect(within(settings).getByRole("combobox", { name: "Провайдер" })).toHaveValue("fake");
-      expect(within(settings).getByRole("combobox", { name: "Провайдер" })).toBeEnabled();
+      expect(within(settings).getByRole("radio", { name: /Тестовый/ })).toBeChecked();
+      expect(within(settings).getByRole("radio", { name: /Обычный/ })).toBeEnabled();
     });
 
     it("saves the CLI path once the field loses focus", async () => {
       const calls = mockWindow({ get_settings: (): Settings => REAL_SETTINGS });
       const { user } = await renderShell();
       const settings = await openSettings(user);
-      await user.click(within(settings).getByRole("tab", { name: "Блокнот" }));
+      await user.click(within(settings).getByRole("tab", { name: "Режим" }));
 
       await user.type(within(settings).getByLabelText("Путь к notebooklm"), "C:\\venv\\notebooklm.exe");
       expect(callsOf(calls, "save_settings")).toEqual([]);
@@ -983,7 +1068,7 @@ describe("Shell", () => {
     });
 
     it("opens another folder through the system picker", async () => {
-      const calls = mockWindow({ "plugin:dialog|open": () => "D:\\Other" });
+      const calls = mockWindow({ get_settings: () => REAL_SETTINGS, "plugin:dialog|open": () => "D:\\Other" });
       const { user } = await renderShell();
       const settings = await openSettings(user);
       await user.click(within(settings).getByRole("tab", { name: "Папка" }));
@@ -995,7 +1080,7 @@ describe("Shell", () => {
     });
 
     it("keeps the folder when the picker is closed without choosing", async () => {
-      const calls = mockWindow({ "plugin:dialog|open": () => null });
+      const calls = mockWindow({ get_settings: () => REAL_SETTINGS, "plugin:dialog|open": () => null });
       const { user } = await renderShell();
       const settings = await openSettings(user);
       await user.click(within(settings).getByRole("tab", { name: "Папка" }));
