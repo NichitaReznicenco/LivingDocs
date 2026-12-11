@@ -912,11 +912,14 @@ impl AppState {
         ))
     }
 
+    /// Checks the folder against the mode again: a sync that waited for the lock may find the
+    /// mode switched meanwhile.
     fn sync_holding_lock(
         &self,
         root: &Path,
         recovery: Recovery,
     ) -> Result<SyncSummary, CommandError> {
+        self.require_folder_of_mode(root)?;
         let built_at = chrono::Local::now().fixed_offset();
         self.with_provider(recovery, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -1035,6 +1038,7 @@ impl AppState {
     fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
         self.require_folder_of_mode(root)?;
         let _lock = self.lock_sync(LockWait::Refuse)?;
+        self.require_folder_of_mode(root)?;
         let started_at = chrono::Local::now().fixed_offset();
         self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -1110,6 +1114,7 @@ impl AppState {
 
     fn create_chat(&self, root: &Path) -> Result<ChatEntry, CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
         let discussions = self.discussions_for(self.settings().provider());
         discussion::create_chat(root, &discussions, at).map_err(CommandError::from)
@@ -1117,24 +1122,28 @@ impl AppState {
 
     fn rename_chat(&self, root: &Path, chat: &str, title: &str) -> Result<(), CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::rename_chat(root, &discussions, chat, title).map_err(CommandError::from)
     }
 
     fn archive_chat(&self, root: &Path, chat: &str, archived: bool) -> Result<(), CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::archive_chat(root, &discussions, chat, archived).map_err(CommandError::from)
     }
 
     fn delete_chat(&self, root: &Path, chat: &str) -> Result<(), CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)
     }
 
     fn start_chats_over(&self, root: &Path) -> Result<String, CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
         discussion::start_chats_over(root, &discussions)
             .map(|kept| kept.display().to_string())
@@ -1154,6 +1163,7 @@ impl AppState {
         question: &str,
     ) -> Result<AskedAnswer, CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let _asking = self.mark_asking();
         if lock(&self.analyses).running.is_none() {
             drop(self.lock_sync(LockWait::Wait)?);
@@ -1444,6 +1454,7 @@ impl AppState {
     /// Refuses at once while another generation of any kind runs, instead of queueing one more.
     fn generate(&self, root: &Path, kind: MediaKind) -> Result<KeptMedia, CommandError> {
         let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
         let (path, kept) =
             self.with_provider(Recovery::Repair, |provider, manifests, choice| {
@@ -2618,6 +2629,56 @@ mod tests {
         let key = core_sync::project_key(&own).unwrap();
         let fake_manifests = data.path().join(MANIFEST_DIR).join("fake");
         assert!(files_named_after(&fake_manifests, &key).is_empty());
+    }
+
+    #[test]
+    fn an_auto_sync_waiting_out_a_switch_to_the_test_mode_never_syncs_the_own_project() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+        state.set_consent(&own, true).unwrap();
+        state.open_project(&own).unwrap();
+        let held = state.hold_still("режим можно сменить после неё").unwrap();
+
+        std::thread::scope(|scope| {
+            let step = scope.spawn(|| state.auto_sync_step(Instant::now()));
+            std::thread::sleep(Duration::from_millis(500));
+            *state.lock_settings() = Settings::default();
+            drop(held);
+            step.join().unwrap();
+        });
+
+        let key = core_sync::project_key(&own).unwrap();
+        let fake_manifests = data.path().join(MANIFEST_DIR).join("fake");
+        assert!(files_named_after(&fake_manifests, &key).is_empty());
+    }
+
+    #[test]
+    fn the_test_mode_keeps_no_chats_or_media_of_another_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.sync(&root).unwrap();
+
+        let refusals = [
+            state.create_chat(&own).map(|_| ()),
+            state
+                .ask_in_discussion(&own, "1", "Что такое пакет?")
+                .map(|_| ()),
+            state.generate(&own, MediaKind::Infographic).map(|_| ()),
+        ];
+
+        for (number, outcome) in refusals.into_iter().enumerate() {
+            let error = outcome.expect_err(&format!("operation {number} ran"));
+            assert_eq!(error.message, ONLY_TEST_PROJECT, "operation {number}");
+        }
+        let key = core_sync::project_key(&own).unwrap();
+        for dir in [DISCUSSION_DIR, MEDIA_DIR] {
+            let left = files_named_after(&data.path().join(dir).join("fake"), &key);
+            assert!(left.is_empty(), "{dir}: {left:?}");
+        }
     }
 
     #[test]

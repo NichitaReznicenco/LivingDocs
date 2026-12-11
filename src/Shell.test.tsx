@@ -1033,6 +1033,55 @@ describe("Shell", () => {
       await waitFor(() => expect(screen.queryByText("Старый ответ до сброса")).not.toBeInTheDocument());
     });
 
+    it("reopens the test project when a reset fails after its files were brought back", async () => {
+      let reset = false;
+      const calls = mockWindow({
+        reset_test_project: () => {
+          reset = true;
+          throw { kind: "internal", message: "Внутренняя ошибка: данные тестового проекта не удалены: занято" };
+        },
+        discussion: () =>
+          reset
+            ? { remarks: [] }
+            : {
+                remarks: [
+                  { kind: "question", text: "Старый вопрос", citations: [], at: "2026-12-09T10:00:00+02:00" },
+                  { kind: "answer", text: "Ответ до сброса", citations: [], at: "2026-12-09T10:00:05+02:00" },
+                ],
+              },
+      });
+      const { user } = await renderShell();
+      expect(await screen.findByText("Ответ до сброса")).toBeInTheDocument();
+      const opened = callsOf(calls, "open_project").length;
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      expect(await within(settings).findByText(/данные тестового проекта не удалены/)).toBeInTheDocument();
+      await waitFor(() => expect(callsOf(calls, "open_project").length).toBeGreaterThan(opened));
+      await waitFor(() => expect(screen.queryByText("Ответ до сброса")).not.toBeInTheDocument());
+    });
+
+    it("keeps the project as it is when a reset is refused as busy", async () => {
+      const calls = mockWindow({
+        reset_test_project: () => {
+          throw { kind: "busy", message: "Блокнот отвечает на вопрос — сбросить тестовый проект можно после неё" };
+        },
+      });
+      const { user } = await renderShell();
+      const opened = callsOf(calls, "open_project").length;
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      expect(await within(settings).findByText(/Блокнот отвечает на вопрос/)).toBeInTheDocument();
+      expect(callsOf(calls, "open_project")).toHaveLength(opened);
+    });
+
     it("holds the mode while something runs", async () => {
       mockWindow({ running_operation: () => "Идёт синхронизация" });
       const { user } = await renderShell();

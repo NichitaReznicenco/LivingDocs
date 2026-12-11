@@ -15,6 +15,7 @@ import {
   createChat,
   defaultProjectRoot,
   errorMessage,
+  isCommandError,
   getConsent,
   getEditModelConsent,
   getSettings,
@@ -265,12 +266,23 @@ function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<stri
   /**
    * Resets the test project, then opens it anew so its chats, files and knowledge are read again. The closing is
    * rendered at once: left to a timer, it may merge with the reopening into no change at all, and the window would
-   * keep the chats and the feed of the project as it was before the reset.
+   * keep the chats and the feed of the project as it was before the reset. A reset that failed midway may have
+   * changed the project all the same, so it is opened anew then too; one refused as busy changed nothing.
    */
   const reset = useCallback(async () => {
-    const found = await resetTestProject();
-    flushSync(() => setRoot(""));
-    setRoot(found);
+    const reopen = (found: string) => {
+      flushSync(() => setRoot(""));
+      setRoot(found);
+    };
+    try {
+      reopen(await resetTestProject());
+    } catch (error) {
+      if (!isCommandError(error, "busy")) {
+        const found = await openTestProject().catch(() => null);
+        if (found) reopen(found);
+      }
+      throw error;
+    }
   }, [setRoot]);
 
   return { failure, retry: () => setAttempt((count) => count + 1), reset };
