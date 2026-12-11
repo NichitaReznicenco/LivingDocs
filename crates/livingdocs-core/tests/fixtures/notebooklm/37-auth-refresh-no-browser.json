@@ -1,0 +1,5 @@
+{
+  "error": true,
+  "code": "AUTH_ERROR",
+  "message": "Authentication error: Authentication expired or invalid. https://notebook.google.com/ served a signed-out page, and its sign-in check redirected to https://accounts.google.com/<redacted>\nRun 'notebooklm login' to re-authenticate."
+}

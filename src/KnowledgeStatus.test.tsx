@@ -16,7 +16,7 @@ const fresh = (packages: SyncSummary["packages"]): Status => ({
 
 function renderStatus(status: Status | null) {
   const onAllow = vi.fn();
-  render(<KnowledgeStatus status={status} onAllow={onAllow} />);
+  render(<KnowledgeStatus status={status} onAllow={onAllow} onLogin={vi.fn()} />);
   return { onAllow, user: userEvent.setup() };
 }
 

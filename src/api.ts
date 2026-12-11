@@ -333,6 +333,42 @@ export function accounts(): Promise<Accounts> {
   return invoke<Accounts>("accounts");
 }
 
+/** The fake provider has no login: every login step answers this. */
+type NoLogin = { state: "not_needed" };
+
+/** The login as the server sees it, not as the saved cookies suggest. */
+export type LoginCheck =
+  | { state: "signed_in"; email: string | null }
+  | { state: "expired" }
+  | { state: "not_installed"; reason: string }
+  | { state: "offline"; reason: string }
+  | { state: "failed"; reason: string }
+  | NoLogin;
+
+/** A login restored without a person, through the saved browser profile. */
+export type LoginRestore =
+  | { state: "restored" }
+  | { state: "google_signed_out" }
+  | { state: "no_browser" }
+  | { state: "offline"; reason: string }
+  | { state: "failed"; reason: string }
+  | NoLogin;
+
+/** A login a person made through Chrome, confirmed by a check. */
+export type LoginAttempt = { state: "done" } | { state: "not_done"; reason: string } | NoLogin;
+
+export function checkLogin(): Promise<LoginCheck> {
+  return invoke<LoginCheck>("check_login");
+}
+
+export function restoreLogin(): Promise<LoginRestore> {
+  return invoke<LoginRestore>("restore_login");
+}
+
+export function logInNotebook(): Promise<LoginAttempt> {
+  return invoke<LoginAttempt>("log_in_notebook");
+}
+
 /** The system folder picker; null when the person closes it without choosing. */
 export async function pickFolder(): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");

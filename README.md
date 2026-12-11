@@ -45,9 +45,12 @@ npm run tauri dev
 pip install "notebooklm-py[browser]==0.8.6"
 notebooklm login --browser chrome      # в открывшемся окне дойти до notebooklm.google.com
 notebooklm auth check --test           # живая проверка входа
+playwright install chromium-headless-shell   # один раз: браузер для переподключения без окна
 ```
 
 В окне выберите «Gemini Notebook (notebooklm-py)» и, если `notebooklm` не в `PATH`, укажите путь к `notebooklm.exe`. Название блокнота — имя папки проекта.
+
+При запуске окно проверяет вход у сервера. Истёкшую сессию оно восстанавливает само через сохранённый браузерный профиль (для этого нужен `chromium-headless-shell` из `playwright` того же окружения, что и `notebooklm`), а если не вышло — предлагает «Войти в браузере» или «Продолжить без блокнота». Без входа проект не синхронизируется.
 
 ## Автосинхронизация из Claude Code
 

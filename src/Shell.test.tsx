@@ -262,6 +262,72 @@ describe("Shell", () => {
     });
   });
 
+  describe("login at startup", () => {
+    const EXPIRED = {
+      get_settings: () => REAL_SETTINGS,
+      check_login: () => ({ state: "expired" }),
+      restore_login: () => ({ state: "google_signed_out" }),
+    };
+
+    it("checks the notebook login before it opens the project", async () => {
+      const calls = mockWindow({ get_settings: () => REAL_SETTINGS });
+      await renderShell();
+
+      const cmds = calls.map((call) => call.cmd);
+      expect(cmds.indexOf("check_login")).toBeGreaterThanOrEqual(0);
+      expect(cmds.indexOf("check_login")).toBeLessThan(cmds.indexOf("open_project"));
+    });
+
+    it("asks nothing of the login with the fake provider", async () => {
+      const calls = mockWindow();
+      await renderShell();
+
+      expect(callsOf(calls, "check_login")).toEqual([]);
+    });
+
+    it("going on without the notebook neither syncs nor hides that the login expired", async () => {
+      const calls = mockWindow(EXPIRED);
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      await user.click(await screen.findByRole("button", { name: "Продолжить без блокнота" }));
+
+      expect(await screen.findByRole("button", { name: "Знания не обновляются — вход истёк" })).toBeInTheDocument();
+      expect(within(leftPane()).getByText("вход истёк")).toBeInTheDocument();
+      expect(callsOf(calls, "open_project")).toEqual([]);
+    });
+
+    it("without notebooklm, going on asks for a login and leads to the notebook settings", async () => {
+      const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        check_login: () => ({ state: "not_installed", reason: "программа notebooklm не найдена (notebooklm)" }),
+      });
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      await user.click(await screen.findByRole("button", { name: "Продолжить без блокнота" }));
+
+      expect(await within(leftPane()).findByText("нужен вход")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Знания не обновляются — нужен вход" }));
+      expect(screen.getByRole("dialog", { name: "Профиль и настройки" })).toBeInTheDocument();
+      expect(callsOf(calls, "open_project")).toEqual([]);
+    });
+
+    it("the header leads back to the login, and a login there opens the project", async () => {
+      const calls = mockWindow({ ...EXPIRED, log_in_notebook: () => ({ state: "done" }) });
+      const user = userEvent.setup();
+      render(<Shell />);
+      await user.click(await screen.findByRole("button", { name: "Продолжить без блокнота" }));
+
+      await user.click(await screen.findByRole("button", { name: "Знания не обновляются — вход истёк" }));
+      expect(await screen.findByText("Вход в Gemini Notebook истёк")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Войти в браузере" }));
+
+      await waitFor(() => expect(callsOf(calls, "open_project")).toEqual([{ root: PROJECT }]));
+      expect(await within(leftPane()).findByText("аккаунты подключены")).toBeInTheDocument();
+    });
+  });
+
   describe("knowledge", () => {
     it("opens the default project once settings are known and polls its knowledge, never syncing itself", async () => {
       const calls = mockWindow();

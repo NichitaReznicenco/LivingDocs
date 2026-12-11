@@ -45,12 +45,13 @@ pub enum RunStop {
 }
 
 /// Runs `program` with the arguments, folder and stdin of each call, within `timeout` and until
-/// `cancel` is set; the variables in `removed_env` never reach it.
+/// `cancel` is set; the variables in `removed_env` never reach it, those in `added_env` do.
 pub struct BoundedRunner {
     program: PathBuf,
     timeout: Duration,
     cancel: Cancel,
     removed_env: Vec<&'static str>,
+    added_env: Vec<(&'static str, &'static str)>,
 }
 
 impl BoundedRunner {
@@ -60,11 +61,17 @@ impl BoundedRunner {
             timeout,
             cancel,
             removed_env: Vec::new(),
+            added_env: Vec::new(),
         }
     }
 
     pub fn without_env(mut self, name: &'static str) -> Self {
         self.removed_env.push(name);
+        self
+    }
+
+    pub fn with_env(mut self, name: &'static str, value: &'static str) -> Self {
+        self.added_env.push((name, value));
         self
     }
 
@@ -117,6 +124,9 @@ impl BoundedRunner {
             .stderr(Stdio::piped());
         for name in &self.removed_env {
             command.env_remove(name);
+        }
+        for (name, value) in &self.added_env {
+            command.env(name, value);
         }
         job::hide_window(&mut command);
         command.spawn().map_err(|error| match error.kind() {

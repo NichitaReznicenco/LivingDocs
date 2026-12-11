@@ -25,6 +25,10 @@ use livingdocs_core::feed::{self, FeedItem, FeedKind};
 use livingdocs_core::git;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
+use livingdocs_core::notebook_login::{
+    CHECK_LIMIT, LOG_IN_LIMIT, LogIn, LoginCheck, NotebookLogin, RESTORE_LIMIT, Restore,
+    login_runner,
+};
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{MediaKind, NotebookProvider};
@@ -120,6 +124,20 @@ pub struct AskedAnswer {
 pub struct Accounts {
     notebook: NotebookAccount,
     claude_code: ClaudeCode,
+}
+
+/// A login step's answer, or that the provider has no login (the fake one).
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Login<T> {
+    Needed(T),
+    NotNeeded(NoLogin),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum NoLogin {
+    NotNeeded,
 }
 
 #[derive(Debug, Serialize)]
@@ -447,6 +465,36 @@ impl AppState {
         Accounts {
             notebook,
             claude_code,
+        }
+    }
+
+    pub fn check_login(&self) -> Login<LoginCheck> {
+        self.with_login(CHECK_LIMIT, |login| login.check())
+    }
+
+    pub fn restore_login(&self) -> Login<Restore> {
+        self.with_login(RESTORE_LIMIT, |login| login.restore())
+    }
+
+    pub fn log_in_notebook(&self) -> Login<LogIn> {
+        self.with_login(LOG_IN_LIMIT, |login| login.log_in())
+    }
+
+    /// The fake provider has no login, so nothing runs for it. A closed window ends the step's
+    /// whole process tree: the runner keeps it in a job that dies with the app.
+    fn with_login<T>(
+        &self,
+        limit: Duration,
+        step: impl FnOnce(&NotebookLogin<BoundedRunner>) -> T,
+    ) -> Login<T> {
+        let settings = self.settings();
+        match settings.provider {
+            ProviderChoice::Fake => Login::NotNeeded(NoLogin::NotNeeded),
+            ProviderChoice::NotebookLm => {
+                let program = settings.notebooklm_program();
+                let runner = login_runner(program, limit, Cancel::new());
+                Login::Needed(step(&NotebookLogin::new(runner, program, limit)))
+            }
         }
     }
 
@@ -1850,6 +1898,39 @@ pub async fn knowledge_status(
 ) -> Result<KnowledgeStatus, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.knowledge_status(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Asks the server, which takes a few seconds.
+#[tauri::command]
+pub async fn check_login(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Login<LoginCheck>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.check_login())
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Opens the saved browser profile headless, which takes up to a minute.
+#[tauri::command]
+pub async fn restore_login(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Login<Restore>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.restore_login())
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Waits for a person to log in through Chrome, up to about five minutes.
+#[tauri::command]
+pub async fn log_in_notebook(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Login<LogIn>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.log_in_notebook())
         .await
         .map_err(CommandError::internal)
 }
@@ -4523,6 +4604,42 @@ mod tests {
         assert_eq!(
             serde_json::to_value(state.accounts()).unwrap()["notebook"],
             json!({ "state": "unknown" })
+        );
+    }
+
+    #[test]
+    fn the_fake_provider_needs_no_login() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let not_needed = json!({ "state": "not_needed" });
+
+        assert_eq!(
+            serde_json::to_value(state.check_login()).unwrap(),
+            not_needed
+        );
+        assert_eq!(
+            serde_json::to_value(state.restore_login()).unwrap(),
+            not_needed
+        );
+        assert_eq!(
+            serde_json::to_value(state.log_in_notebook()).unwrap(),
+            not_needed
+        );
+    }
+
+    #[test]
+    fn a_login_check_without_its_cli_fails_with_the_install_hint() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        let checked = serde_json::to_value(state.check_login()).unwrap();
+
+        assert_eq!(checked["state"], "not_installed");
+        let reason = checked["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with(r"программа notebooklm не найдена (Z:\nowhere\notebooklm.exe)"),
+            "{reason}"
         );
     }
 
