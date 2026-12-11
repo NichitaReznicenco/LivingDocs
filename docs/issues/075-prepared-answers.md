@@ -1,8 +1,8 @@
-# NNN: Заготовки ответов под тестовый проект
+# 075: Заготовки ответов под тестовый проект
 
 Status: done — 7df81fb, 750d35d
 Spec: ../specs/test-mode.md
-Blocked by: NNN-test-mode-and-project.md
+Blocked by: 074-test-mode-and-project.md
 Touches: core/fake_provider, core/fake_edit_model, core/test_project (файл заготовок), docs/architecture
 Type: AFK
 Triage: ready-for-agent

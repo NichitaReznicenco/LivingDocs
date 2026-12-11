@@ -1,6 +1,6 @@
 # Бриф: Тестовый и обычный режим (F-005)
 
-- **Status:** sliced — NNN-test-mode-and-project.md, NNN-prepared-answers.md
+- **Status:** sliced — 074-test-mode-and-project.md, 075-prepared-answers.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-005 — REQ-019…023, ACC-12…14
