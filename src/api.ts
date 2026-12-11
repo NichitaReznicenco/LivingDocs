@@ -33,11 +33,21 @@ export type SyncSummary = {
 /** `system` follows the OS; the quick switch beside the profile picks light or dark. */
 export type Theme = "system" | "light" | "dark";
 
+/** Normal: own projects, Gemini Notebook and Claude Code. Test: the built-in test project, nothing leaves the machine. */
+export type Mode = "normal" | "test";
+
+/** The notebook provider a mode works through; its data folders are kept apart per provider. */
+export type Provider = "fake" | "notebooklm";
+
 export type Settings = {
-  provider: "fake" | "notebooklm";
+  mode: Mode;
   notebooklm_path: string | null;
   theme: Theme;
 };
+
+export function providerOf(mode: Mode): Provider {
+  return mode === "normal" ? "notebooklm" : "fake";
+}
 
 /** The PDF and its 1-based page a citation quotes. */
 export type CitedPage = { path: string; page: number };
@@ -398,6 +408,21 @@ export function setEditModelConsent(root: string, allowed: boolean): Promise<Con
 
 export function defaultProjectRoot(): Promise<string | null> {
   return invoke<string | null>("default_project_root");
+}
+
+/** The test mode's project, unpacked on its first open. */
+export function openTestProject(): Promise<string> {
+  return invoke<string>("open_test_project");
+}
+
+/** The test project as it was built in, without the chats, media and manifest kept of it. */
+export function resetTestProject(): Promise<string> {
+  return invoke<string>("reset_test_project");
+}
+
+/** What runs now, in words; null when nothing does, so the mode and the reset may change. */
+export function runningOperation(): Promise<string | null> {
+  return invoke<string | null>("running_operation");
 }
 
 export function syncProject(root: string): Promise<SyncSummary> {

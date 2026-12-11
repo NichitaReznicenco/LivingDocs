@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -38,6 +38,7 @@ use livingdocs_core::report_files;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
 };
+use livingdocs_core::test_project;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -47,7 +48,7 @@ use crate::auto_sync::{
 use crate::background::{
     BackgroundOutcome, BackgroundRecord, BackgroundRun, BackgroundStore, HeadlessExit,
 };
-use crate::settings::{ProviderChoice, Settings, SettingsStore};
+use crate::settings::{Mode, ProviderChoice, Settings, SettingsStore};
 use livingdocs_core::auto_sync::{Decision, decide};
 use livingdocs_core::bounded_process::BoundedRunner;
 use livingdocs_core::provider::Account;
@@ -57,6 +58,9 @@ const DISCUSSION_DIR: &str = "discussions";
 const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
+const TEST_PROJECT_DIR: &str = "test-project";
+const NOT_IN_TEST_MODE: &str = "Тестовый проект есть только в тестовом режиме";
+const ONLY_TEST_PROJECT: &str = "В тестовом режиме открыт только тестовый проект — для своих проектов выберите обычный режим: профиль внизу слева → «Режим»";
 const NO_CONSENT: &str = "Отправка в Gemini Notebook не разрешена для этого проекта — разрешите её в настройках проекта: профиль внизу слева → «Проект»";
 const SYNC_BUSY: &str = "Синхронизация или анализ уже идут — дождитесь итога";
 
@@ -77,10 +81,16 @@ const REFUSE_RETRY: Duration = Duration::from_millis(10);
 /// `claude --version` answers at once; a hung one must not hold the settings open.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EDITS_BUSY: &str = "Модель правок уже ищет правки — дождитесь итога или отмените прогон";
+const HELD_STILL: &str =
+    "Идёт сброс тестового проекта или смена режима — повторите, когда они закончатся";
+const ANOTHER_OPERATION: &str = "Идёт другая операция";
 
 pub struct AppState {
-    /// Lives as long as the app, so switching away and back keeps the fake notebook.
+    /// Lives as long as the app, so switching away and back keeps the fake notebook; it answers the
+    /// analysis and the summary of the test project as prepared.
     fake: FakeProvider,
+    /// The test mode's edit model, with the edits prepared for the test project.
+    fake_edits: FakeEditModel,
     /// One manifest folder per provider: a fake notebook id must never reset the real manifest.
     manifest_root: PathBuf,
     /// One discussion folder per provider: demo answers must never reach the real discussion.
@@ -114,6 +124,25 @@ pub struct AppState {
     last_keepalive: Mutex<Option<SystemTime>>,
     /// The project open in the window, synced at once and after each quiet pause in its files.
     auto: AutoSync,
+    /// Questions being answered now: each writes its chat once the answer comes, so a reset
+    /// waits for them.
+    asking: Mutex<usize>,
+    /// Where the built-in test project is unpacked: the only project of the test mode.
+    test_project: PathBuf,
+    /// Lets the test mode work on any folder; only tests of other behaviour set it.
+    any_folder: bool,
+    /// Held shared by every operation on a project's data for its whole run, and alone by a
+    /// reset or a switch of the mode: neither starts while one runs, nor one while it holds.
+    quiet: RwLock<()>,
+    /// One unpacking of the test project at a time: an open and a reset, or two opens (the window
+    /// asks twice in development), would otherwise write into one staging folder.
+    unpacking: Mutex<()>,
+}
+
+/// The app held still by a reset or a switch of the mode until this is dropped.
+struct HeldStill<'a> {
+    _quiet: RwLockWriteGuard<'a, ()>,
+    _sync: fs::File,
 }
 
 /// An answer, and whether the project's last auto-sync failed before it was asked, so the
@@ -279,6 +308,15 @@ struct Generating {
     kind: MediaKind,
 }
 
+/// Uncounts a question being answered when it ends, however it ends.
+struct AskingMark<'a>(&'a Mutex<usize>);
+
+impl Drop for AskingMark<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) -= 1;
+    }
+}
+
 /// Clears the running generation when it ends, however it ends.
 struct GeneratingMark<'a>(&'a Mutex<Option<Generating>>);
 
@@ -336,7 +374,8 @@ impl AppState {
         let settings_store = SettingsStore::new(data_dir.join(SETTINGS_FILE));
         let settings = settings_store.load();
         Self {
-            fake: FakeProvider::new(),
+            fake: FakeProvider::with_prepared(&test_project::PREPARED_ANSWERS),
+            fake_edits: FakeEditModel::prepared(test_project::PREPARED_EDITS),
             manifest_root: data_dir.join(MANIFEST_DIR),
             discussion_root: data_dir.join(DISCUSSION_DIR),
             media_root: data_dir.join(MEDIA_DIR),
@@ -352,7 +391,144 @@ impl AppState {
             login: LoginGate::new(),
             last_keepalive: Mutex::new(None),
             auto: AutoSync::default(),
+            asking: Mutex::new(0),
+            test_project: data_dir.join(TEST_PROJECT_DIR),
+            any_folder: false,
+            quiet: RwLock::new(()),
+            unpacking: Mutex::new(()),
         }
+    }
+
+    /// Counts a question as being answered until the mark is dropped.
+    fn mark_asking(&self) -> AskingMark<'_> {
+        *lock(&self.asking) += 1;
+        AskingMark(&self.asking)
+    }
+
+    /// The prepared answers fit only the test project, so on any folder the fake notebook and
+    /// edit model answer as they do for every project.
+    #[cfg(test)]
+    pub fn with_any_folder(mut self) -> Self {
+        self.any_folder = true;
+        self.fake = FakeProvider::new();
+        self.fake_edits = FakeEditModel::default();
+        self
+    }
+
+    /// The test mode's project, unpacked on the first open; a project already there is opened as
+    /// it is, edits and all, until a reset.
+    pub fn open_test_project(&self) -> Result<PathBuf, CommandError> {
+        self.require_test_mode()?;
+        let _unpacking = lock(&self.unpacking);
+        if !self.test_project.exists() {
+            test_project::unpack(&self.test_project).map_err(|error| {
+                CommandError::internal(format!("тестовый проект не распакован: {error}"))
+            })?;
+        }
+        Ok(self.test_project.clone())
+    }
+
+    /// Brings the test project back as it was built in and forgets what the test mode kept of it
+    /// (manifest, chats, media, background sync), so it opens as new. Refused while anything
+    /// runs, since that would write into what is being removed. The files go first: a reset that
+    /// cannot bring them back leaves the project as it was, its chats and knowledge with it.
+    pub fn reset_test_project(&self) -> Result<PathBuf, CommandError> {
+        self.require_test_mode()?;
+        let _held = self.hold_still("сбросить тестовый проект можно после неё")?;
+        let _unpacking = lock(&self.unpacking);
+        test_project::reset(&self.test_project).map_err(|error| {
+            CommandError::internal(format!("тестовый проект не сброшен: {error}"))
+        })?;
+        if let Ok(key) = core_sync::project_key(&self.test_project) {
+            self.auto.forget(&key);
+            self.forget_project(ProviderChoice::Fake, &key)
+                .map_err(|error| {
+                    CommandError::internal(format!("данные тестового проекта не удалены: {error}"))
+                })?;
+        }
+        Ok(self.test_project.clone())
+    }
+
+    /// What runs now and would be cut off by a switch of the mode or a reset, in words.
+    pub fn running_operation(&self) -> Option<String> {
+        if lock(&self.analyses).running.is_some() {
+            return Some("Идёт сверка".into());
+        }
+        if self.sync_lock_busy() {
+            return Some("Идёт синхронизация".into());
+        }
+        if lock(&self.generating).is_some() {
+            return Some("Генерируется медиа".into());
+        }
+        if lock(&self.editing).is_some() {
+            return Some("Модель правок ищет правки".into());
+        }
+        if *lock(&self.asking) > 0 {
+            return Some("Блокнот отвечает на вопрос".into());
+        }
+        if !lock(&self.discussion_steps).is_empty() {
+            return Some("Готовится сводка или документ".into());
+        }
+        None
+    }
+
+    fn require_test_mode(&self) -> Result<(), CommandError> {
+        match self.settings().mode {
+            Mode::Test => Ok(()),
+            Mode::Normal => Err(CommandError::new(
+                ErrorKind::Internal,
+                NOT_IN_TEST_MODE.to_string(),
+            )),
+        }
+    }
+
+    /// The test mode never touches the person's own projects: whatever writes to a project or
+    /// reads it to send is refused there for any folder but the test project.
+    fn require_folder_of_mode(&self, root: &Path) -> Result<(), CommandError> {
+        if self.any_folder || self.settings().mode == Mode::Normal {
+            return Ok(());
+        }
+        let ours = fs::canonicalize(&self.test_project).ok();
+        match fs::canonicalize(root) {
+            Ok(asked) if Some(&asked) == ours.as_ref() => Ok(()),
+            _ => Err(CommandError::new(
+                ErrorKind::Internal,
+                ONLY_TEST_PROJECT.to_string(),
+            )),
+        }
+    }
+
+    /// Removes every file a provider keeps for the project: its manifest, chats, media folder
+    /// and background sync record are all named after the project's key.
+    fn forget_project(&self, provider: ProviderChoice, key: &Path) -> std::io::Result<()> {
+        let name = livingdocs_core::store_file::project_key_name(key);
+        for root in [
+            &self.manifest_root,
+            &self.discussion_root,
+            &self.media_root,
+            &self.background_root,
+        ] {
+            let dir = root.join(provider.key());
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                if !entry.file_name().to_string_lossy().starts_with(&name) {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    fs::remove_dir_all(entry.path())?;
+                } else {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+        }
+        let failure_key = (provider.key(), key.to_path_buf());
+        lock(&self.analyses).failed.remove(&failure_key);
+        Ok(())
     }
 
     /// Opens the project without a file watcher: changes come through `project_changed`.
@@ -372,6 +548,7 @@ impl AppState {
         opening: u64,
         watcher: Option<Watcher>,
     ) -> Result<(), CommandError> {
+        self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
         self.auto.open(root, key, opening, watcher);
         Ok(())
@@ -402,7 +579,10 @@ impl AppState {
         let Some((root, key, mut watch)) = self.auto.watch() else {
             return IDLE_CHECK;
         };
-        watch.allowed = self.sync_allowed(&root, self.settings().provider);
+        if self.require_folder_of_mode(&root).is_err() {
+            return IDLE_CHECK;
+        }
+        watch.allowed = self.sync_allowed(&root, self.settings().provider());
         match decide(&watch, now) {
             Decision::Idle => IDLE_CHECK,
             Decision::WaitFor(left) => left.min(IDLE_CHECK),
@@ -460,7 +640,7 @@ impl AppState {
         };
         let state = if snapshot.syncing || self.sync_lock_busy() {
             KnowledgeState::Syncing
-        } else if !self.sync_allowed(root, self.settings().provider) {
+        } else if !self.sync_allowed(root, self.settings().provider()) {
             KnowledgeState::NotSent
         } else if snapshot.error.is_some() {
             KnowledgeState::Failed
@@ -520,12 +700,12 @@ impl AppState {
     /// tick. Tells how long to wait before the next step.
     pub fn keepalive_step(&self, now: SystemTime) -> Duration {
         let settings = self.settings();
-        let active = settings.provider == ProviderChoice::NotebookLm
+        let active = settings.provider() == ProviderChoice::NotebookLm
             && !self.login.awaits_person()
             && self
                 .auto
                 .watch()
-                .is_some_and(|(root, _, _)| self.sync_allowed(&root, settings.provider));
+                .is_some_and(|(root, _, _)| self.sync_allowed(&root, settings.provider()));
         if !active {
             *lock(&self.last_keepalive) = None;
         }
@@ -582,7 +762,7 @@ impl AppState {
         step: impl FnOnce(&NotebookLogin<BoundedRunner>) -> T,
     ) -> Login<T> {
         let settings = self.settings();
-        match settings.provider {
+        match settings.provider() {
             ProviderChoice::Fake => Login::NotNeeded(NoLogin::NotNeeded),
             ProviderChoice::NotebookLm => {
                 let program = settings.notebooklm_program();
@@ -596,22 +776,69 @@ impl AppState {
         self.lock_settings().clone()
     }
 
-    /// Saved first, applied second: the app never runs on settings it could not keep.
+    /// Saved first, applied second: the app never runs on settings it could not keep. A switch
+    /// of the mode is refused while anything runs, since it would carry on with the other
+    /// provider's notebook and folders.
     pub fn set_settings(&self, settings: Settings) -> Result<(), CommandError> {
+        let mode_changed = settings.mode != self.settings().mode;
+        let _held = if mode_changed {
+            Some(self.hold_still("режим можно сменить после неё")?)
+        } else {
+            None
+        };
         self.settings_store
             .save(&settings)
             .map_err(|error| CommandError::internal(format!("настройки не сохранены: {error}")))?;
-        let notebook_changed = {
+        let path_changed = {
             let mut current = self.lock_settings();
-            let changed = current.provider != settings.provider
-                || current.notebooklm_path != settings.notebooklm_path;
+            let changed = current.notebooklm_path != settings.notebooklm_path;
             *current = settings;
             changed
         };
-        if notebook_changed {
+        if mode_changed || path_changed {
             self.auto.resync();
         }
         Ok(())
+    }
+
+    /// Refuses while anything runs and holds the app still until the caller is done: no question,
+    /// summary, draft, edit run or media starts (`stay` refuses them), and no sync either (the
+    /// window's own, the auto-sync's, the `Stop` hook's), the sync lock being held. `then` says
+    /// what may follow once the running thing ends. Taking `quiet` first closes the gap between
+    /// the check and the hold: an operation holds it shared for its whole run.
+    fn hold_still(&self, then: &str) -> Result<HeldStill<'_>, CommandError> {
+        let busy = |running: Option<String>| {
+            let running = running.unwrap_or_else(|| ANOTHER_OPERATION.to_string());
+            CommandError::busy(&format!("{running} — {then}"))
+        };
+        let quiet = match self.quiet.try_write() {
+            Ok(quiet) => quiet,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(busy(self.running_operation())),
+        };
+        if let Some(running) = self.running_operation() {
+            return Err(busy(Some(running)));
+        }
+        let sync = self
+            .lock_sync(LockWait::Refuse)
+            .map_err(|error| match error.kind {
+                ErrorKind::Busy => busy(Some("Идёт синхронизация".into())),
+                _ => error,
+            })?;
+        Ok(HeldStill {
+            _quiet: quiet,
+            _sync: sync,
+        })
+    }
+
+    /// Lets an operation that reads or writes the project's data run, holding `quiet` shared
+    /// until it ends; refused at once while a reset or a switch of the mode holds the app still.
+    fn stay(&self) -> Result<RwLockReadGuard<'_, ()>, CommandError> {
+        match self.quiet.try_read() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(CommandError::busy(HELD_STILL)),
+        }
     }
 
     fn lock_settings(&self) -> std::sync::MutexGuard<'_, Settings> {
@@ -626,7 +853,7 @@ impl AppState {
         run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
     ) -> T {
         let settings = self.settings();
-        let choice = settings.provider;
+        let choice = settings.provider();
         let manifests = self.manifests_for(choice);
         match choice {
             ProviderChoice::Fake => run(&self.fake, &manifests, choice),
@@ -648,6 +875,7 @@ impl AppState {
     /// The window refuses at once while another sync runs, rather than freeze its button behind
     /// a `Stop`-hook sync that may take minutes.
     fn sync(&self, root: &Path) -> Result<SyncSummary, CommandError> {
+        self.require_folder_of_mode(root)?;
         let _lock = self.lock_sync(LockWait::Refuse)?;
         self.sync_holding_lock(root, Recovery::Repair)
     }
@@ -657,6 +885,7 @@ impl AppState {
     }
 
     pub fn set_consent(&self, root: &Path, allowed: bool) -> Result<ConsentState, CommandError> {
+        self.require_folder_of_mode(root)?;
         write_consent(root, || consent::write(root, allowed))?;
         Ok(self.consent(root))
     }
@@ -683,11 +912,14 @@ impl AppState {
         ))
     }
 
+    /// Checks the folder against the mode again: a sync that waited for the lock may find the
+    /// mode switched meanwhile.
     fn sync_holding_lock(
         &self,
         root: &Path,
         recovery: Recovery,
     ) -> Result<SyncSummary, CommandError> {
+        self.require_folder_of_mode(root)?;
         let built_at = chrono::Local::now().fixed_offset();
         self.with_provider(recovery, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -750,7 +982,7 @@ impl AppState {
     /// records land in the order the syncs ran.
     pub fn sync_in_background(&self, root: &Path) -> BackgroundRun {
         let lock = self.lock_sync(LockWait::Wait);
-        let result = match (&lock, self.settings().provider) {
+        let result = match (&lock, self.settings().provider()) {
             (Err(error), _) => Err(error.clone()),
             (Ok(_), ProviderChoice::Fake) => Err(CommandError::provider(FAKE_IN_BACKGROUND)),
             (Ok(_), ProviderChoice::NotebookLm) => self.sync_holding_lock(root, Recovery::Off),
@@ -795,7 +1027,7 @@ impl AppState {
     }
 
     fn background_store(&self) -> BackgroundStore {
-        BackgroundStore::new(self.background_root.join(self.settings().provider.key()))
+        BackgroundStore::new(self.background_root.join(self.settings().provider().key()))
     }
 
     /// Holds the sync lock from its sync to the last answer, so the notebook cannot change
@@ -804,7 +1036,9 @@ impl AppState {
     /// `analysis_state` until it ends, and its failure after that. A refusal before it starts
     /// is no failure of the project: «busy» comes while an analysis runs, maybe this very one.
     fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
+        self.require_folder_of_mode(root)?;
         let _lock = self.lock_sync(LockWait::Refuse)?;
+        self.require_folder_of_mode(root)?;
         let started_at = chrono::Local::now().fixed_offset();
         self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -837,7 +1071,7 @@ impl AppState {
     }
 
     fn failure_key(&self, project: PathBuf) -> FailureKey {
-        (self.settings().provider.key(), project)
+        (self.settings().provider().key(), project)
     }
 
     fn analysis_state(&self, root: &Path) -> AnalysisState {
@@ -863,7 +1097,7 @@ impl AppState {
     }
 
     fn discussion(&self, root: &Path, chat: &str) -> Result<Discussion, CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::read_discussion(root, &discussions.chat(chat)).map_err(CommandError::from)
     }
 
@@ -873,34 +1107,44 @@ impl AppState {
         text: &str,
         archived: bool,
     ) -> Result<Vec<ChatEntry>, CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::list_chats(root, &discussions, &ChatQuery { text, archived })
             .map_err(CommandError::from)
     }
 
     fn create_chat(&self, root: &Path) -> Result<ChatEntry, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
-        let discussions = self.discussions_for(self.settings().provider);
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::create_chat(root, &discussions, at).map_err(CommandError::from)
     }
 
     fn rename_chat(&self, root: &Path, chat: &str, title: &str) -> Result<(), CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::rename_chat(root, &discussions, chat, title).map_err(CommandError::from)
     }
 
     fn archive_chat(&self, root: &Path, chat: &str, archived: bool) -> Result<(), CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::archive_chat(root, &discussions, chat, archived).map_err(CommandError::from)
     }
 
     fn delete_chat(&self, root: &Path, chat: &str) -> Result<(), CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)
     }
 
     fn start_chats_over(&self, root: &Path) -> Result<String, CommandError> {
-        let discussions = self.discussions_for(self.settings().provider);
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::start_chats_over(root, &discussions)
             .map(|kept| kept.display().to_string())
             .map_err(CommandError::from)
@@ -918,6 +1162,9 @@ impl AppState {
         chat: &str,
         question: &str,
     ) -> Result<AskedAnswer, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let _asking = self.mark_asking();
         if lock(&self.analyses).running.is_none() {
             drop(self.lock_sync(LockWait::Wait)?);
         }
@@ -953,6 +1200,8 @@ impl AppState {
         chat: &str,
         path: &str,
     ) -> Result<DocumentDraft, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
@@ -973,6 +1222,8 @@ impl AppState {
     /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
     /// until it ends.
     fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
         self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
@@ -1009,8 +1260,10 @@ impl AppState {
         chat: &str,
         draft: &DocumentDraft,
     ) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
-        let discussions = self.discussions_for(self.settings().provider);
+        let discussions = self.discussions_for(self.settings().provider());
         discussion::write_draft(root, draft, &discussions.chat(chat), at)
             .map_err(CommandError::from)
     }
@@ -1041,7 +1294,9 @@ impl AppState {
         chat: &str,
         task: Option<&str>,
     ) -> Result<EditProposal, CommandError> {
-        let choice = self.settings().provider;
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let choice = self.settings().provider();
         let manifests = self.manifests_for(choice);
         let store = self.discussions_for(choice);
         let discussions = store.chat(chat);
@@ -1056,7 +1311,7 @@ impl AppState {
         };
         let proposal = match choice {
             ProviderChoice::Fake => keep_task().and_then(|()| {
-                edits::propose_edits(root, &FakeEditModel, &manifests, &discussions)
+                edits::propose_edits(root, &self.fake_edits, &manifests, &discussions)
             }),
             ProviderChoice::NotebookLm => {
                 self.require_edit_model_consent(root)?;
@@ -1080,8 +1335,10 @@ impl AppState {
         accepted: &[u32],
         rejected: &[u32],
     ) -> Result<EditsWritten, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
-        let choice = self.settings().provider;
+        let choice = self.settings().provider();
         let decisions = EditDecisions {
             accepted: accepted.to_vec(),
             rejected: rejected.to_vec(),
@@ -1114,6 +1371,7 @@ impl AppState {
         root: &Path,
         allowed: bool,
     ) -> Result<ConsentState, CommandError> {
+        self.require_folder_of_mode(root)?;
         write_consent(root, || consent::write_edit_model(root, allowed))?;
         Ok(self.edit_model_consent(root))
     }
@@ -1165,7 +1423,7 @@ impl AppState {
 
     /// Reads the project only, so it needs no consent.
     fn draftable_documents(&self, root: &Path) -> Result<Vec<String>, CommandError> {
-        let manifests = self.manifests_for(self.settings().provider);
+        let manifests = self.manifests_for(self.settings().provider());
         discussion::draftable_documents(root, &manifests).map_err(CommandError::from)
     }
 
@@ -1195,6 +1453,8 @@ impl AppState {
 
     /// Refuses at once while another generation of any kind runs, instead of queueing one more.
     fn generate(&self, root: &Path, kind: MediaKind) -> Result<KeptMedia, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
         let (path, kept) =
             self.with_provider(Recovery::Repair, |provider, manifests, choice| {
@@ -1224,7 +1484,7 @@ impl AppState {
                 generating: None,
             };
         };
-        let media = self.media_for(self.settings().provider);
+        let media = self.media_for(self.settings().provider());
         let folder = media.dir(&key);
         let generating = lock(&self.generating)
             .as_ref()
@@ -1262,7 +1522,7 @@ impl AppState {
 
     /// Reads only what is on disk, so it needs no consent and spends nothing.
     fn project_feed(&self, root: &Path) -> Result<Vec<FeedItem>, CommandError> {
-        let choice = self.settings().provider;
+        let choice = self.settings().provider();
         feed::project_feed(root, &self.media_for(choice), &self.discussions_for(choice))
             .map_err(CommandError::from)
     }
@@ -1273,7 +1533,9 @@ impl AppState {
         kind: FeedKind,
         path: &str,
     ) -> Result<(), CommandError> {
-        let choice = self.settings().provider;
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let choice = self.settings().provider();
         feed::delete_feed_item(root, &self.media_for(choice), kind, path)
             .map_err(CommandError::from)
     }
@@ -1301,12 +1563,12 @@ impl AppState {
 
     /// Marked against the current provider's manifest, like the freshness check.
     fn project_files(&self, root: &Path) -> Result<Vec<PackageFiles>, SyncError> {
-        let manifests = self.manifests_for(self.settings().provider);
+        let manifests = self.manifests_for(self.settings().provider());
         core_project_files::project_files(root, &manifests)
     }
 
     fn freshness(&self, root: &Path) -> Result<Freshness, SyncError> {
-        let manifests = self.manifests_for(self.settings().provider);
+        let manifests = self.manifests_for(self.settings().provider());
         core_sync::notebook_freshness(root, &manifests)
     }
 
@@ -1522,6 +1784,37 @@ impl CommandError {
     fn shareable_message(&self) -> &str {
         self.redacted.as_deref().unwrap_or(&self.message)
     }
+}
+
+/// The test mode's project, unpacked on its first open.
+#[tauri::command]
+pub async fn open_test_project(state: State<'_, Arc<AppState>>) -> Result<String, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.open_test_project())
+        .await
+        .map_err(CommandError::internal)?
+        .map(|root| root.display().to_string())
+}
+
+/// The test project as it was built in, without the chats, media and manifest kept of it.
+#[tauri::command]
+pub async fn reset_test_project(state: State<'_, Arc<AppState>>) -> Result<String, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.reset_test_project())
+        .await
+        .map_err(CommandError::internal)?
+        .map(|root| root.display().to_string())
+}
+
+/// What runs now, in words, for the window to hold the mode and the reset until it ends.
+#[tauri::command]
+pub async fn running_operation(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<String>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.running_operation())
+        .await
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command]
@@ -2151,7 +2444,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::settings::ProviderChoice;
+    use crate::settings::{Mode, ProviderChoice};
 
     fn project_with_glossary() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -2165,17 +2458,422 @@ mod tests {
         (dir, root)
     }
 
+    fn normal_mode() -> Settings {
+        Settings {
+            mode: Mode::Normal,
+            ..Settings::default()
+        }
+    }
+
+    fn files_named_after(dir: &Path, key: &Path) -> Vec<String> {
+        let name = livingdocs_core::store_file::project_key_name(key);
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|file| file.starts_with(&name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_test_project_is_unpacked_on_first_open_and_kept_after() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+
+        let root = state.open_test_project().unwrap();
+        assert_eq!(root, data.path().join("test-project"));
+        assert!(
+            root.join("docs/client/features/F-001-order-at-counter.md")
+                .is_file()
+        );
+        fs::write(root.join("README.md"), "мой текст").unwrap();
+        state.open_test_project().unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "мой текст"
+        );
+    }
+
+    #[test]
+    fn the_test_mode_finds_the_mismatches_planted_in_the_test_project() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+
+        let saved = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
+
+        let pairs = saved["report"]["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), 3, "{saved}");
+        for pair in pairs {
+            assert_eq!(pair["state"], "checked", "{pair}");
+            for item in pair["items"].as_array().unwrap() {
+                assert!(item["kind"].is_string(), "{item}");
+                assert!(!item["places"].as_array().unwrap().is_empty(), "{item}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_normal_mode_has_no_test_project() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+
+        assert!(state.open_test_project().is_err());
+        assert!(!data.path().join("test-project").exists());
+    }
+
+    #[test]
+    fn the_test_mode_works_on_the_test_project_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+
+        state.sync(&root).unwrap();
+        let refused = state.sync(&other).unwrap_err();
+
+        assert!(
+            refused.message.contains("тестовом режиме"),
+            "{}",
+            refused.message
+        );
+        assert!(state.open_project(&other).is_err());
+        let analysis = state.analyze(&other).unwrap_err();
+        assert!(
+            analysis.message.contains("тестовом режиме"),
+            "{}",
+            analysis.message
+        );
+    }
+
+    #[test]
+    fn the_normal_mode_works_on_any_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+
+        assert!(state.open_project(&other).is_ok());
+    }
+
+    #[test]
+    fn switching_the_mode_while_a_sync_runs_is_refused_and_keeps_the_mode() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let held = state.lock_sync(LockWait::Wait).unwrap();
+
+        let refused = state.set_settings(normal_mode()).unwrap_err();
+
+        assert_eq!(refused.kind, ErrorKind::Busy);
+        assert_eq!(state.settings().mode, Mode::Test);
+        assert!(state.running_operation().is_some());
+        drop(held);
+        assert_eq!(state.running_operation(), None);
+        state.set_settings(normal_mode()).unwrap();
+    }
+
+    #[test]
+    fn changing_the_theme_while_a_sync_runs_is_not_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let _held = state.lock_sync(LockWait::Wait).unwrap();
+
+        state
+            .set_settings(Settings {
+                theme: crate::settings::Theme::Dark,
+                ..Settings::default()
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_reset_brings_back_the_files_and_forgets_the_projects_data() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let original = fs::read_to_string(root.join("README.md")).unwrap();
+        state.sync(&root).unwrap();
+        state.create_chat(&root).unwrap();
+        let key = core_sync::project_key(&root).unwrap();
+        fs::write(root.join("README.md"), "правка").unwrap();
+
+        let again = state.reset_test_project().unwrap();
+
+        assert_eq!(again, root);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            original
+        );
+        for dir in [MANIFEST_DIR, DISCUSSION_DIR, MEDIA_DIR, BACKGROUND_DIR] {
+            let left = files_named_after(&data.path().join(dir).join("fake"), &key);
+            assert!(left.is_empty(), "{dir}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn switching_to_the_test_mode_never_syncs_the_project_open_before() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+        state.open_project(&own).unwrap();
+
+        state.set_settings(Settings::default()).unwrap();
+        state.auto_sync_step(Instant::now());
+
+        let key = core_sync::project_key(&own).unwrap();
+        let fake_manifests = data.path().join(MANIFEST_DIR).join("fake");
+        assert!(files_named_after(&fake_manifests, &key).is_empty());
+    }
+
+    #[test]
+    fn an_auto_sync_waiting_out_a_switch_to_the_test_mode_never_syncs_the_own_project() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+        state.set_consent(&own, true).unwrap();
+        state.open_project(&own).unwrap();
+        let held = state.hold_still("режим можно сменить после неё").unwrap();
+
+        std::thread::scope(|scope| {
+            let step = scope.spawn(|| state.auto_sync_step(Instant::now()));
+            std::thread::sleep(Duration::from_millis(500));
+            *state.lock_settings() = Settings::default();
+            drop(held);
+            step.join().unwrap();
+        });
+
+        let key = core_sync::project_key(&own).unwrap();
+        let fake_manifests = data.path().join(MANIFEST_DIR).join("fake");
+        assert!(files_named_after(&fake_manifests, &key).is_empty());
+    }
+
+    #[test]
+    fn the_test_mode_keeps_no_chats_or_media_of_another_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.sync(&root).unwrap();
+
+        let refusals = [
+            state.create_chat(&own).map(|_| ()),
+            state
+                .ask_in_discussion(&own, "1", "Что такое пакет?")
+                .map(|_| ()),
+            state.generate(&own, MediaKind::Infographic).map(|_| ()),
+        ];
+
+        for (number, outcome) in refusals.into_iter().enumerate() {
+            let error = outcome.expect_err(&format!("operation {number} ran"));
+            assert_eq!(error.message, ONLY_TEST_PROJECT, "operation {number}");
+        }
+        let key = core_sync::project_key(&own).unwrap();
+        for dir in [DISCUSSION_DIR, MEDIA_DIR] {
+            let left = files_named_after(&data.path().join(dir).join("fake"), &key);
+            assert!(left.is_empty(), "{dir}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn the_test_mode_writes_no_consent_into_another_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+
+        assert!(state.set_consent(&own, true).is_err());
+        assert!(state.set_edit_model_consent(&own, true).is_err());
+        assert!(!own.join(".livingdocs.json").exists());
+    }
+
+    #[test]
+    fn a_reset_forgets_what_the_window_was_told_of_the_knowledge() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(Instant::now());
+        assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Fresh);
+
+        state.reset_test_project().unwrap();
+
+        assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Idle);
+    }
+
+    #[test]
+    fn a_reset_that_cannot_unpack_keeps_the_projects_files_chats_and_knowledge() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(Instant::now());
+        let chat = state.create_chat(&root).unwrap().id;
+        fs::write(root.join("README.md"), "правка").unwrap();
+        fs::write(data.path().join("test-project.unpacking"), "не папка").unwrap();
+
+        assert!(state.reset_test_project().is_err());
+
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "правка"
+        );
+        state.discussion(&root, &chat).unwrap();
+        assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Fresh);
+    }
+
+    #[test]
+    fn the_test_project_opened_twice_at_once_opens_both_times() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let start = std::sync::Barrier::new(4);
+
+        let opened: Vec<_> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        state.open_test_project()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+
+        for outcome in opened {
+            outcome.unwrap();
+        }
+    }
+
+    #[test]
+    fn chats_are_not_changed_while_a_reset_holds_the_app_still() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let chat = state.create_chat(&root).unwrap().id;
+        let held = state.hold_still("сбросить можно после неё").unwrap();
+
+        let refusals = [
+            state.create_chat(&root).map(|_| ()),
+            state.rename_chat(&root, &chat, "Другое имя"),
+            state.delete_chat(&root, &chat).map(|_| ()),
+        ];
+
+        drop(held);
+        for (number, outcome) in refusals.into_iter().enumerate() {
+            let error = outcome.expect_err(&format!("chat operation {number} ran"));
+            assert_eq!(
+                error.kind,
+                ErrorKind::Busy,
+                "chat operation {number}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_starts_while_a_reset_or_a_mode_switch_holds_the_app_still() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        state.sync(&root).unwrap();
+        let chat = state.create_chat(&root).unwrap().id;
+        state
+            .ask_in_discussion(&root, &chat, "Что такое заказ?")
+            .unwrap();
+        let proposal = state.propose_edits(&root, &chat).unwrap();
+        let (state, root, chat) = (&state, &root, &chat);
+        let held = state.hold_still("сбросить можно после неё").unwrap();
+
+        let (others, asked) = std::thread::scope(|scope| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = sender.send(
+                    state
+                        .ask_in_discussion(root, chat, "Что такое меню?")
+                        .map(|_| ()),
+                );
+            });
+            let others = [
+                state.summarize_project(root, chat).map(|_| ()),
+                state
+                    .draft_document(root, chat, "docs/notes.md")
+                    .map(|_| ()),
+                state.propose_edits(root, chat).map(|_| ()),
+                state
+                    .write_edits(root, chat, &proposal, &[1], &[])
+                    .map(|_| ()),
+                state.generate(root, MediaKind::Infographic).map(|_| ()),
+            ];
+            let asked = receiver.recv_timeout(Duration::from_secs(3));
+            drop(held);
+            (others, asked)
+        });
+
+        for (number, outcome) in others.into_iter().enumerate() {
+            let error = outcome.expect_err(&format!("operation {number} ran"));
+            assert_eq!(error.kind, ErrorKind::Busy, "operation {number}: {error:?}");
+        }
+        match asked {
+            Ok(Err(error)) => assert_eq!(error.kind, ErrorKind::Busy, "{error:?}"),
+            other => panic!("the question was not refused at once: {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("src/discount.ts")).unwrap(),
+            test_project::FILES
+                .iter()
+                .find(|(path, _)| *path == "src/discount.ts")
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn a_reset_waits_for_a_question_being_answered() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        state.open_test_project().unwrap();
+        let asking = state.mark_asking();
+
+        let refused = state.reset_test_project().unwrap_err();
+
+        assert_eq!(refused.kind, ErrorKind::Busy);
+        drop(asking);
+        state.reset_test_project().unwrap();
+    }
+
+    #[test]
+    fn a_reset_while_a_sync_runs_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        fs::write(root.join("README.md"), "правка").unwrap();
+        let _held = state.lock_sync(LockWait::Wait).unwrap();
+
+        let refused = state.reset_test_project().unwrap_err();
+
+        assert_eq!(refused.kind, ErrorKind::Busy);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "правка"
+        );
+    }
+
     #[test]
     fn switching_providers_takes_effect_without_a_restart() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         state.set_consent(&root, true).unwrap();
         state
             .set_settings(Settings {
-                provider: ProviderChoice::NotebookLm,
+                mode: Mode::Normal,
                 notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
                 ..Settings::default()
             })
@@ -2246,7 +2944,7 @@ mod tests {
     fn a_question_after_a_sync_cites_the_synced_package_and_is_kept_in_the_discussion() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let answer = state
@@ -2257,7 +2955,7 @@ mod tests {
         let built_at = citations[0]["built_at"].take();
         assert!(built_at.is_string(), "{built_at}");
         assert_eq!(citations, json!([glossary_citation()]));
-        let restarted = AppState::new(data.path());
+        let restarted = AppState::new(data.path()).with_any_folder();
         assert_eq!(
             discussion_json(&restarted, &root),
             json!({
@@ -2286,7 +2984,7 @@ mod tests {
     fn asking_before_any_sync_hints_to_sync_first_and_keeps_nothing() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state
             .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
@@ -2306,7 +3004,7 @@ mod tests {
     fn a_second_chat_keeps_its_own_history_after_a_restart() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let first = first_chat(&state, &root);
         let second = state.create_chat(&root).unwrap().id;
@@ -2317,7 +3015,7 @@ mod tests {
             .ask_in_discussion(&root, &second, "А компоновка?")
             .unwrap();
 
-        let restarted = AppState::new(data.path());
+        let restarted = AppState::new(data.path()).with_any_folder();
 
         let questions = |chat: &str| -> Vec<String> {
             restarted
@@ -2345,7 +3043,7 @@ mod tests {
     fn chats_are_archived_renamed_and_deleted_through_the_app() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let chat = state.create_chat(&root).unwrap().id;
 
         state.rename_chat(&root, &chat, "Выбор языка").unwrap();
@@ -2423,7 +3121,7 @@ mod tests {
     #[test]
     fn proposing_edits_with_the_fake_model_sends_the_checked_edits_as_json() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let (_project, root) = discussed_project_with_a_decision(&state);
 
         let proposal = serde_json::to_value(
@@ -2466,7 +3164,7 @@ mod tests {
     #[test]
     fn writing_edits_with_the_fake_model_sends_the_outcome_as_json_and_marks_the_discussion() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let (_project, root) = discussed_project_with_a_decision(&state);
         let proposal = state
             .propose_edits(&root, &first_chat(&state, &root))
@@ -2523,7 +3221,7 @@ mod tests {
         let choice = ProviderChoice::NotebookLm;
         let proposal = edits::propose_edits(
             &root,
-            &FakeEditModel,
+            &FakeEditModel::default(),
             &state.manifests_for(choice),
             &state
                 .discussions_for(choice)
@@ -2548,7 +3246,9 @@ mod tests {
     /// The project discussed and synced on the fake notebook, then taken as the real notebook's
     /// by copying its manifest and discussion over, since the real one cannot run here.
     fn discussed_on_the_real_notebook(data: &Path) -> (AppState, tempfile::TempDir, PathBuf) {
-        let state = AppState::new(data).with_edit_model_program(CLAUDE_NOWHERE);
+        let state = AppState::new(data)
+            .with_any_folder()
+            .with_edit_model_program(CLAUDE_NOWHERE);
         let (project, root) = discussed_project_with_a_decision(&state);
         for dir in [MANIFEST_DIR, DISCUSSION_DIR] {
             let real = data.join(dir).join(ProviderChoice::NotebookLm.key());
@@ -2565,7 +3265,7 @@ mod tests {
     #[test]
     fn a_task_from_an_empty_chat_is_kept_as_its_first_remark_and_proposed_from() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let (_project, root) = discussed_project_with_a_decision(&state);
         let chat = state.create_chat(&root).unwrap().id;
 
@@ -2646,7 +3346,7 @@ mod tests {
     fn edit_model_consent_is_kept_apart_from_the_notebooks() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let allowed = state.set_edit_model_consent(&root, true).unwrap();
 
@@ -2671,7 +3371,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (project, _root) = project_with_glossary();
         let gone = project.path().join("Gone");
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state.set_edit_model_consent(&gone, true).unwrap_err();
 
@@ -2700,7 +3400,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let (_other, elsewhere) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.cancel_edits(&root);
         let running = state
             .start_editing(core_sync::project_key(&root).unwrap())
@@ -2723,7 +3423,7 @@ mod tests {
     fn the_fake_providers_discussion_stays_out_of_the_real_one() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         state
             .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
@@ -2741,7 +3441,7 @@ mod tests {
     fn a_question_to_the_real_provider_needs_no_consent() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         let manifest = livingdocs_core::manifest::Manifest {
             notebook: Some(livingdocs_core::provider::NotebookId("notebook-1".into())),
@@ -2779,7 +3479,7 @@ mod tests {
     fn a_damaged_record_of_chats_reaches_the_window_naming_its_file_and_can_be_started_over() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         state
             .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
@@ -2815,7 +3515,7 @@ mod tests {
     fn infographic_after_a_sync_is_kept_per_provider_and_sent_as_a_png_data_url() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let image = state.infographic(&root).unwrap();
@@ -2837,7 +3537,7 @@ mod tests {
     fn infographic_before_any_sync_hints_to_sync_first() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state.infographic(&root).unwrap_err();
 
@@ -2853,7 +3553,7 @@ mod tests {
     fn second_infographic_while_one_is_generating_is_refused() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let _generating = state
             .start_generating(
@@ -2877,7 +3577,7 @@ mod tests {
     fn nothing_is_kept_before_any_sync_or_for_a_missing_folder() {
         let data = tempfile::tempdir().unwrap();
         let (project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let before = state.media_state(&root);
         let missing = state.media_state(&project.path().join("gone"));
@@ -2894,7 +3594,7 @@ mod tests {
     fn kept_infographic_is_found_again_with_when_it_was_made() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let generated = state.infographic(&root).unwrap();
 
@@ -2926,7 +3626,7 @@ mod tests {
     fn generation_still_running_is_reported_along_with_the_kept_image() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let kept = state.infographic(&root).unwrap();
         let folder = Path::new(&kept.path).parent().unwrap().to_path_buf();
@@ -2945,12 +3645,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let (_other, other_root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&other_root).unwrap();
         let other_image = state.infographic(&other_root).unwrap();
         let folder = Path::new(&other_image.path).parent().unwrap().to_path_buf();
-        let _generating = state
-            .start_generating(folder, MediaKind::Infographic)
+        let generating = state
+            .start_generating(folder.clone(), MediaKind::Infographic)
             .unwrap();
 
         assert!(
@@ -2958,7 +3658,11 @@ mod tests {
             "another project"
         );
 
+        drop(generating);
         state.set_settings(real_provider_without_cli()).unwrap();
+        let _generating = state
+            .start_generating(folder, MediaKind::Infographic)
+            .unwrap();
         assert!(
             state.media_state(&other_root).generating.is_none(),
             "the same project at another provider"
@@ -2969,7 +3673,7 @@ mod tests {
     fn kept_infographic_belongs_to_the_provider_that_made_it() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         state.infographic(&root).unwrap();
 
@@ -2982,7 +3686,7 @@ mod tests {
     fn damaged_image_file_is_still_handed_over_for_the_window_to_judge() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let generated = state.infographic(&root).unwrap();
         fs::write(&generated.path, b"not a png").unwrap();
@@ -2996,7 +3700,7 @@ mod tests {
     fn podcast_after_a_sync_is_kept_per_provider_as_m4a_and_sent_as_its_path() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let podcast = state.podcast(&root).unwrap();
@@ -3024,7 +3728,7 @@ mod tests {
     fn podcast_before_any_sync_hints_to_sync_first() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state.podcast(&root).unwrap_err();
 
@@ -3035,7 +3739,7 @@ mod tests {
     fn podcast_while_the_infographic_is_generating_is_refused() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let image = state.infographic(&root).unwrap();
         let _generating = state
@@ -3054,7 +3758,7 @@ mod tests {
     fn kept_podcast_and_its_running_generation_reach_the_window() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let generated = state.podcast(&root).unwrap();
         let _generating = state
@@ -3076,7 +3780,7 @@ mod tests {
     fn video_after_a_sync_is_kept_per_provider_as_mp4_and_sent_as_its_path() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let video = state.video(&root).unwrap();
@@ -3104,7 +3808,7 @@ mod tests {
     fn video_before_any_sync_hints_to_sync_first() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state.video(&root).unwrap_err();
 
@@ -3115,7 +3819,7 @@ mod tests {
     fn video_while_the_podcast_is_generating_is_refused() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let podcast = state.podcast(&root).unwrap();
         let _generating = state
@@ -3134,7 +3838,7 @@ mod tests {
     fn kept_video_and_its_running_generation_reach_the_window() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let generated = state.video(&root).unwrap();
         let _generating = state
@@ -3156,7 +3860,7 @@ mod tests {
     fn project_files_reach_the_window_marked_by_the_current_providers_notebook() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let listed = serde_json::to_value(state.project_files(&root).unwrap()).unwrap();
@@ -3188,7 +3892,7 @@ mod tests {
 
     fn real_provider_without_cli() -> Settings {
         Settings {
-            provider: ProviderChoice::NotebookLm,
+            mode: Mode::Normal,
             notebooklm_path: Some(r"Z:\nowhere\notebooklm.exe".into()),
             ..Settings::default()
         }
@@ -3200,7 +3904,7 @@ mod tests {
     fn real_provider_without_consent_refuses_before_looking_for_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let error = state.sync(&root).unwrap_err();
@@ -3213,7 +3917,7 @@ mod tests {
     fn analysis_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let error = state.analyze(&root).unwrap_err();
@@ -3238,7 +3942,7 @@ mod tests {
             "// пакеты кода проекта\nfn main() {}\n",
         )
         .unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         assert_eq!(
             serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
@@ -3310,7 +4014,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let (_other_project, other) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let shown = |root: &Path| serde_json::to_value(state.analysis_state(root)).unwrap();
         assert_eq!(shown(&root), idle());
 
@@ -3352,7 +4056,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_whose_analysis_fails();
         let (_other_project, other) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state.analyze(&root).unwrap_err();
 
@@ -3377,7 +4081,7 @@ mod tests {
     fn failure_of_an_analysis_on_one_provider_is_not_told_on_another() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_whose_analysis_fails();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.analyze(&root).unwrap_err();
 
         state.set_settings(real_provider_without_cli()).unwrap();
@@ -3392,7 +4096,7 @@ mod tests {
     fn next_analysis_of_the_project_clears_its_failure_and_a_success_leaves_it_idle() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_whose_analysis_fails();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let shown = |root: &Path| serde_json::to_value(state.analysis_state(root)).unwrap();
         state.analyze(&root).unwrap_err();
 
@@ -3413,7 +4117,7 @@ mod tests {
     fn refusal_while_another_analysis_runs_is_not_a_failure_of_the_project() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let held = hold_sync_lock(data.path());
 
         let error = state.analyze(&root).unwrap_err();
@@ -3432,7 +4136,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         fs::create_dir_all(root.join("docs/mismatches")).unwrap();
         fs::write(root.join("docs/mismatches/2026-11-16-1200.json"), "{ обрыв").unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state.latest_report(&root).unwrap_err();
 
@@ -3469,7 +4173,7 @@ mod tests {
     fn real_provider_with_consent_goes_on_to_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
 
@@ -3482,7 +4186,7 @@ mod tests {
     fn withdrawn_consent_refuses_the_next_sync() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
         state.set_consent(&root, false).unwrap();
@@ -3496,7 +4200,7 @@ mod tests {
     fn fake_provider_syncs_without_consent() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let summary = state.sync(&root).unwrap();
 
@@ -3508,7 +4212,7 @@ mod tests {
     fn background_sync_without_consent_exits_1_and_records_why() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let run = state.sync_in_background(&root);
@@ -3528,7 +4232,7 @@ mod tests {
     fn consent_is_kept_in_the_project_and_read_back() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         assert_eq!(
             serde_json::to_value(state.consent(&root)).unwrap(),
@@ -3558,7 +4262,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let consent = state.consent(&root);
@@ -3582,7 +4286,7 @@ mod tests {
     #[test]
     fn consent_for_a_missing_folder_is_not_found_and_creates_nothing() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let gone = data.path().join("nowhere");
 
         let error = state.set_consent(&gone, true).unwrap_err();
@@ -3595,7 +4299,7 @@ mod tests {
     fn finished_background_sync_is_recorded_for_the_window_and_exits_0() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let summary = state.sync(&root).unwrap();
 
         let run = state.finish_background(&root, Ok(summary.clone()));
@@ -3617,7 +4321,7 @@ mod tests {
     fn background_sync_with_a_failed_package_exits_3() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let summary = SyncSummary {
             project: "LivingDocs".into(),
             packages: vec![PackageSummary::new(
@@ -3660,7 +4364,7 @@ mod tests {
     fn background_report_names_a_left_out_file_and_still_exits_0() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let summary = summary_of(vec![unchanged_with_warnings(
             "Код: src",
             &["src/legacy.ts — не в кодировке UTF-8, файл пропущен"],
@@ -3680,7 +4384,7 @@ mod tests {
     fn background_report_names_a_skipped_package_and_still_exits_0() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let summary = summary_of(vec![PackageSummary::new(
             "Обзор проекта".into(),
             PackageStatus::Skipped {
@@ -3702,7 +4406,7 @@ mod tests {
     fn background_report_lists_notes_in_package_order_after_both_counts() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let summary = summary_of(vec![
             PackageSummary::new(
                 "Спеки и тикеты".into(),
@@ -3742,7 +4446,7 @@ mod tests {
     fn unwritten_background_record_note_ends_the_whole_report() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         fs::write(data.path().join("background"), "not a folder").unwrap();
         let summary = summary_of(vec![unchanged_with_warnings(
             "Код: src",
@@ -3811,7 +4515,7 @@ mod tests {
     fn background_sync_stopped_by_another_account_keeps_the_emails_out_of_its_report() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let error = CommandError::from(notebook_in_another_account());
 
         let run = state.finish_background(&root, Err(error.clone()));
@@ -3835,7 +4539,7 @@ mod tests {
     fn background_sync_the_notebook_refuses_exits_1_and_records_the_error() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
 
@@ -3856,7 +4560,7 @@ mod tests {
     fn background_sync_refuses_the_fake_provider_without_touching_its_manifest() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let run = state.sync_in_background(&root);
 
@@ -3876,7 +4580,7 @@ mod tests {
     #[test]
     fn background_sync_of_a_missing_folder_exits_1_without_a_record() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let run = state.sync_in_background(&data.path().join("nowhere"));
@@ -3909,7 +4613,7 @@ mod tests {
     fn window_sync_is_refused_at_once_while_another_process_holds_the_sync_lock() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = Arc::new(AppState::new(data.path()));
+        let state = Arc::new(AppState::new(data.path()).with_any_folder());
         let held = hold_sync_lock(data.path());
 
         let (finished, done) = mpsc::channel();
@@ -3933,7 +4637,7 @@ mod tests {
     fn analysis_is_refused_at_once_while_another_process_holds_the_sync_lock() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = Arc::new(AppState::new(data.path()));
+        let state = Arc::new(AppState::new(data.path()).with_any_folder());
         let held = hold_sync_lock(data.path());
 
         let (finished, done) = mpsc::channel();
@@ -3955,7 +4659,7 @@ mod tests {
     fn background_sync_waits_while_another_process_holds_the_sync_lock() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = Arc::new(AppState::new(data.path()));
+        let state = Arc::new(AppState::new(data.path()).with_any_folder());
         state.set_settings(real_provider_without_cli()).unwrap();
         let held = hold_sync_lock(data.path());
 
@@ -3981,7 +4685,11 @@ mod tests {
     fn fake_provider_supports_media() {
         let data = tempfile::tempdir().unwrap();
 
-        assert!(AppState::new(data.path()).media_supported());
+        assert!(
+            AppState::new(data.path())
+                .with_any_folder()
+                .media_supported()
+        );
     }
 
     #[test]
@@ -4048,7 +4756,7 @@ mod tests {
     fn drafting_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let error = state
@@ -4063,7 +4771,7 @@ mod tests {
     fn a_draft_with_the_fake_provider_needs_no_consent_and_is_written_with_a_mark() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         state
             .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
@@ -4117,7 +4825,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/decision.md"), "# Решение\nСтарый текст.\n").unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let draft = state
@@ -4150,7 +4858,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/decision.md"), "# Решение\n").unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         assert_eq!(
@@ -4163,7 +4871,7 @@ mod tests {
     fn writing_a_draft_sends_nothing_and_needs_no_consent() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         let draft = DocumentDraft {
             path: "docs/decision.md".into(),
@@ -4187,7 +4895,7 @@ mod tests {
     fn refused_paths_and_writes_reach_the_window_as_refused() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/decision.md"), "# Чужая правка\n").unwrap();
@@ -4237,7 +4945,7 @@ mod tests {
     fn a_summary_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
         let error = state
@@ -4252,7 +4960,7 @@ mod tests {
     fn a_summary_with_the_fake_provider_needs_no_consent_and_is_kept_as_a_summary() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let summary = state
@@ -4275,7 +4983,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let (_other_project, other) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let shown = |root: &Path| serde_json::to_value(state.discussion_step(root)).unwrap();
         assert_eq!(shown(&root), json!(null));
 
@@ -4300,7 +5008,7 @@ mod tests {
     fn a_summary_with_a_report_on_the_fake_provider_puts_it_into_the_materials() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         fs::create_dir_all(root.join("docs/mismatches")).unwrap();
         fs::write(
@@ -4333,7 +5041,7 @@ mod tests {
     fn a_draft_on_the_fake_provider_puts_the_discussion_into_the_materials() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         state
             .ask_in_discussion(&root, &first_chat(&state, &root), "Что такое пакет?")
@@ -4362,7 +5070,7 @@ mod tests {
     fn a_summary_before_any_sync_reaches_the_window_as_not_synced() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state
             .summarize_project(&root, &first_chat(&state, &root))
@@ -4393,7 +5101,7 @@ mod tests {
     fn opening_a_project_syncs_it_at_once_and_tells_knowledge_is_fresh() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let start = Instant::now();
 
         state.open_project(&root).unwrap();
@@ -4412,7 +5120,7 @@ mod tests {
     fn a_change_is_synced_after_thirty_quiet_seconds_and_not_before() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let start = Instant::now();
         state.open_project(&root).unwrap();
         state.auto_sync_step(start);
@@ -4434,7 +5142,7 @@ mod tests {
     fn a_sync_another_process_runs_shows_as_updating_and_the_window_waits_for_its_end() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = Arc::new(AppState::new(data.path()));
+        let state = Arc::new(AppState::new(data.path()).with_any_folder());
         let start = Instant::now();
         state.open_project(&root).unwrap();
         let held = hold_sync_lock(data.path());
@@ -4464,7 +5172,7 @@ mod tests {
     fn without_the_notebook_consent_nothing_is_sent_and_knowledge_is_not_sent() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         let start = Instant::now();
 
@@ -4481,7 +5189,7 @@ mod tests {
     fn a_failed_sync_shows_as_failed_with_its_error() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
         let start = Instant::now();
@@ -4505,7 +5213,7 @@ mod tests {
     fn granting_the_consent_after_opening_syncs_at_once() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         let start = Instant::now();
         state.open_project(&root).unwrap();
@@ -4525,7 +5233,7 @@ mod tests {
     fn withdrawing_the_consent_stops_auto_sync() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
         let start = Instant::now();
@@ -4551,7 +5259,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let (_other_dir, other) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let start = Instant::now();
         state.open_project(&root).unwrap();
         state.auto_sync_step(start);
@@ -4563,7 +5271,7 @@ mod tests {
     fn changing_only_the_theme_starts_no_sync() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let start = Instant::now();
         state.open_project(&root).unwrap();
         state.auto_sync_step(start);
@@ -4584,7 +5292,7 @@ mod tests {
     fn switching_the_provider_syncs_the_open_project_at_once() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.set_consent(&root, true).unwrap();
         let start = Instant::now();
         state.open_project(&root).unwrap();
@@ -4600,7 +5308,7 @@ mod tests {
     fn a_question_does_not_wait_for_an_analysis_of_this_window() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = Arc::new(AppState::new(data.path()));
+        let state = Arc::new(AppState::new(data.path()).with_any_folder());
         state.sync(&root).unwrap();
         let _analysis = state.start_analysis(core_sync::project_key(&root).unwrap());
         let held = hold_sync_lock(data.path());
@@ -4638,7 +5346,7 @@ mod tests {
     fn a_momentary_hold_of_the_sync_lock_does_not_refuse_the_window() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let held = hold_sync_lock(data.path());
         let releaser = thread::spawn(move || {
             thread::sleep(Duration::from_millis(30));
@@ -4656,7 +5364,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (_first_dir, first) = project_with_glossary();
         let (_second_dir, second) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let older = state.reserve_opening();
         let newer = state.reserve_opening();
 
@@ -4672,7 +5380,7 @@ mod tests {
     fn a_failed_stop_hook_sync_after_the_windows_shows_as_failed_and_marks_answers() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         let start = Instant::now();
         state.open_project(&root).unwrap();
         state.auto_sync_step(start);
@@ -4696,6 +5404,7 @@ mod tests {
     fn accounts_of_the_fake_provider_and_a_missing_claude_are_told_as_such() {
         let data = tempfile::tempdir().unwrap();
         let state = AppState::new(data.path())
+            .with_any_folder()
             .with_edit_model_program(data.path().join("nowhere").join("claude.exe"));
 
         assert_eq!(
@@ -4711,6 +5420,7 @@ mod tests {
     fn notebook_account_without_its_cli_is_unknown() {
         let data = tempfile::tempdir().unwrap();
         let state = AppState::new(data.path())
+            .with_any_folder()
             .with_edit_model_program(data.path().join("nowhere").join("claude.exe"));
         state.set_settings(real_provider_without_cli()).unwrap();
 
@@ -4748,7 +5458,7 @@ mod tests {
         )
         .unwrap();
         Settings {
-            provider: ProviderChoice::NotebookLm,
+            mode: Mode::Normal,
             notebooklm_path: Some(batch.display().to_string()),
             ..Settings::default()
         }
@@ -4903,10 +5613,10 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let cli = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state
             .set_settings(Settings {
-                provider: ProviderChoice::Fake,
+                mode: Mode::Test,
                 ..expiring_cli(cli.path(), true)
             })
             .unwrap();
@@ -4971,7 +5681,7 @@ mod tests {
     #[test]
     fn opening_a_missing_folder_is_not_found() {
         let data = tempfile::tempdir().unwrap();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state
             .open_project(&data.path().join("nowhere"))
@@ -4984,7 +5694,7 @@ mod tests {
     fn a_question_asked_during_a_sync_waits_for_its_end() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = Arc::new(AppState::new(data.path()));
+        let state = Arc::new(AppState::new(data.path()).with_any_folder());
         state.sync(&root).unwrap();
         let held = hold_sync_lock(data.path());
 
@@ -5020,7 +5730,7 @@ mod tests {
     fn an_answer_after_a_failed_auto_sync_is_marked_as_maybe_stale() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let fresh = serde_json::to_value(
             state
@@ -5051,7 +5761,7 @@ mod tests {
     fn two_videos_are_both_kept_in_the_feed() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
         let first = state.video(&root).unwrap();
@@ -5074,7 +5784,7 @@ mod tests {
     fn a_summary_deleted_from_the_feed_leaves_its_remark_marked() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
         let chat = first_chat(&state, &root);
         let summary = state.summarize_project(&root, &chat).unwrap();
@@ -5109,7 +5819,7 @@ mod tests {
     fn a_document_is_refused_by_the_feed_delete_command() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
 
         let error = state
             .delete_feed_item(&root, FeedKind::Document, "CONTEXT.md")

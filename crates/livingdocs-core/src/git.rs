@@ -249,6 +249,32 @@ fn without_carriage_returns(bytes: &[u8]) -> Vec<u8> {
     normalized
 }
 
+/// Makes `dir` a repository with all its files in one commit by `author`, whatever the global git
+/// configuration says: line endings are kept as written, and no hook or signing runs. False when
+/// git is missing or a step fails.
+pub(crate) fn commit_everything(dir: &Path, author: &str, email: &str, message: &str) -> bool {
+    let name = format!("user.name={author}");
+    let email = format!("user.email={email}");
+    let steps: [&[&str]; 4] = [
+        &["init", "--quiet"],
+        &["config", "core.autocrlf", "false"],
+        &["add", "--all"],
+        &[
+            "-c",
+            &name,
+            "-c",
+            &email,
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--no-gpg-sign",
+            "-m",
+            message,
+        ],
+    ];
+    steps.iter().all(|args| git_output(dir, args).is_some())
+}
+
 fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
     git_output(dir, args).map(|stdout| String::from_utf8_lossy(&stdout).trim().to_string())
 }

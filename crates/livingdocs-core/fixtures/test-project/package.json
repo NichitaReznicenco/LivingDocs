@@ -1,0 +1,8 @@
+{
+  "name": "zerno-orders",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node dist/main.js"
+  }
+}

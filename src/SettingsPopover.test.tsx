@@ -7,7 +7,8 @@ import type { Accounts, ChatEntry, Settings } from "./api";
 import { ConsentControl, SettingsPopover } from "./SettingsPopover";
 import { callsOf, mockWindow } from "./test-backend";
 
-const REAL: Settings = { provider: "notebooklm", notebooklm_path: null, theme: "system" };
+const REAL: Settings = { mode: "normal", notebooklm_path: null, theme: "system" };
+const TEST: Settings = { ...REAL, mode: "test" };
 const SIGNED_IN: Accounts = {
   notebook: { state: "known", email: "me@example.com" },
   claude_code: { state: "found", version: "2.1.3" },
@@ -39,6 +40,8 @@ function renderPopover(overrides: Partial<Props> = {}) {
     onPickFolder: vi.fn(),
     onChatsChanged: vi.fn(),
     onChatDeleted: vi.fn(),
+    running: null,
+    onResetTestProject: vi.fn(async () => {}),
     notebookConsent: consent(),
     editModelConsent: consent(),
     ...overrides,
@@ -61,7 +64,7 @@ describe("SettingsPopover", () => {
     expect(menu).toHaveAttribute("aria-orientation", "vertical");
     expect(within(menu).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Профиль",
-      "Блокнот",
+      "Режим",
       "Папка",
       "Разрешения",
       "Архив чатов",
@@ -74,11 +77,11 @@ describe("SettingsPopover", () => {
   });
 
   it("shows only the chosen section under its title", () => {
-    const { dialog } = renderPopover({ tab: "notebook" });
+    const { dialog } = renderPopover({ tab: "mode" });
 
-    const panel = within(dialog).getByRole("tabpanel", { name: "Блокнот" });
-    expect(within(panel).getByRole("heading", { name: "Блокнот" })).toBeInTheDocument();
-    expect(within(panel).getByRole("combobox", { name: "Провайдер" })).toBeInTheDocument();
+    const panel = within(dialog).getByRole("tabpanel", { name: "Режим" });
+    expect(within(panel).getByRole("heading", { name: "Режим" })).toBeInTheDocument();
+    expect(within(panel).getByRole("radiogroup", { name: "Режим" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("list", { name: "Аккаунты" })).not.toBeInTheDocument();
   });
 
@@ -142,17 +145,33 @@ describe("SettingsPopover", () => {
       expect(within(dialog).queryByText("Тема")).not.toBeInTheDocument();
     });
 
-    it("saves a provider switch", async () => {
-      const { props, user, dialog } = renderPopover({ tab: "notebook", settings: { ...REAL, provider: "fake" } });
+    it("saves a mode switch", async () => {
+      const { props, user, dialog } = renderPopover({ tab: "mode", settings: TEST });
+      expect(within(dialog).getByRole("radio", { name: /Тестовый/ })).toBeChecked();
       expect(within(dialog).queryByLabelText("Путь к notebooklm")).not.toBeInTheDocument();
 
-      await user.selectOptions(within(dialog).getByRole("combobox", { name: "Провайдер" }), "notebooklm");
+      await user.click(within(dialog).getByRole("radio", { name: /Обычный/ }));
 
-      expect(props.onSave).toHaveBeenCalledWith({ ...REAL });
+      expect(props.onSave).toHaveBeenCalledWith(REAL);
+    });
+
+    it("says what each mode works with", () => {
+      const { dialog } = renderPopover({ tab: "mode" });
+
+      expect(within(dialog).getByRole("radio", { name: /Обычный/ })).toHaveAccessibleName(/Gemini Notebook и Claude Code/);
+      expect(within(dialog).getByRole("radio", { name: /Тестовый/ })).toHaveAccessibleName(/ничего не уходит наружу/);
+    });
+
+    it("holds the mode while something runs and says what", () => {
+      const { dialog } = renderPopover({ tab: "mode", running: "Идёт синхронизация" });
+
+      expect(within(dialog).getByRole("radio", { name: /Обычный/ })).toBeDisabled();
+      expect(within(dialog).getByRole("radio", { name: /Тестовый/ })).toBeDisabled();
+      expect(within(dialog).getByText(/Идёт синхронизация/)).toBeInTheDocument();
     });
 
     it("saves the CLI path on blur, not per keystroke", async () => {
-      const { props, user, dialog } = renderPopover({ tab: "notebook" });
+      const { props, user, dialog } = renderPopover({ tab: "mode" });
 
       await user.type(within(dialog).getByLabelText("Путь к notebooklm"), "C:\\venv\\notebooklm.exe");
       expect(props.onSave).not.toHaveBeenCalled();
@@ -163,7 +182,7 @@ describe("SettingsPopover", () => {
 
     it("keeps a typed CLI path when the popover closes with Escape", async () => {
       let close = () => {};
-      const { props, rendered, user, dialog } = renderPopover({ tab: "notebook", onClose: () => close() });
+      const { props, rendered, user, dialog } = renderPopover({ tab: "mode", onClose: () => close() });
       close = () => rendered.unmount();
 
       await user.type(within(dialog).getByLabelText("Путь к notebooklm"), "C:\\venv\\notebooklm.exe");
@@ -173,18 +192,18 @@ describe("SettingsPopover", () => {
     });
 
     it("locks the form while settings are being written and shows why a write failed", () => {
-      const { dialog } = renderPopover({ tab: "notebook", saving: true, settingsError: "Внутренняя ошибка: настройки не сохранены" });
+      const { dialog } = renderPopover({ tab: "mode", saving: true, settingsError: "Внутренняя ошибка: настройки не сохранены" });
 
-      expect(within(dialog).getByRole("combobox", { name: "Провайдер" })).toBeDisabled();
+      expect(within(dialog).getByRole("radio", { name: /Тестовый/ })).toBeDisabled();
       expect(within(dialog).getByLabelText("Путь к notebooklm")).toBeDisabled();
       expect(within(dialog).getByText("Внутренняя ошибка: настройки не сохранены")).toBeInTheDocument();
     });
 
     it("says settings are loading until they arrive", () => {
-      const { dialog } = renderPopover({ tab: "notebook", settings: null });
+      const { dialog } = renderPopover({ tab: "mode", settings: null });
 
       expect(within(dialog).getByText("Загрузка настроек…")).toBeInTheDocument();
-      expect(within(dialog).queryByRole("combobox", { name: "Провайдер" })).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("radiogroup", { name: "Режим" })).not.toBeInTheDocument();
     });
   });
 
@@ -200,6 +219,49 @@ describe("SettingsPopover", () => {
       await user.click(within(dialog).getByRole("button", { name: "Открыть другую папку…" }));
 
       expect(props.onPickFolder).toHaveBeenCalledTimes(1);
+    });
+
+    it("in the test mode shows the test project, without another folder to open", () => {
+      const { dialog } = renderPopover({ tab: "folder", settings: TEST, root: "C:\\data\\test-project" });
+
+      expect(within(dialog).getByText("Тестовый проект")).toBeInTheDocument();
+      expect(within(dialog).getByText("C:\\data\\test-project")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Открыть другую папку…" })).not.toBeInTheDocument();
+    });
+
+    it("resets the test project only after «Вы точно уверены?»", async () => {
+      const { props, user, dialog } = renderPopover({ tab: "folder", settings: TEST });
+
+      await user.click(within(dialog).getByRole("button", { name: "Сбросить тестовый проект" }));
+      const confirm = screen.getByRole("alertdialog");
+      expect(confirm).toHaveTextContent("Вы точно уверены?");
+      expect(props.onResetTestProject).not.toHaveBeenCalled();
+      await user.click(within(confirm).getByRole("button", { name: "Сбросить" }));
+
+      expect(props.onResetTestProject).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    });
+
+    it("shows why a reset failed", async () => {
+      const { user, dialog } = renderPopover({
+        tab: "folder",
+        settings: TEST,
+        onResetTestProject: vi.fn(async () => {
+          throw { kind: "internal", message: "Внутренняя ошибка: тестовый проект не сброшен: занято" };
+        }),
+      });
+
+      await user.click(within(dialog).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      expect(await within(dialog).findByText("Внутренняя ошибка: тестовый проект не сброшен: занято")).toBeInTheDocument();
+    });
+
+    it("holds the reset while something runs", () => {
+      const { dialog } = renderPopover({ tab: "folder", settings: TEST, running: "Генерируется медиа" });
+
+      expect(within(dialog).getByRole("button", { name: "Сбросить тестовый проект" })).toBeDisabled();
+      expect(within(dialog).getByText(/Генерируется медиа/)).toBeInTheDocument();
     });
 
     it("turns either consent on and off by its own switch", async () => {
@@ -235,7 +297,7 @@ describe("SettingsPopover", () => {
       const { dialog } = renderPopover({ tab: "consents", notebookConsent: null, editModelConsent: null });
 
       expect(within(dialog).queryByRole("switch")).not.toBeInTheDocument();
-      expect(within(dialog).getByText(/Фейковый провайдер ничего не отправляет/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/Тестовый режим ничего не отправляет/)).toBeInTheDocument();
     });
 
     describe("archive", () => {
