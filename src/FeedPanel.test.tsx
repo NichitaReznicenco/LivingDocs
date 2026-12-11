@@ -4,6 +4,7 @@ import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CommandError, DocumentView, FeedItem, MediaFile, MediaState } from "./api";
+import type { ActionSet, Creating } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { Call, callsOf, mockWindow } from "./test-backend";
 
@@ -398,12 +399,17 @@ describe("FeedPanel", () => {
   });
 
   describe("what is running in the chat", () => {
-    it("puts it first, above the days", async () => {
+    it.each<[Creating, string]>([
+      [{ kind: "sum", step: "Блокнот составляет сводку…", startedAt: Date.parse("2026-12-09T14:59:00+02:00") }, "Сводка — Блокнот составляет сводку…"],
+      [{ kind: "report", step: "точные строки", startedAt: null }, "Сверка: точные строки"],
+      [{ kind: "report", step: null, startedAt: Date.parse("2026-12-09T14:59:00+02:00") }, "Сверка…"],
+      [{ kind: "doc", step: "Блокнот пишет план…", startedAt: Date.parse("2026-12-09T14:59:00+02:00") }, "Документ — Блокнот пишет план…"],
+    ])("puts it first, above the days, worded from its kind and step: %o", async (creating, text) => {
       mockFeed(() => [report]);
-      renderPanel({ running: "Сводка — Блокнот составляет сводку…" });
+      renderPanel({ chatActions: { actions: [], creating } });
 
       const line = await screen.findByRole("status");
-      expect(line).toHaveTextContent("Сводка — Блокнот составляет сводку…");
+      expect(line).toHaveTextContent(new RegExp(`^${text}$`));
       const first = document.querySelector(".feed-body")?.firstElementChild;
       expect(first).toBe(line);
     });
@@ -420,13 +426,77 @@ describe("FeedPanel", () => {
     });
   });
 
-  it("hands the slot of the action row out as an element", async () => {
-    mockFeed(() => []);
-    const slot = vi.fn();
-    renderPanel({ actionsSlot: slot });
+  describe("the chat's actions in the row", () => {
+    const ANALYSIS_NO_CONSENT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
+    const SUMMARY_NO_CONSENT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+    const DRAFT_NO_CONSENT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
+    const DRAFT_EMPTY = "Оформлять не из чего: чат пуст.";
+    const chatRow = (held = false, run: () => void = () => {}): ActionSet => ({
+      actions: [
+        { kind: "sum", caption: "Сводка", label: "Сводка", hints: held ? [SUMMARY_NO_CONSENT] : [], disabled: held, run },
+        {
+          kind: "report",
+          caption: "Сверка",
+          label: "Сверка",
+          hints: ["3 вопроса блокноту", ...(held ? [ANALYSIS_NO_CONSENT] : [])],
+          disabled: held,
+          run: () => {},
+        },
+        { kind: "doc", caption: "Док", label: "Документ", hints: held ? [DRAFT_NO_CONSENT, DRAFT_EMPTY] : [], disabled: held, run: () => {} },
+      ],
+      creating: null,
+    });
+    const row = () => document.querySelector<HTMLElement>(".feed-actions")!;
 
-    await screen.findByText(/Здесь появится всё/);
-    expect(slot).toHaveBeenCalledWith(expect.any(HTMLElement));
-    expect(slot.mock.calls[0][0]).toHaveClass("feed-actions-slot");
+    it("draws each action first as a coloured badge with an icon over a short caption, the full name kept for the ear", async () => {
+      mockFeed(() => []);
+      renderPanel({ chatActions: chatRow() });
+      await screen.findByText(/Здесь появится всё/);
+
+      const captions = ["Сводка", "Сверка", "Док"];
+      const tiles = [
+        within(row()).getByRole("button", { name: "Сводка" }),
+        within(row()).getByRole("button", { name: "Сверка" }),
+        within(row()).getByRole("button", { name: "Документ" }),
+      ];
+      tiles.forEach((tile, index) => {
+        expect(tile).toHaveTextContent(new RegExp(`^${captions[index]}$`));
+        expect(tile.getAttribute("title")).toContain(tile.getAttribute("aria-label"));
+        expect(tile.querySelector(".action-badge svg path")).not.toBeNull();
+      });
+      expect(tiles[0]).toHaveClass("action-tile--sum");
+      expect(tiles[1]).toHaveClass("action-tile--report");
+      expect(tiles[2]).toHaveClass("action-tile--doc");
+      expect(within(row()).getAllByRole("button").slice(0, 3)).toEqual(tiles);
+    });
+
+    it("keeps the why-not hints out of the row: visually hidden, still the button's description and in its title", async () => {
+      mockFeed(() => []);
+      renderPanel({ chatActions: chatRow(true) });
+      await screen.findByText(/Здесь появится всё/);
+
+      const hint = within(row()).getByText(DRAFT_EMPTY);
+      expect(hint).toHaveClass("visually-hidden");
+      expect(within(row()).getByText(ANALYSIS_NO_CONSENT)).toHaveClass("visually-hidden");
+      expect(within(row()).getByText(SUMMARY_NO_CONSENT)).toHaveClass("visually-hidden");
+      expect(within(row()).getByText(DRAFT_NO_CONSENT)).toHaveClass("visually-hidden");
+      const draft = within(row()).getByRole("button", { name: "Документ" });
+      expect(draft).toBeDisabled();
+      expect(draft).toHaveAccessibleDescription(expect.stringContaining(DRAFT_EMPTY));
+      expect(draft.getAttribute("title")).toContain(DRAFT_EMPTY);
+      expect(within(row()).getByRole("button", { name: "Сверка" }).getAttribute("title")).toContain("3 вопроса блокноту");
+      expect(within(row()).getByRole("button", { name: "Сводка" }).getAttribute("title")).toContain(SUMMARY_NO_CONSENT);
+    });
+
+    it("starts an action through its run", async () => {
+      mockFeed(() => []);
+      const run = vi.fn();
+      const user = userEvent.setup();
+      renderPanel({ chatActions: chatRow(false, run) });
+
+      await user.click(await within(row()).findByRole("button", { name: "Сводка" }));
+
+      expect(run).toHaveBeenCalledTimes(1);
+    });
   });
 });

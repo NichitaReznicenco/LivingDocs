@@ -2624,10 +2624,6 @@ button.tree-open:hover {
   border-bottom: 1px solid var(--border);
 }
 
-.feed-actions-slot {
-  display: contents;
-}
-
 .feed-actions .hint:not(.visually-hidden) {
   grid-column: 1 / -1;
   margin: 0;

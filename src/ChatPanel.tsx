@@ -1,5 +1,4 @@
-import { FormEvent, Fragment, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { FormEvent, Fragment, KeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AnswerSource,
@@ -37,11 +36,11 @@ import {
   writeDraft,
   writeEdits,
 } from "./api";
-import { ActionTile } from "./ActionTile";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
+import { ActionSet, Creating, NO_ACTIONS } from "./feedActions";
 import {
   KIND_NAMES,
   LAYER_MISSING,
@@ -77,9 +76,11 @@ type Turn = {
   askedOf: string;
   wait: string;
 } & (
-  | { state: "pending" }
+  | { state: "pending"; startedAt: number }
   | Outcome
 );
+
+type PendingTurn = Turn & { state: "pending" };
 
 const PROVIDER_NAMES: Record<Settings["provider"], string> = {
   fake: "Фейковый",
@@ -102,6 +103,7 @@ const DRAFT_NO_CONSENT_ID = "draft-no-consent";
 const DRAFT_EMPTY_ID = "draft-empty";
 const ANALYSIS_SLOT_LABEL = "Сверка";
 const DRAFT_SLOT_LABEL = "Документ";
+const DRAFT_CAPTION = "Док";
 const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
 const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
 const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
@@ -654,10 +656,10 @@ type Draftable = { state: "loading" } | { state: "listed"; paths: string[] } | {
 type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
 
 /**
- * A running analysis: its step as the app words it, null until the first poll answers, and whether it was found
- * running rather than started here.
+ * A running analysis: its step as the app words it, null until the first poll answers, whether it was found
+ * running rather than started here, and when it was started here (null when found running).
  */
-type RunningAnalysis = { step: string | null; resumed: boolean };
+type RunningAnalysis = { step: string | null; resumed: boolean; startedAt: number | null };
 
 /** Running analyses by the folder they run for, so a refused try in one folder leaves another's alone. */
 type RunningByFolder = Record<string, RunningAnalysis>;
@@ -684,9 +686,9 @@ function without(running: RunningByFolder, folder: string): RunningByFolder {
  * document written into the project. `syncing` is the knowledge being updated: a question still goes, the app waits
  * for the sync itself. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
  * `onAskEditModelConsent` and runs only on a yes.
- * With `actionsSlot`, the analysis (named «Сверка»), the summary and the document («Документ») are drawn into that
- * element, the feed's row of actions; `onRunning` hears the line of what the chat is generating now, or null, and
- * `onCreated` hears of every summary, analysis and document that was made.
+ * With `onActions`, the summary, the analysis (named «Сверка») and the document («Документ») are not drawn here: the
+ * window hears them as actions of the feed's row, with what the chat is creating now, and starts them through their
+ * `run`. `onCreated` hears of every summary, analysis and document that was made.
  */
 export function ChatPanel({
   root,
@@ -702,8 +704,7 @@ export function ChatPanel({
   onShowFile,
   onChatChanged,
   reread = 0,
-  actionsSlot = null,
-  onRunning,
+  onActions,
   onCreated,
   onLoginRequired,
   loginRestored = 0,
@@ -721,8 +722,7 @@ export function ChatPanel({
   onShowFile?: (path: string) => void;
   onChatChanged?: (chat: string, panelOpen: boolean) => void;
   reread?: number;
-  actionsSlot?: HTMLElement | null;
-  onRunning?: (text: string | null) => void;
+  onActions?: (set: ActionSet) => void;
   onCreated?: () => void;
   /** A question met an expired login the app could not repair: the window asks the person to log in. */
   onLoginRequired?: () => void;
@@ -755,6 +755,7 @@ export function ChatPanel({
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [draftWait, setDraftWait] = useState(DRAFT_WAIT);
+  const [draftStartedAt, setDraftStartedAt] = useState(0);
   const [shownDraft, setShownDraft] = useState<ShownDraft | null>(null);
   const [draftable, setDraftable] = useState<Draftable>({ state: "loading" });
   /** The folder edits are being proposed for: its run neither shows nor holds anything in another folder. */
@@ -830,24 +831,64 @@ export function ChatPanel({
   const draftDescription =
     [consentMissing && DRAFT_NO_CONSENT_ID, project !== "" && !discussed && DRAFT_EMPTY_ID].filter(Boolean).join(" ") ||
     undefined;
-  const pendingSummary = shownTurns.find((turn) => turn.kind === "summary" && turn.state === "pending");
-  const runningLine = analyzing
-    ? shownRunning?.step == null
-      ? `${ANALYSIS_SLOT_LABEL}…`
-      : `${ANALYSIS_SLOT_LABEL}: ${shownRunning.step}`
-    : pendingSummary
-      ? `${SUMMARY_LABEL} — ${pendingSummary.wait}`
-      : drafting
-        ? `${DRAFT_SLOT_LABEL} — ${draftWait}`
-        : null;
-  const reportRunning = useRef(onRunning);
-  reportRunning.current = onRunning;
+  const pendingSummary = shownTurns.find(
+    (turn): turn is PendingTurn => turn.kind === "summary" && turn.state === "pending",
+  );
+  const creatingNow: Creating | null =
+    shownRunning !== null
+      ? { kind: "report", step: shownRunning.step, startedAt: shownRunning.startedAt }
+      : pendingSummary !== undefined
+        ? { kind: "sum", step: pendingSummary.wait, startedAt: pendingSummary.startedAt }
+        : drafting
+          ? { kind: "doc", step: draftWait, startedAt: draftStartedAt }
+          : null;
+  /** Kept while its fields stay, so the analysis's poll each second does not tell the window again. */
+  const creating = useMemo(() => creatingNow, [creatingNow?.kind, creatingNow?.step, creatingNow?.startedAt]);
+  const chatEmpty = project !== "" && !discussed;
+  /** The row's actions start through these, so a `run` the window keeps always reaches the panel as it is now. */
+  const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {} });
+  runs.current = { sum: () => void summarize(), report: () => void analyze(), doc: openDraftForm };
+  const actionSet = useMemo(
+    (): ActionSet => ({
+      actions: [
+        {
+          kind: "sum",
+          caption: SUMMARY_LABEL,
+          label: SUMMARY_LABEL,
+          hints: consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : [],
+          disabled: !canSummarize,
+          run: () => runs.current.sum(),
+        },
+        {
+          kind: "report",
+          caption: ANALYSIS_SLOT_LABEL,
+          label: ANALYSIS_SLOT_LABEL,
+          hints: [ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])],
+          disabled: !canAnalyze,
+          run: () => runs.current.report(),
+        },
+        {
+          kind: "doc",
+          caption: DRAFT_CAPTION,
+          label: DRAFT_SLOT_LABEL,
+          hints: [...(consentMissing ? [DRAFT_NO_CONSENT_TEXT] : []), ...(chatEmpty ? [DRAFT_EMPTY_TEXT] : [])],
+          disabled: !canDraft,
+          run: () => runs.current.doc(),
+        },
+      ],
+      creating,
+    }),
+    [canSummarize, canAnalyze, canDraft, consentMissing, chatEmpty, creating],
+  );
+  const inRow = onActions !== undefined;
+  const reportActions = useRef(onActions);
+  reportActions.current = onActions;
+  useEffect(() => {
+    reportActions.current?.(actionSet);
+  }, [actionSet]);
+  useEffect(() => () => reportActions.current?.(NO_ACTIONS), []);
   const reportCreated = useRef(onCreated);
   reportCreated.current = onCreated;
-  useEffect(() => {
-    reportRunning.current?.(runningLine);
-  }, [runningLine]);
-  useEffect(() => () => reportRunning.current?.(null), []);
   const editsElapsed = useElapsedSeconds(proposing);
   const editsSpendSubscription = provider === "notebooklm";
   const editsDescription =
@@ -907,7 +948,7 @@ export function ChatPanel({
         if (cancelled || analysisStarts.current !== startsAtOpen) return;
         if (found.state === "running") {
           setRunning((current) =>
-            project in current ? current : { ...current, [project]: { step: found.step, resumed: true } },
+            project in current ? current : { ...current, [project]: { step: found.step, resumed: true, startedAt: null } },
           );
         } else if (found.state === "failed") {
           setStopped(found);
@@ -1037,7 +1078,7 @@ export function ChatPanel({
     setEditsFailure(null);
     setTurns((current) => [
       ...current,
-      { id, kind, project, question: shown, askedOf: askedOf(project, provider), wait, state: "pending" },
+      { id, kind, project, question: shown, askedOf: askedOf(project, provider), wait, state: "pending", startedAt: Date.now() },
     ]);
     try {
       settle(id, await run(id));
@@ -1153,7 +1194,7 @@ export function ChatPanel({
     const startedFor = project;
     analysisStarts.current++;
     setStopped(null);
-    setRunning((current) => ({ ...current, [startedFor]: { step: null, resumed: false } }));
+    setRunning((current) => ({ ...current, [startedFor]: { step: null, resumed: false, startedAt: Date.now() } }));
     try {
       await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
         const saved = await analyzeProject(startedFor);
@@ -1192,6 +1233,7 @@ export function ChatPanel({
     if (path === "") return;
     const draftedFor = project;
     setDrafting(true);
+    setDraftStartedAt(Date.now());
     setDraftWait(DRAFT_WAIT);
     setDraftForm({ path: draftForm.path, failure: null });
     const stopWatching = watchDiscussionStep(draftedFor, (step) => setDraftWait(draftWaitAt(step)));
@@ -1368,41 +1410,28 @@ export function ChatPanel({
     setOpened(null);
   }
 
-  const hintClass = actionsSlot ? "hint visually-hidden" : "hint";
-  const analysisAction =
-    shownRunning && !actionsSlot ? (
-      <p role="status" className="analysis-step">
-        {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
-      </p>
-    ) : actionsSlot ? (
-      <ActionTile
-        kind="report"
-        caption={ANALYSIS_SLOT_LABEL}
-        label={ANALYSIS_SLOT_LABEL}
-        hints={[ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])]}
-        describedBy={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-        disabled={!canAnalyze}
-        onClick={() => void analyze()}
-      />
-    ) : (
-      <button
-        type="button"
-        className="chat-prepared-button"
-        disabled={!canAnalyze}
-        aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-        onClick={() => void analyze()}
-      >
-        {ANALYSIS_LABEL}
-      </button>
-    );
   const analysis = (
     <Fragment key="analysis">
-      {analysisAction}
-      <p id={ANALYSIS_COST_ID} className={`chat-prepared-note${actionsSlot ? " visually-hidden" : ""}`}>
+      {shownRunning ? (
+        <p role="status" className="analysis-step">
+          {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
+        </p>
+      ) : (
+        <button
+          type="button"
+          className="chat-prepared-button"
+          disabled={!canAnalyze}
+          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
+          onClick={() => void analyze()}
+        >
+          {ANALYSIS_LABEL}
+        </button>
+      )}
+      <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
         {ANALYSIS_COST_TEXT}
       </p>
       {consentMissing && (
-        <p id={ANALYSIS_NO_CONSENT_ID} className={hintClass}>
+        <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
           {ANALYSIS_NO_CONSENT_TEXT}
         </p>
       )}
@@ -1410,29 +1439,17 @@ export function ChatPanel({
   );
   const summary = (
     <Fragment key="summary">
-      {actionsSlot ? (
-        <ActionTile
-          kind="sum"
-          caption={SUMMARY_LABEL}
-          label={SUMMARY_LABEL}
-          hints={consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : []}
-          describedBy={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-          disabled={!canSummarize}
-          onClick={() => void summarize()}
-        />
-      ) : (
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canSummarize}
-          aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-          onClick={() => void summarize()}
-        >
-          {SUMMARY_LABEL}
-        </button>
-      )}
+      <button
+        type="button"
+        className="chat-prepared-button"
+        disabled={!canSummarize}
+        aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
+        onClick={() => void summarize()}
+      >
+        {SUMMARY_LABEL}
+      </button>
       {consentMissing && (
-        <p id={SUMMARY_NO_CONSENT_ID} className={hintClass}>
+        <p id={SUMMARY_NO_CONSENT_ID} className="hint">
           {SUMMARY_NO_CONSENT_TEXT}
         </p>
       )}
@@ -1440,40 +1457,29 @@ export function ChatPanel({
   );
   const draft = (
     <Fragment key="draft">
-      {actionsSlot ? (
-        <ActionTile
-          kind="doc"
-          caption="Док"
-          label={DRAFT_SLOT_LABEL}
-          hints={[...(consentMissing ? [DRAFT_NO_CONSENT_TEXT] : []), ...(project !== "" && !discussed ? [DRAFT_EMPTY_TEXT] : [])]}
-          describedBy={draftDescription}
-          disabled={!canDraft}
-          onClick={openDraftForm}
-        />
-      ) : (
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canDraft}
-          aria-describedby={draftDescription}
-          onClick={openDraftForm}
-        >
-          {DRAFT_LABEL}
-        </button>
-      )}
+      <button
+        type="button"
+        className="chat-prepared-button"
+        disabled={!canDraft}
+        aria-describedby={draftDescription}
+        onClick={openDraftForm}
+      >
+        {DRAFT_LABEL}
+      </button>
       {consentMissing && (
-        <p id={DRAFT_NO_CONSENT_ID} className={hintClass}>
+        <p id={DRAFT_NO_CONSENT_ID} className="hint">
           {DRAFT_NO_CONSENT_TEXT}
         </p>
       )}
-      {project !== "" && !discussed && (
-        <p id={DRAFT_EMPTY_ID} className={hintClass}>
+      {chatEmpty && (
+        <p id={DRAFT_EMPTY_ID} className="hint">
           {DRAFT_EMPTY_TEXT}
         </p>
       )}
     </Fragment>
   );
-  const actions = actionsSlot ? [summary, analysis, draft] : [analysis, summary, draft];
+  /** Drawn here only when no window takes them into the feed's row. */
+  const actions = inRow ? null : [analysis, summary, draft];
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">
@@ -1531,7 +1537,7 @@ export function ChatPanel({
         )}
       </div>
       <div className="chat-prepared">
-        {actionsSlot ? createPortal(actions, actionsSlot) : actions}
+        {actions}
         {starting ? (
           <div role="group" aria-label="С чего начать" className="chat-starters">
             <button
