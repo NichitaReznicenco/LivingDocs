@@ -2407,7 +2407,10 @@ mod tests {
 
         let root = state.open_test_project().unwrap();
         assert_eq!(root, data.path().join("test-project"));
-        assert!(root.join("docs/client/features/F-001-orders.md").is_file());
+        assert!(
+            root.join("docs/client/features/F-001-order-at-counter.md")
+                .is_file()
+        );
         fs::write(root.join("README.md"), "мой текст").unwrap();
         state.open_test_project().unwrap();
 
