@@ -1,6 +1,6 @@
 # 076: Нечитаемый ответ продления входа — сбой, а не истёкший вход
 
-Status: todo
+Status: done — ветка fix/login-question-not-lost
 Spec: ../specs/login-always-ready.md
 Blocked by: —
 Touches: core/notebook_login
@@ -14,8 +14,8 @@ Triage: ready-for-agent
 **Критерии готовности:**
 
 - [x] Решение записано в spec `login-always-ready.md` (Р4) с причиной
-- [ ] Шаг продления следует решению Р4-Б — тесты `NotebookLogin` на фикстурах: не-JSON, строка перед JSON, JSON без `verified`
-- [ ] Живые ответы (`verified: true`, `verified: false`, обёртка `AUTH_*`) понимаются как сейчас — существующие тесты зелёные без правки ожиданий
+- [x] Шаг продления следует решению Р4-Б — тесты `NotebookLogin` на фикстурах: не-JSON, строка перед JSON, JSON без `verified`
+- [x] Живые ответы (`verified: true`, `verified: false`, обёртка `AUTH_*`) понимаются как сейчас — существующие тесты зелёные без правки ожиданий
 
 ## Бриф для агента
 
@@ -42,12 +42,24 @@ Triage: ready-for-agent
 - Шаг keepalive в `AppState` перезаходит только на `KeepAlive::Expired`; остальные исходы ждут следующего тика.
 
 **Критерии приёмки:**
-- [ ] Код 0, stdout не JSON → `KeepAlive::Failed` с причиной, в которой виден ответ CLI.
-- [ ] Код 0, строка-предупреждение перед JSON с `"verified": true` → `KeepAlive::Failed`: JSON из смешанного вывода не выделяется.
-- [ ] Код 0, JSON без ключа `verified` → `KeepAlive::Failed`.
-- [ ] Код 0, `"verified": false` → `KeepAlive::Expired`, как сейчас.
-- [ ] Код не 0 с обёрткой `AUTH_*` → `KeepAlive::Expired`, как сейчас.
+- [x] Код 0, stdout не JSON → `KeepAlive::Failed` с причиной, в которой виден ответ CLI.
+- [x] Код 0, строка-предупреждение перед JSON с `"verified": true` → `KeepAlive::Failed`: JSON из смешанного вывода не выделяется.
+- [x] Код 0, JSON без ключа `verified` → `KeepAlive::Failed`.
+- [x] Код 0, `"verified": false` → `KeepAlive::Expired`, как сейчас.
+- [x] Код не 0 с обёрткой `AUTH_*` → `KeepAlive::Expired`, как сейчас.
 
 **Вне рамок:**
 - Разбор ответа восстановления `restore` (`--allow-headless`): у него та же проверка `verified`, но другой исход; если решение Б распространится и на него, это оговаривается в spec отдельно.
 - Частота продления и решение keepalive по времени.
+
+## План
+
+- **Base:** `fix/login-question-not-lost` @ `ef1423a` (078 поверх `origin/main` `5de6921`), worktree `D:\LivingDocs-078`; ветку вливает сессия тикета 077 в общий PR 076–078.
+- **Seams:** `NotebookLogin::keep_alive()` через `LoginRunner` со сценарием ответов (`ScriptedLogin` в `crates/livingdocs-core/tests/notebook_login.rs`).
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Тесты: код 0 и stdout не JSON; строка-предупреждение перед JSON с `"verified": true`; JSON без `verified` → `KeepAlive::Failed` с причиной «notebooklm вернул неожиданный ответ (код выхода 0): <последняя строка stdout>» | `crates/livingdocs-core/tests/notebook_login.rs` | `bash ~/.claude/scripts/test-slot.sh -- cargo test -p livingdocs-core --test notebook_login -j 1` → FAIL: `left: Expired`, `right: Failed { … }` в трёх тестах |
+| 2 | `keep_alive` при коде 0: `verified: true` → `Kept`, `verified: false` → `Expired`, иначе `Failed { reason: unreadable(&output) }` | `crates/livingdocs-core/src/notebook_login.rs` | то же → PASS, включая прежние `verified: false` и `AUTH_*` без правки ожиданий |
+
+**Итоговая проверка:** `cargo fmt --all -- --check`; `cargo clippy -p livingdocs-core --all-targets -- -D warnings`; `cargo test -p livingdocs-core --test notebook_login` и `--test keepalive` через очередь → 0 failures. Полный `cargo test --workspace` — на общей ветке после слияния с 077.
