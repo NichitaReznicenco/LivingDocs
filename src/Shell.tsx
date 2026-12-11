@@ -28,7 +28,8 @@ import { ChatList } from "./ChatList";
 import { ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { FeedPanel } from "./FeedPanel";
-import { KnowledgeStatus } from "./KnowledgeStatus";
+import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
+import { LoginOutcome, Reopened, Startup, WithoutNotebook } from "./Startup";
 import { FocusRequest, ProjectFiles } from "./ProjectFiles";
 import { SettingsPopover, SettingsTab } from "./SettingsPopover";
 import { useVisibleTheme } from "./theme";
@@ -376,10 +377,26 @@ function useChats(root: string, provider: Settings["provider"] | null) {
   const moved = setAside?.root === root && setAside.provider === provider ? setAside.path : null;
   return { id: current?.id ?? null, openId, title, refresh, failure, moved, bump, select, deleted, startOver };
 }
-function profileState(found: Accounts | null): string {
-  if (found === null) return "проверяю аккаунты…";
+const WITHOUT_NOTEBOOK: ReadonlySet<LoginOutcome> = new Set<WithoutNotebook>(["expired", "unchecked", "not_installed"]);
+
+const isWithoutNotebook = (login: LoginOutcome | null): login is WithoutNotebook => login !== null && WITHOUT_NOTEBOOK.has(login);
+
+type Profile = "checking" | "ready" | "needs_login" | "expired";
+
+const PROFILE_TEXT: Record<Profile, string> = {
+  checking: "проверяю аккаунты…",
+  ready: "аккаунты подключены",
+  needs_login: "нужен вход",
+  expired: "вход истёк",
+};
+
+/** A window gone on without the notebook says so first, whatever the saved cookies suggest. */
+function profileState(found: Accounts | null, login: LoginOutcome | null): Profile {
+  if (login === "expired") return "expired";
+  if (isWithoutNotebook(login)) return "needs_login";
+  if (found === null) return "checking";
   const notebookReady = found.notebook.state !== "unknown";
-  return notebookReady && found.claude_code.state === "found" ? "аккаунты подключены" : "нужен вход";
+  return notebookReady && found.claude_code.state === "found" ? "ready" : "needs_login";
 }
 
 /**
@@ -397,11 +414,17 @@ export function Shell() {
   const notebookKnown = !notebook.needed || notebook.consent !== null;
   const sendAllowed = !notebook.needed || notebook.consent?.allowed === true;
   const refused = notebook.needed && notebook.consent?.answered === true && !notebook.consent.allowed;
-  const knowledge = useKnowledge(root, settings !== null && notebookKnown, provider, sendAllowed);
-  const shownStatus: Status | null =
-    notebook.needed && notebook.consent?.allowed === false
-      ? { state: "not_sent", summary: knowledge?.summary ?? null, error: null, finished_at: knowledge?.finished_at ?? null }
-      : knowledge;
+  /** Null until the startup screen is through; the project opens only once the login is known not to be expired. */
+  const [login, setLogin] = useState<LoginOutcome | null>(null);
+  const [loginAgain, setLoginAgain] = useState<Reopened>(null);
+  if (login === null && provider === "fake") setLogin("not_needed");
+  const loginPassed = login !== null && !isWithoutNotebook(login);
+  const knowledge = useKnowledge(root, settings !== null && notebookKnown && loginPassed, provider, sendAllowed);
+  const shownStatus: ShownStatus | null = isWithoutNotebook(login)
+    ? { state: login === "expired" ? "login_expired" : "login_needed", summary: null, error: null, finished_at: null }
+    : notebook.needed && notebook.consent?.allowed === false
+        ? { state: "not_sent", summary: knowledge?.summary ?? null, error: null, finished_at: knowledge?.finished_at ?? null }
+        : knowledge;
 
   const [leftOpen, setLeftOpen] = useStoredOpen(LEFT_OPEN_KEY);
   const [rightOpen, setRightOpen] = useStoredOpen(RIGHT_OPEN_KEY);
@@ -538,6 +561,26 @@ export function Shell() {
   const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
   const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
   const toggleSettings = () => (settingsTab === null ? openSettings("profile") : setSettingsTab(null));
+  const shownProfile = profileState(foundAccounts, login);
+
+  if ((login === null && settingsError === null) || loginAgain !== null) {
+    return (
+      <Startup
+        provider={provider}
+        reopened={loginAgain}
+        onDone={(outcome) => {
+          setLogin(outcome);
+          setLoginAgain(null);
+        }}
+      />
+    );
+  }
+
+  /** Without `notebooklm` no login helps: the header leads to where its path is set. */
+  function backToLogin() {
+    if (login === "not_installed") openSettings("notebook");
+    else if (login === "expired" || login === "unchecked") setLoginAgain(login);
+  }
 
   return (
     <div className="shell">
@@ -637,8 +680,8 @@ export function Shell() {
             </span>
             <span className="profile-text">
               <span className="profile-name">Мой профиль</span>
-              <span className={`profile-state${profileState(foundAccounts) === "нужен вход" ? " profile-state--warn" : ""}`}>
-                {profileState(foundAccounts)}
+              <span className={`profile-state${shownProfile === "needs_login" || shownProfile === "expired" ? " profile-state--warn" : ""}`}>
+                {PROFILE_TEXT[shownProfile]}
               </span>
             </span>
           </button>
@@ -668,7 +711,7 @@ export function Shell() {
               Открыть папку проекта…
             </button>
           ) : (
-            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} />
+            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} onLogin={backToLogin} />
           )}
         </header>
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>

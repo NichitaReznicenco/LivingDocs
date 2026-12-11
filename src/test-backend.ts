@@ -50,6 +50,7 @@ export const WINDOW: Handlers = {
   open_project: () => FRESH,
   knowledge_status: () => FRESH,
   accounts: () => SIGNED_IN,
+  check_login: () => ({ state: "signed_in", email: "me@example.com" }),
   project_files: () => [],
   chats: () => [FIRST_CHAT],
   create_chat: () => FIRST_CHAT,

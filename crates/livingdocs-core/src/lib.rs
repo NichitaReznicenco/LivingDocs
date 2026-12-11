@@ -21,6 +21,7 @@ mod job;
 pub mod manifest;
 mod materials;
 pub mod media;
+pub mod notebook_login;
 pub mod notebooklm_provider;
 pub mod package;
 pub mod pdf;

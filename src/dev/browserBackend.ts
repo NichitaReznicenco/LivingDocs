@@ -397,6 +397,10 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     knowledge_status: ({ root }) => status(root as string),
     accounts,
+    check_login: () =>
+      settings.provider === "fake" ? { state: "not_needed" } : { state: "signed_in", email: "demo@example.com" },
+    restore_login: () => (settings.provider === "fake" ? { state: "not_needed" } : { state: "restored" }),
+    log_in_notebook: () => (settings.provider === "fake" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
