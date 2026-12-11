@@ -731,8 +731,10 @@ export function ChatPanel({
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
-  /** The question refused for the login, sent again once the login is made. */
-  const waitingForLogin = useRef<string | null>(null);
+  /** The question refused for the login and the `loginRestored` it met: sent again once a later login is made. */
+  const waitingForLogin = useRef<{ asked: string; since: number } | null>(null);
+  const loginRestoredNow = useRef(loginRestored);
+  loginRestoredNow.current = loginRestored;
   /** The task typed on the chip of an empty chat; null while its field is folded. */
   const [task, setTask] = useState<string | null>(null);
   const taskChip = useRef<HTMLButtonElement>(null);
@@ -1095,6 +1097,7 @@ export function ChatPanel({
     event.preventDefault();
     const asked = question.trim();
     if (asked === "" || !canAsk) return;
+    if (waitingForLogin.current?.asked === asked) waitingForLogin.current = null;
     setQuestion("");
     await askQuestion(asked);
   }
@@ -1116,7 +1119,7 @@ export function ChatPanel({
           setQuestion((typed) => (typed === "" ? asked : typed));
         }
         if (loginRequired) {
-          waitingForLogin.current = asked;
+          waitingForLogin.current = { asked, since: loginRestoredNow.current };
           onLoginRequired?.();
         }
         throw failure;
@@ -1125,13 +1128,18 @@ export function ChatPanel({
     rereadIfDeferred(askedFor);
   }
 
+  /** After a later login the refused question goes once the chat can ask; until then its text stays in the box. */
   useEffect(() => {
-    const waiting = waitingForLogin.current;
-    if (loginRestored === 0 || waiting === null) return;
+    const refused = waitingForLogin.current;
+    if (refused === null || loginRestored <= refused.since) return;
+    if (!canAsk) {
+      setQuestion((typed) => (typed === "" ? refused.asked : typed));
+      return;
+    }
     waitingForLogin.current = null;
-    setQuestion((typed) => (typed === waiting ? "" : typed));
-    void askQuestion(waiting);
-  }, [loginRestored]);
+    setQuestion((typed) => (typed === refused.asked ? "" : typed));
+    void askQuestion(refused.asked);
+  }, [loginRestored, canAsk]);
 
   /** Kept in the discussion as a question's answer is, so it shares the guard against reads that overlap it. */
   async function summarize() {
