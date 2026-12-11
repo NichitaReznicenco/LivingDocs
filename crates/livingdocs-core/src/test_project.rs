@@ -56,6 +56,18 @@ const CODE_CASH_ONLY: &str =
 const CLIENT_NO_DELIVERY: &str = "У кофейни нет курьеров, гости забирают заказ сами";
 const CODE_DELIVERY: &str =
     "export function deliver(order: Order, address: string, distanceKm: number): Delivery {";
+/// The whole of `src/delivery.ts`, which the edit on delivery takes away.
+const CODE_DELIVERY_FILE: &str = "// Delivery of an order to the guest's address, with a fee by distance.\n\
+     \n\
+     import type { Order } from \"./orders\";\n\
+     \n\
+     const FEE_PER_KM = 40;\n\
+     \n\
+     export type Delivery = { orderId: number; address: string; fee: number };\n\
+     \n\
+     export function deliver(order: Order, address: string, distanceKm: number): Delivery {\n  \
+     return { orderId: order.id, address, fee: Math.ceil(distanceKm) * FEE_PER_KM };\n\
+     }";
 const CODE_TIPS: &str = "export function withTip(total: number, percent: number): number {";
 const DOCS_MODULES: &str = "| `payment` | Оплата заказа |";
 
@@ -187,11 +199,14 @@ pub static PREPARED_ANSWERS: PreparedAnswers = PreparedAnswers {
             )],
         },
     ],
+    summary_without_report: NO_ANALYSIS_YET,
 };
 
 /// What the test mode's edit model proposes on the test project: the discount brought to the
-/// client's word in the architecture and the code, then one edit into the client's originals and
-/// one on a line long gone, so that both kinds of refusal show.
+/// client's word in the architecture and the code, payment by card added, delivery taken away as
+/// out of scope and the tips module written into the architecture, which leaves the client to
+/// decide on tips; then one edit into the client's originals and one on a line long gone, so that
+/// both kinds of refusal show.
 pub static PREPARED_EDITS: &[PreparedEdit] = &[
     PreparedEdit {
         path: "docs/architecture.md",
@@ -212,6 +227,29 @@ pub static PREPARED_EDITS: &[PreparedEdit] = &[
         rationale: "Скидка постоянному гостю — 10% (REQ-005)",
     },
     PreparedEdit {
+        path: "src/payment.ts",
+        old_text: CODE_CASH_ONLY,
+        new_text: "export type Payment = { orderId: number; method: \"cash\" | \"card\"; amount: number; change: number };\n\
+                   \n\
+                   export function payByCard(order: Order, terminal: (sum: number) => void): Payment {\n  \
+                   terminal(order.total);\n  \
+                   return { orderId: order.id, method: \"card\", amount: order.total, change: 0 };\n\
+                   }",
+        rationale: "Оплата картой через терминал у стойки (REQ-007)",
+    },
+    PreparedEdit {
+        path: "src/delivery.ts",
+        old_text: CODE_DELIVERY_FILE,
+        new_text: "// Delivery is out of scope (OUT-01): guests take their orders at the counter.",
+        rationale: "Доставку заказчик вынес за рамки (OUT-01)",
+    },
+    PreparedEdit {
+        path: "docs/architecture.md",
+        old_text: DOCS_MODULES,
+        new_text: "| `payment` | Оплата заказа наличными и картой |\n| `tips` | Чаевые бариста сверх заказа |",
+        rationale: "Записать в архитектуру модуль чаевых, который есть в коде",
+    },
+    PreparedEdit {
         path: "docs/client/originals/brief.md",
         old_text: "Скидку 10% нашим постоянным гостям",
         new_text: "Скидку 10% нашим постоянным гостям с шестого заказа",
@@ -224,6 +262,16 @@ pub static PREPARED_EDITS: &[PreparedEdit] = &[
         rationale: "Записать размер скидки в спеке",
     },
 ];
+
+/// The summary's section on mismatches while the analysis has not run yet, as the real notebook
+/// is asked to put it.
+const NO_ANALYSIS_YET: PreparedSection = PreparedSection {
+    heading: "Что расходится",
+    points: &[point(
+        "Сверки ещё не было: отчёта о несоответствиях нет. Нажмите «Сверка», чтобы найти, где документация заказчика, техническая документация и код говорят разное.",
+        &[],
+    )],
+};
 
 /// A line of the analysis's report on the discount, which the summary cites as its ground.
 const REPORT_DISCOUNT: &str =

@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::built_at;
-use livingdocs_core::analysis::{Item, Layer, MismatchReport, PairState, Place, analyze_project};
+use livingdocs_core::analysis::{
+    Item, Layer, MismatchKind, MismatchReport, PairState, Place, analyze_project,
+};
 use livingdocs_core::discussion::{FileDiscussionStore, create_chat, summarize_project};
 use livingdocs_core::edits::{EditDecisions, EditState, propose_edits, write_accepted};
 use livingdocs_core::fake_edit_model::FakeEditModel;
@@ -314,7 +316,7 @@ fn the_summary_names_the_planted_mismatches_and_cites_the_report() {
 }
 
 #[test]
-fn the_prepared_edits_fix_the_discount_and_show_two_refusals() {
+fn the_prepared_edits_leave_only_what_the_client_decides_and_show_two_refusals() {
     let (dir, root) = unpacked();
     let store = FileManifestStore::new(dir.path().join("manifests"));
     let discussions = FileDiscussionStore::new(dir.path().join("discussions"));
@@ -349,28 +351,76 @@ fn the_prepared_edits_fix_the_discount_and_show_two_refusals() {
         .iter()
         .filter(|edit| matches!(edit.state, EditState::Stale { .. }))
         .count();
-    assert_eq!(fit.len(), 3, "{proposal:?}");
+    assert_eq!(fit.len(), 6, "{proposal:?}");
     assert_eq!(refused, ["docs/client/originals/brief.md"], "{proposal:?}");
     assert_eq!(stale, 1, "{proposal:?}");
+    assert!(
+        proposal.edits.iter().all(|edit| edit.overlaps.is_empty()),
+        "{proposal:?}"
+    );
 
     let decisions = EditDecisions {
         accepted: fit,
         rejected: Vec::new(),
     };
     let written = write_accepted(&root, &proposal, &decisions, &store, &chat, built_at()).unwrap();
-    assert_eq!(written.counts.written, 3, "{written:?}");
+    assert_eq!(written.counts.written, 6, "{written:?}");
+    let payment = fs::read_to_string(root.join("src/payment.ts")).unwrap();
+    assert!(payment.contains("export function payByCard("), "{payment}");
 
     let report = analyzed(&root, &provider, &store);
     assert_eq!(
         pair(&report, Layer::Client, Layer::TechDocs),
         &PairState::NoMismatches
     );
-    let client_and_code = items(pair(&report, Layer::Client, Layer::Code));
+    assert_eq!(
+        pair(&report, Layer::TechDocs, Layer::Code),
+        &PairState::NoMismatches
+    );
+    let left: Vec<_> = items(pair(&report, Layer::Client, Layer::Code))
+        .iter()
+        .map(|item| item.kind)
+        .collect();
+    assert_eq!(left, [Some(MismatchKind::Unrequested)]);
+}
+
+#[test]
+fn a_summary_before_any_analysis_says_there_was_none() {
+    let (dir, root) = unpacked();
+    let store = FileManifestStore::new(dir.path().join("manifests"));
+    let discussions = FileDiscussionStore::new(dir.path().join("discussions"));
+    let provider = prepared();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    let chat = create_chat(&root, &discussions, built_at()).unwrap().id;
+
+    let summary = summarize_project(
+        &root,
+        &provider,
+        &store,
+        &discussions.chat(&chat),
+        built_at(),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    let text = &summary.answer.answer;
+    let mismatches = text
+        .split("## Что расходится")
+        .nth(1)
+        .and_then(|rest| rest.split("## ").next())
+        .unwrap_or_else(|| panic!("no «Что расходится» in {text}"));
+    assert!(mismatches.contains("Сверки ещё не было"), "{mismatches}");
+    assert!(mismatches.contains("«Сверка»"), "{mismatches}");
+    assert!(!mismatches.contains("15%"), "{mismatches}");
+    assert!(text.contains("## Что просили"), "{text}");
     assert!(
-        client_and_code
+        summary
+            .answer
+            .citations
             .iter()
-            .all(|item| !item.text.contains("скидк")),
-        "{client_and_code:?}"
+            .all(|citation| citation.report.is_none()),
+        "{:?}",
+        summary.answer.citations
     );
 }
 

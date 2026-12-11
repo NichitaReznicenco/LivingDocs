@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::analysis::{self, Layer, MismatchKind};
-use crate::discussion::SUMMARY_TASK;
+use crate::discussion::{NO_ANALYSIS, SUMMARY_TASK};
 use crate::draft_plan::PLAN_REPLY;
 use crate::provider::{
     Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
@@ -63,6 +63,8 @@ pub struct FakeProvider {
 pub struct PreparedAnswers {
     pub analysis: &'static [PreparedPair],
     pub summary: &'static [PreparedSection],
+    /// Takes the place of the summary's section with its heading while there is no report yet.
+    pub summary_without_report: PreparedSection,
 }
 
 #[derive(Debug)]
@@ -325,19 +327,25 @@ impl PreparedAnswers {
     /// The prepared answer to `question` from the `asked` sources, if one is written for it.
     fn answer(&self, question: &str, asked: &[&Source]) -> Option<Answer> {
         if question.starts_with(SUMMARY_TASK) {
-            return Some(self.summary_answer(asked));
+            return Some(self.summary_answer(asked, question.contains(NO_ANALYSIS)));
         }
         self.analysis_answer(question, asked)
     }
 
     /// The sections in order, each point under its heading as a bullet; a point whose quotes are
-    /// gone is left out, as is the one on the report when there is none to cite.
-    fn summary_answer(&self, asked: &[&Source]) -> Answer {
+    /// gone is left out. Before any analysis the section on mismatches says there was none.
+    fn summary_answer(&self, asked: &[&Source], no_report: bool) -> Answer {
         let mut cited = Cited::new(asked);
         let sections: Vec<String> = self
             .summary
             .iter()
             .map(|section| {
+                let section = if no_report && section.heading == self.summary_without_report.heading
+                {
+                    &self.summary_without_report
+                } else {
+                    section
+                };
                 let points: Vec<String> = section
                     .points
                     .iter()
