@@ -5613,7 +5613,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let cli = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
-        let state = AppState::new(data.path());
+        let state = AppState::new(data.path()).with_any_folder();
         state
             .set_settings(Settings {
                 mode: Mode::Test,
