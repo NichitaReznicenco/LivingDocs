@@ -291,6 +291,7 @@ export type CommandError = {
     | "no_consent"
     | "refused"
     | "edit_model"
+    | "login_required"
     | "internal";
   message: string;
 };
@@ -312,6 +313,8 @@ export type KnowledgeStatus = {
   summary: SyncSummary | null;
   error: CommandError | null;
   finished_at: string | null;
+  /** The app could not repair the notebook login without a person; absent means it did not happen. */
+  login_needed?: boolean;
 };
 
 /** Opens the project in the window: syncs it at once and then after each quiet pause in its files. */

@@ -37,6 +37,13 @@ const RESTORE_ARGS: [&str; 6] = [
 
 const LOG_IN_ARGS: [&str; 3] = ["login", "--browser", "chrome"];
 
+/// A live refresh took about 4 s; the margin covers a slow network.
+pub const KEEPALIVE_LIMIT: Duration = Duration::from_secs(30);
+
+/// `--verify` fetches a token with the refreshed cookies, so a refresh the server refuses is told
+/// apart from one that only rotated the jar.
+const KEEP_ALIVE_ARGS: [&str; 4] = ["auth", "refresh", "--verify", "--json"];
+
 /// notebooklm-py 0.8.6 phrases of a token fetch the server turned away.
 const SIGNED_OUT: [&str; 2] = ["signed-out page", "Authentication expired"];
 
@@ -107,6 +114,16 @@ pub enum Restore {
     Failed {
         reason: String,
     },
+}
+
+/// What one keepalive tick found; only `Expired` asks for more than waiting for the next tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepAlive {
+    Kept,
+    Expired,
+    Offline { reason: String },
+    NotInstalled { reason: String },
+    Failed { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -226,6 +243,42 @@ impl<R: LoginRunner> NotebookLogin<R> {
             Some(Envelope::Network(reason)) => Restore::Offline { reason },
             Some(Envelope::Auth(reason) | Envelope::Other(reason)) => Restore::Failed { reason },
             None => Restore::Failed {
+                reason: unreadable(&output),
+            },
+        }
+    }
+
+    /// A plain refresh: never opens the browser profile, which only `restore` may do.
+    pub fn keep_alive(&self) -> KeepAlive {
+        let output = match self.runner.run(&KEEP_ALIVE_ARGS) {
+            Ok(output) => output,
+            Err(RunStop::NotFound) => {
+                return KeepAlive::NotInstalled {
+                    reason: self.stopped(RunStop::NotFound),
+                };
+            }
+            Err(stop) => {
+                return KeepAlive::Failed {
+                    reason: self.stopped(stop),
+                };
+            }
+        };
+        let reply = serde_json::from_str::<Value>(&output.stdout).ok();
+        if output.exit_code == Some(0) {
+            let verified = reply
+                .as_ref()
+                .is_some_and(|reply| reply["verified"] == Value::Bool(true));
+            return if verified {
+                KeepAlive::Kept
+            } else {
+                KeepAlive::Expired
+            };
+        }
+        match reply.as_ref().and_then(envelope) {
+            Some(Envelope::Auth(_)) => KeepAlive::Expired,
+            Some(Envelope::Network(reason)) => KeepAlive::Offline { reason },
+            Some(Envelope::Other(reason)) => KeepAlive::Failed { reason },
+            None => KeepAlive::Failed {
                 reason: unreadable(&output),
             },
         }
