@@ -536,11 +536,14 @@ export function Shell() {
         : knowledge;
   /** Grows with each login made over the window, so a question refused for the login goes again. */
   const [loginRestored, setLoginRestored] = useState(0);
-  const handledStatus = useRef<Status | null>(null);
+  /** The login shows once each time the app comes to need a person, however many polls repeat it. */
+  const loginWasNeeded = useRef(false);
   useEffect(() => {
-    if (!knowledge?.login_needed || !loginPassed || loginAgain !== null || knowledge === handledStatus.current) return;
-    handledStatus.current = knowledge;
-    setLoginAgain("expired");
+    if (knowledge === null) return;
+    const needed = knowledge.login_needed === true;
+    const cameToNeed = needed && !loginWasNeeded.current;
+    loginWasNeeded.current = needed;
+    if (cameToNeed && loginPassed && loginAgain === null) setLoginAgain("expired");
   }, [knowledge, loginPassed, loginAgain]);
 
   const [leftOpen, setLeftOpen] = useStoredOpen(LEFT_OPEN_KEY);
@@ -673,9 +676,7 @@ export function Shell() {
     return <Startup provider={provider} reopened={null} onDone={setLogin} />;
   }
 
-  /** The status already seen when the login screen closes is not taken for a new request. */
   function loginDone(outcome: LoginOutcome) {
-    handledStatus.current = knowledge;
     setLogin(outcome);
     setLoginAgain(null);
     if (outcome === "signed_in") setLoginRestored((count) => count + 1);
