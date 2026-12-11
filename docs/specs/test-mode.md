@@ -1,6 +1,6 @@
 # Бриф: Тестовый и обычный режим (F-005)
 
-- **Status:** approved — 11.12.2026
+- **Status:** sliced — NNN-test-mode-and-project.md, NNN-prepared-answers.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-005 — REQ-019…023, ACC-12…14
