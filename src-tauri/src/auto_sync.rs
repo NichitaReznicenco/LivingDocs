@@ -35,6 +35,8 @@ pub struct KnowledgeStatus {
     pub summary: Option<SyncSummary>,
     pub error: Option<CommandError>,
     pub finished_at: Option<String>,
+    /// The login could not be repaired without a person: the window shows the login over itself.
+    pub login_needed: bool,
 }
 
 impl KnowledgeStatus {
@@ -44,6 +46,7 @@ impl KnowledgeStatus {
             summary: None,
             error: None,
             finished_at: None,
+            login_needed: false,
         }
     }
 }

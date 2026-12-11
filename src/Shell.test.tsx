@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ChatEntry, Discussion, KnowledgeStatus, Settings } from "./api";
+import type { ChatEntry, CommandError, Discussion, KnowledgeStatus, Settings } from "./api";
 import { Shell } from "./Shell";
 import {
   FAKE_SETTINGS,
@@ -311,6 +311,75 @@ describe("Shell", () => {
       await user.click(screen.getByRole("button", { name: "Знания не обновляются — нужен вход" }));
       expect(screen.getByRole("dialog", { name: "Профиль и настройки" })).toBeInTheDocument();
       expect(callsOf(calls, "open_project")).toEqual([]);
+    });
+
+    it("shows the login over the window when the app needs a person, keeping the chat", async () => {
+      let needed = false;
+      mockWindow({ get_settings: () => REAL_SETTINGS, knowledge_status: () => ({ ...FRESH, login_needed: needed }) });
+      const { user } = await renderShell();
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+
+      needed = true;
+
+      expect(await screen.findByText("Вход в Gemini Notebook истёк", {}, { timeout: 5000 })).toBeInTheDocument();
+      expect(screen.getByLabelText("Вопрос")).toHaveValue("Что такое пакет?");
+    });
+
+    it("going on without the notebook from the login over the window stops the knowledge", async () => {
+      let needed = false;
+      mockWindow({ get_settings: () => REAL_SETTINGS, knowledge_status: () => ({ ...FRESH, login_needed: needed }) });
+      const { user } = await renderShell();
+      needed = true;
+
+      await user.click(await screen.findByRole("button", { name: "Продолжить без блокнота" }, { timeout: 5000 }));
+
+      expect(await screen.findByRole("button", { name: "Знания не обновляются — вход истёк" })).toBeInTheDocument();
+      expect(within(leftPane()).getByText("вход истёк")).toBeInTheDocument();
+    });
+
+    it("a question refused for the login leaves no error in the chat, only the login over it", async () => {
+      mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        ask_in_discussion: () => {
+          const error: CommandError = { kind: "login_required", message: "вход в Gemini Notebook истёк или не выполнен" };
+          throw error;
+        },
+      });
+      const { user } = await renderShell();
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+
+      expect(await screen.findByText("Вход в Gemini Notebook истёк")).toBeInTheDocument();
+      expect(screen.queryByText(/вход в Gemini Notebook истёк или не выполнен/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Вопрос")).toHaveValue("Что такое пакет?");
+    });
+
+    it("a question refused for the login waits in the box and goes again after the login", async () => {
+      let asked = 0;
+      const calls = mockWindow({
+        get_settings: () => REAL_SETTINGS,
+        log_in_notebook: () => ({ state: "done" }),
+        ask_in_discussion: () => {
+          asked += 1;
+          if (asked === 1) {
+            const error: CommandError = { kind: "login_required", message: "вход в Gemini Notebook истёк" };
+            throw error;
+          }
+          return { answer: "Пакет — единица знаний", citations: [] };
+        },
+      });
+      const { user } = await renderShell();
+      await user.type(screen.getByLabelText("Вопрос"), "Что такое пакет?");
+      await user.click(screen.getByRole("button", { name: "Спросить" }));
+
+      expect(await screen.findByText("Вход в Gemini Notebook истёк")).toBeInTheDocument();
+      expect(screen.getByLabelText("Вопрос")).toHaveValue("Что такое пакет?");
+      await user.click(screen.getByRole("button", { name: "Войти в браузере" }));
+
+      await waitFor(() => expect(callsOf(calls, "ask_in_discussion")).toHaveLength(2));
+      const [first, second] = callsOf(calls, "ask_in_discussion") as { question: string }[];
+      expect(second.question).toBe(first.question);
+      await waitFor(() => expect(screen.queryByText("Вход в Gemini Notebook истёк")).not.toBeInTheDocument());
     });
 
     it("the header leads back to the login, and a login there opens the project", async () => {

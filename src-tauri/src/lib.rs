@@ -80,6 +80,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             let data_dir = app.path().app_data_dir()?;
             let state = Arc::new(AppState::new(&data_dir));
             AppState::run_auto_sync(Arc::clone(&state));
+            AppState::run_keepalive(Arc::clone(&state));
             app.manage(state);
             Ok(())
         })

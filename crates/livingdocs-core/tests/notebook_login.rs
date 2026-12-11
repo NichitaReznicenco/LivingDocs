@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use common::scripted_cli::{args, exit, ok};
 use livingdocs_core::bounded_process::RunStop;
-use livingdocs_core::notebook_login::{LogIn, LoginCheck, LoginRunner, NotebookLogin, Restore};
+use livingdocs_core::notebook_login::{
+    KeepAlive, LogIn, LoginCheck, LoginRunner, NotebookLogin, Restore,
+};
 use livingdocs_core::notebooklm_provider::CliOutput;
 
 const PROGRAM: &str = r"C:\tools\notebooklm.exe";
@@ -282,6 +284,71 @@ fn a_login_past_its_limit_is_not_done() {
         }
     );
     assert_eq!(runner.calls(), vec![args(&LOG_IN)]);
+}
+
+fn keep_alive_args() -> Vec<String> {
+    args(&["auth", "refresh", "--verify", "--json"])
+}
+
+#[test]
+fn a_verified_refresh_keeps_the_login_without_a_browser() {
+    let runner = ScriptedLogin::replying([Ok(ok("38-auth-refresh-verify-ok"))]);
+
+    assert_eq!(login(&runner, 30).keep_alive(), KeepAlive::Kept);
+    assert_eq!(runner.calls(), vec![keep_alive_args()]);
+}
+
+#[test]
+fn a_refresh_of_an_expired_login_says_it_expired() {
+    let runner = ScriptedLogin::replying([Ok(exit(1, "39-auth-refresh-verify-expired"))]);
+
+    assert_eq!(login(&runner, 30).keep_alive(), KeepAlive::Expired);
+}
+
+#[test]
+fn a_refresh_the_server_did_not_verify_is_an_expired_login() {
+    let runner = ScriptedLogin::replying([Ok(CliOutput {
+        exit_code: Some(0),
+        stdout: r#"{"status": "ok", "storage_path": "storage_state.json", "verified": false}"#
+            .into(),
+        stderr: String::new(),
+    })]);
+
+    assert_eq!(login(&runner, 30).keep_alive(), KeepAlive::Expired);
+}
+
+#[test]
+fn a_refresh_without_network_waits_for_the_next_tick() {
+    let runner = ScriptedLogin::replying([Ok(exit(1, "17-network-error"))]);
+
+    assert_eq!(
+        login(&runner, 30).keep_alive(),
+        KeepAlive::Offline {
+            reason: "Network error: Connection failed: [Errno 11001] getaddrinfo failed".into()
+        }
+    );
+}
+
+#[test]
+fn a_refresh_without_the_cli_is_not_installed() {
+    let runner = ScriptedLogin::replying([Err(RunStop::NotFound)]);
+
+    assert!(matches!(
+        login(&runner, 30).keep_alive(),
+        KeepAlive::NotInstalled { .. }
+    ));
+}
+
+#[test]
+fn a_keepalive_past_its_limit_fails() {
+    let runner = ScriptedLogin::replying([Err(RunStop::TimedOut)]);
+
+    assert_eq!(
+        login(&runner, 30).keep_alive(),
+        KeepAlive::Failed {
+            reason: "notebooklm не ответил за 30 с".into()
+        }
+    );
 }
 
 #[cfg(windows)]

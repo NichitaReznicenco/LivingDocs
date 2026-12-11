@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -23,15 +23,17 @@ use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::feed::{self, FeedItem, FeedKind};
 use livingdocs_core::git;
+use livingdocs_core::keepalive::{self, KeepAliveStep};
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebook_login::{
-    CHECK_LIMIT, LOG_IN_LIMIT, LogIn, LoginCheck, NotebookLogin, RESTORE_LIMIT, Restore,
-    login_runner,
+    CHECK_LIMIT, KEEPALIVE_LIMIT, KeepAlive, LOG_IN_LIMIT, LogIn, LoginCheck, NotebookLogin,
+    RESTORE_LIMIT, Restore, login_runner,
 };
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
-use livingdocs_core::provider::{MediaKind, NotebookProvider};
+use livingdocs_core::provider::{MediaKind, NotebookProvider, ProviderError};
+use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 use livingdocs_core::report_files;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
@@ -106,6 +108,10 @@ pub struct AppState {
     /// The step of each project's summary or draft running now, for the window waiting on it to
     /// ask.
     discussion_steps: Mutex<HashMap<PathBuf, DiscussionStep>>,
+    /// The notebook login as this app keeps it: live, or awaiting a person after a failed repair.
+    login: LoginGate,
+    /// When the keepalive last refreshed the login, on the wall clock.
+    last_keepalive: Mutex<Option<SystemTime>>,
     /// The project open in the window, synced at once and after each quiet pause in its files.
     auto: AutoSync,
 }
@@ -124,6 +130,26 @@ pub struct AskedAnswer {
 pub struct Accounts {
     notebook: NotebookAccount,
     claude_code: ClaudeCode,
+}
+
+/// Whether a call repairs an expired notebook login: the window's calls do; the `Stop` hook's
+/// sync, which runs without a window to ask a person, and reads of the saved login do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Repair,
+    Off,
+}
+
+/// Restores the login through the saved browser profile, as the startup screen does.
+struct ProfileRestore<'a> {
+    program: &'a str,
+}
+
+impl Restorer for ProfileRestore<'_> {
+    fn restore(&self) -> bool {
+        let runner = login_runner(self.program, RESTORE_LIMIT, Cancel::new());
+        NotebookLogin::new(runner, self.program, RESTORE_LIMIT).restore() == Restore::Restored
+    }
 }
 
 /// A login step's answer, or that the provider has no login (the fake one).
@@ -323,6 +349,8 @@ impl AppState {
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
             discussion_steps: Mutex::default(),
+            login: LoginGate::new(),
+            last_keepalive: Mutex::new(None),
             auto: AutoSync::default(),
         }
     }
@@ -381,7 +409,7 @@ impl AppState {
             Decision::SyncNow => {
                 if self.auto.begin(&key, now) {
                     let result = self.lock_sync(LockWait::Wait).and_then(|lock| {
-                        let synced = self.sync_holding_lock(&root);
+                        let synced = self.sync_holding_lock(&root, Recovery::Repair);
                         drop(lock);
                         synced
                     });
@@ -425,7 +453,10 @@ impl AppState {
 
     pub fn knowledge_status(&self, root: &Path) -> KnowledgeStatus {
         let Some(snapshot) = self.latest_knowledge(root) else {
-            return KnowledgeStatus::idle();
+            return KnowledgeStatus {
+                login_needed: self.login.awaits_person(),
+                ..KnowledgeStatus::idle()
+            };
         };
         let state = if snapshot.syncing || self.sync_lock_busy() {
             KnowledgeState::Syncing
@@ -443,6 +474,7 @@ impl AppState {
             summary: snapshot.summary,
             error: snapshot.error,
             finished_at: snapshot.finished_at,
+            login_needed: self.login.awaits_person(),
         }
     }
 
@@ -450,11 +482,12 @@ impl AppState {
     /// within a time limit: the notebook CLI runs as for any sync, without one, and with no
     /// stdin, so it cannot wait for a login prompt.
     pub fn accounts(&self) -> Accounts {
-        let notebook = self.with_provider(|provider, _, _| match provider.account() {
-            Account::Known(email) => NotebookAccount::Known { email },
-            Account::Unknown => NotebookAccount::Unknown,
-            Account::NotSupported => NotebookAccount::NotSupported,
-        });
+        let notebook =
+            self.with_provider(Recovery::Off, |provider, _, _| match provider.account() {
+                Account::Known(email) => NotebookAccount::Known { email },
+                Account::Unknown => NotebookAccount::Unknown,
+                Account::NotSupported => NotebookAccount::NotSupported,
+            });
         let runner = BoundedRunner::new(&self.edit_model_program, VERSION_TIMEOUT, Cancel::new());
         let claude_code = match runner.run(&["--version"], &std::env::temp_dir(), "") {
             Ok(output) if output.exit_code == Some(0) => ClaudeCode::Found {
@@ -468,16 +501,77 @@ impl AppState {
         }
     }
 
+    /// Keeps the notebook login alive for as long as the app runs, minimized or not.
+    pub fn run_keepalive(state: Arc<Self>) {
+        std::thread::spawn(move || {
+            loop {
+                let wait = state.keepalive_step(SystemTime::now());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+            }
+        });
+    }
+
+    /// One step of keeping the login alive: active only for the real provider, an open project
+    /// with consent and a login not awaiting a person; while inactive it forgets its last tick, so
+    /// becoming active again renews at once. The refresh runs in turn with the window's repairs,
+    /// and one that finds the login expired repairs it there; other outcomes wait for the next
+    /// tick. Tells how long to wait before the next step.
+    pub fn keepalive_step(&self, now: SystemTime) -> Duration {
+        let settings = self.settings();
+        let active = settings.provider == ProviderChoice::NotebookLm
+            && !self.login.awaits_person()
+            && self
+                .auto
+                .watch()
+                .is_some_and(|(root, _, _)| self.sync_allowed(&root, settings.provider));
+        if !active {
+            *lock(&self.last_keepalive) = None;
+        }
+        let last = *lock(&self.last_keepalive);
+        match keepalive::decide(last, now, active) {
+            KeepAliveStep::Wait(wait) => wait,
+            KeepAliveStep::Renew => {
+                let program = settings.notebooklm_program();
+                self.login.renew(
+                    || {
+                        let runner = login_runner(program, KEEPALIVE_LIMIT, Cancel::new());
+                        NotebookLogin::new(runner, program, KEEPALIVE_LIMIT).keep_alive()
+                            == KeepAlive::Expired
+                    },
+                    &ProfileRestore { program },
+                );
+                *lock(&self.last_keepalive) = Some(now);
+                Duration::ZERO
+            }
+        }
+    }
+
     pub fn check_login(&self) -> Login<LoginCheck> {
-        self.with_login(CHECK_LIMIT, |login| login.check())
+        let checked = self.with_login(CHECK_LIMIT, |login| login.check());
+        if matches!(checked, Login::Needed(LoginCheck::SignedIn { .. })) {
+            self.login.set_live();
+        }
+        checked
     }
 
     pub fn restore_login(&self) -> Login<Restore> {
-        self.with_login(RESTORE_LIMIT, |login| login.restore())
+        let restored = self.with_login(RESTORE_LIMIT, |login| login.restore());
+        if matches!(restored, Login::Needed(Restore::Restored)) {
+            self.login.set_live();
+        }
+        restored
     }
 
+    /// A login made by a person also resyncs the open project, which may have failed meanwhile.
     pub fn log_in_notebook(&self) -> Login<LogIn> {
-        self.with_login(LOG_IN_LIMIT, |login| login.log_in())
+        let logged_in = self.with_login(LOG_IN_LIMIT, |login| login.log_in());
+        if matches!(logged_in, Login::Needed(LogIn::Done)) {
+            self.login.set_live();
+            self.auto.resync();
+        }
+        logged_in
     }
 
     /// The fake provider has no login, so nothing runs for it. A closed window ends the step's
@@ -524,9 +618,11 @@ impl AppState {
         lock(&self.settings)
     }
 
-    /// Reads the settings afresh on every call, so a switch applies to the next sync.
+    /// Reads the settings afresh on every call, so a switch applies to the next sync. With
+    /// `Recovery::Repair` the real provider repairs an expired login and repeats the call once.
     fn with_provider<T>(
         &self,
+        recovery: Recovery,
         run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
     ) -> T {
         let settings = self.settings();
@@ -535,8 +631,16 @@ impl AppState {
         match choice {
             ProviderChoice::Fake => run(&self.fake, &manifests, choice),
             ProviderChoice::NotebookLm => {
-                let runner = ProcessRunner::new(settings.notebooklm_program());
-                run(&NotebookLmProvider::new(runner), &manifests, choice)
+                let program = settings.notebooklm_program();
+                let provider = NotebookLmProvider::new(ProcessRunner::new(program));
+                match recovery {
+                    Recovery::Off => run(&provider, &manifests, choice),
+                    Recovery::Repair => {
+                        let restorer = ProfileRestore { program };
+                        let repairing = Recovering::new(&provider, &self.login, &restorer);
+                        run(&repairing, &manifests, choice)
+                    }
+                }
             }
         }
     }
@@ -545,7 +649,7 @@ impl AppState {
     /// a `Stop`-hook sync that may take minutes.
     fn sync(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         let _lock = self.lock_sync(LockWait::Refuse)?;
-        self.sync_holding_lock(root)
+        self.sync_holding_lock(root, Recovery::Repair)
     }
 
     pub fn consent(&self, root: &Path) -> ConsentState {
@@ -579,9 +683,13 @@ impl AppState {
         ))
     }
 
-    fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
+    fn sync_holding_lock(
+        &self,
+        root: &Path,
+        recovery: Recovery,
+    ) -> Result<SyncSummary, CommandError> {
         let built_at = chrono::Local::now().fixed_offset();
-        self.with_provider(|provider, manifests, choice| {
+        self.with_provider(recovery, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
             core_sync::sync_project(root, provider, manifests, built_at).map_err(CommandError::from)
         })
@@ -645,7 +753,7 @@ impl AppState {
         let result = match (&lock, self.settings().provider) {
             (Err(error), _) => Err(error.clone()),
             (Ok(_), ProviderChoice::Fake) => Err(CommandError::provider(FAKE_IN_BACKGROUND)),
-            (Ok(_), ProviderChoice::NotebookLm) => self.sync_holding_lock(root),
+            (Ok(_), ProviderChoice::NotebookLm) => self.sync_holding_lock(root, Recovery::Off),
         };
         let run = self.finish_background(root, result);
         drop(lock);
@@ -698,7 +806,7 @@ impl AppState {
     fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
         let _lock = self.lock_sync(LockWait::Refuse)?;
         let started_at = chrono::Local::now().fixed_offset();
-        self.with_provider(|provider, manifests, choice| {
+        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let mark = self.start_analysis(core_sync::project_key(root)?);
             analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
@@ -818,7 +926,7 @@ impl AppState {
             .is_some_and(|latest| latest.error.is_some());
         let at = chrono::Local::now().fixed_offset();
         let answer = self
-            .with_provider(|provider, manifests, choice| {
+            .with_provider(Recovery::Repair, |provider, manifests, choice| {
                 let discussions = self.discussions_for(choice);
                 discussion::ask_in_discussion(
                     root,
@@ -845,7 +953,7 @@ impl AppState {
         chat: &str,
         path: &str,
     ) -> Result<DocumentDraft, CommandError> {
-        self.with_provider(|provider, manifests, choice| {
+        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
             let mark = self.mark_discussion_step(core_sync::project_key(root)?);
@@ -866,7 +974,7 @@ impl AppState {
     /// until it ends.
     fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
         let at = chrono::Local::now().fixed_offset();
-        self.with_provider(|provider, manifests, choice| {
+        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
             let discussions = self.discussions_for(choice);
             let mark = self.mark_discussion_step(core_sync::project_key(root)?);
@@ -1088,14 +1196,15 @@ impl AppState {
     /// Refuses at once while another generation of any kind runs, instead of queueing one more.
     fn generate(&self, root: &Path, kind: MediaKind) -> Result<KeptMedia, CommandError> {
         let key = core_sync::project_key(root)?;
-        let (path, kept) = self.with_provider(|provider, manifests, choice| {
-            let media = self.media_for(choice);
-            let _generating = self.start_generating(media.dir(&key), kind)?;
-            let at = chrono::Local::now().fixed_offset();
-            let path = media::project_media(root, kind, provider, manifests, &media, at)?;
-            let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
-            Ok::<_, CommandError>((path, kept))
-        })?;
+        let (path, kept) =
+            self.with_provider(Recovery::Repair, |provider, manifests, choice| {
+                let media = self.media_for(choice);
+                let _generating = self.start_generating(media.dir(&key), kind)?;
+                let at = chrono::Local::now().fixed_offset();
+                let path = media::project_media(root, kind, provider, manifests, &media, at)?;
+                let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
+                Ok::<_, CommandError>((path, kept))
+            })?;
         kept.ok_or_else(|| {
             CommandError::internal(format!(
                 "медиа {} не найдено после генерации",
@@ -1170,7 +1279,7 @@ impl AppState {
     }
 
     fn media_supported(&self) -> bool {
-        self.with_provider(|provider, _, _| provider.media().is_some())
+        self.with_provider(Recovery::Off, |provider, _, _| provider.media().is_some())
     }
 
     fn media_for(&self, provider: ProviderChoice) -> MediaStore {
@@ -1331,6 +1440,8 @@ pub enum ErrorKind {
     Refused,
     /// The edit model is missing, signed out, timed out, cancelled or answered badly.
     EditModel,
+    /// The notebook login expired and could not be repaired without a person.
+    LoginRequired,
     Internal,
 }
 
@@ -1348,6 +1459,8 @@ impl From<SyncError> for CommandError {
     fn from(error: SyncError) -> Self {
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
+            SyncError::Provider(ProviderError::AuthRequired)
+            | SyncError::NotGenerated(ProviderError::AuthRequired) => ErrorKind::LoginRequired,
             SyncError::Provider(_)
             | SyncError::NotGenerated(_)
             | SyncError::OtherAccount { .. }
@@ -4360,7 +4473,7 @@ mod tests {
 
         assert_eq!(
             status_json(&state, &root),
-            json!({ "state": "not_sent", "summary": null, "error": null, "finished_at": null })
+            json!({ "state": "not_sent", "summary": null, "error": null, "finished_at": null, "login_needed": false })
         );
     }
 
@@ -4605,6 +4718,218 @@ mod tests {
             serde_json::to_value(state.accounts()).unwrap()["notebook"],
             json!({ "state": "unknown" })
         );
+    }
+
+    /// A `notebooklm` whose login is expired for every call, a plain refresh included; the
+    /// headless restore brings it back when `restore_works`. Every call's arguments go to
+    /// `calls.txt` beside it.
+    #[cfg(windows)]
+    fn expiring_cli(folder: &Path, restore_works: bool) -> Settings {
+        let restored = if restore_works {
+            "echo {\"status\": \"ok\", \"storage_path\": \"storage_state.json\", \"verified\": true}\r\nexit /b 0\r\n"
+        } else {
+            "goto expired\r\n"
+        };
+        let batch = folder.join("notebooklm.bat");
+        fs::write(
+            &batch,
+            format!(
+                "@echo off\r\n\
+                 echo %*>> \"%~dp0calls.txt\"\r\n\
+                 echo %* | findstr /c:\"allow-headless\" >nul\r\n\
+                 if not errorlevel 1 goto restore\r\n\
+                 goto expired\r\n\
+                 :restore\r\n\
+                 {restored}\
+                 :expired\r\n\
+                 echo {{\"error\": true, \"code\": \"AUTH_ERROR\", \"message\": \"Authentication expired or invalid\"}}\r\n\
+                 exit /b 1\r\n"
+            ),
+        )
+        .unwrap();
+        Settings {
+            provider: ProviderChoice::NotebookLm,
+            notebooklm_path: Some(batch.display().to_string()),
+            ..Settings::default()
+        }
+    }
+
+    #[cfg(windows)]
+    fn cli_calls(folder: &Path) -> Vec<String> {
+        fs::read_to_string(folder.join("calls.txt"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn count(calls: &[String], starting: &str) -> usize {
+        calls
+            .iter()
+            .filter(|call| call.starts_with(starting))
+            .count()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_repairs_the_window_sync_and_repeats_it_once() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(expiring_cli(cli.path(), true)).unwrap();
+        state.set_consent(&root, true).unwrap();
+
+        let error = state.sync(&root).unwrap_err();
+
+        let calls = cli_calls(cli.path());
+        assert_eq!(
+            serde_json::to_value(&error).unwrap()["kind"],
+            "login_required"
+        );
+        assert_eq!(
+            count(&calls, "-vv auth refresh --allow-headless"),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(count(&calls, "create"), 2, "{calls:?}");
+        assert!(
+            state.knowledge_status(&root).login_needed,
+            "a repeat refused after a repair waits for a person"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_leaves_the_stop_hook_sync_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(expiring_cli(cli.path(), true)).unwrap();
+        state.set_consent(&root, true).unwrap();
+
+        let run = state.sync_in_background(&root);
+
+        let calls = cli_calls(cli.path());
+        assert_eq!(run.exit.code(), 1);
+        assert_eq!(count(&calls, "-vv auth refresh"), 0, "{calls:?}");
+        assert_eq!(count(&calls, "create"), 1, "{calls:?}");
+        let record = state.last_background_sync(&root).expect("a record");
+        assert_eq!(
+            serde_json::to_value(&record.outcome).unwrap()["error"]["kind"],
+            "login_required"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_keepalive_restores_an_expired_login() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(expiring_cli(cli.path(), true)).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.open_project(&root).unwrap();
+
+        state.keepalive_step(std::time::SystemTime::now());
+
+        let calls = cli_calls(cli.path());
+        assert_eq!(
+            count(&calls, "auth refresh --verify --json"),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(
+            count(&calls, "-vv auth refresh --allow-headless"),
+            1,
+            "{calls:?}"
+        );
+        assert!(!state.knowledge_status(&root).login_needed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_keepalive_that_cannot_restore_waits_for_a_person() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(expiring_cli(cli.path(), false)).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.open_project(&root).unwrap();
+        let now = std::time::SystemTime::now();
+
+        state.keepalive_step(now);
+        let after_first = cli_calls(cli.path()).len();
+        state.keepalive_step(now + Duration::from_secs(20 * 60));
+
+        assert!(state.knowledge_status(&root).login_needed);
+        assert_eq!(cli_calls(cli.path()).len(), after_first);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_keepalive_renews_at_once_after_switching_back_to_the_notebook() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let real = expiring_cli(cli.path(), true);
+        state.set_settings(real.clone()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.open_project(&root).unwrap();
+        let now = std::time::SystemTime::now();
+
+        state.keepalive_step(now);
+        state.set_settings(Settings::default()).unwrap();
+        state.keepalive_step(now + Duration::from_secs(60));
+        state.set_settings(real).unwrap();
+        state.keepalive_step(now + Duration::from_secs(120));
+
+        let calls = cli_calls(cli.path());
+        assert_eq!(
+            count(&calls, "auth refresh --verify --json"),
+            2,
+            "{calls:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_keepalive_runs_nothing_for_the_fake_provider() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state
+            .set_settings(Settings {
+                provider: ProviderChoice::Fake,
+                ..expiring_cli(cli.path(), true)
+            })
+            .unwrap();
+        state.open_project(&root).unwrap();
+
+        state.keepalive_step(std::time::SystemTime::now());
+
+        assert_eq!(cli_calls(cli.path()), Vec::<String>::new());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn login_recovery_keepalive_runs_nothing_without_a_consented_project() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(expiring_cli(cli.path(), true)).unwrap();
+        state.open_project(&root).unwrap();
+
+        state.keepalive_step(std::time::SystemTime::now());
+
+        assert_eq!(cli_calls(cli.path()), Vec::<String>::new());
     }
 
     #[test]

@@ -425,6 +425,14 @@ export function Shell() {
     : notebook.needed && notebook.consent?.allowed === false
         ? { state: "not_sent", summary: knowledge?.summary ?? null, error: null, finished_at: knowledge?.finished_at ?? null }
         : knowledge;
+  /** Grows with each login made over the window, so a question refused for the login goes again. */
+  const [loginRestored, setLoginRestored] = useState(0);
+  const handledStatus = useRef<Status | null>(null);
+  useEffect(() => {
+    if (!knowledge?.login_needed || !loginPassed || loginAgain !== null || knowledge === handledStatus.current) return;
+    handledStatus.current = knowledge;
+    setLoginAgain("expired");
+  }, [knowledge, loginPassed, loginAgain]);
 
   const [leftOpen, setLeftOpen] = useStoredOpen(LEFT_OPEN_KEY);
   const [rightOpen, setRightOpen] = useStoredOpen(RIGHT_OPEN_KEY);
@@ -563,17 +571,16 @@ export function Shell() {
   const toggleSettings = () => (settingsTab === null ? openSettings("profile") : setSettingsTab(null));
   const shownProfile = profileState(foundAccounts, login);
 
-  if ((login === null && settingsError === null) || loginAgain !== null) {
-    return (
-      <Startup
-        provider={provider}
-        reopened={loginAgain}
-        onDone={(outcome) => {
-          setLogin(outcome);
-          setLoginAgain(null);
-        }}
-      />
-    );
+  if (login === null && settingsError === null) {
+    return <Startup provider={provider} reopened={null} onDone={setLogin} />;
+  }
+
+  /** The status already seen when the login screen closes is not taken for a new request. */
+  function loginDone(outcome: LoginOutcome) {
+    handledStatus.current = knowledge;
+    setLogin(outcome);
+    setLoginAgain(null);
+    if (outcome === "signed_in") setLoginRestored((count) => count + 1);
   }
 
   /** Without `notebooklm` no login helps: the header leads to where its path is set. */
@@ -737,6 +744,8 @@ export function Shell() {
               onShowFile={showFile}
               onChatChanged={chatSaved}
               reread={rereadChat}
+              onLoginRequired={() => setLoginAgain((current) => current ?? "expired")}
+              loginRestored={loginRestored}
             />
           ) : chats.failure !== null ? (
             <p role="alert" className="error">
@@ -833,6 +842,12 @@ export function Shell() {
           onAllow={() => void answerEditModelConsent(true)}
           onDeny={() => void answerEditModelConsent(false)}
         />
+      )}
+
+      {loginAgain !== null && (
+        <div className="startup-overlay">
+          <Startup provider={provider} reopened={loginAgain} onDone={loginDone} />
+        </div>
       )}
     </div>
   );

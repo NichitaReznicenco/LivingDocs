@@ -705,6 +705,8 @@ export function ChatPanel({
   actionsSlot = null,
   onRunning,
   onCreated,
+  onLoginRequired,
+  loginRestored = 0,
 }: {
   root: string;
   chat: string;
@@ -722,9 +724,15 @@ export function ChatPanel({
   actionsSlot?: HTMLElement | null;
   onRunning?: (text: string | null) => void;
   onCreated?: () => void;
+  /** A question met an expired login the app could not repair: the window asks the person to log in. */
+  onLoginRequired?: () => void;
+  /** Grows with each login made over the window; a question waiting for it then goes again. */
+  loginRestored?: number;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
+  /** The question refused for the login, sent again once the login is made. */
+  const waitingForLogin = useRef<string | null>(null);
   /** The task typed on the chip of an empty chat; null while its field is folded. */
   const [task, setTask] = useState<string | null>(null);
   const taskChip = useRef<HTMLButtonElement>(null);
@@ -1020,7 +1028,10 @@ export function ChatPanel({
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
 
-  /** Adds a pending turn and settles it with what `run`, told the turn's id, brings. */
+  /**
+   * Adds a pending turn and settles it with what `run`, told the turn's id, brings. A question refused for the login
+   * leaves no turn: it waits in the box for the login over the window and goes again as a new one.
+   */
   async function start(kind: Turn["kind"], shown: string, wait: string, run: (id: number) => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
@@ -1031,6 +1042,10 @@ export function ChatPanel({
     try {
       settle(id, await run(id));
     } catch (failure) {
+      if (kind === "question" && isCommandError(failure, "login_required")) {
+        setTurns((current) => current.filter((turn) => turn.id !== id));
+        return;
+      }
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
   }
@@ -1055,14 +1070,27 @@ export function ChatPanel({
         onChatChanged?.(chat, alive.current);
         return { state: "answered", answer };
       } catch (failure) {
-        if (isCommandError(failure, "refused") && shownProject.current === askedFor) {
+        const loginRequired = isCommandError(failure, "login_required");
+        if ((loginRequired || isCommandError(failure, "refused")) && shownProject.current === askedFor) {
           setQuestion((typed) => (typed === "" ? asked : typed));
+        }
+        if (loginRequired) {
+          waitingForLogin.current = asked;
+          onLoginRequired?.();
         }
         throw failure;
       }
     });
     rereadIfDeferred(askedFor);
   }
+
+  useEffect(() => {
+    const waiting = waitingForLogin.current;
+    if (loginRestored === 0 || waiting === null) return;
+    waitingForLogin.current = null;
+    setQuestion((typed) => (typed === waiting ? "" : typed));
+    void askQuestion(waiting);
+  }, [loginRestored]);
 
   /** Kept in the discussion as a question's answer is, so it shares the guard against reads that overlap it. */
   async function summarize() {

@@ -2854,6 +2854,13 @@ button.tree-open:hover {
   overflow-wrap: anywhere;
 }
 
+/* The login screen over a window already open: the window stays mounted underneath. */
+.startup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+
 /* The screen before the window: loading, the login check and its buttons. */
 .startup {
   display: flex;
