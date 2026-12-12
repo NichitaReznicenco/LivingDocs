@@ -1,4 +1,4 @@
-# NNN: Правка документа во вкладке
+# 079: Правка документа во вкладке
 
 Status: todo
 Spec: ../specs/new-interface.md

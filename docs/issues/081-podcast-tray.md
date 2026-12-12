@@ -1,8 +1,8 @@
-# NNN: Подкаст из трея
+# 081: Подкаст из трея
 
 Status: todo
 Spec: ../specs/new-interface.md
-Blocked by: NNN-podcast-player.md
+Blocked by: 080-podcast-player.md
 Touches: tauri/tray, tauri/capabilities, ui/PodcastPlayer
 Type: AFK
 Triage: ready-for-agent
@@ -11,7 +11,7 @@ Triage: ready-for-agent
 
 **Что сделать:** окно LivingDocs можно убрать в трей Windows. Подкаст при этом продолжает играть, им управляет значок у часов.
 
-- В полосе плеера (NNN-podcast-player.md) — кнопка «В трей». Окно скрывается, а не сворачивается в панель задач; у часов появляется значок LivingDocs.
+- В полосе плеера (080-podcast-player.md) — кнопка «В трей». Окно скрывается, а не сворачивается в панель задач; у часов появляется значок LivingDocs.
 - Подсказка значка: «LivingDocs · Подкаст 3:12 / 18:42», на паузе — с «· на паузе».
 - Левый клик по значку возвращает окно на экран, полоса плеера на месте.
 - Правый клик открывает меню: «Пауза» или «Играть» (по состоянию), «Назад 15 с», «Вперёд 15 с», «Открыть LivingDocs», «Выйти».
