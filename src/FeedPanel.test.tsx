@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, DocumentView, FeedItem, MediaFile, MediaState } from "./api";
+import type { CommandError, DocumentView, FeedItem, MediaFile, MediaGenerating } from "./api";
 import type { ActionSet, Creating } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { Call, callsOf, mockWindow } from "./test-backend";
@@ -36,7 +36,6 @@ const todayVideo = video("C:\\data\\media\\video-2026-12-09-120000.mp4", "2026-1
 const yesterdayVideo = video("C:\\data\\media\\video-2026-12-08-120000.mp4", "2026-12-08T12:00:00+02:00");
 const earlierVideo = video("C:\\data\\media\\video-2026-12-07-090000.mp4", "2026-12-07T09:00:00+02:00");
 
-const noMedia: MediaState = { infographic: null, podcast: null, video: null, generating: null };
 const viewOf = (path: string): DocumentView => ({ path, kind: "report", page: null, before: "Текст файла", marked: null, after: "" });
 
 function mockFeed(feed: () => FeedItem[] | Promise<FeedItem[]>, extra: Record<string, (args: Record<string, unknown>) => unknown> = {}): Call[] {
@@ -278,26 +277,63 @@ describe("FeedPanel", () => {
   });
 
   describe("making media", () => {
-    it("runs one generation at a time and shows it as the first line with its time", async () => {
+    it("shows its own generation as a card atop «Сегодня», at the stage the app tells, with its time (С5з)", async () => {
       vi.useRealTimers();
-      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
       let release: (file: MediaFile) => void = () => {};
-      const calls = mockFeed(() => [], { video: () => new Promise<MediaFile>((resolve) => (release = resolve)) });
+      let generating: MediaGenerating | null = null;
+      const calls = mockFeed(() => [], {
+        video: () => new Promise<MediaFile>((resolve) => (release = resolve)),
+        media_generating: () => generating,
+      });
       renderPanel();
       await act(async () => {});
+      expect(screen.queryByRole("group", { name: "Сегодня" })).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      generating = { kind: "video", stage: "generating" };
+      await act(async () => {});
       await act(async () => {
         vi.advanceTimersByTime(42_000);
       });
 
-      expect(screen.getByRole("status")).toHaveTextContent("Видео генерируется — обычно 5–15 минут · 0:42");
+      const today = screen.getByRole("group", { name: "Сегодня" });
+      const card = within(today).getByRole("status");
+      expect(card).toHaveTextContent("Видео");
+      expect(within(card).getByText("шаг 2 из 3 · генерация")).toBeInTheDocument();
+      expect(within(card).getByText("0:42")).toBeInTheDocument();
+      expect(card).toHaveAttribute("title", "обычно 5–15 минут");
+      const segments = card.querySelectorAll(".feed-creating-step");
+      expect(segments).toHaveLength(3);
+      expect([...segments].map((segment) => segment.className)).toEqual([
+        "feed-creating-step is-done",
+        "feed-creating-step is-current",
+        "feed-creating-step",
+      ]);
       expect(screen.getByRole("button", { name: "Подкаст" })).toBeDisabled();
       expect(callsOf(calls, "video")).toEqual([{ root: ROOT }]);
 
+      generating = { kind: "video", stage: "saving" };
+      await act(async () => {
+        vi.advanceTimersByTime(1_100);
+      });
+      expect(within(card).getByText("шаг 3 из 3 · сохранение")).toBeInTheDocument();
+
+      generating = null;
       await act(async () => release({ path: "C:\\data\\video.mp4", made_at: "2026-12-09T15:00:00+02:00" }));
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
       expect(callsOf(calls, "project_feed").length).toBeGreaterThanOrEqual(2);
+      expect(callsOf(calls, "media_state")).toEqual([]);
+    });
+
+    it("starts its own generation at the first stage before the app tells one", async () => {
+      mockFeed(() => [], { video: () => new Promise<MediaFile>(() => {}) });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: "Видео" }));
+
+      expect(within(screen.getByRole("status")).getByText("шаг 1 из 3 · отправка")).toBeInTheDocument();
     });
 
     it("names the kinds in full for those who hear the short buttons", async () => {
@@ -350,6 +386,7 @@ describe("FeedPanel", () => {
 
       expect(await screen.findByRole("alert")).toHaveTextContent("исчерпал лимит генерации");
       expect(screen.getByRole("button", { name: "Подкаст" })).toBeEnabled();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
 
     it("hints to sync first when the project is not synced", async () => {
@@ -369,12 +406,15 @@ describe("FeedPanel", () => {
     it("picks up a generation started before the window was reloaded and reads the feed when it ends", async () => {
       vi.useRealTimers();
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      let generating: MediaState["generating"] = "podcast";
-      const calls = mockFeed(() => [], { media_state: () => ({ ...noMedia, generating }) });
+      let generating: MediaGenerating | null = { kind: "podcast", stage: "saving" };
+      const calls = mockFeed(() => [], { media_generating: () => generating });
       renderPanel();
       await act(async () => {});
 
-      expect(screen.getByRole("status")).toHaveTextContent("Подкаст генерируется");
+      const card = within(screen.getByRole("group", { name: "Сегодня" })).getByRole("status");
+      expect(card).toHaveTextContent("Подкаст");
+      expect(within(card).getByText("шаг 3 из 3 · сохранение")).toBeInTheDocument();
+      expect(card.querySelector(".feed-creating-time")).toBeNull();
       expect(screen.getByRole("button", { name: "Видео" })).toBeDisabled();
 
       generating = null;
@@ -385,6 +425,7 @@ describe("FeedPanel", () => {
 
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
       expect(callsOf(calls, "project_feed").length).toBeGreaterThan(feedReads);
+      expect(callsOf(calls, "media_state")).toEqual([]);
     });
 
     it("has no media buttons when the provider cannot make media", async () => {
@@ -399,19 +440,23 @@ describe("FeedPanel", () => {
   });
 
   describe("what is running in the chat", () => {
-    it.each<[Creating, string]>([
-      [{ kind: "sum", step: "Блокнот составляет сводку…", startedAt: Date.parse("2026-12-09T14:59:00+02:00") }, "Сводка — Блокнот составляет сводку…"],
-      [{ kind: "report", step: "точные строки", startedAt: null }, "Сверка: точные строки"],
-      [{ kind: "report", step: null, startedAt: Date.parse("2026-12-09T14:59:00+02:00") }, "Сверка…"],
-      [{ kind: "doc", step: "Блокнот пишет план…", startedAt: Date.parse("2026-12-09T14:59:00+02:00") }, "Документ — Блокнот пишет план…"],
-    ])("puts it first, above the days, worded from its kind and step: %o", async (creating, text) => {
+    const minuteAgo = Date.parse("2026-12-09T14:59:00+02:00");
+
+    it.each<[Creating, string, string, string | null]>([
+      [{ kind: "sum", stage: "generating", startedAt: minuteAgo }, "Сводка", "шаг 2 из 3 · генерация", "1:00"],
+      [{ kind: "report", stage: "saving", startedAt: null }, "Сверка", "шаг 3 из 3 · сохранение", null],
+      [{ kind: "doc", stage: "sending", startedAt: minuteAgo }, "Документ", "шаг 1 из 3 · отправка", "1:00"],
+    ])("puts it as a card of its kind first in «Сегодня», above what was made: %o (С5з)", async (creating, name, stage, time) => {
       mockFeed(() => [report]);
       renderPanel({ chatActions: { actions: [], creating } });
 
-      const line = await screen.findByRole("status");
-      expect(line).toHaveTextContent(new RegExp(`^${text}$`));
-      const first = document.querySelector(".feed-body")?.firstElementChild;
-      expect(first).toBe(line);
+      const today = await screen.findByRole("group", { name: "Сегодня" });
+      const card = within(today).getByRole("status");
+      expect(card).toHaveTextContent(name);
+      expect(card).toHaveClass(`feed-creating--${creating.kind}`);
+      expect(within(card).getByText(stage)).toBeInTheDocument();
+      expect(card.querySelector(".feed-creating-time")?.textContent ?? null).toBe(time);
+      expect(today.children[1]).toBe(card);
     });
 
     it("reads the feed again when the window asks", async () => {

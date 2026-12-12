@@ -127,6 +127,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::podcast,
             commands::video,
             commands::media_state,
+            commands::media_generating,
             commands::media_supported,
             commands::project_feed,
             commands::delete_feed_item,

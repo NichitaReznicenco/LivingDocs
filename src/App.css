@@ -2730,32 +2730,38 @@ button.tree-open:hover {
 }
 
 .action-tile--sum,
-.feed-icon--summary {
+.feed-icon--summary,
+.feed-creating--sum {
   --hue: var(--hue-sum);
 }
 
 .action-tile--report,
-.feed-icon--report {
+.feed-icon--report,
+.feed-creating--report {
   --hue: var(--hue-report);
 }
 
 .action-tile--doc,
-.feed-icon--document {
+.feed-icon--document,
+.feed-creating--doc {
   --hue: var(--hue-doc);
 }
 
 .action-tile--info,
-.feed-icon--infographic {
+.feed-icon--infographic,
+.feed-creating--info {
   --hue: var(--hue-info);
 }
 
 .action-tile--pod,
-.feed-icon--podcast {
+.feed-icon--podcast,
+.feed-creating--pod {
   --hue: var(--hue-pod);
 }
 
 .action-tile--vid,
-.feed-icon--video {
+.feed-icon--video,
+.feed-creating--vid {
   --hue: var(--hue-vid);
 }
 
@@ -2765,14 +2771,80 @@ button.tree-open:hover {
   gap: 10px;
 }
 
-.feed-running {
-  margin: 0;
+.feed-creating {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 4px;
   padding: 8px 10px;
-  border: 1px dashed var(--border);
+  border: 1px dashed var(--hue, var(--border));
   border-radius: 8px;
-  background: var(--card);
-  color: var(--fg2);
+  background: color-mix(in srgb, var(--hue, var(--accent)) 6%, var(--card));
+  color: var(--fg);
+}
+
+.feed-creating-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--hue, var(--accent));
+  background: color-mix(in srgb, var(--hue, var(--accent)) 14%, transparent);
+}
+
+.feed-creating-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.feed-creating-label {
   font-size: 13px;
+  font-weight: 600;
+}
+
+.feed-creating-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.feed-creating-step {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--hue, var(--accent)) 18%, transparent);
+}
+
+.feed-creating-step.is-done {
+  background: var(--hue, var(--accent));
+}
+
+.feed-creating-step.is-current {
+  background: var(--hue, var(--accent));
+  animation: creating-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes creating-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .feed-creating-step.is-current {
+    animation: none;
+  }
+}
+
+.feed-creating-time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .feed-empty {

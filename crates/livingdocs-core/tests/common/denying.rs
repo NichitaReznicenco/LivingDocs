@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use livingdocs_core::provider::{
-    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId,
-    SourceInfo,
+    Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
+    SourceId, SourceInfo,
 };
 
 /// A notebook that exists but is closed to whoever is signed in, as the server answers for a
@@ -77,6 +77,7 @@ impl MediaGenerator for Denying<'_> {
         _kind: MediaKind,
         notebook: &NotebookId,
         _destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         Err(denied(notebook))
     }

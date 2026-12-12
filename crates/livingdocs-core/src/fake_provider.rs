@@ -7,8 +7,8 @@ use crate::analysis::{self, Layer, MismatchKind};
 use crate::discussion::{NO_ANALYSIS, SUMMARY_TASK};
 use crate::draft_plan::PLAN_REPLY;
 use crate::provider::{
-    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, Reference,
-    SourceId, SourceInfo,
+    Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
+    Reference, SourceId, SourceInfo,
 };
 
 /// Shorter words ("на", "что") match almost every line and say nothing about the question.
@@ -311,8 +311,12 @@ impl MediaGenerator for FakeProvider {
         kind: MediaKind,
         notebook: &NotebookId,
         destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
+        on_stage(CreationStage::Sending);
         self.lock().notebook_mut(notebook)?;
+        on_stage(CreationStage::Generating);
+        on_stage(CreationStage::Saving);
         let (prepared, not_saved) = match kind {
             MediaKind::Infographic => (PREPARED_INFOGRAPHIC, "инфографика не сохранена"),
             MediaKind::Podcast => (PREPARED_PODCAST, "подкаст не сохранён"),

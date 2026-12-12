@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::provider::{
-    Account, Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
-    SourceId, SourceInfo,
+    Account, Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider,
+    ProviderError, SourceId, SourceInfo,
 };
 
 /// Restores the login without a person; `true` when it worked.
@@ -112,7 +112,10 @@ impl<'a> Recovering<'a> {
 
     /// Fails at once while the login awaits a person; repeats once after a repair. A repeat the
     /// server still refuses means only a person can log in.
-    fn call<T>(&self, run: impl Fn() -> Result<T, ProviderError>) -> Result<T, ProviderError> {
+    fn call<T>(
+        &self,
+        mut run: impl FnMut() -> Result<T, ProviderError>,
+    ) -> Result<T, ProviderError> {
         if self.gate.awaits_person() {
             return Err(ProviderError::AuthRequired);
         }
@@ -177,8 +180,9 @@ impl MediaGenerator for Recovering<'_> {
         kind: MediaKind,
         notebook: &NotebookId,
         destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         let media = self.inner.media().ok_or(ProviderError::MediaUnsupported)?;
-        self.call(|| media.generate(kind, notebook, destination))
+        self.call(|| media.generate(kind, notebook, destination, on_stage))
     }
 }

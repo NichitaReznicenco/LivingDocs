@@ -12,7 +12,7 @@ use crate::document::Catalog;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::{HISTORY_NAME, PackageKind};
-use crate::provider::{Answer, NotebookId, NotebookProvider, Reference, SourceId};
+use crate::provider::{Answer, CreationStage, NotebookId, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{
     PackageStatus, SyncError, SyncSummary, lost_notebook, project_key, sync_project_noting_edits,
@@ -107,6 +107,17 @@ pub enum AnalysisStep {
     },
     Placing,
     Writing,
+}
+
+impl AnalysisStep {
+    /// The stage of creation this step belongs to.
+    pub fn stage(&self) -> CreationStage {
+        match self {
+            Self::Syncing => CreationStage::Sending,
+            Self::Asking { .. } => CreationStage::Generating,
+            Self::Placing | Self::Writing => CreationStage::Saving,
+        }
+    }
 }
 
 impl fmt::Display for AnalysisStep {

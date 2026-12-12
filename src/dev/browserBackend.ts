@@ -7,6 +7,8 @@ import type {
   ChatEntry,
   Citation,
   ConsentState,
+  CreationStage,
+  DiscussionStep,
   DocumentDraft,
   DocumentView,
   EditProposal,
@@ -15,6 +17,7 @@ import type {
   InfographicImage,
   KnowledgeStatus,
   MediaFile,
+  MediaGenerating,
   MediaKind,
   PackageFiles,
   Remark,
@@ -235,7 +238,9 @@ function seededChats(): StoredChat[] {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const MEDIA_MS = 3000;
+const MEDIA_STAGE_MS = 4000;
+const MEDIA_STAGES: CreationStage[] = ["sending", "generating", "saving"];
+const SUMMARY_STEP_MS = 3000;
 const MEDIA_DIR = "C:\\demo\\AppData\\media\\demo";
 const MEDIA_EXT: Record<MediaKind, string> = { infographic: "png", podcast: "m4a", video: "mp4" };
 const TINY_PNG =
@@ -280,7 +285,8 @@ export function installBrowserBackend(params: URLSearchParams) {
   const chatsByRoot = new Map<string, StoredChat[]>([[ROOT, seededChats()]]);
   let nextChatId = 3;
   const feedByRoot = new Map<string, MadeItem[]>([[ROOT, seededFeed()]]);
-  const generating = new Map<string, MediaKind>();
+  const generating = new Map<string, MediaGenerating>();
+  const discussionSteps = new Map<string, DiscussionStep>();
 
   const feedOf = (root: unknown): MadeItem[] => {
     const key = String(root);
@@ -292,9 +298,12 @@ export function installBrowserBackend(params: URLSearchParams) {
     list.push({ ...item, made: Date.now() });
     feedByRoot.set(String(root), list);
   };
+  /** Goes through the three stages, `MEDIA_STAGE_MS` each, as the app tells them. */
   async function makeMedia(root: unknown, kind: MediaKind): Promise<InfographicImage | MediaFile> {
-    generating.set(String(root), kind);
-    await pause(MEDIA_MS);
+    for (const stage of MEDIA_STAGES) {
+      generating.set(String(root), { kind, stage });
+      await pause(MEDIA_STAGE_MS);
+    }
     generating.delete(String(root));
     const moment = new Date();
     const path = `${MEDIA_DIR}\\${kind}-${stamp(moment)}${two(moment.getSeconds())}.${MEDIA_EXT[kind]}`;
@@ -450,7 +459,11 @@ export function installBrowserBackend(params: URLSearchParams) {
       return answer;
     },
     summarize_project: async ({ root, chat }) => {
-      await pause(800);
+      for (const step of ["asking", "saving"] as const) {
+        discussionSteps.set(String(root), step);
+        await pause(SUMMARY_STEP_MS);
+      }
+      discussionSteps.delete(String(root));
       const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
       keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
@@ -481,7 +494,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),
     draftable_documents: () => ["README.md", "docs/architecture.md"],
-    discussion_step: () => null,
+    discussion_step: ({ root }) => discussionSteps.get(String(root)) ?? null,
     propose_edits: async (): Promise<EditProposal> => {
       await pause(1200);
       return { edits: [], file_hashes: {}, warnings: [] };
@@ -494,6 +507,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     cancel_edits: () => null,
     media_supported: () => true,
     media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
+    media_generating: ({ root }) => generating.get(String(root)) ?? null,
     infographic: ({ root }) => makeMedia(root, "infographic"),
     podcast: ({ root }) => makeMedia(root, "podcast"),
     video: ({ root }) => makeMedia(root, "video"),

@@ -1,5 +1,5 @@
 import type { ActionKind } from "./ActionTile";
-import { formatElapsed } from "./elapsed";
+import type { CreationStage, DiscussionStep } from "./api";
 
 /**
  * One action of the feed's row as the window knows it: its kind, its caption under the badge and its full name,
@@ -15,36 +15,48 @@ export type FeedAction = {
 };
 
 /**
- * What is being created now: its kind, its step when the app tells one, and when it began — null for a creation
- * found running after the window was reloaded.
+ * What is being created now: its kind, its stage, and when it began — null for a creation found running after the
+ * window was reloaded.
  */
-export type Creating = { kind: ActionKind; step: string | null; startedAt: number | null };
+export type Creating = { kind: ActionKind; stage: CreationStage; startedAt: number | null };
 
 /** A panel's actions in the row's order, and what it is creating now. */
 export type ActionSet = { actions: FeedAction[]; creating: Creating | null };
 
 export const NO_ACTIONS: ActionSet = { actions: [], creating: null };
 
-const CHAT_NAMES: Partial<Record<ActionKind, string>> = { sum: "Сводка", report: "Сверка", doc: "Документ" };
+export const STAGES: readonly CreationStage[] = ["sending", "generating", "saving"];
 
-const MEDIA_LINES: Partial<Record<ActionKind, { running: string; usually: string }>> = {
-  info: { running: "Инфографика генерируется", usually: "обычно 2–3 минуты" },
-  pod: { running: "Подкаст генерируется", usually: "обычно 10–30 минут" },
-  vid: { running: "Видео генерируется", usually: "обычно 5–15 минут" },
+export const STAGE_NAMES: Record<CreationStage, string> = {
+  sending: "отправка",
+  generating: "генерация",
+  saving: "сохранение",
+};
+
+export const CREATING_NAMES: Record<ActionKind, string> = {
+  sum: "Сводка",
+  report: "Сверка",
+  doc: "Документ",
+  info: "Инфографика",
+  pod: "Подкаст",
+  vid: "Видео",
+};
+
+/** How long a kind of media usually takes, as the notebook makes it. */
+export const USUALLY: Partial<Record<ActionKind, string>> = {
+  info: "обычно 2–3 минуты",
+  pod: "обычно 10–30 минут",
+  vid: "обычно 5–15 минут",
 };
 
 /**
- * The feed's line for a creation: «Сверка: <step>», «Сводка — <step>», «Документ — <step>» for the chat's; for media
- * «<kind> генерируется — <usually> · 0:42», or «<kind> генерируется…» when its start is unknown.
+ * The stage of a summary or a draft at its step: the materials go first, the notebook's answers are the generation,
+ * saving the summary's file is the last. No step told (not yet, or no more once the run ended) leaves `current` as
+ * it is, so a stage never goes back.
  */
-export function creatingLine(creating: Creating, elapsedSeconds: number): string {
-  const media = MEDIA_LINES[creating.kind];
-  if (media !== undefined) {
-    return creating.startedAt === null
-      ? `${media.running}…`
-      : `${media.running} — ${media.usually} · ${formatElapsed(elapsedSeconds)}`;
-  }
-  const name = CHAT_NAMES[creating.kind] ?? creating.kind;
-  if (creating.step === null) return `${name}…`;
-  return creating.kind === "report" ? `${name}: ${creating.step}` : `${name} — ${creating.step}`;
+export function discussionStage(step: DiscussionStep | null, current: CreationStage): CreationStage {
+  if (step === null) return current;
+  if (step === "materials") return "sending";
+  if (step === "saving") return "saving";
+  return "generating";
 }

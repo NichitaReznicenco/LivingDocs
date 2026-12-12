@@ -7,7 +7,8 @@ use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
 };
 use livingdocs_core::provider::{
-    Account, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId, SourceInfo,
+    Account, CreationStage, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId,
+    SourceInfo,
 };
 
 #[test]
@@ -480,6 +481,7 @@ fn infographic_with(
         MediaKind::Infographic,
         &notebook(),
         Path::new(r"C:\media\infographic.png.part"),
+        &mut |_| {},
     );
     (result, runner.calls())
 }
@@ -603,6 +605,7 @@ fn podcast_with(
         MediaKind::Podcast,
         &notebook(),
         Path::new(r"C:\media\podcast.m4a.part"),
+        &mut |_| {},
     );
     (result, runner.calls())
 }
@@ -721,6 +724,7 @@ fn video_with(
         MediaKind::Video,
         &notebook(),
         Path::new(r"C:\media\video.mp4.part"),
+        &mut |_| {},
     );
     (result, runner.calls())
 }
@@ -789,6 +793,56 @@ fn video_wait_that_retried_server_errors_on_stderr_still_succeeds() {
 
     assert_eq!(result, Ok(()));
     assert_eq!(calls.len(), 3, "the video is downloaded");
+}
+
+/// Each stage the video told, with how many CLI calls had been made when it did.
+fn video_stages(
+    replies: impl IntoIterator<Item = CliOutput>,
+) -> (Result<(), ProviderError>, Vec<(CreationStage, usize)>) {
+    let runner = ScriptedRunner::replying(replies);
+    let provider = NotebookLmProvider::new(&runner);
+    let media = provider.media().expect("the real provider generates media");
+    let mut stages = Vec::new();
+    let result = media.generate(
+        MediaKind::Video,
+        &notebook(),
+        Path::new(r"C:\media\video.mp4.part"),
+        &mut |stage| stages.push((stage, runner.calls().len())),
+    );
+    (result, stages)
+}
+
+#[test]
+fn video_tells_each_stage_before_its_cli_call() {
+    let (result, stages) = video_stages([
+        ok("25-generate-video-started"),
+        ok("26-artifact-wait-video-completed"),
+        ok("27-download-video"),
+    ]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        stages,
+        vec![
+            (CreationStage::Sending, 0),
+            (CreationStage::Generating, 1),
+            (CreationStage::Saving, 2),
+        ]
+    );
+}
+
+#[test]
+fn video_that_fails_while_generating_tells_no_saving_stage() {
+    let (result, stages) = video_stages([
+        ok("25-generate-video-started"),
+        exit(1, "20-artifact-wait-failed"),
+    ]);
+
+    assert!(result.is_err());
+    assert_eq!(
+        stages,
+        vec![(CreationStage::Sending, 0), (CreationStage::Generating, 1)]
+    );
 }
 
 #[test]
