@@ -251,6 +251,92 @@ describe("Shell", () => {
       });
     });
 
+    describe("collapsed feed rail", () => {
+      const feedRail = () => screen.getByRole("navigation", { name: "Свёрнутая панель создания" });
+
+      async function renderCollapsedFeed() {
+        const shown = await renderShell();
+        await shown.user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+        return shown;
+      }
+
+      it("shows «Развернуть» and the six kinds in the row's order", async () => {
+        mockWindow();
+        await renderCollapsedFeed();
+
+        await waitFor(() =>
+          expect(within(feedRail()).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+            "Развернуть панель создания",
+            "Сводка",
+            "Сверка",
+            "Документ",
+            "Инфографика",
+            "Подкаст",
+            "Видео",
+          ]),
+        );
+      });
+
+      it("starts a video from the rail with the feed kept folded and rings the video's icon", async () => {
+        const calls = mockWindow({ video: () => new Promise(() => {}) });
+        const { user } = await renderCollapsedFeed();
+
+        const video = await within(feedRail()).findByRole("button", { name: "Видео" });
+        await waitFor(() => expect(video).toBeEnabled());
+        await user.click(video);
+
+        await waitFor(() => expect(callsOf(calls, "video")).toEqual([{ root: PROJECT }]));
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        expect(within(feedRail()).getByRole("button", { name: "Видео" })).toHaveAttribute("aria-busy", "true");
+        expect(within(feedRail()).getByRole("button", { name: "Подкаст" })).not.toHaveAttribute("aria-busy");
+      });
+
+      it("summarizes the open chat from the rail with the feed kept folded", async () => {
+        const calls = mockWindow({ summarize_project: () => new Promise(() => {}) });
+        const { user } = await renderCollapsedFeed();
+
+        await user.click(within(feedRail()).getByRole("button", { name: "Сводка" }));
+
+        await waitFor(() => expect(callsOf(calls, "summarize_project")).toEqual([{ root: PROJECT, chat: FIRST_CHAT.id }]));
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        expect(within(feedRail()).getByRole("button", { name: "Сводка" })).toHaveAttribute("aria-busy", "true");
+      });
+
+      it("holds «Документ» on an empty chat with the row's hint", async () => {
+        mockWindow();
+        await renderCollapsedFeed();
+
+        const draft = within(feedRail()).getByRole("button", { name: "Документ" });
+        expect(draft).toBeDisabled();
+        expect(draft).toHaveAttribute("title", "Документ. Оформлять не из чего: чат пуст.");
+      });
+
+      it("holds the rail's kinds while the project refused the notebook, as the open feed is held, but still expands", async () => {
+        mockWindow({ get_settings: () => REAL_SETTINGS, get_consent: () => REFUSED });
+        const user = userEvent.setup();
+        render(<Shell />);
+        await screen.findByRole("button", { name: "Знания не отправляются — разрешить" });
+        await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+
+        expect(within(feedRail()).getByRole("button", { name: "Видео" }).closest("[inert]")).not.toBeNull();
+        expect(within(feedRail()).getByRole("button", { name: "Сводка" }).closest("[inert]")).not.toBeNull();
+        expect(within(feedRail()).getByRole("button", { name: "Развернуть панель создания" }).closest("[inert]")).toBeNull();
+      });
+
+      it("shows the media held on a provider that makes none, though the row leaves them out", async () => {
+        mockWindow({ media_supported: () => false });
+        const { user } = await renderCollapsedFeed();
+
+        const video = within(feedRail()).getByRole("button", { name: "Видео" });
+        expect(video).toBeDisabled();
+        expect(video).toHaveAttribute("title", "Видео. Этот провайдер не создаёт медиа.");
+        await user.click(within(feedRail()).getByRole("button", { name: "Развернуть панель создания" }));
+        const feed = within(rightPane()).getByRole("region", { name: "Лента" });
+        expect(within(feed).getByRole("button", { name: "Сводка" })).toBeInTheDocument();
+        expect(within(feed).queryByRole("button", { name: "Видео" })).not.toBeInTheDocument();
+      });
+    });
+
     it("opens the files from the collapsed rail", async () => {
       mockWindow();
       const { user } = await renderShell();

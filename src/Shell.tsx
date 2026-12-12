@@ -37,6 +37,7 @@ import { ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { ActionSet, NO_ACTIONS } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
+import { FeedRailActions } from "./FeedRail";
 import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
 import { LoginOutcome, Reopened, Startup, WithoutNotebook } from "./Startup";
 import { FocusRequest, ProjectFiles } from "./ProjectFiles";
@@ -584,6 +585,8 @@ export function Shell() {
   const [feedRefresh, setFeedRefresh] = useState(0);
   /** The open chat's actions of the feed's row, kept by the window so the row is not the only place that knows them. */
   const [chatActions, setChatActions] = useState<ActionSet>(NO_ACTIONS);
+  /** The feed's media actions, for the rail that starts them while the feed is folded. */
+  const [mediaActions, setMediaActions] = useState<ActionSet>(NO_ACTIONS);
   const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
@@ -870,13 +873,13 @@ export function Shell() {
         </div>
       </main>
 
-      {folded("right") && over === "right" && <div aria-hidden="true" className="pane-spacer" />}
+      {folded("right") && over === "right" && <div aria-hidden="true" className="pane-spacer pane-spacer--right" />}
       <aside
         aria-label="Создать"
         className={`pane pane--right${rightShown ? "" : " pane--collapsed"}${folded("right") && rightShown ? " pane--over" : ""}`}
       >
         {!rightShown && (
-          <nav aria-label="Свёрнутая панель создания" className="rail">
+          <nav aria-label="Свёрнутая панель создания" className="rail feed-rail">
             <IconButton
               label="Развернуть панель создания"
               icon="expandRight"
@@ -885,6 +888,12 @@ export function Shell() {
                 feedChanged();
               }}
             />
+            <div className={`rail-actions${refused ? " is-dimmed" : ""}`} inert={refused}>
+              <FeedRailActions
+                actions={[...chatActions.actions, ...mediaActions.actions]}
+                creating={[chatActions.creating, mediaActions.creating].flatMap((creating) => (creating === null ? [] : [creating.kind]))}
+              />
+            </div>
           </nav>
         )}
         <div className="pane-content" hidden={!rightShown}>
@@ -899,6 +908,7 @@ export function Shell() {
               blocked={blocking}
               refresh={feedRefresh}
               chatActions={chatActions}
+              onMediaActions={setMediaActions}
               onOpenChat={chats.select}
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);

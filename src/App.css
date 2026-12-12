@@ -77,7 +77,7 @@ body {
   outline-offset: 2px;
 }
 
-/* The window: chats and files | chat | «Создать»; both sides collapse into 60px rails. */
+/* The window: chats and files | chat | «Создать»; both sides collapse into rails (60px, the feed's 48px). */
 .shell {
   --pane-motion: 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
   position: relative;
@@ -111,6 +111,11 @@ body {
 
 .pane--collapsed {
   width: 60px;
+}
+
+.pane--right.pane--collapsed,
+.pane-spacer.pane-spacer--right {
+  width: 48px;
 }
 
 /* A small window: a side opens over the chat instead of squeezing it; a spacer keeps its rail's place. */
@@ -249,6 +254,62 @@ body {
   height: 44px;
   border-radius: 10px;
   color: var(--fg2);
+}
+
+/* The collapsed feed: 36px icons in each kind's colour; the kind being created is ringed in it. */
+.feed-rail .icon-button {
+  width: 36px;
+  height: 36px;
+}
+
+.rail-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.feed-rail .rail-action {
+  color: var(--hue);
+  background: color-mix(in srgb, var(--hue) 10%, transparent);
+}
+
+.feed-rail .rail-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hue) 20%, transparent);
+}
+
+.feed-rail .rail-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.feed-rail .rail-action[aria-busy="true"] {
+  box-shadow: 0 0 0 2px var(--hue);
+  opacity: 1;
+}
+
+.rail-action--sum {
+  --hue: var(--hue-sum);
+}
+
+.rail-action--report {
+  --hue: var(--hue-report);
+}
+
+.rail-action--doc {
+  --hue: var(--hue-doc);
+}
+
+.rail-action--info {
+  --hue: var(--hue-info);
+}
+
+.rail-action--pod {
+  --hue: var(--hue-pod);
+}
+
+.rail-action--vid {
+  --hue: var(--hue-vid);
 }
 
 .chat-prepared-button:hover:not(:disabled),

@@ -1,5 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
   CreationStage,
@@ -43,6 +43,7 @@ type KindInfo = {
   generate: (root: string) => Promise<unknown>;
 };
 
+const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
 const RESUMED_POLL_MS = 3000;
 const STAGE_POLL_MS = 1000;
 const RFC3339_MOMENT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
@@ -203,6 +204,8 @@ function deleteWarning(item: FeedItem): string {
  * from disk on every show. `chatActions` are the chat's actions, drawn first in the row, and what the chat is creating
  * now, shown first with the media run; `refresh` counts the window's requests to read the feed again.
  * One media run goes at a time whatever its kind; `blocked` holds it while the provider choice is still being saved.
+ * `onMediaActions` hears the media actions with the media run, so the window can start them with the feed folded;
+ * they are told even when the provider makes no media, held then, though the row does not draw them.
  */
 export function FeedPanel({
   root,
@@ -210,6 +213,7 @@ export function FeedPanel({
   blocked = false,
   refresh = 0,
   chatActions = NO_ACTIONS,
+  onMediaActions,
   onOpenChat,
   onDeleted,
 }: {
@@ -218,6 +222,7 @@ export function FeedPanel({
   blocked?: boolean;
   refresh?: number;
   chatActions?: ActionSet;
+  onMediaActions?: (set: ActionSet) => void;
   onOpenChat: (chat: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
@@ -381,10 +386,37 @@ export function FeedPanel({
     }
   }
 
-  const mediaCreating: Creating | null =
-    run.state === "generating" || run.state === "resumed"
-      ? { kind: MEDIA[run.kind].action, stage: run.stage, startedAt: run.state === "generating" ? run.startedAt : null }
-      : null;
+  const mediaCreating = useMemo(
+    (): Creating | null =>
+      run.state === "generating" || run.state === "resumed"
+        ? { kind: MEDIA[run.kind].action, stage: run.stage, startedAt: run.state === "generating" ? run.startedAt : null }
+        : null,
+    [run],
+  );
+  /** Media actions start through this, so a `run` the window keeps always reaches the panel as it is now. */
+  const startMedia = useRef(generate);
+  startMedia.current = generate;
+  const mediaHeld = !supported || busy || blocked || requestedRoot === "";
+  const mediaSet = useMemo(
+    (): ActionSet => ({
+      actions: (Object.keys(MEDIA) as MediaKind[]).map((kind) => ({
+        kind: MEDIA[kind].action,
+        caption: MEDIA[kind].short,
+        label: MEDIA[kind].full,
+        hints: supported ? [] : [NO_MEDIA_TEXT],
+        disabled: mediaHeld,
+        run: () => void startMedia.current(kind),
+      })),
+      creating: mediaCreating,
+    }),
+    [supported, mediaHeld, mediaCreating],
+  );
+  const reportMedia = useRef(onMediaActions);
+  reportMedia.current = onMediaActions;
+  useEffect(() => {
+    reportMedia.current?.(mediaSet);
+  }, [mediaSet]);
+  useEffect(() => () => reportMedia.current?.(NO_ACTIONS), []);
   const creatings = [chatActions.creating, mediaCreating].filter((creating): creating is Creating => creating !== null);
   const now = new Date();
   const moments = items.map((item) => momentOf(item.at, now));
@@ -394,16 +426,7 @@ export function FeedPanel({
   ].filter((group) => group.cards.length > 0 || group.creatings.length > 0);
   const momentLabel = (item: FeedItem) => moments[items.indexOf(item)].label;
   const quiet = items.length === 0 && loadFailure === null && creatings.length === 0;
-  const mediaActions: FeedAction[] = supported
-    ? (Object.keys(MEDIA) as MediaKind[]).map((kind) => ({
-        kind: MEDIA[kind].action,
-        caption: MEDIA[kind].short,
-        label: MEDIA[kind].full,
-        hints: [],
-        disabled: busy || blocked || requestedRoot === "",
-        run: () => void generate(kind),
-      }))
-    : [];
+  const mediaActions: FeedAction[] = supported ? mediaSet.actions : [];
 
   return (
     <section aria-label="Лента" className="feed">
