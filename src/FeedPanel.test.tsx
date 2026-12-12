@@ -36,6 +36,11 @@ const todayVideo = video("C:\\data\\media\\video-2026-12-09-120000.mp4", "2026-1
 const yesterdayVideo = video("C:\\data\\media\\video-2026-12-08-120000.mp4", "2026-12-08T12:00:00+02:00");
 const earlierVideo = video("C:\\data\\media\\video-2026-12-07-090000.mp4", "2026-12-07T09:00:00+02:00");
 
+const infographic = (path: string, at: string): FeedItem => ({ kind: "infographic", path, at, chat: null, deletable: true });
+const oldInfographic = infographic("C:\\data\\media\\infographic-2026-12-07-090000.png", "2026-12-07T09:00:00+02:00");
+const middleInfographic = infographic("C:\\data\\media\\infographic-2026-12-08-110000.png", "2026-12-08T11:00:00+02:00");
+const newInfographic = infographic("C:\\data\\media\\infographic-2026-12-09-110000.png", "2026-12-09T11:00:00+02:00");
+
 const viewOf = (path: string): DocumentView => ({ path, kind: "report", page: null, before: "Текст файла", marked: null, after: "" });
 
 function mockFeed(feed: () => FeedItem[] | Promise<FeedItem[]>, extra: Record<string, (args: Record<string, unknown>) => unknown> = {}): Call[] {
@@ -356,29 +361,28 @@ describe("FeedPanel", () => {
       expect(callsOf(calls, "open_file")).toEqual([{ root: ROOT, path: "docs/decision.md" }]);
     });
 
-    it("opens an infographic alone over the window, switching to its natural size on a click", async () => {
-      const infographic: FeedItem = {
-        kind: "infographic",
-        path: "C:\\data\\media\\infographic-2026-12-09-110000.png",
-        at: "2026-12-09T11:00:00+02:00",
-        chat: null,
-        deletable: true,
-      };
-      mockFeed(() => [infographic]);
+    it("opens an infographic over the window, switching to its natural size on a click; Escape and «Закрыть» close it", async () => {
+      mockFeed(() => [newInfographic]);
       const user = userEvent.setup();
       renderPanel();
       const card = await screen.findByRole("button", { name: /^Открыть: Инфографика/ });
 
       await user.click(card);
 
-      const dialog = screen.getByRole("dialog");
-      expect(within(dialog).queryAllByRole("button")).toHaveLength(0);
-      const image = within(dialog).getByRole("img");
+      const dialog = screen.getByRole("dialog", { name: "Инфографика" });
+      const image = within(dialog).getByRole("img", { name: "Инфографика" });
       expect(image.getAttribute("src")).toContain("infographic-2026-12-09-110000.png");
       await user.click(image);
-      expect(dialog).toHaveClass("image-modal--natural");
+      expect(image.parentElement).toHaveClass("image-stage--natural");
+      await user.click(image);
+      expect(image.parentElement).not.toHaveClass("image-stage--natural");
 
       await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(card).toHaveFocus();
+
+      await user.click(card);
+      await user.click(within(screen.getByRole("dialog", { name: "Инфографика" })).getByRole("button", { name: "Закрыть" }));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(card).toHaveFocus();
     });
@@ -454,6 +458,131 @@ describe("FeedPanel", () => {
       const player = screen.getByRole("dialog", { name: "Подкаст" });
       expect(player.querySelector("audio")).toHaveAttribute("controls");
       expect(within(player).queryByRole("button", { name: "Скорость" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("the infographic viewer", () => {
+    const versionsOf = (viewer: HTMLElement) => within(within(viewer).getByRole("list", { name: "Версии" })).getAllByRole("button");
+    const imageOf = (viewer: HTMLElement) => within(viewer).getByRole("img", { name: "Инфографика" });
+
+    async function openMiddle() {
+      mockFeed(() => [newInfographic, oldInfographic, middleInfographic]);
+      const user = userEvent.setup();
+      renderPanel();
+      const cards = await screen.findAllByRole("button", { name: /^Открыть: Инфографика/ });
+      await user.click(cards.find((card) => card.textContent?.includes("08.12 11:00")) as HTMLElement);
+      return { user, viewer: screen.getByRole("dialog", { name: "Инфографика" }) };
+    }
+
+    it("opens on the clicked one, numbered among all the project's infographics, newest on top (С5г)", async () => {
+      const { viewer } = await openMiddle();
+
+      expect(within(viewer).getByText("Инфографика · 08.12 11:00 · версия 2 из 3")).toBeInTheDocument();
+      expect(versionsOf(viewer).map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Версия 3 · сегодня 11:00",
+        "Версия 2 · 08.12 11:00",
+        "Версия 1 · 07.12 09:00",
+      ]);
+      expect(versionsOf(viewer)[1]).toHaveAttribute("aria-current", "true");
+      expect(versionsOf(viewer)[0]).not.toHaveAttribute("aria-current");
+      expect(imageOf(viewer).getAttribute("src")).toContain("infographic-2026-12-08-110000.png");
+    });
+
+    it("pages round with «‹ ›» and the arrow keys, and opens a version clicked in the strip (С5г)", async () => {
+      const { user, viewer } = await openMiddle();
+      const title = (version: string) => within(viewer).getByText(new RegExp(`· версия ${version} из 3$`));
+      const next = within(viewer).getByRole("button", { name: "Следующая версия" });
+      const previous = within(viewer).getByRole("button", { name: "Предыдущая версия" });
+
+      await user.click(next);
+      expect(title("3")).toBeInTheDocument();
+      expect(imageOf(viewer).getAttribute("src")).toContain("infographic-2026-12-09-110000.png");
+      await user.click(next);
+      expect(title("1")).toBeInTheDocument();
+      await user.click(previous);
+      expect(title("3")).toBeInTheDocument();
+
+      await user.keyboard("{ArrowRight}");
+      expect(title("1")).toBeInTheDocument();
+      await user.keyboard("{ArrowLeft}");
+      expect(title("3")).toBeInTheDocument();
+      await user.keyboard("{ArrowLeft}");
+      expect(title("2")).toBeInTheDocument();
+
+      await user.click(within(viewer).getByRole("button", { name: "Версия 1 · 07.12 09:00" }));
+      expect(title("1")).toBeInTheDocument();
+      expect(versionsOf(viewer)[2]).toHaveAttribute("aria-current", "true");
+      expect(imageOf(viewer).getAttribute("src")).toContain("infographic-2026-12-07-090000.png");
+    });
+
+    it("tells «Других версий пока нет» for the only infographic, with nowhere to page to (С5г)", async () => {
+      mockFeed(() => [newInfographic]);
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Инфографика/ }));
+
+      const viewer = screen.getByRole("dialog", { name: "Инфографика" });
+      expect(within(viewer).getByText("Инфографика · сегодня 11:00 · версия 1 из 1")).toBeInTheDocument();
+      expect(within(viewer).getByText("Других версий пока нет")).toBeInTheDocument();
+      expect(within(viewer).getByRole("button", { name: "Следующая версия" })).toBeDisabled();
+      expect(within(viewer).getByRole("button", { name: "Предыдущая версия" })).toBeDisabled();
+    });
+
+    it("tells «Файл не найден» for a version deleted past the app, and the feed reads again without its card (С5и)", async () => {
+      let feed: FeedItem[] = [newInfographic, oldInfographic, middleInfographic];
+      const calls = mockFeed(() => feed);
+      const user = userEvent.setup();
+      renderPanel();
+      const cards = await screen.findAllByRole("button", { name: /^Открыть: Инфографика/ });
+      await user.click(cards.find((card) => card.textContent?.includes("08.12 11:00")) as HTMLElement);
+      const viewer = screen.getByRole("dialog", { name: "Инфографика" });
+      feed = [newInfographic, oldInfographic];
+
+      fireEvent.error(imageOf(viewer));
+
+      expect(await within(viewer).findByText("Файл не найден")).toBeInTheDocument();
+      expect(callsOf(calls, "project_feed")).toHaveLength(2);
+      expect(screen.getAllByRole("button", { name: /^Открыть: Инфографика/ })).toHaveLength(2);
+      expect(within(viewer).getByText("Инфографика · 08.12 11:00")).toBeInTheDocument();
+      expect(versionsOf(viewer)).toHaveLength(2);
+
+      await user.click(within(viewer).getByRole("button", { name: "Следующая версия" }));
+      expect(within(viewer).getByText("Инфографика · сегодня 11:00 · версия 2 из 2")).toBeInTheDocument();
+      expect(within(viewer).queryByText("Файл не найден")).not.toBeInTheDocument();
+    });
+
+    it("tells «Не удалось показать картинку» when the unreadable version is still on disk, and keeps its card", async () => {
+      const calls = mockFeed(() => [newInfographic]);
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Инфографика/ }));
+      const viewer = screen.getByRole("dialog", { name: "Инфографика" });
+
+      fireEvent.error(imageOf(viewer));
+
+      expect(await within(viewer).findByText("Не удалось показать картинку")).toBeInTheDocument();
+      expect(within(viewer).queryByText("Файл не найден")).not.toBeInTheDocument();
+      expect(callsOf(calls, "project_feed")).toHaveLength(2);
+      expect(screen.getByRole("button", { name: /^Открыть: Инфографика/ })).toBeInTheDocument();
+    });
+
+    it("tries the unreadable version again when paged back to, and tells the verdict again", async () => {
+      mockFeed(() => [newInfographic, middleInfographic]);
+      const user = userEvent.setup();
+      renderPanel();
+      const cards = await screen.findAllByRole("button", { name: /^Открыть: Инфографика/ });
+      await user.click(cards.find((card) => card.textContent?.includes("08.12 11:00")) as HTMLElement);
+      const viewer = screen.getByRole("dialog", { name: "Инфографика" });
+      fireEvent.error(imageOf(viewer));
+      expect(await within(viewer).findByText("Не удалось показать картинку")).toBeInTheDocument();
+
+      await user.click(within(viewer).getByRole("button", { name: "Следующая версия" }));
+      await user.click(within(viewer).getByRole("button", { name: "Предыдущая версия" }));
+
+      expect(imageOf(viewer).getAttribute("src")).toContain("infographic-2026-12-08-110000.png");
+      fireEvent.error(imageOf(viewer));
+      expect(await within(viewer).findByText("Не удалось показать картинку")).toBeInTheDocument();
     });
   });
 
