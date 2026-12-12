@@ -350,15 +350,17 @@ describe("FeedPanel", () => {
       expect(callsOf(calls, "open_created")).toEqual([{ root: ROOT, kind: "report", path: report.path }]);
     });
 
-    it("opens a document in the file viewer", async () => {
+    it("hands a document to the window to open as a tab, with no dialog of its own (С5е)", async () => {
       const calls = mockFeed(() => [document_], { open_file: ({ path }) => viewOf(path as string) });
+      const onOpenDocument = vi.fn();
       const user = userEvent.setup();
-      renderPanel();
+      renderPanel({ onOpenDocument });
 
       await user.click(await screen.findByRole("button", { name: /^Открыть: Документ/ }));
 
-      expect(await screen.findByRole("dialog")).toBeInTheDocument();
-      expect(callsOf(calls, "open_file")).toEqual([{ root: ROOT, path: "docs/decision.md" }]);
+      expect(onOpenDocument).toHaveBeenCalledWith("docs/decision.md");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(callsOf(calls, "open_file")).toEqual([]);
     });
 
     it("opens an infographic over the window, switching to its natural size on a click; Escape and «Закрыть» close it", async () => {

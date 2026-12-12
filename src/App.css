@@ -752,6 +752,164 @@ body {
   min-height: 0;
 }
 
+.center-pane {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.center-pane[hidden] {
+  display: none;
+}
+
+.center-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  align-items: flex-end;
+  padding: 6px 16px 0;
+  overflow: auto hidden;
+  background: var(--bg);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+.center-tab-doc {
+  display: flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+}
+
+.center-tab {
+  max-width: 240px;
+  padding: 7px 12px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.center-tab-doc .center-tab {
+  padding-right: 4px;
+  border: none;
+}
+
+.center-tab:hover,
+.center-tab-close:hover {
+  color: var(--fg);
+}
+
+.center-tab[aria-selected="true"],
+.center-tab-doc.is-active {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.center-tab-doc.is-active .center-tab {
+  background: none;
+}
+
+.center-tab-close {
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.center-tab-close:hover {
+  background: var(--hover);
+}
+
+.center-doc {
+  background: var(--surface);
+}
+
+.doc-view {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.doc-outline {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 220px;
+  padding: 18px 10px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+
+.doc-outline-item {
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+
+.doc-outline-item:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.doc-outline-item--1 {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.doc-outline-item--3 {
+  padding-left: 20px;
+}
+
+.doc-outline-item--4,
+.doc-outline-item--5,
+.doc-outline-item--6 {
+  padding-left: 32px;
+}
+
+.doc-text {
+  flex: 1;
+  min-width: 0;
+  padding: 20px 32px 40px;
+  overflow-y: auto;
+  color: var(--fg);
+  line-height: 1.6;
+}
+
+.doc-text .markdown {
+  max-width: 760px;
+}
+
+.center-doc > .modal-note,
+.center-doc > .error {
+  margin: 24px 32px;
+}
+
 .center .chat > h2 {
   position: absolute;
   width: 1px;
@@ -3595,4 +3753,50 @@ button.tree-open:hover {
   background: var(--hover);
   font-family: "JetBrains Mono", Consolas, monospace;
   font-size: 0.9em;
+}
+
+.markdown pre {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--hover);
+  line-height: 1.45;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+  white-space: pre;
+}
+
+.markdown-table {
+  margin: 0 0 12px;
+  overflow-x: auto;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.markdown th,
+.markdown td {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.markdown blockquote {
+  margin: 0 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--fg2);
 }

@@ -35,6 +35,7 @@ import {
 import { ChatList } from "./ChatList";
 import { ChatPanel, EditModelConsent, HighlightRequest } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
+import { DocumentTab } from "./DocumentTab";
 import { ActionSet, NO_ACTIONS } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { FeedRailActions } from "./FeedRail";
@@ -60,6 +61,10 @@ const ICONS = {
   dark: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
   person: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0",
 } as const;
+
+function lastSegment(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
 
 function Icon({ name, size = 18 }: { name: keyof typeof ICONS; size?: number }) {
   return (
@@ -485,6 +490,69 @@ function useChats(root: string, provider: Provider | null) {
   const moved = setAside?.root === root && setAside.provider === provider ? setAside.path : null;
   return { id: current?.id ?? null, openId, title, refresh, failure, moved, bump, select, deleted, startOver };
 }
+
+/** `reads` counts each path's openings past the first: each one asks its tab to read the file anew. */
+type DocumentTabs = { key: string; paths: string[]; active: string | null; reads: Record<string, number> };
+const NO_PATHS: string[] = [];
+const NO_READS: Record<string, number> = {};
+
+/**
+ * The documents open as tabs beside the chat, by path, and which tab is shown: a path, or null for the chat. They are
+ * the window's state: kept for the open project under its provider only, never stored.
+ */
+function useDocumentTabs(project: string, provider: Provider | null) {
+  const key = `${project}\u0000${provider ?? ""}`;
+  const none = useCallback((): DocumentTabs => ({ key, paths: [], active: null, reads: {} }), [key]);
+  const [tabs, setTabs] = useState<DocumentTabs>(none);
+  /** Tabs of another project or provider are as good as none, and each change starts from the current ones. */
+  const change = useCallback(
+    (next: (now: DocumentTabs) => Partial<Omit<DocumentTabs, "key">>) =>
+      setTabs((before) => {
+        const now = before.key === key ? before : none();
+        return { ...now, ...next(now) };
+      }),
+    [key, none],
+  );
+  const current = tabs.key === key ? tabs : null;
+
+  /**
+   * Another project or provider, even for a moment (a reset closes the project and opens it again), drops every tab, so
+   * none comes back on a return.
+   */
+  useEffect(() => {
+    setTabs(none());
+  }, [none]);
+
+  /** Opening an open path shows its tab and reads the file again, so neither a passing refusal nor an older text stays. */
+  const open = useCallback(
+    (path: string) =>
+      change((now) =>
+        now.paths.includes(path)
+          ? { active: path, reads: { ...now.reads, [path]: (now.reads[path] ?? 0) + 1 } }
+          : { paths: [...now.paths, path], active: path },
+      ),
+    [change],
+  );
+  /** Closing the shown tab goes back to the chat. */
+  const close = useCallback(
+    (path: string) =>
+      change((now) => ({ paths: now.paths.filter((one) => one !== path), active: now.active === path ? null : now.active })),
+    [change],
+  );
+  const showChat = useCallback(() => change(() => ({ active: null })), [change]);
+  const show = useCallback((path: string) => change(() => ({ active: path })), [change]);
+
+  return {
+    paths: current?.paths ?? NO_PATHS,
+    active: current?.active ?? null,
+    reads: current?.reads ?? NO_READS,
+    open,
+    close,
+    show,
+    showChat,
+  };
+}
+
 const WITHOUT_NOTEBOOK: ReadonlySet<LoginOutcome> = new Set<WithoutNotebook>(["expired", "unchecked", "not_installed"]);
 
 const isWithoutNotebook = (login: LoginOutcome | null): login is WithoutNotebook => login !== null && WITHOUT_NOTEBOOK.has(login);
@@ -590,6 +658,12 @@ export function Shell() {
   const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
+  const documents = useDocumentTabs(project, provider);
+  /** A chat opened from anywhere is shown at once, over any open document. */
+  const openChat = (id: string) => {
+    documents.showChat();
+    chats.select(id);
+  };
   const [answerSources, setAnswerSources] = useState<AnswerSource[] | null>(null);
   const [rereadChat, setRereadChat] = useState(0);
   const { bump: bumpChats, openId: openChatId } = chats;
@@ -778,7 +852,7 @@ export function Shell() {
                   root={project}
                   openId={chats.id}
                   refresh={chats.refresh}
-                  onOpen={chats.select}
+                  onOpen={openChat}
                   onChanged={chats.bump}
                   onDeleted={chatDeleted}
                 />
@@ -849,7 +923,66 @@ export function Shell() {
             <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} onLogin={backToLogin} />
           )}
         </header>
+        {documents.paths.length > 0 && (
+          <div role="tablist" aria-label="Открытые" className="center-tabs">
+            <button
+              type="button"
+              role="tab"
+              id="center-tab-chat"
+              aria-selected={documents.active === null}
+              aria-controls="center-panel-chat"
+              className="center-tab"
+              onClick={documents.showChat}
+            >
+              Чат: {chats.title ?? NO_CHAT_TITLE}
+            </button>
+            {documents.paths.map((path, index) => (
+              <div key={path} className={`center-tab-doc${documents.active === path ? " is-active" : ""}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  id={`center-tab-doc-${index}`}
+                  aria-selected={documents.active === path}
+                  aria-controls={`center-panel-doc-${index}`}
+                  className="center-tab"
+                  title={path}
+                  onClick={() => documents.show(path)}
+                >
+                  {lastSegment(path)}
+                </button>
+                <button
+                  type="button"
+                  className="center-tab-close"
+                  aria-label={`Закрыть ${lastSegment(path)}`}
+                  title="Закрыть"
+                  onClick={() => documents.close(path)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>
+          {documents.paths.map((path, index) => (
+            <div
+              key={path}
+              role="tabpanel"
+              id={`center-panel-doc-${index}`}
+              aria-labelledby={`center-tab-doc-${index}`}
+              className="center-pane center-doc"
+              hidden={documents.active !== path}
+            >
+              <DocumentTab root={project} path={path} read={documents.reads[path] ?? 0} onFailed={feedChanged} />
+            </div>
+          ))}
+          <div
+            role={documents.paths.length > 0 ? "tabpanel" : undefined}
+            id="center-panel-chat"
+            aria-labelledby={documents.paths.length > 0 ? "center-tab-chat" : undefined}
+            className="center-pane"
+            hidden={documents.active !== null}
+          >
           {project === "" || chats.id !== null ? (
             <ChatPanel
               key={`${root}\u0000${provider ?? ""}\u0000${chats.id ?? ""}`}
@@ -884,6 +1017,7 @@ export function Shell() {
               Открываю чат…
             </p>
           )}
+          </div>
         </div>
       </main>
 
@@ -925,12 +1059,13 @@ export function Shell() {
               onMediaActions={setMediaActions}
               onOpenChat={(chat, file) => {
                 setLitSummary({ chat, file, id: ++litRequests.current });
-                chats.select(chat);
+                openChat(chat);
               }}
               onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
               }}
+              onOpenDocument={documents.open}
             />
           </div>
         </div>

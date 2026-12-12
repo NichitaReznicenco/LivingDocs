@@ -223,6 +223,7 @@ export function FeedPanel({
   onOpenChat,
   onShowFile,
   onDeleted,
+  onOpenDocument,
 }: {
   root: string;
   provider: Provider | null;
@@ -235,6 +236,8 @@ export function FeedPanel({
   onShowFile?: (path: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
+  /** Opens a document as a tab beside the chat; the window keeps the tabs. */
+  onOpenDocument?: (path: string) => void;
 }) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
@@ -391,7 +394,7 @@ export function FeedPanel({
       setReadingFailedAt(null);
       setReading(item);
     } else {
-      void openView(item.path, () => openFile(requestedRoot, item.path));
+      onOpenDocument?.(item.path);
     }
   }
 
