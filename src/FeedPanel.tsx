@@ -450,6 +450,13 @@ export function FeedPanel({
   ].filter((group) => group.cards.length > 0 || group.creatings.length > 0);
   const momentLabel = (item: FeedItem) => moments[items.indexOf(item)].label;
   const playingWhen = playing === null ? "" : whenOf(playing.at, now);
+  /** The shown media file could not be read: the feed reads again to tell whether it is gone. */
+  const playingFailed = () => {
+    setFailedAt(feedReads);
+    reread();
+  };
+  /** The project's infographics, oldest first: the versions the infographic viewer numbers. */
+  const infographics = items.filter((item) => item.kind === "infographic").sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const playingVerdict: FailureVerdict | undefined =
     playing === null || failedAt === null || feedReads <= failedAt
       ? undefined
@@ -554,7 +561,17 @@ export function FeedPanel({
         />
       )}
       {playing?.kind === "infographic" && (
-        <ImageModal src={convertFileSrc(playing.path)} alt={KIND_NAMES.infographic} onClose={() => setPlaying(null)} />
+        <ImageModal
+          versions={infographics.map((item) => ({ path: item.path, when: whenOf(item.at, now) }))}
+          current={{ path: playing.path, when: playingWhen }}
+          onSelect={(version) => {
+            const item = infographics.find((one) => one.path === version.path);
+            if (item !== undefined) openItem(item);
+          }}
+          onClose={() => setPlaying(null)}
+          onFailed={playingFailed}
+          verdict={playingVerdict}
+        />
       )}
       {playing?.kind === "podcast" && <PodcastViewer item={playing} onClose={() => setPlaying(null)} />}
       {playing?.kind === "video" && (
@@ -563,10 +580,7 @@ export function FeedPanel({
           when={playingWhen}
           verdict={playingVerdict}
           onClose={() => setPlaying(null)}
-          onFailed={() => {
-            setFailedAt(feedReads);
-            reread();
-          }}
+          onFailed={playingFailed}
         />
       )}
       {reading && (
