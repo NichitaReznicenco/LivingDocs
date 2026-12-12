@@ -1,50 +1,20 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
-const SPEEDS = [1, 1.25, 1.5, 2];
-const speedLabel = (speed: number) => `${String(speed).replace(".", ",")}×`;
-
-/** Why the file could not be played: gone from the feed, or still listed but beyond what the window can show. */
-export type FailureVerdict = "missing" | "unplayable";
-
-const FAILURE_TEXT: Record<FailureVerdict, { title: string; detail: string }> = {
-  missing: { title: "Файл не найден", detail: "Его удалили мимо приложения. Карточка убрана из ленты." },
-  unplayable: { title: "Не удалось воспроизвести видео", detail: "Файл на месте, но окно не может его показать." },
-};
-
-const STEP_SECONDS = 5;
-const SECONDS_PER_MINUTE = 60;
-const SECONDS_PER_HOUR = 3600;
-
-/** «m:ss», or «h:mm:ss» from an hour on; what is not yet known reads as 0:00. */
-function clock(seconds: number): string {
-  const whole = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-  const hours = Math.floor(whole / SECONDS_PER_HOUR);
-  const minutes = Math.floor((whole % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
-  const secs = String(whole % SECONDS_PER_MINUTE).padStart(2, "0");
-  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${secs}` : `${minutes}:${secs}`;
-}
-
-function lastSegment(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
-
-function PlayIcon({ size }: { size: number }) {
-  return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
-      <path d="M8 5v14l11-7z" />
-    </svg>
-  );
-}
-
-function PauseIcon({ size }: { size: number }) {
-  return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
-      <rect x="6" y="5" width="4" height="14" rx="1" />
-      <rect x="14" y="5" width="4" height="14" rx="1" />
-    </svg>
-  );
-}
+import {
+  FailureVerdict,
+  PauseIcon,
+  PlayIcon,
+  SPEEDS,
+  boundedTime,
+  clock,
+  failureText,
+  handleMediaKey,
+  knownDuration,
+  lastSegment,
+  nextSpeedIndex,
+  speedLabel,
+} from "./media";
 
 /**
  * The dark «cinema» player of a video from the feed: its own controls over a `<video>` without native ones. Whether it
@@ -77,17 +47,8 @@ export function VideoPlayer({
   const playLabel = paused ? "Играть" : "Пауза";
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
-  /** Space on a focused button is left to the button: the frame and play toggle anyway, the others do their own job. */
-  keys.current = (event) => {
-    if (event.key === " " && event.target instanceof HTMLButtonElement) return;
-    if (event.key === "Escape") onClose();
-    else if (event.key === " ") {
-      if (!event.repeat) toggle();
-    } else if (event.key === "ArrowRight") seek((video.current?.currentTime ?? 0) + STEP_SECONDS);
-    else if (event.key === "ArrowLeft") seek((video.current?.currentTime ?? 0) - STEP_SECONDS);
-    else return;
-    event.preventDefault();
-  };
+  keys.current = (event) =>
+    handleMediaKey(event, { toggle, step: (by) => seek((video.current?.currentTime ?? 0) + by), escape: onClose });
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
@@ -110,15 +71,13 @@ export function VideoPlayer({
   function seek(to: number) {
     const element = video.current;
     if (element === null) return;
-    const from0 = Math.max(0, to);
-    const bounded = duration > 0 ? Math.min(from0, duration) : from0;
+    const bounded = boundedTime(to, duration);
     element.currentTime = bounded;
     setPosition(bounded);
   }
 
   function readDuration() {
-    const length = video.current?.duration ?? 0;
-    setDuration(Number.isFinite(length) ? length : 0);
+    setDuration(knownDuration(video.current));
   }
 
   /** A 404 and an unplayable codec look alike to `<video>`, so whether the file is gone is left to the feed. */
@@ -135,7 +94,7 @@ export function VideoPlayer({
   }
 
   function nextSpeed() {
-    const next = (speedIndex + 1) % SPEEDS.length;
+    const next = nextSpeedIndex(speedIndex);
     setSpeedIndex(next);
     if (video.current !== null) video.current.playbackRate = SPEEDS[next];
   }
@@ -157,8 +116,8 @@ export function VideoPlayer({
               <p>Проверяю файл…</p>
             ) : (
               <>
-                <p className="video-missing-title">{FAILURE_TEXT[verdict].title}</p>
-                <p>{FAILURE_TEXT[verdict].detail}</p>
+                <p className="video-missing-title">{failureText(verdict, "видео").title}</p>
+                <p>{failureText(verdict, "видео").detail}</p>
               </>
             )}
           </div>

@@ -25,8 +25,9 @@ import { CreatingCard } from "./CreatingCard";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
+import { FailureVerdict, feedVerdict } from "./media";
 import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
-import { FailureVerdict, VideoPlayer } from "./VideoPlayer";
+import { VideoPlayer } from "./VideoPlayer";
 
 /**
  * A media run and the stage the app tells for it. `resumed`: a generation this window did not start (it was reloaded
@@ -463,9 +464,7 @@ export function FeedPanel({
   const playingVerdict: FailureVerdict | undefined =
     playing === null || failedAt === null || feedReads <= failedAt
       ? undefined
-      : items.some((item) => item.kind === playing.kind && item.path === playing.path)
-        ? "unplayable"
-        : "missing";
+      : feedVerdict(items, playing.kind, playing.path);
   /** The summary read as the feed lists it now, so its chat follows a deletion; the copy clicked once it is gone. */
   const readingNow = reading === null ? null : (items.find((item) => item.kind === "summary" && item.path === reading.path) ?? null);
   const readingVerdict: SummaryVerdict | undefined =

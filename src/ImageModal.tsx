@@ -1,7 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
-import type { FailureVerdict } from "./VideoPlayer";
+import type { FailureVerdict } from "./media";
 
 /** An infographic of the project as the viewer lists it: its file and the moment shown for it. */
 export type Version = { path: string; when: string };
