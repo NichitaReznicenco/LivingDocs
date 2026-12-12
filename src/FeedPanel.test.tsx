@@ -443,7 +443,7 @@ describe("FeedPanel", () => {
       expect(screen.getByRole("button", { name: /^Открыть: Видео/ })).toBeInTheDocument();
     });
 
-    it("keeps the podcast in its own player with the native controls", async () => {
+    it("asks the window to open a podcast with the card's moment, and opens no player of its own (С5м)", async () => {
       const podcast: FeedItem = {
         kind: "podcast",
         path: "C:\\data\\media\\podcast-2026-12-09-100000.mp3",
@@ -452,14 +452,15 @@ describe("FeedPanel", () => {
         deletable: true,
       };
       mockFeed(() => [podcast]);
+      const onOpenPodcast = vi.fn();
       const user = userEvent.setup();
-      renderPanel();
+      renderPanel({ onOpenPodcast });
 
       await user.click(await screen.findByRole("button", { name: /^Открыть: Подкаст/ }));
 
-      const player = screen.getByRole("dialog", { name: "Подкаст" });
-      expect(player.querySelector("audio")).toHaveAttribute("controls");
-      expect(within(player).queryByRole("button", { name: "Скорость" })).not.toBeInTheDocument();
+      expect(onOpenPodcast).toHaveBeenCalledWith({ path: podcast.path, when: "сегодня 10:00" });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(document.querySelector("audio")).toBeNull();
     });
   });
 

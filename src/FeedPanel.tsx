@@ -1,4 +1,3 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
@@ -138,43 +137,6 @@ function FeedIcon({ kind }: { kind: FeedKind }) {
   return <ActionIcon kind={KIND_ACTIONS[kind]} />;
 }
 
-/** A podcast over the window through the asset protocol, with the native controls; Esc, the button and the backdrop close it. */
-function PodcastViewer({ item, onClose }: { item: FeedItem; onClose: () => void }) {
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const title = KIND_NAMES.podcast;
-
-  useEffect(() => {
-    const returnTo = document.activeElement as HTMLElement | null;
-    closeButton.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      returnTo?.focus?.();
-    };
-  }, []);
-
-  return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="modal media-viewer">
-        <header className="modal-head">
-          <p className="modal-path" title={item.path}>
-            {title} · {lastSegment(item.path)}
-          </p>
-          <button ref={closeButton} type="button" className="modal-close" onClick={onClose}>
-            Закрыть
-          </button>
-        </header>
-        <audio controls preload="metadata" src={convertFileSrc(item.path)} aria-label={title} />
-      </div>
-    </div>
-  );
-}
-
 /** An action of the row as a tile; its hints stay on the page, visually hidden, as the tile's description. */
 function RowAction({ action }: { action: FeedAction }) {
   const id = useId();
@@ -225,6 +187,8 @@ export function FeedPanel({
   onShowFile,
   onDeleted,
   onOpenDocument,
+  onOpenPodcast,
+  playingPodcast = null,
 }: {
   root: string;
   provider: Provider | null;
@@ -239,6 +203,10 @@ export function FeedPanel({
   onDeleted?: (item: FeedItem) => void;
   /** Opens a document as a tab beside the chat; the window keeps the tabs. */
   onOpenDocument?: (path: string) => void;
+  /** Opens a podcast in the window's player, which lives outside the feed so the sound outlasts it. */
+  onOpenPodcast?: (podcast: { path: string; when: string }) => void;
+  /** The podcast playing now in the window, marked on its card. */
+  playingPodcast?: string | null;
 }) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
@@ -386,7 +354,9 @@ export function FeedPanel({
   }
 
   function openItem(item: FeedItem) {
-    if (isMedia(item.kind)) {
+    if (item.kind === "podcast") {
+      onOpenPodcast?.({ path: item.path, when: whenOf(item.at, new Date()) });
+    } else if (isMedia(item.kind)) {
       setFailedAt(null);
       setPlaying({ ...item, kind: item.kind });
     } else if (item.kind === "report") {
@@ -534,9 +504,12 @@ export function FeedPanel({
                             </span>
                           )}
                         </span>
-                        <time className="feed-card-time" dateTime={item.at}>
-                          {momentLabel(item)}
-                        </time>
+                        <span className="feed-card-meta">
+                          <time className="feed-card-time" dateTime={item.at}>
+                            {momentLabel(item)}
+                          </time>
+                          {item.kind === "podcast" && item.path === playingPodcast && <span className="feed-card-playing">▮▮ играет</span>}
+                        </span>
                       </button>
                       {item.deletable && (
                         <button type="button" className="icon-button feed-card-delete" aria-label="Удалить" title="Удалить" onClick={() => setDeleting(item)}>
@@ -575,7 +548,6 @@ export function FeedPanel({
           verdict={playingVerdict}
         />
       )}
-      {playing?.kind === "podcast" && <PodcastViewer item={playing} onClose={() => setPlaying(null)} />}
       {playing?.kind === "video" && (
         <VideoPlayer
           path={playing.path}

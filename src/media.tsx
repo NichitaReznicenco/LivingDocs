@@ -15,7 +15,7 @@ export type FailureVerdict = "missing" | "unplayable";
 export function failureText(verdict: FailureVerdict, what: string): { title: string; detail: string } {
   return verdict === "missing"
     ? { title: "Файл не найден", detail: "Его удалили мимо приложения. Карточка убрана из ленты." }
-    : { title: `Не удалось воспроизвести ${what}`, detail: "Файл на месте, но окно не может его показать." };
+    : { title: `Не удалось воспроизвести ${what}`, detail: "Файл на месте, но окно не может его воспроизвести." };
 }
 
 /**

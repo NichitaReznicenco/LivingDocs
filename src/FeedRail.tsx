@@ -3,9 +3,18 @@ import type { FeedAction } from "./feedActions";
 
 /**
  * The row's actions on the collapsed feed's rail: one icon per kind, named, held and started as the row's tile is.
- * The kinds being created now are told busy, which rings their icons in their colour.
+ * The kinds being created now are told busy, which rings their icons in their colour; the kinds playing now (the
+ * podcast in the window's player) carry a dot.
  */
-export function FeedRailActions({ actions, creating }: { actions: FeedAction[]; creating: ActionKind[] }) {
+export function FeedRailActions({
+  actions,
+  creating,
+  playing = [],
+}: {
+  actions: FeedAction[];
+  creating: ActionKind[];
+  playing?: ActionKind[];
+}) {
   return (
     <>
       {actions.map((action) => (
@@ -20,6 +29,7 @@ export function FeedRailActions({ actions, creating }: { actions: FeedAction[]; 
           onClick={action.run}
         >
           <ActionIcon kind={action.kind} size={18} />
+          {playing.includes(action.kind) && <span aria-hidden="true" className="rail-playing" />}
         </button>
       ))}
     </>
