@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type PackageStatus =
   | { status: "added"; source_id: string }
@@ -687,3 +688,23 @@ export function isCommandError(error: unknown, kind: CommandError["kind"]): bool
   return typeof error === "object" && error !== null && (error as CommandError).kind === kind;
 }
 
+/** The podcast as the tray shows it: the tooltip the window built and whether it is paused. */
+export type TrayPodcast = { tooltip: string; paused: boolean };
+
+/** What the tray's menu asks of the podcast. */
+export type TrayPodcastAction = "toggle" | "back" | "forward";
+
+/** Hides the window to the tray, with an icon told how the podcast stands. */
+export function hideToTray(podcast: TrayPodcast): Promise<void> {
+  return invoke<void>("hide_to_tray", { podcast });
+}
+
+/** How the podcast stands now; the app drops it while the window is not in the tray. */
+export function trayPodcastState(podcast: TrayPodcast): Promise<void> {
+  return invoke<void>("tray_podcast_state", { podcast });
+}
+
+/** Hears the tray's menu; resolves to the function that stops hearing it. */
+export function onTrayPodcast(handler: (action: TrayPodcastAction) => void): Promise<() => void> {
+  return listen<TrayPodcastAction>("tray-podcast", (event) => handler(event.payload));
+}

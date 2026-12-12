@@ -570,6 +570,8 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     cancel_edits: () => null,
     media_supported: () => true,
+    hide_to_tray: () => null,
+    tray_podcast_state: () => null,
     media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
     media_generating: ({ root }) => generating.get(String(root)) ?? null,
     infographic: ({ root }) => makeMedia(root, "infographic"),
@@ -604,9 +606,12 @@ export function installBrowserBackend(params: URLSearchParams) {
     "plugin:dialog|open": () => OTHER_ROOT,
   };
 
-  mockIPC((cmd, args) => {
-    const handler = commands[cmd];
-    if (!handler) throw { kind: "internal", message: `Браузерный режим: команда «${cmd}» не поддержана` };
-    return handler((args ?? {}) as Record<string, unknown>);
-  });
+  mockIPC(
+    (cmd, args) => {
+      const handler = commands[cmd];
+      if (!handler) throw { kind: "internal", message: `Браузерный режим: команда «${cmd}» не поддержана` };
+      return handler((args ?? {}) as Record<string, unknown>);
+    },
+    { shouldMockEvents: true },
+  );
 }

@@ -21,7 +21,7 @@ chrono.workspace = true
 dirs = "7"
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
 notify = "9"
 

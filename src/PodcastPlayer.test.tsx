@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PodcastPlayer } from "./PodcastPlayer";
-import { stubPlayback } from "./test-backend";
+import { Call, callsOf, stubPlayback } from "./test-backend";
 
 const PATH = "C:\\data\\media\\podcast-2026-12-10-100000.mp3";
 const PODCAST = { path: PATH, when: "сегодня 10:00", notebook: "LivingDocs" };
@@ -40,6 +41,19 @@ function knowLength(audio: HTMLAudioElement, seconds: number) {
 function playTo(audio: HTMLAudioElement, seconds: number) {
   audio.currentTime = seconds;
   fireEvent(audio, new Event("timeupdate"));
+}
+
+/** The app's tray commands, recorded; the tray's menu is heard through mocked events. */
+function mockTray(): Call[] {
+  const calls: Call[] = [];
+  mockIPC(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+  return calls;
 }
 
 beforeEach(() => {
@@ -255,5 +269,96 @@ describe("PodcastPlayer", () => {
     rerenderWith({ verdict: "unplayable" });
     expect(within(dialog).getByText("Не удалось воспроизвести подкаст")).toBeInTheDocument();
     expect(within(dialog).queryByText("Файл не найден")).not.toBeInTheDocument();
+  });
+
+  describe("the tray (С5н)", () => {
+    it("hides the window to the tray from the bar, telling the tray how the podcast stands", async () => {
+      stubPlayback();
+      const calls = mockTray();
+      mockConvertFileSrc("windows");
+      const user = userEvent.setup();
+      renderPlayer({ expanded: false });
+      const bar = screen.getByRole("region", { name: "Сейчас играет" });
+      const audio = theAudio();
+      knowLength(audio, EIGHTEEN_42);
+      playTo(audio, 192);
+      await user.click(within(bar).getByRole("button", { name: "Играть" }));
+
+      await user.click(within(bar).getByRole("button", { name: "В трей" }));
+      await user.click(within(bar).getByRole("button", { name: "Пауза" }));
+      await user.click(within(bar).getByRole("button", { name: "В трей" }));
+
+      expect(callsOf(calls, "hide_to_tray")).toEqual([
+        { podcast: { tooltip: "LivingDocs · Подкаст 3:12 / 18:42", paused: false } },
+        { podcast: { tooltip: "LivingDocs · Подкаст 3:12 / 18:42 · на паузе", paused: true } },
+      ]);
+    });
+
+    it("plays, pauses and jumps 15 s as the tray's menu asks", async () => {
+      const { play, pause } = stubPlayback();
+      mockTray();
+      mockConvertFileSrc("windows");
+      renderPlayer({ expanded: false });
+      const audio = theAudio();
+      knowLength(audio, EIGHTEEN_42);
+      playTo(audio, 10);
+      await act(async () => {});
+
+      await act(() => emit("tray-podcast", "toggle"));
+      expect(play).toHaveBeenCalledTimes(1);
+      await act(() => emit("tray-podcast", "toggle"));
+      expect(pause).toHaveBeenCalledTimes(1);
+
+      await act(() => emit("tray-podcast", "forward"));
+      expect(audio.currentTime).toBe(25);
+      await act(() => emit("tray-podcast", "back"));
+      await act(() => emit("tray-podcast", "back"));
+      expect(audio.currentTime).toBe(0);
+    });
+
+    it("tells the tray how the podcast stands on each pause change and every 3 s while it plays, not once it ended", () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        stubPlayback();
+        const calls = mockTray();
+        mockConvertFileSrc("windows");
+        renderPlayer({ expanded: false });
+        const bar = screen.getByRole("region", { name: "Сейчас играет" });
+        const audio = theAudio();
+        const told = () => callsOf(calls, "tray_podcast_state");
+        knowLength(audio, EIGHTEEN_42);
+        playTo(audio, 192);
+        expect(told()).toEqual([]);
+
+        fireEvent.click(within(bar).getByRole("button", { name: "Играть" }));
+        playTo(audio, 195);
+        act(() => vi.advanceTimersByTime(3000));
+        playTo(audio, 198);
+        act(() => vi.advanceTimersByTime(3000));
+        fireEvent.click(within(bar).getByRole("button", { name: "Пауза" }));
+        act(() => vi.advanceTimersByTime(9000));
+
+        expect(told()).toEqual([
+          { podcast: { tooltip: "LivingDocs · Подкаст 3:12 / 18:42", paused: false } },
+          { podcast: { tooltip: "LivingDocs · Подкаст 3:15 / 18:42", paused: false } },
+          { podcast: { tooltip: "LivingDocs · Подкаст 3:18 / 18:42", paused: false } },
+          { podcast: { tooltip: "LivingDocs · Подкаст 3:18 / 18:42 · на паузе", paused: true } },
+        ]);
+
+        fireEvent.click(within(bar).getByRole("button", { name: "Играть" }));
+        playTo(audio, EIGHTEEN_42);
+        fireEvent(audio, new Event("pause"));
+        fireEvent(audio, new Event("ended"));
+        act(() => vi.advanceTimersByTime(9000));
+
+        expect(told().slice(4)).toEqual([
+          { podcast: { tooltip: "LivingDocs · Подкаст 3:18 / 18:42", paused: false } },
+          { podcast: { tooltip: "LivingDocs · Подкаст 18:42 / 18:42 · на паузе", paused: true } },
+        ]);
+        expect(within(bar).getByRole("button", { name: "Играть" })).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

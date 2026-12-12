@@ -3,6 +3,7 @@ mod background;
 mod cli;
 mod commands;
 mod settings;
+mod tray;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,6 +83,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             AppState::run_auto_sync(Arc::clone(&state));
             AppState::run_keepalive(Arc::clone(&state));
             app.manage(state);
+            app.manage(tray::TrayState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,7 +142,9 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::get_edit_model_consent,
             commands::set_edit_model_consent,
             commands::get_settings,
-            commands::save_settings
+            commands::save_settings,
+            tray::hide_to_tray,
+            tray::tray_podcast_state
         ])
         .run(context)
         .expect("error while running tauri application");

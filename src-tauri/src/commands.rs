@@ -1843,7 +1843,7 @@ impl CommandError {
         }
     }
 
-    fn internal(error: impl std::fmt::Display) -> Self {
+    pub(crate) fn internal(error: impl std::fmt::Display) -> Self {
         Self::new(ErrorKind::Internal, format!("Внутренняя ошибка: {error}"))
     }
 
