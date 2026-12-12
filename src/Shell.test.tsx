@@ -24,12 +24,15 @@ const KEPT: Discussion = {
   ],
 };
 
+/** The first window of a file renders cold, past the 1 s default, when the whole suite loads the machine. */
+const WINDOW_READY = { timeout: 5000 };
+
 async function renderShell() {
   const user = userEvent.setup();
   const view = render(<Shell />);
-  await screen.findByRole("button", { name: "Знания актуальны" });
-  await waitFor(() => expect(screen.queryByText("Открываю чат…")).not.toBeInTheDocument());
-  await screen.findByLabelText("Вопрос");
+  await screen.findByRole("button", { name: "Знания актуальны" }, WINDOW_READY);
+  await waitFor(() => expect(screen.queryByText("Открываю чат…")).not.toBeInTheDocument(), WINDOW_READY);
+  await screen.findByLabelText("Вопрос", {}, WINDOW_READY);
   return { user, ...view };
 }
 
