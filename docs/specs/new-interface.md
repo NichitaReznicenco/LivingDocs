@@ -1,6 +1,6 @@
 # Бриф: Новый интерфейс (F-004)
 
-- **Status:** sliced — 062-window-settings-knowledge.md, 063-chats-and-answer-sources.md, 064-create-feed.md; просмотр созданного (С5г–С5к) — 067-feed-actions-model.md, 072-video-cinema-player.md, 070-infographic-versions.md, 071-summary-drawer.md, 066-document-tabs.md, 069-feed-rail-icons.md, 068-creation-steps.md; доработки по комментариям к макетам (С5л–С5н) — 079-document-editor.md, 080-podcast-player.md, 081-podcast-tray.md; доведение до выбранных вариантов (сверка с кодом 12.12.2026) — 082-document-section-edit.md, 083-creation-steps-ring.md, 084-feed-item-menu-delete.md, 085-report-diff-view.md
+- **Status:** sliced — 062-window-settings-knowledge.md, 063-chats-and-answer-sources.md, 064-create-feed.md; просмотр созданного (С5г–С5к) — 067-feed-actions-model.md, 072-video-cinema-player.md, 070-infographic-versions.md, 071-summary-drawer.md, 066-document-tabs.md, 069-feed-rail-icons.md, 068-creation-steps.md; доработки по комментариям к макетам (С5л–С5н) — 079-document-editor.md, 080-podcast-player.md, 081-podcast-tray.md; доведение до выбранных вариантов (сверка с кодом 12.12.2026) — 082-document-section-edit.md, 083-feed-card-by-mockup.md, 084-feed-item-menu-delete.md, 085-report-diff-view.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-004 — REQ-007…018, ACC-05…11; связанные F-002, F-003, NFR-002, NFR-003, NFR-006
