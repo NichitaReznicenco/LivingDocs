@@ -3536,9 +3536,350 @@ button.tree-open:hover {
   color: var(--bad);
 }
 
-.media-viewer audio {
-  display: block;
+/* The podcast player: a 540px window in the theme's colours, or collapsed, a 64px bar under the columns. */
+:root {
+  --podcast-bar: 64px;
+}
+
+.shell.shell--with-bar {
+  height: calc(100vh - var(--podcast-bar));
+}
+
+.modal.podcast-player {
+  --hue: var(--hue-pod);
+  width: min(540px, 100%);
+  overflow: hidden;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.podcast-player button,
+.podcast-bar button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.podcast-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.podcast-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--fg2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.podcast-file {
+  font-family: Consolas, "Cascadia Mono", monospace;
+}
+
+.podcast-head-button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.podcast-head-button:hover,
+.podcast-jump:hover,
+.podcast-speed:hover,
+.podcast-bar-icon:hover,
+.podcast-bar-about:hover {
+  background: var(--hover);
+}
+
+.podcast-body {
+  padding: 18px 20px 16px;
+}
+
+.podcast-about {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.podcast-cover {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--hue-pod) 14%, transparent);
+  color: var(--hue-pod);
+}
+
+.podcast-cover.podcast-cover--small {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+}
+
+.podcast-names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.podcast-name {
+  font-size: 16px;
+}
+
+.podcast-notebook {
+  color: var(--fg2);
+}
+
+.podcast-seek {
   width: 100%;
+  margin: 0;
+  accent-color: var(--hue-pod);
+}
+
+.podcast-times {
+  display: flex;
+  justify-content: space-between;
+  color: var(--fg2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.podcast-controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.podcast-controls .podcast-speed {
+  position: absolute;
+  right: 0;
+}
+
+.podcast-transport {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.podcast-jump {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.podcast-play {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hue-pod);
+}
+
+/* Over the views' `button { color: inherit }`. */
+.podcast-player .podcast-play,
+.podcast-bar .podcast-play {
+  color: var(--surface);
+}
+
+.podcast-play:hover {
+  filter: brightness(1.08);
+}
+
+.podcast-speed {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.podcast-foot {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--fg2);
+  font-size: 12px;
+}
+
+.podcast-missing {
+  padding: 22px 20px;
+}
+
+.podcast-missing p {
+  margin: 0 0 6px;
+  color: var(--fg2);
+}
+
+.podcast-missing .podcast-missing-title {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.podcast-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 8;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr) 250px;
+  gap: 16px;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--podcast-bar);
+  padding: 0 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: 0 -6px 18px rgb(0 0 0 / 6%);
+}
+
+.podcast-bar-about {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+}
+
+.podcast-bar-name {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.podcast-bar-sub {
+  color: var(--fg3);
+  font-size: 11px;
+}
+
+.podcast-bar-middle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.podcast-bar .podcast-transport {
+  gap: 14px;
+}
+
+.podcast-bar .podcast-jump {
+  width: auto;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 11px;
+}
+
+.podcast-bar .podcast-play {
+  width: 34px;
+  height: 34px;
+}
+
+.podcast-bar-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  color: var(--fg3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.podcast-bar-track .podcast-seek {
+  flex: 1;
+  height: 14px;
+}
+
+.podcast-bar-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.podcast-bar .podcast-speed {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.podcast-bar-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg2);
+}
+
+.podcast-bar-close {
+  font-size: 18px;
+}
+
+.feed-card-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.feed-card-playing {
+  color: var(--hue-pod);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.feed-rail .rail-action {
+  position: relative;
+}
+
+.rail-playing {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--hue-pod);
+  box-shadow: 0 0 0 2px var(--surface);
 }
 
 /* The video «cinema»: dark in either theme, a 16:9 frame with its own controls under it. */

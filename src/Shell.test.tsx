@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatEntry, CommandError, Discussion, DocumentSource, FeedItem, KnowledgeStatus, Mode, Settings } from "./api";
 import { Shell } from "./Shell";
@@ -15,6 +16,7 @@ import {
   UNASKED,
   callsOf,
   mockWindow,
+  stubPlayback,
 } from "./test-backend";
 
 const KEPT: Discussion = {
@@ -1512,6 +1514,211 @@ describe("Shell", () => {
         expect(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" })).toHaveValue(`${DECISION_TEXT} Моя правка.`);
         await waitFor(() => expect(within(rightPane()).queryByRole("button", { name: "Открыть: Документ decision.md" })).not.toBeInTheDocument());
       });
+    });
+  });
+
+  describe("podcast", () => {
+    /** Today's moment as the backend writes it, so the card and the player say «сегодня». */
+    const todayAt = (time: string) => {
+      const now = new Date();
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      return `${day}T${time}:00+02:00`;
+    };
+    const PODCAST_FILE = "C:\\data\\media\\podcast-2026-12-10-100000.mp3";
+    const podcastItem = (path = PODCAST_FILE, time = "10:00"): FeedItem => ({ kind: "podcast", path, at: todayAt(time), chat: null, deletable: true });
+    const bar = () => screen.queryByRole("region", { name: "Сейчас играет" });
+    const player = () => screen.queryByRole("dialog", { name: "Подкаст" });
+    const theAudio = () => {
+      const found = document.querySelectorAll("audio");
+      expect(found).toHaveLength(1);
+      return found[0];
+    };
+
+    beforeEach(() => {
+      vi.restoreAllMocks();
+      mockConvertFileSrc("windows");
+    });
+
+    async function openPodcast(user: ReturnType<typeof userEvent.setup>, name = /^Открыть: Подкаст/) {
+      const cards = await within(rightPane()).findAllByRole("button", { name });
+      await user.click(cards[0]);
+      return screen.getByRole("dialog", { name: "Подкаст" });
+    }
+
+    it("opens a podcast from the feed in its player, collapses it into the bar under the columns and expands it back (С5м)", async () => {
+      const { pause } = stubPlayback();
+      mockWindow({ project_feed: () => [podcastItem()] });
+      const { user } = await renderShell();
+
+      const dialog = await openPodcast(user);
+      expect(within(dialog).getByText(/^Подкаст · сегодня 10:00 ·/)).toBeInTheDocument();
+      expect(within(dialog).getByText("Блокнот «LivingDocs»")).toBeInTheDocument();
+      const audio = theAudio();
+      expect(audio).not.toHaveAttribute("controls");
+      await user.click(within(dialog).getByRole("button", { name: "Играть" }));
+      audio.currentTime = 192;
+      fireEvent(audio, new Event("timeupdate"));
+
+      await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
+
+      expect(player()).not.toBeInTheDocument();
+      expect(bar()).toBeInTheDocument();
+      expect(theAudio()).toBe(audio);
+      expect(pause).not.toHaveBeenCalled();
+      expect(document.querySelector(".shell")).toHaveClass("shell--with-bar");
+      await user.type(screen.getByLabelText("Вопрос"), "слушаю и пишу");
+      expect(screen.getByLabelText("Вопрос")).toHaveValue("слушаю и пишу");
+
+      await user.click(within(bar()!).getByText("Аудиообзор проекта"));
+
+      expect(within(player()!).getByText("3:12")).toBeInTheDocument();
+      expect(theAudio()).toBe(audio);
+      expect(bar()).not.toBeInTheDocument();
+      expect(document.querySelector(".shell")).not.toHaveClass("shell--with-bar");
+    });
+
+    it("marks the playing podcast «▮▮ играет» on its card and with a dot on the folded feed's podcast icon (С5м)", async () => {
+      stubPlayback();
+      const other = podcastItem("C:\\data\\media\\podcast-2026-12-10-090000.mp3", "09:00");
+      mockWindow({ project_feed: () => [podcastItem(), other] });
+      const { user } = await renderShell();
+      const cards = await within(rightPane()).findAllByRole("listitem");
+      expect(within(rightPane()).queryByText("▮▮ играет")).not.toBeInTheDocument();
+
+      await user.click(within(cards[0]).getByRole("button", { name: /^Открыть: Подкаст/ }));
+      expect(within(rightPane()).queryByText("▮▮ играет")).not.toBeInTheDocument();
+      await user.click(within(player()!).getByRole("button", { name: "Играть" }));
+
+      expect(within(cards[0]).getByText("▮▮ играет")).toBeInTheDocument();
+      expect(within(cards[1]).queryByText("▮▮ играет")).not.toBeInTheDocument();
+
+      await user.click(within(player()!).getByRole("button", { name: "Свернуть" }));
+      await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+      const railPodcast = within(rightPane()).getByRole("button", { name: "Подкаст" });
+      expect(railPodcast.querySelector(".rail-playing")).not.toBeNull();
+      expect(within(rightPane()).getByRole("button", { name: "Видео" }).querySelector(".rail-playing")).toBeNull();
+
+      await user.click(within(bar()!).getByRole("button", { name: "Пауза" }));
+      expect(railPodcast.querySelector(".rail-playing")).toBeNull();
+    });
+
+    it("keeps the sound over a folded feed, another chat and a document tab", async () => {
+      const { pause } = stubPlayback();
+      const at = "2026-12-09T10:00:00+02:00";
+      const newer: ChatEntry = { id: "7", title: "Почему ядро на Rust?", created_at: at, last_at: at, archived: false };
+      const older: ChatEntry = { ...newer, id: "8", title: "Что такое манифест?", last_at: "2026-12-08T10:00:00+02:00" };
+      const decision: FeedItem = { kind: "document", path: "docs/decision.md", at, chat: null, deletable: false };
+      mockWindow({
+        chats: ({ archived }) => (archived ? [] : [newer, older]),
+        project_feed: () => [podcastItem(), decision],
+        document_source: ({ path }) => ({ path: path as string, text: "# Решение\n\nБерём Rust.", sha256: "sha" }),
+      });
+      const { user } = await renderShell();
+      const dialog = await openPodcast(user);
+      const audio = theAudio();
+      await user.click(within(dialog).getByRole("button", { name: "Играть" }));
+      await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Открыть: Документ decision.md" }));
+      expect(await within(screen.getByRole("main")).findByText("Берём Rust.")).toBeInTheDocument();
+      await user.click(await within(leftPane()).findByRole("button", { name: "Что такое манифест?" }));
+      await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Что такое манифест?"));
+      await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+
+      expect(theAudio()).toBe(audio);
+      expect(pause).not.toHaveBeenCalled();
+      expect(within(bar()!).getByRole("button", { name: "Пауза" })).toBeInTheDocument();
+    });
+
+    it("stops the sound and drops the bar when another project opens", async () => {
+      const { pause } = stubPlayback();
+      mockWindow({ get_settings: () => REAL_SETTINGS, "plugin:dialog|open": () => "D:\\Other", project_feed: () => [podcastItem()] });
+      const { user } = await renderShell();
+      const dialog = await openPodcast(user);
+      await user.click(within(dialog).getByRole("button", { name: "Играть" }));
+      await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
+
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+      await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
+
+      await waitFor(() => expect(bar()).not.toBeInTheDocument());
+      expect(document.querySelector("audio")).toBeNull();
+      expect(pause).toHaveBeenCalled();
+      expect(document.querySelector(".shell")).not.toHaveClass("shell--with-bar");
+    });
+
+    it("plays another podcast in place of the first, and stops it on «×» in the bar", async () => {
+      const { pause } = stubPlayback();
+      const other = podcastItem("C:\\data\\media\\podcast-2026-12-10-090000.mp3", "09:00");
+      mockWindow({ project_feed: () => [podcastItem(), other] });
+      const { user } = await renderShell();
+      const dialog = await openPodcast(user);
+      await user.click(within(dialog).getByRole("button", { name: "Играть" }));
+      const first = theAudio();
+      await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
+
+      await user.click(within(within(rightPane()).getAllByRole("listitem")[1]).getByRole("button", { name: /^Открыть: Подкаст/ }));
+
+      expect(pause).toHaveBeenCalledTimes(1);
+      expect(theAudio()).not.toBe(first);
+      expect(theAudio().getAttribute("src")).toContain("podcast-2026-12-10-090000.mp3");
+      expect(within(player()!).getByText(/^Подкаст · сегодня 09:00 ·/)).toBeInTheDocument();
+      expect(within(player()!).getByRole("button", { name: "Играть" })).toBeInTheDocument();
+
+      await user.click(within(player()!).getByRole("button", { name: "Играть" }));
+      await user.click(within(player()!).getByRole("button", { name: "Свернуть" }));
+      await user.click(within(bar()!).getByRole("button", { name: "Закрыть плеер" }));
+
+      expect(pause.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(bar()).not.toBeInTheDocument();
+      expect(document.querySelector("audio")).toBeNull();
+      expect(within(rightPane()).queryByText("▮▮ играет")).not.toBeInTheDocument();
+    });
+
+    it("stops the podcast and drops the bar when its card is deleted in the feed", async () => {
+      const { pause } = stubPlayback();
+      let gone = false;
+      mockWindow({
+        project_feed: () => (gone ? [] : [podcastItem()]),
+        delete_feed_item: () => {
+          gone = true;
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const dialog = await openPodcast(user);
+      await user.click(within(dialog).getByRole("button", { name: "Играть" }));
+      await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Удалить" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
+
+      await waitFor(() => expect(bar()).not.toBeInTheDocument());
+      expect(document.querySelector("audio")).toBeNull();
+      expect(pause).toHaveBeenCalled();
+      expect(document.querySelector(".shell")).not.toHaveClass("shell--with-bar");
+    });
+
+    it("tells «Файл не найден» for a podcast deleted behind the app's back, and the feed drops its card (С5и)", async () => {
+      stubPlayback();
+      let gone = false;
+      const calls = mockWindow({ project_feed: () => (gone ? [] : [podcastItem()]) });
+      const { user } = await renderShell();
+      const dialog = await openPodcast(user);
+      const readsBefore = callsOf(calls, "project_feed").length;
+
+      gone = true;
+      fireEvent.error(theAudio());
+
+      expect(within(dialog).getByText("Проверяю файл…")).toBeInTheDocument();
+      expect(await within(dialog).findByText("Файл не найден")).toBeInTheDocument();
+      expect(callsOf(calls, "project_feed").length).toBeGreaterThan(readsBefore);
+      await waitFor(() => expect(within(rightPane()).queryByRole("button", { name: /^Открыть: Подкаст/ })).not.toBeInTheDocument());
+
+      await user.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+      expect(player()).not.toBeInTheDocument();
+      expect(bar()).not.toBeInTheDocument();
     });
   });
 

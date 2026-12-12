@@ -1,4 +1,5 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
+import { vi } from "vitest";
 
 import type { Accounts, ChatEntry, ConsentState, KnowledgeStatus, Settings } from "./api";
 
@@ -106,4 +107,16 @@ export function mockColorScheme(dark: boolean) {
       listeners.forEach((listener) => listener({ matches: next }));
     },
   };
+}
+
+/** jsdom has no media playback: play and pause only tell their events, as a real element does once it obeys. */
+export function stubPlayback() {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+    this.dispatchEvent(new Event("play"));
+    return Promise.resolve();
+  });
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) {
+    this.dispatchEvent(new Event("pause"));
+  });
+  return { play, pause };
 }

@@ -40,10 +40,12 @@ import { ActionSet, NO_ACTIONS } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { FeedRailActions } from "./FeedRail";
 import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
+import { PodcastPlayer } from "./PodcastPlayer";
 import { LoginOutcome, Reopened, Startup, WithoutNotebook } from "./Startup";
 import { FocusRequest, ProjectFiles } from "./ProjectFiles";
 import { SettingsPopover, SettingsTab } from "./SettingsPopover";
 import { useVisibleTheme } from "./theme";
+import { usePodcast } from "./usePodcast";
 
 const STATUS_POLL_MS = 1000;
 const LEFT_OPEN_KEY = "livingdocs.left-open";
@@ -659,6 +661,8 @@ export function Shell() {
   const project = root.trim();
   const chats = useChats(project, provider);
   const documents = useDocumentTabs(project, provider);
+  const podcast = usePodcast(project, knowledge?.summary?.project ?? lastSegment(project), feedChanged);
+  const openPodcast = podcast.opened;
   /** The open documents holding edits not saved, as their tabs tell. */
   const [dirtyDocuments, setDirtyDocuments] = useState<ReadonlySet<string>>(() => new Set());
   const markDirty = useCallback(
@@ -844,7 +848,7 @@ export function Shell() {
   }
 
   return (
-    <div className="shell">
+    <div className={`shell${openPodcast !== null && !openPodcast.expanded ? " shell--with-bar" : ""}`}>
       {over !== null && <div className="pane-scrim" data-testid="pane-scrim" onMouseDown={() => setOver(null)} />}
       {folded("left") && over === "left" && <div aria-hidden="true" className="pane-spacer" />}
       <aside
@@ -1134,6 +1138,7 @@ export function Shell() {
               <FeedRailActions
                 actions={[...chatActions.actions, ...mediaActions.actions]}
                 creating={[chatActions.creating, mediaActions.creating].flatMap((creating) => (creating === null ? [] : [creating.kind]))}
+                playing={podcast.playingPath === null ? [] : ["pod"]}
               />
             </div>
           </nav>
@@ -1158,12 +1163,29 @@ export function Shell() {
               onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+                if (item.kind === "podcast") podcast.forget(item.path);
               }}
               onOpenDocument={documents.open}
+              onOpenPodcast={podcast.open}
+              playingPodcast={podcast.playingPath}
             />
           </div>
         </div>
       </aside>
+
+      {openPodcast !== null && (
+        <PodcastPlayer
+          key={openPodcast.shown.path}
+          podcast={openPodcast.shown}
+          expanded={openPodcast.expanded}
+          verdict={openPodcast.verdict}
+          onExpand={() => podcast.expand(openPodcast.shown.path)}
+          onCollapse={() => podcast.collapse(openPodcast.shown.path)}
+          onClose={podcast.close}
+          onPlayingChange={(playing) => podcast.playingChanged(openPodcast.shown.path, playing)}
+          onFailed={() => podcast.failed(openPodcast.shown.path)}
+        />
+      )}
 
       {settingsTab !== null && (
         <SettingsPopover

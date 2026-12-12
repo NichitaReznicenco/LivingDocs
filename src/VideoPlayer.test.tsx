@@ -4,20 +4,9 @@ import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VideoPlayer } from "./VideoPlayer";
+import { stubPlayback } from "./test-backend";
 
 const PATH = "C:\\data\\media\\video-2026-12-10-130500.mp4";
-
-/** jsdom has no media playback: play and pause only tell their events, as a real element does once it obeys. */
-function stubPlayback() {
-  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
-    this.dispatchEvent(new Event("play"));
-    return Promise.resolve();
-  });
-  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) {
-    this.dispatchEvent(new Event("pause"));
-  });
-  return { play, pause };
-}
 
 function renderPlayer(props: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
   return render(<VideoPlayer path={PATH} when="сегодня 13:05" onClose={() => {}} onFailed={() => {}} {...props} />);
