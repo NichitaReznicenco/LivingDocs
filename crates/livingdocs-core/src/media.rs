@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
 
 use crate::manifest::FileManifestStore;
-use crate::provider::{MediaKind, NotebookProvider, ProviderError};
+use crate::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use crate::store_file::project_key_name;
 use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
@@ -169,7 +169,8 @@ fn free_name(folder: &Path, kind: MediaKind, at: DateTime<FixedOffset>) -> Strin
 }
 
 /// Generates into a side file and renames it to a name of its own only on success, so a failed
-/// or cut-off generation leaves no file and the earlier media as they were.
+/// or cut-off generation leaves no file and the earlier media as they were. `on_stage` hears of
+/// each stage of the generation before it begins.
 pub fn project_media(
     root: &Path,
     kind: MediaKind,
@@ -177,6 +178,7 @@ pub fn project_media(
     manifests: &FileManifestStore,
     media: &MediaStore,
     at: DateTime<FixedOffset>,
+    on_stage: &mut dyn FnMut(CreationStage),
 ) -> Result<PathBuf, SyncError> {
     let key = project_key(root)?;
     let manifest = manifests.load(&key)?;
@@ -189,7 +191,7 @@ pub fn project_media(
     let path = folder.join(&name);
     let partial = folder.join(format!("{name}{PARTIAL_SUFFIX}"));
     let kept = generator
-        .generate(kind, notebook, &partial)
+        .generate(kind, notebook, &partial, on_stage)
         .map_err(|error| match error {
             ProviderError::MediaTimedOut { .. } | ProviderError::RateLimited => {
                 SyncError::NotGenerated(error)

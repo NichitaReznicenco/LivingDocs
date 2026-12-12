@@ -32,7 +32,7 @@ use livingdocs_core::notebook_login::{
 };
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
-use livingdocs_core::provider::{MediaKind, NotebookProvider, ProviderError};
+use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 use livingdocs_core::report_files;
 use livingdocs_core::sync::{
@@ -258,10 +258,10 @@ struct Analyses {
 /// cross providers.
 type FailureKey = (&'static str, PathBuf);
 
-/// The project an analysis runs for and the step it is at, in words.
+/// The project an analysis runs for and the step it is at.
 struct RunningAnalysis {
     project: PathBuf,
-    step: String,
+    step: AnalysisStep,
 }
 
 /// Tells the running analysis's step, keeps its failure for its project, and clears it when the
@@ -274,7 +274,7 @@ struct AnalysisMark<'a> {
 impl AnalysisMark<'_> {
     fn step(&self, step: &AnalysisStep) {
         if let Some(running) = lock(self.analyses).running.as_mut() {
-            running.step = step.to_string();
+            running.step = step.clone();
         }
     }
 
@@ -296,16 +296,24 @@ impl Drop for AnalysisMark<'_> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum AnalysisState {
-    Running { step: String },
+    Running { step: String, stage: CreationStage },
     Failed { kind: ErrorKind, message: String },
     Idle,
 }
 
-/// A running generation: the media folder of the project and provider it is for, and its kind.
+/// A running generation: the media folder of the project and provider it is for, and what it is
+/// making now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Generating {
     folder: PathBuf,
+    now: GeneratingNow,
+}
+
+/// What a running generation makes and the stage it is at, as the window shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct GeneratingNow {
     kind: MediaKind,
+    stage: CreationStage,
 }
 
 /// Uncounts a question being answered when it ends, however it ends.
@@ -319,6 +327,14 @@ impl Drop for AskingMark<'_> {
 
 /// Clears the running generation when it ends, however it ends.
 struct GeneratingMark<'a>(&'a Mutex<Option<Generating>>);
+
+impl GeneratingMark<'_> {
+    fn stage(&self, stage: CreationStage) {
+        if let Some(running) = lock(self.0).as_mut() {
+            running.now.stage = stage;
+        }
+    }
+}
 
 impl Drop for GeneratingMark<'_> {
     fn drop(&mut self) {
@@ -350,14 +366,14 @@ pub struct MediaFile {
     made_at: String,
 }
 
-/// What the window shows on opening: the project's latest media, and which kind is being
-/// generated for it now, since a generation outlives a window reload.
+/// What the window shows on opening: the project's latest media, and what is being generated for
+/// it now and at which stage, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
 pub struct MediaState {
     infographic: Option<InfographicImage>,
     podcast: Option<MediaFile>,
     video: Option<MediaFile>,
-    generating: Option<MediaKind>,
+    generating: Option<GeneratingNow>,
 }
 
 /// Whether the project lets its files go to the real notebook; `problem` tells why a consent file
@@ -1069,7 +1085,7 @@ impl AppState {
         analyses.failed.remove(&failure_key);
         analyses.running = Some(RunningAnalysis {
             project: key,
-            step: AnalysisStep::Syncing.to_string(),
+            step: AnalysisStep::Syncing,
         });
         AnalysisMark {
             analyses: &self.analyses,
@@ -1089,7 +1105,8 @@ impl AppState {
         let analyses = lock(&self.analyses);
         match (&analyses.running, analyses.failed.get(&failure_key)) {
             (Some(running), _) if running.project == key => AnalysisState::Running {
-                step: running.step.clone(),
+                step: running.step.to_string(),
+                stage: running.step.stage(),
             },
             (_, Some(error)) => AnalysisState::Failed {
                 kind: error.kind,
@@ -1466,9 +1483,17 @@ impl AppState {
         let (path, kept) =
             self.with_provider(Recovery::Repair, |provider, manifests, choice| {
                 let media = self.media_for(choice);
-                let _generating = self.start_generating(media.dir(&key), kind)?;
+                let generating = self.start_generating(media.dir(&key), kind)?;
                 let at = chrono::Local::now().fixed_offset();
-                let path = media::project_media(root, kind, provider, manifests, &media, at)?;
+                let path = media::project_media(
+                    root,
+                    kind,
+                    provider,
+                    manifests,
+                    &media,
+                    at,
+                    &mut |stage| generating.stage(stage),
+                )?;
                 let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
                 Ok::<_, CommandError>((path, kept))
             })?;
@@ -1492,11 +1517,7 @@ impl AppState {
             };
         };
         let media = self.media_for(self.settings().provider());
-        let folder = media.dir(&key);
-        let generating = lock(&self.generating)
-            .as_ref()
-            .filter(|running| running.folder == folder)
-            .map(|running| running.kind);
+        let generating = self.media_generating(root);
         let infographic = media
             .kept(&key, MediaKind::Infographic)
             .and_then(|kept| infographic_image(&kept).ok());
@@ -1514,6 +1535,17 @@ impl AppState {
         }
     }
 
+    /// What is generated for the project at the current provider now, from memory only: cheap
+    /// enough for the window to ask each second.
+    fn media_generating(&self, root: &Path) -> Option<GeneratingNow> {
+        let key = core_sync::project_key(root).ok()?;
+        let folder = self.media_for(self.settings().provider()).dir(&key);
+        lock(&self.generating)
+            .as_ref()
+            .filter(|running| running.folder == folder)
+            .map(|running| running.now)
+    }
+
     fn start_generating(
         &self,
         folder: PathBuf,
@@ -1523,7 +1555,13 @@ impl AppState {
         if generating.is_some() {
             return Err(CommandError::busy(MEDIA_BUSY));
         }
-        *generating = Some(Generating { folder, kind });
+        *generating = Some(Generating {
+            folder,
+            now: GeneratingNow {
+                kind,
+                stage: CreationStage::Sending,
+            },
+        });
         Ok(GeneratingMark(&self.generating))
     }
 
@@ -2168,6 +2206,18 @@ pub async fn media_state(
 ) -> Result<MediaState, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.media_state(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// What is generated for the project now and at which stage, without reading any media file.
+#[tauri::command]
+pub async fn media_generating(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<GeneratingNow>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.media_generating(Path::new(&root)))
         .await
         .map_err(CommandError::internal)
 }
@@ -3643,8 +3693,62 @@ mod tests {
 
         let answer = state.media_state(&root);
 
-        assert_eq!(answer.generating, Some(MediaKind::Infographic));
+        assert_eq!(
+            answer.generating.map(|now| now.kind),
+            Some(MediaKind::Infographic)
+        );
         assert!(answer.infographic.is_some());
+    }
+
+    #[test]
+    fn running_generation_reaches_the_window_with_each_stage_in_order_and_nothing_after() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let shown =
+            || serde_json::to_value(state.media_state(&root)).unwrap()["generating"].clone();
+        state.video(&root).unwrap();
+        assert_eq!(shown(), serde_json::Value::Null, "a finished generation");
+        let folder = state
+            .media_for(state.settings().provider())
+            .dir(&core_sync::project_key(&root).unwrap());
+
+        let mark = state.start_generating(folder, MediaKind::Video).unwrap();
+        assert_eq!(shown(), json!({ "kind": "video", "stage": "sending" }));
+        mark.stage(CreationStage::Generating);
+        assert_eq!(shown(), json!({ "kind": "video", "stage": "generating" }));
+        mark.stage(CreationStage::Saving);
+        assert_eq!(shown(), json!({ "kind": "video", "stage": "saving" }));
+
+        drop(mark);
+        assert_eq!(shown(), serde_json::Value::Null, "however it ended");
+    }
+
+    #[test]
+    fn media_generating_tells_only_the_running_generation_and_its_stage() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        state.infographic(&root).unwrap();
+        let shown = || serde_json::to_value(state.media_generating(&root)).unwrap();
+        assert_eq!(shown(), serde_json::Value::Null);
+        let folder = state
+            .media_for(state.settings().provider())
+            .dir(&core_sync::project_key(&root).unwrap());
+
+        let mark = state.start_generating(folder, MediaKind::Podcast).unwrap();
+        mark.stage(CreationStage::Generating);
+
+        assert_eq!(shown(), json!({ "kind": "podcast", "stage": "generating" }));
+        drop(mark);
+        assert_eq!(shown(), serde_json::Value::Null);
+        assert_eq!(
+            state.media_generating(&project_with_glossary().1),
+            None,
+            "a folder that is not this project's"
+        );
     }
 
     #[test]
@@ -3777,7 +3881,10 @@ mod tests {
 
         let answer = state.media_state(&root);
 
-        assert_eq!(answer.generating, Some(MediaKind::Podcast));
+        assert_eq!(
+            answer.generating.map(|now| now.kind),
+            Some(MediaKind::Podcast)
+        );
         let podcast = answer.podcast.expect("the generated podcast is kept");
         assert_eq!(podcast.path, generated.path);
         assert!(answer.infographic.is_none(), "no infographic was made");
@@ -3857,7 +3964,10 @@ mod tests {
 
         let answer = state.media_state(&root);
 
-        assert_eq!(answer.generating, Some(MediaKind::Video));
+        assert_eq!(
+            answer.generating.map(|now| now.kind),
+            Some(MediaKind::Video)
+        );
         let video = answer.video.expect("the generated video is kept");
         assert_eq!(video.path, generated.path);
         assert!(answer.podcast.is_none(), "no podcast was made");
@@ -4028,7 +4138,7 @@ mod tests {
         let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
         assert_eq!(
             shown(&root),
-            json!({ "state": "running", "step": "синхронизация" })
+            json!({ "state": "running", "step": "синхронизация", "stage": "sending" })
         );
         mark.step(&AnalysisStep::Asking {
             number: 2,
@@ -4039,7 +4149,16 @@ mod tests {
 
         assert_eq!(
             shown(&root),
-            json!({ "state": "running", "step": "вопрос 2 из 3: документация заказчика ↔ код" })
+            json!({
+                "state": "running",
+                "step": "вопрос 2 из 3: документация заказчика ↔ код",
+                "stage": "generating"
+            })
+        );
+        mark.step(&AnalysisStep::Writing);
+        assert_eq!(
+            shown(&root),
+            json!({ "state": "running", "step": "запись отчёта", "stage": "saving" })
         );
         assert_eq!(shown(&other), idle());
         drop(mark);
@@ -4110,7 +4229,7 @@ mod tests {
         let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
         assert_eq!(
             shown(&root),
-            json!({ "state": "running", "step": "синхронизация" })
+            json!({ "state": "running", "step": "синхронизация", "stage": "sending" })
         );
         drop(mark);
         assert_eq!(shown(&root), idle());

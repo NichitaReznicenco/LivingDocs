@@ -12,8 +12,8 @@ use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{MediaStore, project_media};
 use livingdocs_core::provider::{
-    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId,
-    SourceInfo,
+    Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
+    SourceId, SourceInfo,
 };
 use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
@@ -125,6 +125,7 @@ impl MediaGenerator for BrokenMedia {
         _kind: MediaKind,
         _notebook: &NotebookId,
         destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         fs::write(destination, b"\x89PNG half").unwrap();
         Err(ProviderError::Failed(
@@ -141,6 +142,7 @@ impl MediaGenerator for UntouchableMedia {
         _kind: MediaKind,
         _notebook: &NotebookId,
         _destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         panic!("the provider must not be asked for media");
     }
@@ -160,6 +162,7 @@ fn infographic_of_a_synced_project_is_kept_in_the_media_store_named_by_its_time(
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
 
@@ -182,6 +185,7 @@ fn podcast_of_a_synced_project_is_kept_as_m4a_beside_the_infographic() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
     let infographic = project_media(
@@ -191,6 +195,7 @@ fn podcast_of_a_synced_project_is_kept_as_m4a_beside_the_infographic() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
 
@@ -218,6 +223,7 @@ fn video_of_a_synced_project_is_kept_as_mp4_beside_the_podcast() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
     let podcast = project_media(
@@ -227,6 +233,7 @@ fn video_of_a_synced_project_is_kept_as_mp4_beside_the_podcast() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
 
@@ -254,6 +261,7 @@ fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
     let previous = fs::read(&path).unwrap();
@@ -269,6 +277,7 @@ fn failed_podcast_keeps_the_previous_one_and_leaves_no_partial_file() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap_err();
 
@@ -297,6 +306,7 @@ fn each_project_has_its_own_infographic() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
     let second_path = project_media(
@@ -306,6 +316,7 @@ fn each_project_has_its_own_infographic() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
 
@@ -329,6 +340,7 @@ fn project_never_synced_is_not_synced_and_the_provider_is_not_asked() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     );
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
@@ -347,6 +359,7 @@ fn failed_generation_keeps_the_previous_infographic_and_leaves_no_partial_file()
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
     let previous = fs::read(&path).unwrap();
@@ -362,6 +375,7 @@ fn failed_generation_keeps_the_previous_infographic_and_leaves_no_partial_file()
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap_err();
 
@@ -392,6 +406,7 @@ fn provider_without_media_is_reported_unsupported() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     );
 
     assert!(
@@ -417,6 +432,7 @@ fn notebook_gone_from_the_provider_is_not_synced() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     );
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
@@ -448,6 +464,7 @@ fn generated_infographic_is_found_again_with_the_time_it_was_made() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
 
@@ -474,6 +491,7 @@ fn another_project_does_not_see_the_infographic() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
     .unwrap();
 
@@ -516,6 +534,7 @@ fn image_that_cannot_be_put_in_place_leaves_no_partial_file() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     );
 
     assert!(
@@ -544,6 +563,7 @@ fn media_of_a_notebook_lost_under_another_account_names_both_accounts() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     );
 
     assert!(
@@ -571,6 +591,7 @@ fn infographic_of_a_denied_notebook(account: &str) -> Result<PathBuf, SyncError>
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     )
 }
 
@@ -614,6 +635,7 @@ fn media_of_a_notebook_lost_under_the_same_account_asks_to_sync_again() {
         &app.manifests,
         &app.media,
         at(),
+        &mut |_| {},
     );
 
     assert!(matches!(result, Err(SyncError::NotSynced)), "{result:?}");
@@ -628,6 +650,7 @@ impl MediaGenerator for TimesOut {
         kind: MediaKind,
         _notebook: &NotebookId,
         _destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         Err(ProviderError::MediaTimedOut { kind, minutes: 30 })
     }
@@ -642,6 +665,7 @@ impl MediaGenerator for Refusing {
         _kind: MediaKind,
         _notebook: &NotebookId,
         _destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         Err((self.0)())
     }
@@ -658,9 +682,17 @@ fn generation_failure(kind: MediaKind, media: &(dyn MediaGenerator + Sync)) -> S
         media: Some(media),
     };
 
-    project_media(&root, kind, &provider, &app.manifests, &app.media, at())
-        .unwrap_err()
-        .to_string()
+    project_media(
+        &root,
+        kind,
+        &provider,
+        &app.manifests,
+        &app.media,
+        at(),
+        &mut |_| {},
+    )
+    .unwrap_err()
+    .to_string()
 }
 
 #[test]
@@ -727,6 +759,85 @@ fn not_generated_without_login_is_still_an_unavailable_notebook() {
     );
 }
 
+/// The stages a synced project's video goes through in `provider`, and how it ends.
+fn video_stages(
+    media: Option<&(dyn MediaGenerator + Sync)>,
+) -> (Result<PathBuf, SyncError>, Vec<CreationStage>, App) {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    synced(&root, &fake, &app);
+    let provider = WithMedia {
+        fake: &fake,
+        media: media.or(Some(&fake)),
+    };
+    let mut stages = Vec::new();
+
+    let result = project_media(
+        &root,
+        MediaKind::Video,
+        &provider,
+        &app.manifests,
+        &app.media,
+        at(),
+        &mut |stage| stages.push(stage),
+    );
+    (result, stages, app)
+}
+
+#[test]
+fn fake_video_goes_through_sending_generating_and_saving_in_order() {
+    let (result, stages, _app) = video_stages(None);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        stages,
+        vec![
+            CreationStage::Sending,
+            CreationStage::Generating,
+            CreationStage::Saving
+        ]
+    );
+}
+
+/// Starts the generation, then fails while the notebook generates.
+struct FailsWhileGenerating;
+
+impl MediaGenerator for FailsWhileGenerating {
+    fn generate(
+        &self,
+        kind: MediaKind,
+        _notebook: &NotebookId,
+        _destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
+    ) -> Result<(), ProviderError> {
+        on_stage(CreationStage::Sending);
+        on_stage(CreationStage::Generating);
+        Err(ProviderError::MediaTimedOut { kind, minutes: 30 })
+    }
+}
+
+#[test]
+fn failure_at_the_second_stage_ends_the_generation_there_with_no_file() {
+    let (result, stages, app) = video_stages(Some(&FailsWhileGenerating));
+
+    assert!(
+        matches!(result, Err(SyncError::NotGenerated(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        stages,
+        vec![CreationStage::Sending, CreationStage::Generating]
+    );
+    let left: Vec<_> = fs::read_dir(&app.media_dir)
+        .into_iter()
+        .flatten()
+        .flat_map(|project| fs::read_dir(project.unwrap().path()).unwrap())
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 fn generate(
     app: &App,
     root: &Path,
@@ -741,6 +852,7 @@ fn generate(
         &app.manifests,
         &app.media,
         at_time(time),
+        &mut |_| {},
     )
     .unwrap()
 }

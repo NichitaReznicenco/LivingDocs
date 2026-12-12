@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useId, useRef, useState } from "react";
 
 import {
+  CreationStage,
   FeedItem,
   FeedKind,
   MediaKind,
@@ -12,7 +13,7 @@ import {
   generatePodcast,
   generateVideo,
   isCommandError,
-  mediaState,
+  mediaGenerating,
   mediaSupported,
   openCreated,
   openFile,
@@ -20,16 +21,19 @@ import {
 } from "./api";
 import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { CreatingCard } from "./CreatingCard";
 import { DocumentModal, Opened } from "./DocumentModal";
-import { useElapsedSeconds } from "./elapsed";
-import { ActionSet, Creating, FeedAction, NO_ACTIONS, creatingLine } from "./feedActions";
+import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 
-/** `resumed`: a generation this window did not start (it was reloaded meanwhile), so its start time is unknown. */
+/**
+ * A media run and the stage the app tells for it. `resumed`: a generation this window did not start (it was reloaded
+ * meanwhile), so its start time is unknown.
+ */
 type Run =
   | { state: "idle" }
-  | { state: "generating"; kind: MediaKind; startedAt: number }
-  | { state: "resumed"; kind: MediaKind }
+  | { state: "generating"; kind: MediaKind; stage: CreationStage; startedAt: number }
+  | { state: "resumed"; kind: MediaKind; stage: CreationStage }
   | { state: "failed"; message: string; notSynced: boolean };
 
 type KindInfo = {
@@ -40,6 +44,7 @@ type KindInfo = {
 };
 
 const RESUMED_POLL_MS = 3000;
+const STAGE_POLL_MS = 1000;
 const RFC3339_MOMENT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
 const MEDIA: Record<MediaKind, KindInfo> = {
@@ -230,9 +235,8 @@ export function FeedPanel({
   const lastOpen = useRef(0);
   const runsStarted = useRef(0);
   const requestedRoot = root.trim();
-  const generating = run.state === "generating";
-  const busy = generating || run.state === "resumed";
-  const elapsed = useElapsedSeconds(generating);
+  const busy = run.state === "generating" || run.state === "resumed";
+  const ownRun = run.state === "generating" ? run.startedAt : null;
   const reread = () => setRereads((count) => count + 1);
 
   useEffect(() => {
@@ -270,14 +274,15 @@ export function FeedPanel({
     const stale = () => cancelled || runsStarted.current !== runsAtStart;
 
     function look() {
-      mediaState(requestedRoot)
-        .then((state) => {
+      mediaGenerating(requestedRoot)
+        .then((going) => {
           if (stale()) return;
           const was = resuming;
-          const going = state.generating;
           resuming = going !== null;
           if (going !== null) {
-            setRun((current) => (current.state === "generating" ? current : { state: "resumed", kind: going }));
+            setRun((current) =>
+              current.state === "generating" ? current : { state: "resumed", kind: going.kind, stage: going.stage },
+            );
             poll = setTimeout(look, RESUMED_POLL_MS);
           } else {
             setRun((current) => (current.state === "resumed" ? { state: "idle" } : current));
@@ -296,10 +301,37 @@ export function FeedPanel({
     };
   }, [supported, provider, requestedRoot]);
 
+  /** The stage of the window's own generation, asked each second while it runs; until told, it is the first. */
+  useEffect(() => {
+    if (ownRun === null || requestedRoot === "") return;
+    let stopped = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function look() {
+      mediaGenerating(requestedRoot)
+        .then((going) => {
+          if (stopped || going === null) return;
+          setRun((current) =>
+            current.state === "generating" && current.startedAt === ownRun && current.kind === going.kind && current.stage !== going.stage
+              ? { ...current, stage: going.stage }
+              : current,
+          );
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!stopped) poll = setTimeout(look, STAGE_POLL_MS);
+        });
+    }
+    look();
+    return () => {
+      stopped = true;
+      clearTimeout(poll);
+    };
+  }, [ownRun, requestedRoot]);
+
   async function generate(kind: MediaKind) {
     if (blocked || provider === null || busy) return;
     runsStarted.current += 1;
-    setRun({ state: "generating", kind, startedAt: Date.now() });
+    setRun({ state: "generating", kind, stage: "sending", startedAt: Date.now() });
     try {
       await MEDIA[kind].generate(requestedRoot);
       setRun({ state: "idle" });
@@ -349,14 +381,19 @@ export function FeedPanel({
     }
   }
 
+  const mediaCreating: Creating | null =
+    run.state === "generating" || run.state === "resumed"
+      ? { kind: MEDIA[run.kind].action, stage: run.stage, startedAt: run.state === "generating" ? run.startedAt : null }
+      : null;
+  const creatings = [chatActions.creating, mediaCreating].filter((creating): creating is Creating => creating !== null);
   const now = new Date();
   const moments = items.map((item) => momentOf(item.at, now));
   const groups = [
-    { title: "Сегодня", cards: items.filter((_, index) => moments[index].today) },
-    { title: "Раньше", cards: items.filter((_, index) => !moments[index].today) },
-  ].filter((group) => group.cards.length > 0);
+    { title: "Сегодня", cards: items.filter((_, index) => moments[index].today), creatings },
+    { title: "Раньше", cards: items.filter((_, index) => !moments[index].today), creatings: [] },
+  ].filter((group) => group.cards.length > 0 || group.creatings.length > 0);
   const momentLabel = (item: FeedItem) => moments[items.indexOf(item)].label;
-  const quiet = items.length === 0 && loadFailure === null && chatActions.creating === null && !busy;
+  const quiet = items.length === 0 && loadFailure === null && creatings.length === 0;
   const mediaActions: FeedAction[] = supported
     ? (Object.keys(MEDIA) as MediaKind[]).map((kind) => ({
         kind: MEDIA[kind].action,
@@ -367,10 +404,6 @@ export function FeedPanel({
         run: () => void generate(kind),
       }))
     : [];
-  const mediaCreating: Creating | null =
-    run.state === "generating" || run.state === "resumed"
-      ? { kind: MEDIA[run.kind].action, step: null, startedAt: run.state === "generating" ? run.startedAt : null }
-      : null;
 
   return (
     <section aria-label="Лента" className="feed">
@@ -380,16 +413,6 @@ export function FeedPanel({
         ))}
       </div>
       <div className="feed-body">
-        {chatActions.creating !== null && (
-          <p role="status" className="feed-running">
-            {creatingLine(chatActions.creating, 0)}
-          </p>
-        )}
-        {mediaCreating !== null && (
-          <p role="status" className="feed-running">
-            {creatingLine(mediaCreating, elapsed)}
-          </p>
-        )}
         {run.state === "failed" &&
           (run.notSynced ? (
             <p role="status" className="chat-hint">
@@ -414,43 +437,48 @@ export function FeedPanel({
         {groups.map((group) => (
           <section key={group.title} role="group" aria-label={group.title} className="feed-day">
             <h3 className="feed-day-title">{group.title}</h3>
-            <ul className="feed-list">
-              {group.cards.map((item) => {
-                const name = isMedia(item.kind) ? null : lastSegment(item.path);
-                return (
-                  <li key={`${item.kind}:${item.path}`} className="feed-card">
-                    <button
-                      type="button"
-                      className="feed-card-open"
-                      aria-label={`Открыть: ${KIND_NAMES[item.kind]}${name === null ? "" : ` ${name}`}`}
-                      onClick={() => openItem(item)}
-                    >
-                      <span className={`feed-icon feed-icon--${item.kind}`}>
-                        <FeedIcon kind={item.kind} />
-                      </span>
-                      <span className="feed-card-text">
-                        <span className="feed-card-kind">{KIND_NAMES[item.kind]}</span>
-                        {name !== null && (
-                          <span className="feed-card-name" title={item.path}>
-                            {name}
-                          </span>
-                        )}
-                      </span>
-                      <time className="feed-card-time" dateTime={item.at}>
-                        {momentLabel(item)}
-                      </time>
-                    </button>
-                    {item.deletable && (
-                      <button type="button" className="icon-button feed-card-delete" aria-label="Удалить" title="Удалить" onClick={() => setDeleting(item)}>
-                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-                        </svg>
+            {group.creatings.map((creating) => (
+              <CreatingCard key={creating.kind} creating={creating} />
+            ))}
+            {group.cards.length > 0 && (
+              <ul className="feed-list">
+                {group.cards.map((item) => {
+                  const name = isMedia(item.kind) ? null : lastSegment(item.path);
+                  return (
+                    <li key={`${item.kind}:${item.path}`} className="feed-card">
+                      <button
+                        type="button"
+                        className="feed-card-open"
+                        aria-label={`Открыть: ${KIND_NAMES[item.kind]}${name === null ? "" : ` ${name}`}`}
+                        onClick={() => openItem(item)}
+                      >
+                        <span className={`feed-icon feed-icon--${item.kind}`}>
+                          <FeedIcon kind={item.kind} />
+                        </span>
+                        <span className="feed-card-text">
+                          <span className="feed-card-kind">{KIND_NAMES[item.kind]}</span>
+                          {name !== null && (
+                            <span className="feed-card-name" title={item.path}>
+                              {name}
+                            </span>
+                          )}
+                        </span>
+                        <time className="feed-card-time" dateTime={item.at}>
+                          {momentLabel(item)}
+                        </time>
                       </button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                      {item.deletable && (
+                        <button type="button" className="icon-button feed-card-delete" aria-label="Удалить" title="Удалить" onClick={() => setDeleting(item)}>
+                          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+                          </svg>
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </section>
         ))}
       </div>

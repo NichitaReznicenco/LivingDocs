@@ -796,7 +796,7 @@ describe("ChatPanel mismatch analysis", () => {
     let finish: (value: SavedReport) => void = () => {};
     mockCommands({
       analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
-      analysis_state: (): AnalysisState => (step === null ? IDLE : { state: "running", step }),
+      analysis_state: (): AnalysisState => (step === null ? IDLE : { state: "running", step, stage: "generating" }),
     });
     render(<ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="fake" />);
     await act(async () => {});
@@ -923,7 +923,7 @@ describe("ChatPanel mismatch analysis", () => {
     let running = true;
     mockCommands({
       analysis_state: (): AnalysisState =>
-        running ? { state: "running", step: "вопрос 2 из 3: документация заказчика ↔ код" } : IDLE,
+        running ? { state: "running", step: "вопрос 2 из 3: документация заказчика ↔ код", stage: "generating" } : IDLE,
       latest_report: () => (running ? null : saved),
     });
     render(<ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="fake" />);
@@ -1020,7 +1020,7 @@ describe("ChatPanel analysis of another folder", () => {
     vi.useFakeTimers();
     mockCommands({
       analysis_state: ({ root }): AnalysisState =>
-        root === PROJECT ? { state: "running", step: "точные строки" } : IDLE,
+        root === PROJECT ? { state: "running", step: "точные строки", stage: "saving" } : IDLE,
       analyze: () => {
         throw BUSY;
       },
@@ -1051,7 +1051,9 @@ describe("ChatPanel analysis of another folder", () => {
         return new Promise<SavedReport>(() => {});
       },
       analysis_state: ({ root }): AnalysisState =>
-        started && root === PROJECT ? { state: "running", step: "вопрос 1 из 3: документация заказчика ↔ техническая документация" } : IDLE,
+        started && root === PROJECT
+          ? { state: "running", step: "вопрос 1 из 3: документация заказчика ↔ техническая документация", stage: "generating" }
+          : IDLE,
     });
     const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
     await settle();
@@ -1082,7 +1084,7 @@ describe("ChatPanel analysis of another folder", () => {
         return new Promise<SavedReport>((resolve) => (finish = resolve));
       },
       analysis_state: ({ root }): AnalysisState =>
-        root === PROJECT && started && !done ? { state: "running", step: "точные строки" } : IDLE,
+        root === PROJECT && started && !done ? { state: "running", step: "точные строки", stage: "saving" } : IDLE,
       latest_report: ({ root }) => (root === PROJECT && done ? saved : null),
     });
     const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
@@ -2624,7 +2626,7 @@ describe("ChatPanel summary while the project changes", () => {
 
   it("keeps the summary off while a sync runs and while an analysis found after a reload runs", async () => {
     vi.useFakeTimers();
-    mockCommands({ analysis_state: (): AnalysisState => ({ state: "running", step: "синхронизация" }) });
+    mockCommands({ analysis_state: (): AnalysisState => ({ state: "running", step: "синхронизация", stage: "sending" }) });
     const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" syncing />);
 
     expect(summaryButton()).toBeDisabled();
@@ -2894,9 +2896,15 @@ describe("ChatPanel in the feed's action row", () => {
       expect(calls.filter((call) => call.cmd === "summarize_project")).toHaveLength(1);
     });
 
-    it("tells the window what it is creating — the kind, the step and when it began — then nothing", async () => {
+    const polled = { timeout: 3_000 };
+
+    it("tells the window what it is creating — the kind, each stage of the summary and when it began — then nothing (С5з)", async () => {
       let release: (summary: ProjectSummary) => void = () => {};
-      mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });
+      let step: DiscussionStep | null = null;
+      const calls = mockCommands({
+        summarize_project: () => new Promise((resolve) => (release = resolve)),
+        discussion_step: () => step,
+      });
       const onActions = vi.fn();
       render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
       await vi.waitFor(() => expect(actionOf(onActions, "sum")?.disabled).toBe(false));
@@ -2904,24 +2912,60 @@ describe("ChatPanel in the feed's action row", () => {
 
       await act(async () => actionOf(onActions, "sum")!.run());
 
-      await vi.waitFor(() =>
-        expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", step: "Блокнот составляет сводку…" }),
-      );
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "sending" }));
       const startedAt = lastSet(onActions)!.creating!.startedAt;
       expect(startedAt).toBeGreaterThanOrEqual(before);
       expect(startedAt).toBeLessThanOrEqual(Date.now());
+      step = "asking";
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "generating" }), polled);
+      step = "saving";
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "saving" }), polled);
+      step = null;
+      const polls = calls.filter((call) => call.cmd === "discussion_step").length;
+      await vi.waitFor(() => expect(calls.filter((call) => call.cmd === "discussion_step").length).toBeGreaterThan(polls + 1), polled);
+      expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "saving" });
       await act(async () => release({ answer: decision, warnings: [], path: null }));
       await vi.waitFor(() => expect(lastSet(onActions)?.creating).toBeNull());
     });
 
-    it("tells the window an analysis found running, its start unknown", async () => {
-      mockCommands({ analysis_state: () => ({ state: "running", step: "точные строки" }) as AnalysisState });
+    it("tells the window an analysis found running at its stage, its start unknown", async () => {
+      mockCommands({
+        analysis_state: (): AnalysisState => ({ state: "running", step: "точные строки", stage: "saving" }),
+      });
       const onActions = vi.fn();
       render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
 
       await vi.waitFor(() =>
-        expect(lastSet(onActions)?.creating).toEqual({ kind: "report", step: "точные строки", startedAt: null }),
+        expect(lastSet(onActions)?.creating).toEqual({ kind: "report", stage: "saving", startedAt: null }),
       );
+    });
+
+    it("tells the window a document generates while it is drafted and saves while its draft is written (С5з)", async () => {
+      let releaseDraft: (draft: DocumentDraft) => void = () => {};
+      let releaseWrite: () => void = () => {};
+      withKept({
+        draft_document: () => new Promise<DocumentDraft>((resolve) => (releaseDraft = resolve)),
+        discussion_step: () => ({ section: { number: 1, of: 2 } }),
+        write_draft: () => new Promise<null>((resolve) => (releaseWrite = () => resolve(null))),
+      });
+      const onActions = vi.fn();
+      const user = userEvent.setup();
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
+      await vi.waitFor(() => expect(actionOf(onActions, "doc")?.disabled).toBe(false));
+
+      await act(async () => actionOf(onActions, "doc")!.run());
+      await user.type(draftPath(), "docs/decision.md");
+      await user.click(screen.getByRole("button", { name: "Оформить" }));
+
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "doc", stage: "generating" }), polled);
+      await act(async () => releaseDraft(DRAFT));
+      const dialog = await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
+      expect(lastSet(onActions)?.creating).toBeNull();
+
+      await user.click(within(dialog).getByRole("button", { name: "Записать" }));
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "doc", stage: "saving" }));
+      await act(async () => releaseWrite());
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toBeNull());
     });
   });
 });

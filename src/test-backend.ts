@@ -70,6 +70,7 @@ export const WINDOW: Handlers = {
   media_supported: () => true,
   project_feed: () => [],
   media_state: () => ({ infographic: null, podcast: null, video: null, generating: null }),
+  media_generating: () => null,
   ask_in_discussion: () => ({ answer: "Ответ блокнота", citations: [] }),
 };
 

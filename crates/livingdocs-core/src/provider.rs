@@ -108,14 +108,26 @@ impl MediaKind {
     pub const ALL: [MediaKind; 3] = [MediaKind::Infographic, MediaKind::Podcast, MediaKind::Video];
 }
 
+/// The stage a creation is at, in the order it goes: the request is sent, the notebook generates,
+/// the result is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreationStage {
+    Sending,
+    Generating,
+    Saving,
+}
+
 /// Media the notebook generates from its sources on request; each call takes minutes.
 pub trait MediaGenerator {
-    /// Writes the media of `kind` to `destination`, replacing any file there.
+    /// Writes the media of `kind` to `destination`, replacing any file there. `on_stage` hears of
+    /// each stage before it begins.
     fn generate(
         &self,
         kind: MediaKind,
         notebook: &NotebookId,
         destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError>;
 }
 

@@ -6,6 +6,7 @@ import {
   Citation,
   CitedReport,
   CommandError,
+  CreationStage,
   Discussion,
   PackageKind,
   PairReport,
@@ -40,7 +41,7 @@ import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
-import { ActionSet, Creating, NO_ACTIONS } from "./feedActions";
+import { ActionSet, Creating, NO_ACTIONS, discussionStage } from "./feedActions";
 import {
   KIND_NAMES,
   LAYER_MISSING,
@@ -76,7 +77,7 @@ type Turn = {
   askedOf: string;
   wait: string;
 } & (
-  | { state: "pending"; startedAt: number }
+  | { state: "pending"; startedAt: number; stage: CreationStage }
   | Outcome
 );
 
@@ -656,10 +657,10 @@ type Draftable = { state: "loading" } | { state: "listed"; paths: string[] } | {
 type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
 
 /**
- * A running analysis: its step as the app words it, null until the first poll answers, whether it was found
- * running rather than started here, and when it was started here (null when found running).
+ * A running analysis: its step as the app words it, null until the first poll answers, its stage, whether it was
+ * found running rather than started here, and when it was started here (null when found running).
  */
-type RunningAnalysis = { step: string | null; resumed: boolean; startedAt: number | null };
+type RunningAnalysis = { step: string | null; stage: CreationStage; resumed: boolean; startedAt: number | null };
 
 /** Running analyses by the folder they run for, so a refused try in one folder leaves another's alone. */
 type RunningByFolder = Record<string, RunningAnalysis>;
@@ -757,6 +758,7 @@ export function ChatPanel({
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [draftWait, setDraftWait] = useState(DRAFT_WAIT);
+  const [draftStage, setDraftStage] = useState<CreationStage>("sending");
   const [draftStartedAt, setDraftStartedAt] = useState(0);
   const [shownDraft, setShownDraft] = useState<ShownDraft | null>(null);
   const [draftable, setDraftable] = useState<Draftable>({ state: "loading" });
@@ -838,14 +840,16 @@ export function ChatPanel({
   );
   const creatingNow: Creating | null =
     shownRunning !== null
-      ? { kind: "report", step: shownRunning.step, startedAt: shownRunning.startedAt }
+      ? { kind: "report", stage: shownRunning.stage, startedAt: shownRunning.startedAt }
       : pendingSummary !== undefined
-        ? { kind: "sum", step: pendingSummary.wait, startedAt: pendingSummary.startedAt }
+        ? { kind: "sum", stage: pendingSummary.stage, startedAt: pendingSummary.startedAt }
         : drafting
-          ? { kind: "doc", step: draftWait, startedAt: draftStartedAt }
-          : null;
+          ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt }
+          : shownDraft?.writing
+            ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
+            : null;
   /** Kept while its fields stay, so the analysis's poll each second does not tell the window again. */
-  const creating = useMemo(() => creatingNow, [creatingNow?.kind, creatingNow?.step, creatingNow?.startedAt]);
+  const creating = useMemo(() => creatingNow, [creatingNow?.kind, creatingNow?.stage, creatingNow?.startedAt]);
   const chatEmpty = project !== "" && !discussed;
   /** The row's actions start through these, so a `run` the window keeps always reaches the panel as it is now. */
   const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {} });
@@ -950,7 +954,9 @@ export function ChatPanel({
         if (cancelled || analysisStarts.current !== startsAtOpen) return;
         if (found.state === "running") {
           setRunning((current) =>
-            project in current ? current : { ...current, [project]: { step: found.step, resumed: true, startedAt: null } },
+            project in current
+              ? current
+              : { ...current, [project]: { step: found.step, stage: found.stage, resumed: true, startedAt: null } },
           );
         } else if (found.state === "failed") {
           setStopped(found);
@@ -985,7 +991,9 @@ export function ChatPanel({
           if (cancelled) return;
           if (found.state === "running") {
             setRunning((current) =>
-              project in current ? { ...current, [project]: { ...current[project], step: found.step } } : current,
+              project in current
+                ? { ...current, [project]: { ...current[project], step: found.step, stage: found.stage } }
+                : current,
             );
           } else if (resumed) {
             setRunning((current) => without(current, project));
@@ -1080,7 +1088,17 @@ export function ChatPanel({
     setEditsFailure(null);
     setTurns((current) => [
       ...current,
-      { id, kind, project, question: shown, askedOf: askedOf(project, provider), wait, state: "pending", startedAt: Date.now() },
+      {
+        id,
+        kind,
+        project,
+        question: shown,
+        askedOf: askedOf(project, provider),
+        wait,
+        state: "pending",
+        startedAt: Date.now(),
+        stage: "sending",
+      },
     ]);
     try {
       settle(id, await run(id));
@@ -1147,7 +1165,7 @@ export function ChatPanel({
     const askedFor = project;
     await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async (id) => {
       const stopWatching = watchDiscussionStep(askedFor, (step) =>
-        setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT),
+        setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT, step),
       );
       try {
         const summary = await summarizeProject(askedFor, chat);
@@ -1183,9 +1201,14 @@ export function ChatPanel({
     };
   }
 
-  function setWait(id: number, wait: string) {
+  /** Words the pending turn's wait and moves its stage on by the step told; no step leaves the stage where it was. */
+  function setWait(id: number, wait: string, step: DiscussionStep | null) {
     setTurns((current) =>
-      current.map((turn) => (turn.id === id && turn.state === "pending" && turn.wait !== wait ? { ...turn, wait } : turn)),
+      current.map((turn) => {
+        if (turn.id !== id || turn.state !== "pending") return turn;
+        const stage = discussionStage(step, turn.stage);
+        return turn.wait !== wait || turn.stage !== stage ? { ...turn, wait, stage } : turn;
+      }),
     );
   }
 
@@ -1202,7 +1225,10 @@ export function ChatPanel({
     const startedFor = project;
     analysisStarts.current++;
     setStopped(null);
-    setRunning((current) => ({ ...current, [startedFor]: { step: null, resumed: false, startedAt: Date.now() } }));
+    setRunning((current) => ({
+      ...current,
+      [startedFor]: { step: null, stage: "sending", resumed: false, startedAt: Date.now() },
+    }));
     try {
       await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
         const saved = await analyzeProject(startedFor);
@@ -1243,8 +1269,12 @@ export function ChatPanel({
     setDrafting(true);
     setDraftStartedAt(Date.now());
     setDraftWait(DRAFT_WAIT);
+    setDraftStage("sending");
     setDraftForm({ path: draftForm.path, failure: null });
-    const stopWatching = watchDiscussionStep(draftedFor, (step) => setDraftWait(draftWaitAt(step)));
+    const stopWatching = watchDiscussionStep(draftedFor, (step) => {
+      setDraftWait(draftWaitAt(step));
+      setDraftStage((current) => discussionStage(step, current));
+    });
     try {
       const draft = await draftDocument(draftedFor, chat, path);
       if (shownProject.current !== draftedFor) return;

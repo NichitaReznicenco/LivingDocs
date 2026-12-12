@@ -225,12 +225,15 @@ export type MismatchReport = {
 /** A report as saved in the project: `path` is its Markdown file, relative to the project. */
 export type SavedReport = { path: string; report: MismatchReport };
 
+/** The stage a creation is at, in the order it goes: the request is sent, the notebook generates, the result is saved. */
+export type CreationStage = "sending" | "generating" | "saving";
+
 /**
- * What the app knows of a project's analysis: it runs at a step, it failed and why (worded as `analyze` failed,
- * with its step), or neither — a successful one leaves its report file.
+ * What the app knows of a project's analysis: it runs at a step (worded) and a stage, it failed and why (worded as
+ * `analyze` failed, with its step), or neither — a successful one leaves its report file.
  */
 export type AnalysisState =
-  | { state: "running"; step: string }
+  | { state: "running"; step: string; stage: CreationStage }
   | ({ state: "failed" } & CommandError)
   | { state: "idle" };
 
@@ -277,12 +280,15 @@ export type MediaFile = {
   made_at: string;
 };
 
-/** The project's latest media at the current provider, and which kind is being generated for it now. */
+/** A generation running now: its kind and its stage. */
+export type MediaGenerating = { kind: MediaKind; stage: CreationStage };
+
+/** The project's latest media at the current provider, and what is being generated for it now. */
 export type MediaState = {
   infographic: InfographicImage | null;
   podcast: MediaFile | null;
   video: MediaFile | null;
-  generating: MediaKind | null;
+  generating: MediaGenerating | null;
 };
 
 /** What the last sync run without a window (the Claude Code `Stop` hook) did to this project. */
@@ -475,14 +481,15 @@ export function summarizeProject(root: string, chat: string): Promise<ProjectSum
 /**
  * What the project's summary or draft is doing now: uploading the discussion materials, waiting for the summary,
  * for the plan of the draft, for the intro of the file on disk or for section `number` of the plan's `of`, counted
- * from 1.
+ * from 1; last, for a summary, saving its file.
  */
 export type DiscussionStep =
   | "materials"
   | "asking"
   | "planning"
   | "intro"
-  | { section: { number: number; of: number } };
+  | { section: { number: number; of: number } }
+  | "saving";
 
 /** The step of the project's summary or draft running now, null while none runs. */
 export function discussionStep(root: string): Promise<DiscussionStep | null> {
@@ -603,6 +610,11 @@ export function generateVideo(root: string): Promise<MediaFile> {
 
 export function mediaState(root: string): Promise<MediaState> {
   return invoke<MediaState>("media_state", { root });
+}
+
+/** What is generated for the project now and at which stage; reads no media file, so it is cheap to ask each second. */
+export function mediaGenerating(root: string): Promise<MediaGenerating | null> {
+  return invoke<MediaGenerating | null>("media_generating", { root });
 }
 
 export function mediaSupported(): Promise<boolean> {

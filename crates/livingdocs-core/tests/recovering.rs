@@ -5,8 +5,8 @@ use std::thread;
 use std::time::Duration;
 
 use livingdocs_core::provider::{
-    Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId,
-    SourceInfo,
+    Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
+    SourceId, SourceInfo,
 };
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 
@@ -104,7 +104,9 @@ impl MediaGenerator for Expiring {
         _kind: MediaKind,
         _notebook: &NotebookId,
         _destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
+        on_stage(CreationStage::Sending);
         self.answer(())
     }
 }
@@ -362,10 +364,41 @@ fn media_generation_is_repeated_after_a_restore_too() {
     let generated = recovering
         .media()
         .expect("the notebook generates media")
-        .generate(MediaKind::Infographic, &notebook(), Path::new("info.png"));
+        .generate(
+            MediaKind::Infographic,
+            &notebook(),
+            Path::new("info.png"),
+            &mut |_| {},
+        );
 
     assert_eq!(generated, Ok(()));
     assert_eq!((restorer.restores(), provider.calls()), (1, 2));
+}
+
+#[test]
+fn media_generation_tells_its_stages_through_the_repair_again() {
+    let provider = Expiring::expired_for(1);
+    let restorer = Counting::working();
+    let gate = LoginGate::new();
+    let recovering = Recovering::new(&provider, &gate, &restorer);
+    let mut stages = Vec::new();
+
+    recovering
+        .media()
+        .expect("the notebook generates media")
+        .generate(
+            MediaKind::Infographic,
+            &notebook(),
+            Path::new("info.png"),
+            &mut |stage| stages.push(stage),
+        )
+        .unwrap();
+
+    assert_eq!(
+        stages,
+        vec![CreationStage::Sending, CreationStage::Sending],
+        "the repeated generation starts over"
+    );
 }
 
 #[test]
