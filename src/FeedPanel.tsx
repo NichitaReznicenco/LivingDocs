@@ -25,6 +25,7 @@ import { CreatingCard } from "./CreatingCard";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
+import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
 import { FailureVerdict, VideoPlayer } from "./VideoPlayer";
 
 /**
@@ -103,6 +104,12 @@ function momentOf(at: string, now: Date): { today: boolean; label: string } {
   const [, year, month, day, hour, minute] = parts;
   const today = Number(year) === now.getFullYear() && Number(month) === now.getMonth() + 1 && Number(day) === now.getDate();
   return { today, label: today ? `${hour}:${minute}` : `${day}.${month} ${hour}:${minute}` };
+}
+
+/** «сегодня 10:41» or «08.12 10:41»: the moment a viewer names in its title. */
+function whenOf(at: string, now: Date): string {
+  const moment = momentOf(at, now);
+  return moment.today ? `сегодня ${moment.label}` : moment.label;
 }
 
 /** Asked again on every provider switch; unknown counts as unsupported, so the media buttons stay hidden. */
@@ -214,6 +221,7 @@ export function FeedPanel({
   chatActions = NO_ACTIONS,
   onMediaActions,
   onOpenChat,
+  onShowFile,
   onDeleted,
 }: {
   root: string;
@@ -222,7 +230,9 @@ export function FeedPanel({
   refresh?: number;
   chatActions?: ActionSet;
   onMediaActions?: (set: ActionSet) => void;
-  onOpenChat: (chat: string) => void;
+  /** Opens a summary's chat with that summary's reply brought to view; `summary` is the summary's file. */
+  onOpenChat: (chat: string, summary: string) => void;
+  onShowFile?: (path: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
 }) {
@@ -236,7 +246,13 @@ export function FeedPanel({
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [playing, setPlaying] = useState<(FeedItem & { kind: MediaKind }) | null>(null);
-  /** Feed reads that came back; a failed video waits for the first one after its failure to learn if its file is gone. */
+  const [reading, setReading] = useState<FeedItem | null>(null);
+  /** Like `failedAt`, for the summary whose file the panel could not read. */
+  const [readingFailedAt, setReadingFailedAt] = useState<number | null>(null);
+  /**
+   * Feed reads that came back, answered or refused; a failed video or summary waits for the first one after its failure
+   * to learn if its file is gone. A refused read leaves the last items, so the file counts as still there.
+   */
   const [feedReads, setFeedReads] = useState(0);
   const [failedAt, setFailedAt] = useState<number | null>(null);
   const lastOpen = useRef(0);
@@ -250,6 +266,8 @@ export function FeedPanel({
     setItems(NO_ITEMS);
     setLoadFailure(null);
     setDeleteFailure(null);
+    setReading(null);
+    setReadingFailedAt(null);
   }, [requestedRoot, provider]);
 
   useEffect(() => {
@@ -263,7 +281,9 @@ export function FeedPanel({
         setFeedReads((count) => count + 1);
       })
       .catch((failure) => {
-        if (!cancelled) setLoadFailure(errorMessage(failure));
+        if (cancelled) return;
+        setLoadFailure(errorMessage(failure));
+        setFeedReads((count) => count + 1);
       });
     return () => {
       cancelled = true;
@@ -368,8 +388,8 @@ export function FeedPanel({
     } else if (item.kind === "report") {
       void openView(item.path, () => openCreated(requestedRoot, "report", item.path));
     } else if (item.kind === "summary") {
-      if (item.chat !== null) onOpenChat(item.chat);
-      else void openView(item.path, () => openCreated(requestedRoot, "summary", item.path));
+      setReadingFailedAt(null);
+      setReading(item);
     } else {
       void openView(item.path, () => openFile(requestedRoot, item.path));
     }
@@ -429,13 +449,20 @@ export function FeedPanel({
     { title: "Раньше", cards: items.filter((_, index) => !moments[index].today), creatings: [] },
   ].filter((group) => group.cards.length > 0 || group.creatings.length > 0);
   const momentLabel = (item: FeedItem) => moments[items.indexOf(item)].label;
-  const playingMoment = playing === null ? null : momentOf(playing.at, now);
-  const playingWhen = playingMoment === null ? "" : playingMoment.today ? `сегодня ${playingMoment.label}` : playingMoment.label;
+  const playingWhen = playing === null ? "" : whenOf(playing.at, now);
   const playingVerdict: FailureVerdict | undefined =
     playing === null || failedAt === null || feedReads <= failedAt
       ? undefined
       : items.some((item) => item.kind === playing.kind && item.path === playing.path)
         ? "unplayable"
+        : "missing";
+  /** The summary read as the feed lists it now, so its chat follows a deletion; the copy clicked once it is gone. */
+  const readingNow = reading === null ? null : (items.find((item) => item.kind === "summary" && item.path === reading.path) ?? null);
+  const readingVerdict: SummaryVerdict | undefined =
+    reading === null || readingFailedAt === null || feedReads <= readingFailedAt
+      ? undefined
+      : readingNow !== null
+        ? "listed"
         : "missing";
   const quiet = items.length === 0 && loadFailure === null && creatings.length === 0;
   const mediaActions: FeedAction[] = supported ? mediaSet.actions : [];
@@ -540,6 +567,25 @@ export function FeedPanel({
             setFailedAt(feedReads);
             reread();
           }}
+        />
+      )}
+      {reading && (
+        <SummaryDrawer
+          root={requestedRoot}
+          path={reading.path}
+          when={whenOf(reading.at, now)}
+          chat={(readingNow ?? reading).chat}
+          onClose={() => setReading(null)}
+          onOpenChat={(chat) => {
+            setReading(null);
+            onOpenChat(chat, reading.path);
+          }}
+          onShowFile={() => onShowFile?.(reading.path)}
+          onFailed={() => {
+            setReadingFailedAt(feedReads);
+            reread();
+          }}
+          verdict={readingVerdict}
         />
       )}
       {opened && (

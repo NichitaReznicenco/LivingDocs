@@ -2822,6 +2822,57 @@ describe("ChatPanel in the feed's action row", () => {
     expect(calls).toContainEqual({ cmd: "open_created", args: { root: PROJECT, kind: "summary", path: summaryFile } });
   });
 
+  it("brings the summary asked for to the middle and lights it (С5д)", async () => {
+    const otherFile = "docs/summaries/2026-12-08-0900.md";
+    mockCommands({
+      discussion: () => ({
+        remarks: [
+          { kind: "summary", text: decision.answer, citations: decision.citations, at: SAVED_AT, file: summaryFile },
+          { kind: "summary", text: decision.answer, citations: decision.citations, at: SAVED_AT, file: otherFile },
+        ],
+      }),
+    });
+    const scrolled: { element: Element; options: unknown }[] = [];
+    const scrollIntoView = vi.fn(function (this: Element, options?: unknown) {
+      scrolled.push({ element: this, options });
+    });
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: scrollIntoView, configurable: true });
+    try {
+      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" highlight={{ file: summaryFile, id: 1 }} />);
+
+      const asked = (await screen.findByRole("button", { name: summaryFile })).closest("li")!;
+      const other = screen.getByRole("button", { name: otherFile }).closest("li")!;
+
+      await vi.waitFor(() => expect(asked).toHaveClass("chat-turn--highlighted"));
+      expect(other).not.toHaveClass("chat-turn--highlighted");
+      expect(scrolled).toContainEqual({ element: asked, options: { block: "center" } });
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("brings the same summary back to view when asked again", async () => {
+    mockCommands({ discussion: () => keptSummary({ file: summaryFile }) });
+    const scrolled: Element[] = [];
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      value: function (this: Element) {
+        scrolled.push(this);
+      },
+      configurable: true,
+    });
+    try {
+      const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" highlight={{ file: summaryFile, id: 1 }} />);
+      const asked = (await screen.findByRole("button", { name: summaryFile })).closest("li")!;
+      await vi.waitFor(() => expect(scrolled.filter((element) => element === asked)).toHaveLength(1));
+
+      rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" highlight={{ file: summaryFile, id: 2 }} />);
+
+      await vi.waitFor(() => expect(scrolled.filter((element) => element === asked)).toHaveLength(2));
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("marks a summary whose file is gone instead of linking it", async () => {
     mockCommands({ discussion: () => keptSummary({ file: summaryFile, file_deleted: true }) });
     renderPanel();
