@@ -265,6 +265,29 @@ export function openFile(root: string, path: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_file", { root, path });
 }
 
+/**
+ * A project document as it lies on disk, for editing: whole (nothing cut out as a secret), with LF line ends and no
+ * byte order mark; `sha256` is the hash of the file's bytes, the base a save is checked against.
+ */
+export type DocumentSource = { path: string; text: string; sha256: string };
+
+/** `changed`: the file is no longer the one read, nothing written, `sha256` is its hash now; `missing`: no file there. */
+export type SaveOutcome = { state: "saved"; sha256: string } | { state: "changed"; sha256: string } | { state: "missing" };
+
+export function documentSource(root: string, path: string): Promise<DocumentSource> {
+  return invoke<DocumentSource>("document_source", { root, path });
+}
+
+/** What `text` drops from the document on disk and brings to it, line by line; line ends do not count. */
+export function documentChanges(root: string, path: string, text: string): Promise<DiffBlock[]> {
+  return invoke<DiffBlock[]>("document_changes", { root, path, text });
+}
+
+/** Writes `text` to the document while its bytes still hash to `base`, keeping its line ends. */
+export function saveDocument(root: string, path: string, text: string, base: string): Promise<SaveOutcome> {
+  return invoke<SaveOutcome>("save_document", { root, path, text, base });
+}
+
 /** The kept infographic: its file on disk, the image itself as a `data:` URL, and when it was made (RFC 3339). */
 export type InfographicImage = {
   path: string;

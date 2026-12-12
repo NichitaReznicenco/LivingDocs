@@ -6,7 +6,7 @@ import { DiffBlock, DocumentDraft } from "./api";
 export type ShownDraft = { draft: DocumentDraft; writing: boolean; failure: string | null };
 
 /** "1 строка", "3 строки", "5 строк". */
-function lineCount(count: number): string {
+export function lineCount(count: number): string {
   const tens = count % 100;
   const ones = count % 10;
   if (tens >= 11 && tens <= 14) return `${count} строк`;

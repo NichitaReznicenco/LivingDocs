@@ -9,6 +9,7 @@ pub mod composer;
 pub mod consent;
 pub mod discussion;
 pub mod document;
+pub mod document_edit;
 mod document_file;
 mod draft_path;
 mod draft_plan;

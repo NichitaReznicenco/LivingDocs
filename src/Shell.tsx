@@ -659,6 +659,71 @@ export function Shell() {
   const project = root.trim();
   const chats = useChats(project, provider);
   const documents = useDocumentTabs(project, provider);
+  /** The open documents holding edits not saved, as their tabs tell. */
+  const [dirtyDocuments, setDirtyDocuments] = useState<ReadonlySet<string>>(() => new Set());
+  const markDirty = useCallback(
+    (path: string, dirty: boolean) =>
+      setDirtyDocuments((before) => {
+        if (before.has(path) === dirty) return before;
+        const next = new Set(before);
+        if (dirty) next.add(path);
+        else next.delete(path);
+        return next;
+      }),
+    [],
+  );
+  /** Each open document's own save, by path, for «Сохранить и закрыть». */
+  const documentSavers = useRef(new Map<string, () => Promise<boolean>>());
+  /** Documents with edits the window asked about before it goes on with `then`. */
+  const [leaving, setLeaving] = useState<{ paths: string[]; then: () => void } | null>(null);
+
+  /** Goes on with `then` at once, unless some of `paths` hold edits not saved: then it asks first. */
+  function leaveDocuments(paths: readonly string[], then: () => void) {
+    const unsaved = paths.filter((path) => dirtyDocuments.has(path));
+    if (unsaved.length === 0) then();
+    else setLeaving({ paths: unsaved, then });
+  }
+
+  /** Saves every document asked about; one that does not save is shown with why, and nothing goes on. */
+  async function saveAndLeave() {
+    if (leaving === null) return;
+    for (const path of leaving.paths) {
+      const saved = await (documentSavers.current.get(path)?.() ?? Promise.resolve(true));
+      if (!saved) {
+        documents.show(path);
+        setLeaving(null);
+        return;
+      }
+    }
+    setLeaving(null);
+    leaving.then();
+  }
+
+  function leaveUnsaved() {
+    if (leaving === null) return;
+    setLeaving(null);
+    leaving.then();
+  }
+
+  /**
+   * Goes on with `then`, which closes the project and so every tab, once the edits in them are saved or let go; the
+   * settings close for the question, so it is seen.
+   */
+  function leaveProject(then: () => void) {
+    if (documents.paths.some((path) => dirtyDocuments.has(path))) setSettingsTab(null);
+    leaveDocuments(documents.paths, then);
+  }
+
+  /**
+   * The settings' reset of the test project. With edits open it asks first; the settings close for the question, so a
+   * reset that fails after it is not told there.
+   */
+  function resetTestProject(): Promise<void> {
+    if (!documents.paths.some((path) => dirtyDocuments.has(path))) return testProject.reset();
+    leaveProject(() => void testProject.reset().catch(() => {}));
+    return Promise.resolve();
+  }
+
   /** A chat opened from anywhere is shown at once, over any open document. */
   const openChat = (id: string) => {
     documents.showChat();
@@ -723,7 +788,7 @@ export function Shell() {
     setPickError(null);
     try {
       const picked = await pickFolder();
-      if (picked) setRoot(picked);
+      if (picked) leaveProject(() => setRoot(picked));
     } catch (failure) {
       setPickError(errorMessage(failure));
     }
@@ -949,18 +1014,37 @@ export function Shell() {
                   onClick={() => documents.show(path)}
                 >
                   {lastSegment(path)}
+                  {dirtyDocuments.has(path) && " ●"}
                 </button>
                 <button
                   type="button"
                   className="center-tab-close"
                   aria-label={`Закрыть ${lastSegment(path)}`}
                   title="Закрыть"
-                  onClick={() => documents.close(path)}
+                  onClick={() => leaveDocuments([path], () => documents.close(path))}
                 >
                   ×
                 </button>
               </div>
             ))}
+          </div>
+        )}
+        {leaving !== null && (
+          <div role="group" aria-label="Несохранённые правки" className="unsaved-bar">
+            <p className="unsaved-bar-text">
+              {leaving.paths.length === 1
+                ? `В ${lastSegment(leaving.paths[0])} есть несохранённые правки`
+                : `Несохранённые правки в ${leaving.paths.map(lastSegment).join(", ")}`}
+            </p>
+            <button type="button" className="button-primary" onClick={() => void saveAndLeave()}>
+              Сохранить и закрыть
+            </button>
+            <button type="button" className="button-quiet" onClick={leaveUnsaved}>
+              Не сохранять
+            </button>
+            <button type="button" className="button-quiet" onClick={() => setLeaving(null)}>
+              Отмена
+            </button>
           </div>
         )}
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>
@@ -973,7 +1057,17 @@ export function Shell() {
               className="center-pane center-doc"
               hidden={documents.active !== path}
             >
-              <DocumentTab root={project} path={path} read={documents.reads[path] ?? 0} onFailed={feedChanged} />
+              <DocumentTab
+                root={project}
+                path={path}
+                read={documents.reads[path] ?? 0}
+                onFailed={feedChanged}
+                onDirty={(dirty) => markDirty(path, dirty)}
+                onSaver={(save) => {
+                  if (save === null) documentSavers.current.delete(path);
+                  else documentSavers.current.set(path, save);
+                }}
+              />
             </div>
           ))}
           <div
@@ -1079,7 +1173,10 @@ export function Shell() {
           settings={settings}
           settingsError={settingsError}
           saving={saving}
-          onSave={(next) => void save(next)}
+          onSave={(next) => {
+            if (settings !== null && next.mode !== settings.mode) leaveProject(() => void save(next));
+            else void save(next);
+          }}
           accounts={foundAccounts}
           root={root}
           onPickFolder={() => void pickProjectFolder()}
@@ -1087,7 +1184,7 @@ export function Shell() {
           onChatsChanged={chats.bump}
           onChatDeleted={chatDeleted}
           running={running}
-          onResetTestProject={testProject.reset}
+          onResetTestProject={resetTestProject}
           notebookConsent={notebook.needed ? notebook : null}
           editModelConsent={editModel.needed ? editModel : null}
         />
