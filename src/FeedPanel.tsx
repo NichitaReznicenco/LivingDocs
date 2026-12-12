@@ -25,6 +25,7 @@ import { CreatingCard } from "./CreatingCard";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
+import { FailureVerdict, VideoPlayer } from "./VideoPlayer";
 
 /**
  * A media run and the stage the app tells for it. `resumed`: a generation this window did not start (it was reloaded
@@ -129,13 +130,12 @@ function FeedIcon({ kind }: { kind: FeedKind }) {
   return <ActionIcon kind={KIND_ACTIONS[kind]} />;
 }
 
-/** A media file over the window: image, audio or video through the asset protocol; Esc, the button and the backdrop close it. */
-function MediaViewer({ item, onClose }: { item: FeedItem & { kind: MediaKind }; onClose: () => void }) {
+/** A podcast over the window through the asset protocol, with the native controls; Esc, the button and the backdrop close it. */
+function PodcastViewer({ item, onClose }: { item: FeedItem; onClose: () => void }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const source = convertFileSrc(item.path);
-  const title = KIND_NAMES[item.kind];
+  const title = KIND_NAMES.podcast;
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
@@ -161,8 +161,7 @@ function MediaViewer({ item, onClose }: { item: FeedItem & { kind: MediaKind }; 
             Закрыть
           </button>
         </header>
-        {item.kind === "podcast" && <audio controls preload="metadata" src={source} aria-label={title} />}
-        {item.kind === "video" && <video controls preload="metadata" src={source} aria-label={title} />}
+        <audio controls preload="metadata" src={convertFileSrc(item.path)} aria-label={title} />
       </div>
     </div>
   );
@@ -237,6 +236,9 @@ export function FeedPanel({
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [playing, setPlaying] = useState<(FeedItem & { kind: MediaKind }) | null>(null);
+  /** Feed reads that came back; a failed video waits for the first one after its failure to learn if its file is gone. */
+  const [feedReads, setFeedReads] = useState(0);
+  const [failedAt, setFailedAt] = useState<number | null>(null);
   const lastOpen = useRef(0);
   const runsStarted = useRef(0);
   const requestedRoot = root.trim();
@@ -258,6 +260,7 @@ export function FeedPanel({
         if (cancelled) return;
         setItems(found);
         setLoadFailure(null);
+        setFeedReads((count) => count + 1);
       })
       .catch((failure) => {
         if (!cancelled) setLoadFailure(errorMessage(failure));
@@ -360,6 +363,7 @@ export function FeedPanel({
 
   function openItem(item: FeedItem) {
     if (isMedia(item.kind)) {
+      setFailedAt(null);
       setPlaying({ ...item, kind: item.kind });
     } else if (item.kind === "report") {
       void openView(item.path, () => openCreated(requestedRoot, "report", item.path));
@@ -425,6 +429,14 @@ export function FeedPanel({
     { title: "Раньше", cards: items.filter((_, index) => !moments[index].today), creatings: [] },
   ].filter((group) => group.cards.length > 0 || group.creatings.length > 0);
   const momentLabel = (item: FeedItem) => moments[items.indexOf(item)].label;
+  const playingMoment = playing === null ? null : momentOf(playing.at, now);
+  const playingWhen = playingMoment === null ? "" : playingMoment.today ? `сегодня ${playingMoment.label}` : playingMoment.label;
+  const playingVerdict: FailureVerdict | undefined =
+    playing === null || failedAt === null || feedReads <= failedAt
+      ? undefined
+      : items.some((item) => item.kind === playing.kind && item.path === playing.path)
+        ? "unplayable"
+        : "missing";
   const quiet = items.length === 0 && loadFailure === null && creatings.length === 0;
   const mediaActions: FeedAction[] = supported ? mediaSet.actions : [];
 
@@ -517,7 +529,19 @@ export function FeedPanel({
       {playing?.kind === "infographic" && (
         <ImageModal src={convertFileSrc(playing.path)} alt={KIND_NAMES.infographic} onClose={() => setPlaying(null)} />
       )}
-      {playing && playing.kind !== "infographic" && <MediaViewer item={playing} onClose={() => setPlaying(null)} />}
+      {playing?.kind === "podcast" && <PodcastViewer item={playing} onClose={() => setPlaying(null)} />}
+      {playing?.kind === "video" && (
+        <VideoPlayer
+          path={playing.path}
+          when={playingWhen}
+          verdict={playingVerdict}
+          onClose={() => setPlaying(null)}
+          onFailed={() => {
+            setFailedAt(feedReads);
+            reread();
+          }}
+        />
+      )}
       {opened && (
         <DocumentModal
           opened={opened}

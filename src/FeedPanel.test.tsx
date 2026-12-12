@@ -258,21 +258,77 @@ describe("FeedPanel", () => {
       expect(card).toHaveFocus();
     });
 
-    it("plays a video in a window that Escape closes", async () => {
-      mockFeed(() => [todayVideo]);
+    it("plays a video in the dark player titled with its moment and file; Escape closes it back to the card (С5к)", async () => {
+      mockFeed(() => [todayVideo, yesterdayVideo]);
       const user = userEvent.setup();
-      const { container } = renderPanel();
+      renderPanel();
+      const [todayCard, yesterdayCard] = await screen.findAllByRole("button", { name: /^Открыть: Видео/ });
 
-      await user.click(await screen.findByRole("button", { name: /^Открыть: Видео/ }));
+      await user.click(todayCard);
 
-      const player = await screen.findByRole("dialog");
-      const element = container.ownerDocument.querySelector("video");
-      expect(element).not.toBeNull();
-      expect(element?.getAttribute("src")).toContain("video-2026-12-09-120000.mp4");
-      expect(player).toBeInTheDocument();
+      const player = screen.getByRole("dialog", { name: "Видео" });
+      expect(within(player).getByText(/^Видео · сегодня 12:00 ·/)).toBeInTheDocument();
+      expect(within(player).getByText("video-2026-12-09-120000.mp4")).toBeInTheDocument();
+      expect(player.querySelector("video")?.getAttribute("src")).toContain("video-2026-12-09-120000.mp4");
+      expect(within(player).getByRole("button", { name: "Скорость" })).toBeInTheDocument();
 
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(todayCard).toHaveFocus();
+
+      await user.click(yesterdayCard);
+      expect(within(screen.getByRole("dialog", { name: "Видео" })).getByText(/^Видео · 08\.12 12:00 ·/)).toBeInTheDocument();
+    });
+
+    it("tells «Файл не найден» for a video deleted past the app, and the feed reads again without its card (С5и)", async () => {
+      let feed: FeedItem[] = [todayVideo];
+      const calls = mockFeed(() => feed);
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Видео/ }));
+      const player = screen.getByRole("dialog", { name: "Видео" });
+      feed = [];
+
+      fireEvent.error(player.querySelector("video") as HTMLVideoElement);
+
+      expect(await within(player).findByText("Файл не найден")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Открыть: Видео/ })).not.toBeInTheDocument();
+      expect(callsOf(calls, "project_feed")).toHaveLength(2);
+      expect(screen.getByRole("dialog", { name: "Видео" })).toBeInTheDocument();
+    });
+
+    it("tells «Не удалось воспроизвести видео» when the unreadable video is still on disk, and keeps its card", async () => {
+      const calls = mockFeed(() => [todayVideo]);
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Видео/ }));
+      const player = screen.getByRole("dialog", { name: "Видео" });
+
+      fireEvent.error(player.querySelector("video") as HTMLVideoElement);
+
+      expect(await within(player).findByText("Не удалось воспроизвести видео")).toBeInTheDocument();
+      expect(within(player).queryByText("Файл не найден")).not.toBeInTheDocument();
+      expect(callsOf(calls, "project_feed")).toHaveLength(2);
+      expect(screen.getByRole("button", { name: /^Открыть: Видео/ })).toBeInTheDocument();
+    });
+
+    it("keeps the podcast in its own player with the native controls", async () => {
+      const podcast: FeedItem = {
+        kind: "podcast",
+        path: "C:\\data\\media\\podcast-2026-12-09-100000.mp3",
+        at: "2026-12-09T10:00:00+02:00",
+        chat: null,
+        deletable: true,
+      };
+      mockFeed(() => [podcast]);
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Подкаст/ }));
+
+      const player = screen.getByRole("dialog", { name: "Подкаст" });
+      expect(player.querySelector("audio")).toHaveAttribute("controls");
+      expect(within(player).queryByRole("button", { name: "Скорость" })).not.toBeInTheDocument();
     });
   });
 
