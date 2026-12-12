@@ -19,6 +19,11 @@ export function ActionIcon({ kind, size = 16 }: { kind: ActionKind; size?: numbe
   );
 }
 
+/** An action's tooltip: its full name, then why it may be held. */
+export function actionTitle(label: string, hints: string[]): string {
+  return hints.length === 0 ? label : `${label}. ${hints.join(" ")}`;
+}
+
 /**
  * One action of the feed's row: a 32px badge in the kind's colour over a short caption. The full name is the button's
  * name (`label`); `hints` say why it may be held and go into its `title`, while the page keeps them as the description.
@@ -45,7 +50,7 @@ export function ActionTile({
       type="button"
       className={`action-tile action-tile--${kind}`}
       aria-label={label}
-      title={hints.length === 0 ? label : `${label}. ${hints.join(" ")}`}
+      title={actionTitle(label, hints)}
       aria-describedby={describedBy}
       disabled={disabled}
       onClick={onClick}
