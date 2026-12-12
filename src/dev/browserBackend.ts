@@ -257,6 +257,24 @@ function localRfc3339(date: Date): string {
   return `${day}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}${zone}`;
 }
 
+const DEMO_PARAGRAPH =
+  "Демонстрационный абзац браузерного режима: он нужен, чтобы у документа была длина, оглавление вело к разделам, а вкладка помнила прокрутку.";
+
+/** The feed's document in the browser mode: long enough to scroll, with headings for its outline. */
+const DECISION_DEMO = [
+  "# Решение: ядро на Rust",
+  ...["Контекст", "Варианты", "Решение", "Последствия", "Риски"].flatMap((section) => [
+    `## ${section}`,
+    ...Array.from({ length: 5 }, (_, index) => `${section}, абзац ${index + 1}. ${DEMO_PARAGRAPH}`),
+    `### ${section}: подробности`,
+    `- **Пункт** про ${section.toLowerCase()}\n- Ещё пункт с \`кодом\``,
+  ]),
+  "## Сборка",
+  "```bash\n# установка\nnpm ci\nnpm run tauri build\n```",
+  "| Вариант | Скорость | Риск |\n|---|---|---|\n| Rust | высокая | `unsafe` |\n| Node | средняя | память |",
+  "> Решение принято голосованием команды.",
+].join("\n\n");
+
 /** A thing made in the project as the browser backend keeps it: `made` is its time as a number, for the order. */
 type MadeItem = Omit<FeedItem, "at"> & { made: number };
 
@@ -374,7 +392,7 @@ export function installBrowserBackend(params: URLSearchParams) {
       path,
       kind: "docs",
       page: null,
-      before: `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
+      before: path === "docs/decision.md" ? DECISION_DEMO : `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
       marked: null,
       after: "",
     };
