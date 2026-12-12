@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ChatEntry, CommandError, Discussion, DocumentView, FeedItem, KnowledgeStatus, Mode, Settings } from "./api";
+import type { ChatEntry, CommandError, Discussion, DocumentSource, FeedItem, KnowledgeStatus, Mode, Settings } from "./api";
 import { Shell } from "./Shell";
 import {
   FAKE_SETTINGS,
@@ -1092,7 +1092,7 @@ describe("Shell", () => {
   describe("document tabs", () => {
     const DECISION: FeedItem = { kind: "document", path: "docs/decision.md", at: "2026-12-09T08:15:00+02:00", chat: "1", deletable: false };
     const DECISION_TEXT = "# Решение\n\nБерём Rust.\n\n## Контекст\n\nНужна скорость.\n\n## Итог\n\nЯдро на Rust.";
-    const decisionView = (path: string): DocumentView => ({ path, kind: "docs", page: null, before: DECISION_TEXT, marked: null, after: "" });
+    const decisionView = (path: string): DocumentSource => ({ path, text: DECISION_TEXT, sha256: "sha-decision" });
     const center = () => screen.getByRole("main");
     const tabRow = () => within(center()).getByRole("tablist", { name: "Открытые" });
 
@@ -1101,7 +1101,7 @@ describe("Shell", () => {
     }
 
     it("opens a document from the feed as a tab beside the chat, with its outline (С5е)", async () => {
-      const calls = mockWindow({ project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument();
 
@@ -1115,11 +1115,11 @@ describe("Shell", () => {
       const outline = within(panel).getByRole("navigation", { name: "Оглавление" });
       expect(within(outline).getAllByRole("button").map((item) => item.textContent)).toEqual(["Решение", "Контекст", "Итог"]);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(callsOf(calls, "open_file")).toEqual([{ root: PROJECT, path: "docs/decision.md" }]);
+      expect(callsOf(calls, "document_source")).toEqual([{ root: PROJECT, path: "docs/decision.md" }]);
     });
 
     it("goes back to the chat with its draft kept, then back to the document as it was (С5е)", async () => {
-      const calls = mockWindow({ project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       await user.type(screen.getByLabelText("Вопрос"), "черновик вопроса");
       await openDecision(user);
@@ -1134,11 +1134,11 @@ describe("Shell", () => {
       await user.click(within(tabRow()).getByRole("tab", { name: "decision.md" }));
 
       expect(within(center()).getByText("Берём Rust.")).toBeVisible();
-      expect(callsOf(calls, "open_file")).toHaveLength(1);
+      expect(callsOf(calls, "document_source")).toHaveLength(1);
     });
 
     it("switches to the document's tab when it is opened again, with no second tab (С5е)", async () => {
-      mockWindow({ project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       await openDecision(user);
       await user.click(within(tabRow()).getByRole("tab", { name: "Чат: Новый чат" }));
@@ -1150,7 +1150,7 @@ describe("Shell", () => {
     });
 
     it("drops the tab row once «×» closes the last document, showing the chat (С5е)", async () => {
-      mockWindow({ project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       await openDecision(user);
 
@@ -1163,7 +1163,7 @@ describe("Shell", () => {
 
     it("shows the chat tab when a chat is opened from the list, keeping the document's tab", async () => {
       const second: ChatEntry = { ...FIRST_CHAT, id: "2", title: "Про сводки" };
-      mockWindow({ chats: () => [FIRST_CHAT, second], project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      mockWindow({ chats: () => [FIRST_CHAT, second], project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       await openDecision(user);
 
@@ -1176,7 +1176,7 @@ describe("Shell", () => {
     });
 
     it("closes the tabs when the project is closed", async () => {
-      mockWindow({ project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       await openDecision(user);
       const settings = await openSettings(user);
@@ -1195,7 +1195,7 @@ describe("Shell", () => {
         get_settings: () => REAL_SETTINGS,
         "plugin:dialog|open": () => folders.shift(),
         project_feed: () => [DECISION],
-        open_file: ({ path }) => decisionView(path as string),
+        document_source: ({ path }) => decisionView(path as string),
       });
       const { user } = await renderShell();
       await openDecision(user);
@@ -1215,7 +1215,7 @@ describe("Shell", () => {
     });
 
     it("closes the tabs when the test project is reset, though it opens at the same folder", async () => {
-      const calls = mockWindow({ project_feed: () => [DECISION], open_file: ({ path }) => decisionView(path as string) });
+      const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
       await openDecision(user);
       const settings = await openSettings(user);
@@ -1233,7 +1233,7 @@ describe("Shell", () => {
       let gone = false;
       mockWindow({
         project_feed: () => (gone ? [] : [DECISION]),
-        open_file: () => {
+        document_source: () => {
           gone = true;
           return Promise.reject({ kind: "refused", message: "docs/decision.md не прочитан" } satisfies CommandError);
         },
@@ -1252,7 +1252,7 @@ describe("Shell", () => {
         () => Promise.reject({ kind: "busy", message: "Файл занят" } satisfies CommandError),
         () => decisionView("docs/decision.md"),
       ];
-      const calls = mockWindow({ project_feed: () => [DECISION], open_file: () => reads.shift()!() });
+      const calls = mockWindow({ project_feed: () => [DECISION], document_source: () => reads.shift()!() });
       const { user } = await renderShell();
       await openDecision(user);
       const panel = within(center()).getByRole("tabpanel", { name: "decision.md" });
@@ -1262,13 +1262,13 @@ describe("Shell", () => {
 
       expect(await within(panel).findByText("Берём Rust.")).toBeInTheDocument();
       expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
-      expect(callsOf(calls, "open_file")).toHaveLength(2);
+      expect(callsOf(calls, "document_source")).toHaveLength(2);
     });
 
     it("tells another refusal as it is while the feed still lists the file", async () => {
       mockWindow({
         project_feed: () => [DECISION],
-        open_file: () => Promise.reject({ kind: "refused", message: "Файл не в блокноте: docs/decision.md" } satisfies CommandError),
+        document_source: () => Promise.reject({ kind: "refused", message: "Файл не в блокноте: docs/decision.md" } satisfies CommandError),
       });
       const { user } = await renderShell();
 
@@ -1276,6 +1276,242 @@ describe("Shell", () => {
 
       const panel = within(center()).getByRole("tabpanel", { name: "decision.md" });
       expect(await within(panel).findByRole("alert")).toHaveTextContent("Файл не в блокноте: docs/decision.md");
+    });
+
+    describe("editing", () => {
+      const decisionTab = () => within(tabRow()).getByRole("tab", { name: /^decision\.md/ });
+      const decisionPanel = () => within(center()).getByRole("tabpanel", { name: /^decision\.md/ });
+
+      async function editDecision(user: ReturnType<typeof userEvent.setup>, typed: string) {
+        await openDecision(user);
+        await within(decisionPanel()).findByText("Берём Rust.");
+        await user.click(within(decisionPanel()).getByRole("radio", { name: "Правка" }));
+        await user.type(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" }), typed);
+      }
+
+      it("marks a tab with edits, saves them with the base it read, and puts back the disk's text on «Отменить правки» (С5л)", async () => {
+        const calls = mockWindow({
+          project_feed: () => [DECISION],
+          document_source: ({ path }) => decisionView(path as string),
+          save_document: () => ({ state: "saved", sha256: "sha-saved" }),
+        });
+        const { user } = await renderShell();
+
+        await editDecision(user, " Ещё.");
+
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+        expect(within(decisionPanel()).getByText("● не сохранено")).toBeInTheDocument();
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Сохранить" }));
+        expect(await within(decisionPanel()).findByText("Сохранено в docs/decision.md")).toBeInTheDocument();
+        expect(callsOf(calls, "save_document")).toEqual([
+          { root: PROJECT, path: "docs/decision.md", text: `${DECISION_TEXT} Ещё.`, base: "sha-decision" },
+        ]);
+        expect(decisionTab()).toHaveTextContent(/^decision\.md$/);
+        expect(within(decisionPanel()).queryByText("● не сохранено")).not.toBeInTheDocument();
+        expect(within(decisionPanel()).getByRole("button", { name: "Сохранить" })).toBeDisabled();
+
+        const field = within(decisionPanel()).getByRole("textbox", { name: "Текст документа" });
+        await user.type(field, " И ещё.");
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Отменить правки" }));
+
+        expect(field).toHaveValue(`${DECISION_TEXT} Ещё.`);
+        expect(decisionTab()).toHaveTextContent(/^decision\.md$/);
+        expect(within(decisionPanel()).queryByRole("button", { name: "Отменить правки" })).not.toBeInTheDocument();
+      });
+
+      it("does not overwrite a file changed on disk, and offers to read it again or to save anyway (С5л)", async () => {
+        let disk: DocumentSource = decisionView("docs/decision.md");
+        const saves: unknown[] = [];
+        mockWindow({
+          project_feed: () => [DECISION],
+          document_source: () => disk,
+          save_document: (args) => {
+            saves.push(args);
+            return args.base === "sha-claude" ? { state: "saved", sha256: "sha-mine" } : { state: "changed", sha256: "sha-claude" };
+          },
+        });
+        const { user } = await renderShell();
+        await editDecision(user, " Моя правка.");
+
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Сохранить" }));
+
+        expect(await within(decisionPanel()).findByRole("alert")).toHaveTextContent("Файл изменился на диске — правки не сохранены");
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Всё равно сохранить" }));
+        expect(await within(decisionPanel()).findByText("Сохранено в docs/decision.md")).toBeInTheDocument();
+        expect(saves).toEqual([
+          { root: PROJECT, path: "docs/decision.md", text: `${DECISION_TEXT} Моя правка.`, base: "sha-decision" },
+          { root: PROJECT, path: "docs/decision.md", text: `${DECISION_TEXT} Моя правка.`, base: "sha-claude" },
+        ]);
+
+        disk = { path: "docs/decision.md", text: "# Решение\n\nПравка Claude Code.", sha256: "sha-claude-2" };
+        await user.type(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" }), " Ещё.");
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Сохранить" }));
+        await within(decisionPanel()).findByRole("alert");
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Перечитать с диска" }));
+
+        expect(await within(decisionPanel()).findByRole("textbox", { name: "Текст документа" })).toHaveValue("# Решение\n\nПравка Claude Code.");
+        expect(decisionTab()).toHaveTextContent(/^decision\.md$/);
+        expect(within(decisionPanel()).queryByRole("alert")).not.toBeInTheDocument();
+      });
+
+      it("asks before «×» closes a tab with edits: «Отмена» keeps it, «Не сохранять» drops them, «Сохранить и закрыть» writes them (С5л)", async () => {
+        const calls = mockWindow({
+          project_feed: () => [DECISION],
+          document_source: ({ path }) => decisionView(path as string),
+          save_document: () => ({ state: "saved", sha256: "sha-saved" }),
+        });
+        const { user } = await renderShell();
+        const question = () => within(center()).queryByRole("group", { name: "Несохранённые правки" });
+        const closeDecision = () => user.click(within(tabRow()).getByRole("button", { name: "Закрыть decision.md" }));
+        await editDecision(user, " Ещё.");
+
+        await closeDecision();
+        expect(question()).toHaveTextContent("В decision.md есть несохранённые правки");
+        await user.click(within(question()!).getByRole("button", { name: "Отмена" }));
+        expect(question()).not.toBeInTheDocument();
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+
+        await closeDecision();
+        await user.click(within(question()!).getByRole("button", { name: "Не сохранять" }));
+        expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(callsOf(calls, "save_document")).toEqual([]);
+
+        await editDecision(user, " Снова.");
+        await closeDecision();
+        await user.click(within(question()!).getByRole("button", { name: "Сохранить и закрыть" }));
+        await waitFor(() => expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument());
+        expect(callsOf(calls, "save_document")).toEqual([
+          { root: PROJECT, path: "docs/decision.md", text: `${DECISION_TEXT} Снова.`, base: "sha-decision" },
+        ]);
+      });
+
+      it("asks the same before the mode changes with edits: «Отмена» keeps the mode and the tab, «Не сохранять» changes it (С5л)", async () => {
+        const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
+        const { user } = await renderShell();
+        const question = () => within(center()).queryByRole("group", { name: "Несохранённые правки" });
+        const switchToNormal = async () => {
+          const settings = await openSettings(user);
+          await user.click(within(settings).getByRole("tab", { name: "Режим" }));
+          await user.click(within(settings).getByRole("radio", { name: /Обычный/ }));
+        };
+        await editDecision(user, " Ещё.");
+
+        await switchToNormal();
+        expect(question()).toHaveTextContent("В decision.md есть несохранённые правки");
+        expect(callsOf(calls, "save_settings")).toEqual([]);
+        await user.click(within(question()!).getByRole("button", { name: "Отмена" }));
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+        expect(callsOf(calls, "save_settings")).toEqual([]);
+
+        await switchToNormal();
+        await user.click(within(question()!).getByRole("button", { name: "Не сохранять" }));
+
+        await waitFor(() => expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, mode: "normal" } }]));
+        expect(await screen.findByRole("button", { name: "Открыть папку проекта…" })).toBeInTheDocument();
+        expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument();
+      });
+
+      it("asks the same before another folder is picked with edits, and opens it only once let go", async () => {
+        const calls = mockWindow({
+          get_settings: () => REAL_SETTINGS,
+          "plugin:dialog|open": () => "D:\\Other",
+          project_feed: () => [DECISION],
+          document_source: ({ path }) => decisionView(path as string),
+        });
+        const { user } = await renderShell();
+        const question = () => within(center()).queryByRole("group", { name: "Несохранённые правки" });
+        await editDecision(user, " Ещё.");
+
+        const settings = await openSettings(user);
+        await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+        await user.click(within(settings).getByRole("button", { name: "Открыть другую папку…" }));
+
+        expect(await within(center()).findByRole("group", { name: "Несохранённые правки" })).toBeInTheDocument();
+        expect(callsOf(calls, "open_project")).not.toContainEqual({ root: "D:\\Other" });
+        await user.click(within(question()!).getByRole("button", { name: "Не сохранять" }));
+        await waitFor(() => expect(callsOf(calls, "open_project")).toContainEqual({ root: "D:\\Other" }));
+      });
+
+      it("asks before the test project is reset with edits, and resets only once let go", async () => {
+        const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
+        const { user } = await renderShell();
+        const question = () => within(center()).queryByRole("group", { name: "Несохранённые правки" });
+        await editDecision(user, " Ещё.");
+
+        const settings = await openSettings(user);
+        await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+        await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+        await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+        expect(await within(center()).findByRole("group", { name: "Несохранённые правки" })).toBeInTheDocument();
+        expect(callsOf(calls, "reset_test_project")).toEqual([]);
+        await user.click(within(question()!).getByRole("button", { name: "Не сохранять" }));
+        await waitFor(() => expect(callsOf(calls, "reset_test_project")).toHaveLength(1));
+      });
+
+      it("keeps the base it read when the tab is opened again with edits, so a file changed since is not overwritten", async () => {
+        let disk: DocumentSource = decisionView("docs/decision.md");
+        const calls = mockWindow({
+          project_feed: () => [DECISION],
+          document_source: () => disk,
+          save_document: (args) => (args.base === disk.sha256 ? { state: "saved", sha256: "sha-mine" } : { state: "changed", sha256: disk.sha256 }),
+        });
+        const { user } = await renderShell();
+        await editDecision(user, " Моя правка.");
+        disk = { path: "docs/decision.md", text: "# Решение\n\nПравка после git pull.", sha256: "sha-pulled" };
+
+        await openDecision(user);
+
+        expect(await within(decisionPanel()).findByRole("alert")).toHaveTextContent("Файл изменился на диске — правки не сохранены");
+        expect(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" })).toHaveValue(`${DECISION_TEXT} Моя правка.`);
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Сохранить" }));
+        await waitFor(() => expect(callsOf(calls, "save_document")).toHaveLength(1));
+        expect(callsOf(calls, "save_document")[0]).toMatchObject({ base: "sha-decision" });
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+      });
+
+      it("keeps the edits when the file cannot be read again, and does not close the tab on «Сохранить и закрыть» unsaved", async () => {
+        let gone = false;
+        const calls = mockWindow({
+          project_feed: () => (gone ? [] : [DECISION]),
+          document_source: ({ path }) =>
+            gone ? Promise.reject({ kind: "refused", message: "docs/decision.md: файл не найден" } satisfies CommandError) : decisionView(path as string),
+          save_document: () => ({ state: "missing" }),
+        });
+        const { user } = await renderShell();
+        await editDecision(user, " Моя правка.");
+        gone = true;
+
+        await openDecision(user);
+
+        expect(await within(decisionPanel()).findByRole("alert")).toHaveTextContent(/^Файл не найден$/);
+        expect(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" })).toHaveValue(`${DECISION_TEXT} Моя правка.`);
+        await user.click(within(tabRow()).getByRole("button", { name: "Закрыть decision.md" }));
+        await user.click(within(center()).getByRole("button", { name: "Сохранить и закрыть" }));
+        await waitFor(() => expect(callsOf(calls, "save_document")).toHaveLength(1));
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+      });
+
+      it("says «Файл не найден» for a file deleted while edited, keeps the edits and reads the feed again (С5и)", async () => {
+        let gone = false;
+        mockWindow({
+          project_feed: () => (gone ? [] : [DECISION]),
+          document_source: ({ path }) => decisionView(path as string),
+          save_document: () => {
+            gone = true;
+            return { state: "missing" };
+          },
+        });
+        const { user } = await renderShell();
+        await editDecision(user, " Моя правка.");
+
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Сохранить" }));
+
+        expect(await within(decisionPanel()).findByRole("alert")).toHaveTextContent(/^Файл не найден$/);
+        expect(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" })).toHaveValue(`${DECISION_TEXT} Моя правка.`);
+        await waitFor(() => expect(within(rightPane()).queryByRole("button", { name: "Открыть: Документ decision.md" })).not.toBeInTheDocument());
+      });
     });
   });
 

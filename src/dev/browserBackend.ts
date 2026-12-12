@@ -8,8 +8,10 @@ import type {
   Citation,
   ConsentState,
   CreationStage,
+  DiffBlock,
   DiscussionStep,
   DocumentDraft,
+  DocumentSource,
   DocumentView,
   EditProposal,
   EditsWritten,
@@ -21,6 +23,7 @@ import type {
   MediaKind,
   PackageFiles,
   Remark,
+  SaveOutcome,
   Settings,
   SyncSummary,
 } from "../api";
@@ -275,6 +278,30 @@ const DECISION_DEMO = [
   "> Решение принято голосованием команды.",
 ].join("\n\n");
 
+/** A stand-in for the file's SHA-256: the browser mode only needs it to change with the text. */
+function demoHash(text: string): string {
+  let hash = 5381;
+  for (let at = 0; at < text.length; at++) hash = (hash * 33 + text.charCodeAt(at)) >>> 0;
+  return `demo-${hash.toString(16)}-${text.length}`;
+}
+
+/** A plain line diff for the browser mode: the lines both keep at the start and the end, the middle removed and added. */
+function demoDiff(before: string, after: string): DiffBlock[] {
+  const old = before.split("\n");
+  const now = after.split("\n");
+  let start = 0;
+  while (start < old.length && start < now.length && old[start] === now[start]) start++;
+  let end = 0;
+  while (end < old.length - start && end < now.length - start && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
+  const blocks: DiffBlock[] = [
+    { kind: "unchanged", lines: old.slice(0, start) },
+    { kind: "removed", lines: old.slice(start, old.length - end) },
+    { kind: "added", lines: now.slice(start, now.length - end) },
+    { kind: "unchanged", lines: old.slice(old.length - end) },
+  ];
+  return blocks.filter((block) => block.lines.length > 0);
+}
+
 /** A thing made in the project as the browser backend keeps it: `made` is its time as a number, for the order. */
 type MadeItem = Omit<FeedItem, "at"> & { made: number };
 
@@ -398,6 +425,22 @@ export function installBrowserBackend(params: URLSearchParams) {
     };
   }
 
+  /** Documents edited in the window, by path; the rest read as `openFile` gives them. */
+  const editedDocuments = new Map<string, string>();
+  const documentText = (path: string) => editedDocuments.get(path) ?? openFile(path).before;
+
+  function documentSource(path: string): DocumentSource {
+    const text = documentText(path);
+    return { path, text, sha256: demoHash(text) };
+  }
+
+  function saveDocument(path: string, text: string, base: string): SaveOutcome {
+    const now = demoHash(documentText(path));
+    if (now !== base) return { state: "changed", sha256: now };
+    editedDocuments.set(path, text);
+    return { state: "saved", sha256: demoHash(text) };
+  }
+
   const answered = (allowed: unknown): ConsentState => ({ allowed: allowed as boolean, answered: true, problem: null });
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -434,6 +477,9 @@ export function installBrowserBackend(params: URLSearchParams) {
     log_in_notebook: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
+    document_source: ({ path }) => documentSource(path as string),
+    document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
+    save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
     chats: ({ root, text, archived }) =>
       chatsOf(root)

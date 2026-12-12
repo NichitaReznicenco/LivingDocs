@@ -905,6 +905,180 @@ body {
   max-width: 760px;
 }
 
+.doc-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.doc-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 32px;
+  border-bottom: 1px solid var(--border);
+}
+
+.doc-modes {
+  grid-template-columns: repeat(3, auto);
+}
+
+.doc-modes .segmented-item {
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.doc-status {
+  flex: 1;
+  color: var(--warn);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.doc-toolbar .button-primary,
+.doc-toolbar .button-quiet {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.doc-toolbar .button-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.doc-editor {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 20px 32px 40px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: var(--surface);
+  color: var(--fg);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.doc-notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 8px 32px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.doc-notice p {
+  flex: 1;
+  margin: 0;
+}
+
+.doc-notice--warn {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  color: var(--fg);
+}
+
+.doc-notice .button-quiet {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.doc-note {
+  color: var(--fg2);
+}
+
+.doc-changes {
+  max-width: 860px;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.doc-diff-same {
+  margin: 6px 0;
+  color: var(--fg3);
+}
+
+.doc-diff-same summary {
+  cursor: pointer;
+}
+
+.doc-diff-same pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+
+.doc-diff {
+  margin: 2px 0;
+  border-radius: 6px;
+}
+
+.doc-diff-line {
+  padding: 1px 10px;
+  white-space: pre-wrap;
+}
+
+.doc-diff--added {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+
+.doc-diff--removed {
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  color: var(--bad);
+}
+
+.doc-diff-sign {
+  display: inline-block;
+  width: 18px;
+  font-weight: 700;
+}
+
+.unsaved-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+}
+
+.unsaved-bar-text {
+  flex: 1;
+  margin: 0;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.unsaved-bar .button-primary,
+.unsaved-bar .button-quiet {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .center-doc > .modal-note,
 .center-doc > .error {
   margin: 24px 32px;

@@ -1,7 +1,7 @@
 import { ReactNode } from "react";
 
 type Block =
-  | { kind: "heading"; level: number; text: string }
+  | { kind: "heading"; level: number; text: string; line: number }
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "paragraph"; text: string }
   | { kind: "code"; text: string }
@@ -80,7 +80,7 @@ function blocksOf(text: string): Block[] {
     const numbered = NUMBERED.exec(line);
     if (heading) {
       endParagraph();
-      blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] });
+      blocks.push({ kind: "heading", level: heading[1].length, text: heading[2], line: at });
     } else if (bullet) addItem(false, bullet[1]);
     else if (numbered) addItem(true, numbered[1]);
     else if (line.trim() === "") endParagraph();
@@ -90,9 +90,11 @@ function blocksOf(text: string): Block[] {
   return blocks;
 }
 
-/** The file's headings in order, with their Markdown level: what an outline lists. */
-export function headingsOf(text: string): { level: number; text: string }[] {
-  return blocksOf(text).flatMap((block) => (block.kind === "heading" ? [{ level: block.level, text: block.text }] : []));
+/** The file's headings in order, with their Markdown level and 0-based line: what an outline lists. */
+export function headingsOf(text: string): { level: number; text: string; line: number }[] {
+  return blocksOf(text).flatMap((block) =>
+    block.kind === "heading" ? [{ level: block.level, text: block.text, line: block.line }] : [],
+  );
 }
 
 function Inline({ text }: { text: string }) {

@@ -14,10 +14,11 @@ use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
-    self, ChatEntry, ChatQuery, Discussion, DiscussionStep, DocumentDraft, FileDiscussionStore,
-    ProjectSummary,
+    self, ChatEntry, ChatQuery, DiffBlock, Discussion, DiscussionStep, DocumentDraft,
+    FileDiscussionStore, ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
+use livingdocs_core::document_edit::{self, DocumentSource, SaveOutcome};
 use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
@@ -1597,6 +1598,35 @@ impl AppState {
         document::open_file(root, path)
     }
 
+    /// The document whole, as it lies, for the window to edit: the window is local, so nothing is
+    /// cut out as a secret, and a save must not write cut lines back.
+    fn document_source(&self, root: &Path, path: &str) -> Result<DocumentSource, CommandError> {
+        document_edit::read_source(root, path).map_err(CommandError::from)
+    }
+
+    fn document_changes(
+        &self,
+        root: &Path,
+        path: &str,
+        text: &str,
+    ) -> Result<Vec<DiffBlock>, CommandError> {
+        document_edit::document_changes(root, path, text).map_err(CommandError::from)
+    }
+
+    /// Writes to the project, so it waits for no reset and keeps to the test project in the test
+    /// mode, like a draft's write. Neither commits nor syncs: watching the files picks it up.
+    fn save_document(
+        &self,
+        root: &Path,
+        path: &str,
+        text: &str,
+        base: &str,
+    ) -> Result<SaveOutcome, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        document_edit::save_document(root, path, text, base).map_err(CommandError::from)
+    }
+
     fn open_citation(
         &self,
         root: &Path,
@@ -2431,6 +2461,49 @@ pub async fn open_file(
         .await
         .map_err(CommandError::internal)?
         .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn document_source(
+    root: String,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<DocumentSource, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.document_source(Path::new(&root), &path))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn document_changes(
+    root: String,
+    path: String,
+    text: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<DiffBlock>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.document_changes(Path::new(&root), &path, &text)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn save_document(
+    root: String,
+    path: String,
+    text: String,
+    base: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<SaveOutcome, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.save_document(Path::new(&root), &path, &text, &base)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
@@ -5064,6 +5137,77 @@ mod tests {
             )))
             .unwrap(),
             json!({ "kind": "refused", "message": "Блокнот не составил план" })
+        );
+    }
+
+    #[test]
+    fn a_document_edit_reads_the_file_whole_saves_it_and_tells_a_file_changed_since() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let secret = "API_KEY = \"abcd1234abcd1234abcd1234\"";
+        fs::write(
+            root.join("docs/decision.md"),
+            format!("# Решение\n{secret}\n"),
+        )
+        .unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+
+        let source = state.document_source(&root, "docs/decision.md").unwrap();
+        assert_eq!(source.text, format!("# Решение\n{secret}\n"));
+        let changes = state
+            .document_changes(&root, "docs/decision.md", "# Решение\nНовый текст.\n")
+            .unwrap();
+        assert!(
+            changes
+                .iter()
+                .any(|block| block.lines == vec!["Новый текст.".to_string()])
+        );
+        let saved = state
+            .save_document(
+                &root,
+                "docs/decision.md",
+                "# Решение\nНовый текст.\n",
+                &source.sha256,
+            )
+            .unwrap();
+        let again = state
+            .save_document(
+                &root,
+                "docs/decision.md",
+                "# Решение\nЕщё.\n",
+                &source.sha256,
+            )
+            .unwrap();
+
+        assert_eq!(serde_json::to_value(&saved).unwrap()["state"], "saved");
+        assert_eq!(serde_json::to_value(&again).unwrap()["state"], "changed");
+        assert_eq!(
+            fs::read_to_string(root.join("docs/decision.md")).unwrap(),
+            "# Решение\nНовый текст.\n"
+        );
+    }
+
+    #[test]
+    fn the_test_mode_refuses_to_save_a_document_of_another_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/decision.md"), "# Решение\n").unwrap();
+        let state = AppState::new(data.path());
+        let base = state
+            .document_source(&root, "docs/decision.md")
+            .unwrap()
+            .sha256;
+
+        assert!(
+            state
+                .save_document(&root, "docs/decision.md", "# Подмена\n", &base)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("docs/decision.md")).unwrap(),
+            "# Решение\n"
         );
     }
 

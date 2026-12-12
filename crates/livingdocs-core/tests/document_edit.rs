@@ -1,0 +1,244 @@
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::write;
+use livingdocs_core::discussion::DiffKind;
+use livingdocs_core::document_edit::{document_changes, read_source, save_document};
+use sha2::{Digest, Sha256};
+
+const DECISION: &str = "docs/decision.md";
+const SECRET_LINE: &str = "API_KEY = \"abcd1234abcd1234abcd1234\"";
+
+fn project() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("LivingDocs");
+    fs::create_dir_all(&root).unwrap();
+    (dir, root)
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn write_bytes(root: &Path, relative: &str, bytes: &[u8]) {
+    let target = root.join(relative);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(target, bytes).unwrap();
+}
+
+#[test]
+fn a_document_is_read_whole_as_it_lies_with_the_hash_of_its_bytes() {
+    let (_dir, root) = project();
+    let bytes = format!("\u{feff}# Решение\r\n\r\n{SECRET_LINE}\r\nЯдро на Rust.\r\n");
+    write_bytes(&root, DECISION, bytes.as_bytes());
+
+    let source = read_source(&root, DECISION).unwrap();
+
+    assert_eq!(source.path, DECISION);
+    assert_eq!(
+        source.text,
+        format!("# Решение\n\n{SECRET_LINE}\nЯдро на Rust.\n")
+    );
+    assert_eq!(source.sha256, hash_of(bytes.as_bytes()));
+}
+
+#[test]
+fn a_missing_document_is_refused_as_not_found() {
+    let (_dir, root) = project();
+
+    let error = read_source(&root, DECISION).unwrap_err();
+
+    assert_eq!(error.to_string(), "docs/decision.md: файл не найден");
+}
+
+#[test]
+fn a_path_outside_the_documentation_is_refused_for_reading() {
+    let (_dir, root) = project();
+    write(&root, "src/app.md", "# Код\n");
+
+    assert!(read_source(&root, "src/app.md").is_err());
+    assert!(read_source(&root, "../outside.md").is_err());
+}
+
+#[test]
+fn a_save_writes_the_text_and_tells_the_new_hash() {
+    let (_dir, root) = project();
+    write(&root, DECISION, "# Решение\nСтарый текст.\n");
+    let base = read_source(&root, DECISION).unwrap().sha256;
+
+    let outcome = save_document(&root, DECISION, "# Решение\nНовый текст.\n", &base).unwrap();
+
+    let written = fs::read(root.join(DECISION)).unwrap();
+    assert_eq!(written, "# Решение\nНовый текст.\n".as_bytes());
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap(),
+        serde_json::json!({ "state": "saved", "sha256": hash_of(&written) })
+    );
+}
+
+#[test]
+fn a_file_changed_since_it_was_read_is_not_overwritten() {
+    let (_dir, root) = project();
+    write(&root, DECISION, "# Решение\nСтарый текст.\n");
+    let base = read_source(&root, DECISION).unwrap().sha256;
+    write(&root, DECISION, "# Решение\nПравка Claude Code.\n");
+
+    let outcome = save_document(&root, DECISION, "# Решение\nМоя правка.\n", &base).unwrap();
+
+    let on_disk = fs::read(root.join(DECISION)).unwrap();
+    assert_eq!(on_disk, "# Решение\nПравка Claude Code.\n".as_bytes());
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap(),
+        serde_json::json!({ "state": "changed", "sha256": hash_of(&on_disk) })
+    );
+}
+
+#[test]
+fn a_save_made_anyway_with_the_hash_of_the_changed_file_writes_it() {
+    let (_dir, root) = project();
+    write(&root, DECISION, "# Решение\nПравка Claude Code.\n");
+    let now = hash_of("# Решение\nПравка Claude Code.\n".as_bytes());
+
+    save_document(&root, DECISION, "# Решение\nМоя правка.\n", &now).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join(DECISION)).unwrap(),
+        "# Решение\nМоя правка.\n"
+    );
+}
+
+#[test]
+fn a_file_deleted_since_it_was_read_is_missing_and_not_made_again() {
+    let (_dir, root) = project();
+    write(&root, DECISION, "# Решение\n");
+    let base = read_source(&root, DECISION).unwrap().sha256;
+    fs::remove_file(root.join(DECISION)).unwrap();
+
+    let outcome = save_document(&root, DECISION, "# Решение\nМоя правка.\n", &base).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap(),
+        serde_json::json!({ "state": "missing" })
+    );
+    assert!(!root.join(DECISION).exists());
+}
+
+#[test]
+fn a_crlf_file_with_a_byte_order_mark_keeps_both_after_a_save() {
+    let (_dir, root) = project();
+    write_bytes(
+        &root,
+        DECISION,
+        "\u{feff}# Решение\r\nСтарый текст.\r\n".as_bytes(),
+    );
+    let base = read_source(&root, DECISION).unwrap().sha256;
+
+    save_document(
+        &root,
+        DECISION,
+        "# Решение\nНовый текст.\nЕщё строка.\n",
+        &base,
+    )
+    .unwrap();
+
+    assert_eq!(
+        fs::read(root.join(DECISION)).unwrap(),
+        "\u{feff}# Решение\r\nНовый текст.\r\nЕщё строка.\r\n".as_bytes()
+    );
+}
+
+#[test]
+fn a_save_outside_the_documentation_is_refused_and_writes_nothing() {
+    let (_dir, root) = project();
+    write(&root, "docs/client/originals/brief.md", "# Бриф\n");
+    write(&root, "docs/notes.txt", "заметки\n");
+    let base = hash_of("# Бриф\n".as_bytes());
+
+    for path in [
+        "../outside.md",
+        "docs/client/originals/brief.md",
+        "docs/notes.txt",
+        "src/app.md",
+    ] {
+        assert!(
+            save_document(&root, path, "# Чужое\n", &base).is_err(),
+            "{path} was not refused"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("docs/client/originals/brief.md")).unwrap(),
+        "# Бриф\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/notes.txt")).unwrap(),
+        "заметки\n"
+    );
+    assert!(!root.join("src/app.md").exists());
+    assert!(!root.parent().unwrap().join("outside.md").exists());
+}
+
+#[test]
+fn a_crlf_file_and_the_same_text_with_lf_have_no_changes() {
+    let (_dir, root) = project();
+    write_bytes(&root, DECISION, "# Решение\r\nЯдро на Rust.\r\n".as_bytes());
+
+    let blocks = document_changes(&root, DECISION, "# Решение\nЯдро на Rust.\n").unwrap();
+
+    assert!(
+        blocks.iter().all(|block| block.kind == DiffKind::Unchanged),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_changed_line_is_told_as_removed_then_added() {
+    let (_dir, root) = project();
+    write(&root, DECISION, "# Решение\nЯдро на Rust.\nКонец.\n");
+
+    let blocks = document_changes(&root, DECISION, "# Решение\nЯдро на Go.\nКонец.\n").unwrap();
+
+    let changed: Vec<(DiffKind, Vec<String>)> = blocks
+        .into_iter()
+        .filter(|block| block.kind != DiffKind::Unchanged)
+        .map(|block| (block.kind, block.lines))
+        .collect();
+    assert_eq!(
+        changed,
+        vec![
+            (DiffKind::Removed, vec!["Ядро на Rust.".to_string()]),
+            (DiffKind::Added, vec!["Ядро на Go.".to_string()]),
+        ]
+    );
+}
+
+#[cfg(windows)]
+fn link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
+}
+
+#[cfg(unix)]
+fn link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[test]
+fn a_linked_document_is_refused_and_its_target_left_alone() {
+    let (dir, root) = project();
+    let outside = dir.path().join("outside.md");
+    fs::write(&outside, "# Чужой файл\n").unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    if let Err(error) = link(&outside, &root.join("docs/linked.md")) {
+        eprintln!("SKIPPED a_linked_document_is_refused_and_its_target_left_alone: {error}");
+        return;
+    }
+    let base = hash_of("# Чужой файл\n".as_bytes());
+
+    assert!(read_source(&root, "docs/linked.md").is_err());
+    assert!(save_document(&root, "docs/linked.md", "# Подмена\n", &base).is_err());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "# Чужой файл\n");
+}
