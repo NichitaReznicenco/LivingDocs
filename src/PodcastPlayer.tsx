@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Ref, useEffect, useRef, useState } from "react";
 
+import { TrayPodcastAction, hideToTray, onTrayPodcast, trayPodcastState } from "./api";
 import {
   FailureVerdict,
   PauseIcon,
@@ -14,9 +15,11 @@ import {
   lastSegment,
   nextSpeedIndex,
   speedLabel,
+  trayTooltip,
 } from "./media";
 
 const JUMP_SECONDS = 15;
+const TRAY_REPORT_MS = 3000;
 
 /** The podcast the window plays: its file, the moment its card names, and the notebook it was made in. */
 export type PodcastShown = { path: string; when: string; notebook: string };
@@ -225,6 +228,17 @@ function PodcastBar({
             <path d="M6 15l6-6 6 6" />
           </svg>
         </button>
+        <button
+          type="button"
+          className="podcast-bar-icon"
+          aria-label="В трей"
+          title="Свернуть окно в трей"
+          onClick={() => void hideToTray({ tooltip: trayTooltip(playback), paused: playback.paused }).catch(() => {})}
+        >
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 17h18M8 7l6 6M14 8v5h-5" />
+          </svg>
+        </button>
         <button type="button" className="podcast-bar-icon podcast-bar-close" aria-label="Закрыть плеер" title="Закрыть плеер" onClick={onClose}>
           ×
         </button>
@@ -305,7 +319,24 @@ export function PodcastPlayer({
   function told(nowPaused: boolean) {
     setPaused(nowPaused);
     onPlayingChange?.(!nowPaused);
+    tellTray.current(nowPaused);
   }
+
+  /**
+   * How the podcast stands, for the tray icon's tooltip and menu: on each pause change and every few seconds while it
+   * plays. The app drops it while the window is not in the tray, so the window need not know where it is.
+   */
+  const tellTray = useRef<(nowPaused: boolean) => void>(() => {});
+  tellTray.current = (nowPaused) => {
+    const at = audio.current?.currentTime ?? position;
+    void trayPodcastState({ tooltip: trayTooltip({ position: at, duration, paused: nowPaused }), paused: nowPaused }).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (paused) return;
+    const report = setInterval(() => tellTray.current(false), TRAY_REPORT_MS);
+    return () => clearInterval(report);
+  }, [paused]);
 
   /** A 404 and an unplayable file look alike to `<audio>`, so whether the file is gone is left to the window. */
   function fail() {
@@ -323,6 +354,25 @@ export function PodcastPlayer({
 
   const readDuration = () => setDuration(knownDuration(audio.current));
   const jump = (by: number) => seek((audio.current?.currentTime ?? 0) + by);
+
+  const trayAsks = useRef<(action: TrayPodcastAction) => void>(() => {});
+  trayAsks.current = (action) => (action === "toggle" ? toggle() : jump(action === "forward" ? JUMP_SECONDS : -JUMP_SECONDS));
+
+  /** The tray's menu drives this player while it is open; a listener that resolves after closing is let go at once. */
+  useEffect(() => {
+    let closed = false;
+    let stopHearing: (() => void) | null = null;
+    onTrayPodcast((action) => trayAsks.current(action))
+      .then((stop) => {
+        if (closed) stop();
+        else stopHearing = stop;
+      })
+      .catch(() => {});
+    return () => {
+      closed = true;
+      stopHearing?.();
+    };
+  }, []);
   const playback: Playback = { paused, position, duration, speed: SPEEDS[speedIndex], toggle, seek, jump, nextSpeed };
 
   return (

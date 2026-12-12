@@ -69,6 +69,8 @@ export const WINDOW: Handlers = {
   draftable_documents: () => [],
   discussion_step: () => null,
   media_supported: () => true,
+  hide_to_tray: () => null,
+  tray_podcast_state: () => null,
   project_feed: () => [],
   media_state: () => ({ infographic: null, podcast: null, video: null, generating: null }),
   media_generating: () => null,
@@ -78,12 +80,15 @@ export const WINDOW: Handlers = {
 /** Mocks every command of the window; an unknown one throws, so a test sees a command it did not expect. */
 export function mockWindow(handlers: Handlers = {}): Call[] {
   const calls: Call[] = [];
-  mockIPC((cmd, args) => {
-    calls.push({ cmd, args });
-    const handler = { ...WINDOW, ...handlers }[cmd];
-    if (!handler) throw new Error(`unexpected command ${cmd}`);
-    return handler((args ?? {}) as Record<string, unknown>);
-  });
+  mockIPC(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      const handler = { ...WINDOW, ...handlers }[cmd];
+      if (!handler) throw new Error(`unexpected command ${cmd}`);
+      return handler((args ?? {}) as Record<string, unknown>);
+    },
+    { shouldMockEvents: true },
+  );
   return calls;
 }
 

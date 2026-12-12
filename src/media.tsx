@@ -39,6 +39,11 @@ export function clock(seconds: number): string {
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${secs}` : `${minutes}:${secs}`;
 }
 
+/** The tray icon's tooltip: «LivingDocs · Подкаст 3:12 / 18:42», with «· на паузе» while paused. */
+export function trayTooltip({ position, duration, paused }: { position: number; duration: number; paused: boolean }): string {
+  return `LivingDocs · Подкаст ${clock(position)} / ${clock(duration)}${paused ? " · на паузе" : ""}`;
+}
+
 /** A moment to seek to, held from 0 and, only once the length is known, to the length. */
 export function boundedTime(to: number, duration: number): number {
   const from0 = Math.max(0, to);
