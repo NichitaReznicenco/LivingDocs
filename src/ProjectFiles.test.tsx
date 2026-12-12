@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
@@ -423,6 +423,37 @@ describe("ProjectFiles tree", () => {
 
     await waitFor(() => expect(within(screen.getByRole("treeitem", { name: "src/api.ts" })).getByRole("button")).toHaveFocus());
     expect(folder.open).toBe(true);
+  });
+
+  it("shows a file outside the packages under «Вне знаний» and focuses it when asked to show it", async () => {
+    const summaryFile = "docs/summaries/2026-12-09-1041.md";
+    mockFiles(() => listed);
+    const { rerender } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    await fileItem("src/api.ts");
+    expect(screen.queryByRole("group", { name: "Вне знаний" })).not.toBeInTheDocument();
+
+    rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={0} focusPath={{ path: summaryFile, id: 1, outside: true }} />);
+
+    const outside = await screen.findByRole("group", { name: "Вне знаний" });
+    const item = within(outside).getByRole("treeitem", { name: summaryFile });
+    await waitFor(() => expect(item).toHaveFocus());
+    expect(item).toHaveTextContent("2026-12-09-1041.md");
+
+    rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={0} focusPath={{ path: "src/api.ts", id: 2 }} />);
+
+    await waitFor(() => expect(within(screen.getByRole("treeitem", { name: "src/api.ts" })).getByRole("button")).toHaveFocus());
+    expect(screen.queryByRole("group", { name: "Вне знаний" })).not.toBeInTheDocument();
+  });
+
+  it("does not claim a file missing from the tree is outside the knowledge unless told so", async () => {
+    mockFiles(() => listed);
+    const { rerender } = render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+    await fileItem("src/api.ts");
+
+    rerender(<ProjectFiles root={SHOWN} provider="fake" refresh={0} focusPath={{ path: "src/renamed.ts", id: 1 }} />);
+    await act(async () => {});
+
+    expect(screen.queryByRole("group", { name: "Вне знаний" })).not.toBeInTheDocument();
   });
 
   it("shows a file the filters hide when asked to show it", async () => {

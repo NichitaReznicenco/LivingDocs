@@ -33,7 +33,7 @@ import {
   startChatsOver,
 } from "./api";
 import { ChatList } from "./ChatList";
-import { ChatPanel, EditModelConsent } from "./ChatPanel";
+import { ChatPanel, EditModelConsent, HighlightRequest } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { ActionSet, NO_ACTIONS } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
@@ -604,6 +604,12 @@ export function Shell() {
     setAnswerSources(null);
   }, [project, provider, chats.id]);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  /** The summary the feed's «Открыть чат» asked to bring to view in its chat; let go once another chat is open. */
+  const [litSummary, setLitSummary] = useState<(HighlightRequest & { chat: string }) | null>(null);
+  const litRequests = useRef(0);
+  useEffect(() => {
+    setLitSummary((current) => (current !== null && current.chat !== chats.id ? null : current));
+  }, [chats.id]);
   const focusRequests = useRef(0);
   const [askingEditModel, setAskingEditModel] = useState(false);
   const answerEditModel = useRef<((allowed: boolean) => void) | null>(null);
@@ -626,10 +632,17 @@ export function Shell() {
     loadAccounts();
   }
 
-  function showFile(path: string) {
+  /** A deleted chat leaves its summaries and documents in the feed without it, so the feed is read again. */
+  function chatDeleted(id: string) {
+    void chats.deleted(id);
+    feedChanged();
+  }
+
+  /** Shows a file in the tree; `outside` for one known to be in no package, such as a summary. */
+  function showFile(path: string, outside = false) {
     setTab("files");
     openSide("left");
-    setFocusRequest({ path, id: ++focusRequests.current });
+    setFocusRequest({ path, id: ++focusRequests.current, outside });
   }
 
   async function pickProjectFolder() {
@@ -767,7 +780,7 @@ export function Shell() {
                   refresh={chats.refresh}
                   onOpen={chats.select}
                   onChanged={chats.bump}
-                  onDeleted={(id) => void chats.deleted(id)}
+                  onDeleted={chatDeleted}
                 />
               )}
             </div>
@@ -860,6 +873,7 @@ export function Shell() {
               reread={rereadChat}
               onLoginRequired={() => setLoginAgain((current) => current ?? "expired")}
               loginRestored={loginRestored}
+              highlight={litSummary !== null && litSummary.chat === chats.id ? litSummary : undefined}
             />
           ) : chats.failure !== null ? (
             <p role="alert" className="error">
@@ -909,7 +923,11 @@ export function Shell() {
               refresh={feedRefresh}
               chatActions={chatActions}
               onMediaActions={setMediaActions}
-              onOpenChat={chats.select}
+              onOpenChat={(chat, file) => {
+                setLitSummary({ chat, file, id: ++litRequests.current });
+                chats.select(chat);
+              }}
+              onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
               }}
@@ -932,7 +950,7 @@ export function Shell() {
           onPickFolder={() => void pickProjectFolder()}
           pickError={pickError}
           onChatsChanged={chats.bump}
-          onChatDeleted={(id) => void chats.deleted(id)}
+          onChatDeleted={chatDeleted}
           running={running}
           onResetTestProject={testProject.reset}
           notebookConsent={notebook.needed ? notebook : null}

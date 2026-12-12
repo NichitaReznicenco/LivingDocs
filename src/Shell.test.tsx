@@ -76,19 +76,97 @@ describe("Shell", () => {
       expect(within(screen.getByRole("main")).queryByRole("button", { name: "Сводка" })).not.toBeInTheDocument();
     });
 
-    it("opens the chat a summary card came from", async () => {
+    describe("the summary panel", () => {
+      const SUMMARY_FILE = "docs/summaries/2026-12-09-1041.md";
       const second: ChatEntry = { ...FIRST_CHAT, id: "2", title: "Про сводки" };
-      mockWindow({
-        chats: () => [FIRST_CHAT, second],
-        project_feed: () => [
-          { kind: "summary", path: "docs/summaries/2026-12-09-1041.md", at: "2026-12-09T10:41:00+02:00", chat: "2", deletable: true },
+      const summaryChat: Discussion = {
+        remarks: [
+          { kind: "question", text: "Что с ядром?", citations: [], at: "2026-12-09T10:00:00+02:00" },
+          { kind: "answer", text: "Ядро готово.", citations: [], at: "2026-12-09T10:00:05+02:00" },
+          { kind: "summary", text: "Всё сделано.", citations: [], at: "2026-12-09T10:41:00+02:00", file: SUMMARY_FILE },
         ],
+      };
+      const mockSummary = () =>
+        mockWindow({
+          chats: () => [FIRST_CHAT, second],
+          discussion: ({ chat }) => (chat === second.id ? summaryChat : KEPT),
+          project_feed: () => [{ kind: "summary", path: SUMMARY_FILE, at: "2026-12-09T10:41:00+02:00", chat: second.id, deletable: true }],
+          open_created: ({ path }) => ({ path, kind: "report", page: null, before: "# Сводка проекта\n\nВсё сделано.", marked: null, after: "" }),
+        });
+      const openPanel = async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сводка/ }));
+        return screen.findByRole("dialog", { name: "Сводка" });
+      };
+
+      it("reads a summary beside the open chat and its typed question, then leads to its chat with the reply lit (С5д)", async () => {
+        mockSummary();
+        const { user } = await renderShell();
+        const chatTitle = () => screen.getByRole("heading", { level: 1 });
+        await screen.findByText("Так решил автор.");
+        await user.type(screen.getByLabelText("Вопрос"), "Черновик вопроса");
+
+        let panel = await openPanel(user);
+        expect(await within(panel).findByRole("heading", { name: "Сводка проекта" })).toBeInTheDocument();
+        expect(chatTitle()).toHaveTextContent(FIRST_CHAT.title);
+        expect(screen.getByLabelText("Вопрос")).toHaveValue("Черновик вопроса");
+
+        await user.click(within(panel).getByRole("button", { name: "Закрыть" }));
+        expect(screen.queryByRole("dialog", { name: "Сводка" })).not.toBeInTheDocument();
+        expect(chatTitle()).toHaveTextContent(FIRST_CHAT.title);
+        expect(screen.getByLabelText("Вопрос")).toHaveValue("Черновик вопроса");
+
+        panel = await openPanel(user);
+        await user.click(within(panel).getByRole("button", { name: "Открыть чат" }));
+
+        expect(await screen.findByRole("heading", { level: 1, name: "Про сводки" })).toBeInTheDocument();
+        const reply = (await within(screen.getByRole("main")).findByRole("button", { name: SUMMARY_FILE })).closest("li");
+        await waitFor(() => expect(reply).toHaveClass("chat-turn--highlighted"));
+        expect(screen.getByText("Ядро готово.").closest("li")).not.toHaveClass("chat-turn--highlighted");
       });
-      const { user } = await renderShell();
 
-      await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сводка/ }));
+      it("stops offering the summary's chat once that chat is deleted", async () => {
+        let chatsNow = [FIRST_CHAT, second];
+        mockWindow({
+          chats: ({ archived }) => (archived ? [] : chatsNow),
+          delete_chat: ({ chat: id }) => {
+            chatsNow = chatsNow.filter((entry) => entry.id !== id);
+            return null;
+          },
+          discussion: ({ chat }) => (chat === second.id ? summaryChat : KEPT),
+          project_feed: () => [
+            {
+              kind: "summary",
+              path: SUMMARY_FILE,
+              at: "2026-12-09T10:41:00+02:00",
+              chat: chatsNow.some((entry) => entry.id === second.id) ? second.id : null,
+              deletable: true,
+            },
+          ],
+          open_created: ({ path }) => ({ path, kind: "report", page: null, before: "# Сводка проекта", marked: null, after: "" }),
+        });
+        const { user } = await renderShell();
+        const panel = await openPanel(user);
+        expect(within(panel).getByRole("button", { name: "Открыть чат" })).toBeInTheDocument();
 
-      expect(await screen.findByRole("heading", { level: 1, name: "Про сводки" })).toBeInTheDocument();
+        const entry = (await within(leftPane()).findByRole("button", { name: second.title })).closest("li")!;
+        await user.click(within(entry).getByRole("button", { name: "Действия с чатом" }));
+        await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
+        await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+
+        expect(await within(panel).findByText("Чат сводки удалён")).toBeInTheDocument();
+      });
+
+      it("shows the summary's file in the tree from the panel", async () => {
+        mockSummary();
+        const { user } = await renderShell();
+
+        const panel = await openPanel(user);
+        await user.click(within(panel).getByRole("button", { name: "Показать в дереве" }));
+
+        expect(within(leftPane()).getByRole("tab", { name: "Файлы" })).toHaveAttribute("aria-selected", "true");
+        const outside = await within(leftPane()).findByRole("group", { name: "Вне знаний" });
+        await waitFor(() => expect(within(outside).getByRole("treeitem", { name: SUMMARY_FILE })).toHaveFocus());
+      });
     });
 
     it("marks the open chat's summary «файл удалён» once the feed deletes its file", async () => {

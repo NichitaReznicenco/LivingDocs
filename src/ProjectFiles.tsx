@@ -219,8 +219,11 @@ type Answer = { state: "listed"; packages: PackageFiles[]; changed: string[] } |
 /** An answer with the folder and provider it was asked for; shown only while both are still current. */
 type Listing = { root: string; provider: Provider | null; answer: Answer };
 
-/** A request to show a file; `id` tells a repeated request for the same path from the one already shown. */
-export type FocusRequest = { path: string; id: number };
+/**
+ * A request to show a file; `id` tells a repeated request for the same path from the one already shown. `outside`: the
+ * file is known to be in no package, such as a summary, so it is shown apart when the tree does not hold it.
+ */
+export type FocusRequest = { path: string; id: number; outside?: boolean };
 
 /** The highlight's state, kept in `localStorage`: it is the window's state, not the project's data. */
 function useStoredHighlight(): [boolean, (on: boolean) => void] {
@@ -300,8 +303,9 @@ function LayersMenu({ hidden, onToggle }: { hidden: Set<PackageKind>; onToggle: 
  * together, with guide lines for the levels. Asked again whenever the folder, the provider or `refresh` (bumped after
  * every sync) changes, together with the files git sees changed. A path search, the layers and «Все / В ответе /
  * Изменены» narrow the tree; `sources`, the selected answer's, number its files with a badge and light the folders on
- * the way (the highlight can be switched off). A `focusPath` request opens the folders to the file and focuses it. A
- * click on a file opens it in the document dialog.
+ * the way (the highlight can be switched off). A `focusPath` request opens the folders to the file and focuses it; a
+ * file the request marks `outside` is shown and focused under «Вне знаний» below the tree. A click on a file of
+ * the tree opens it in the document dialog.
  */
 export function ProjectFiles({
   root,
@@ -326,6 +330,11 @@ export function ProjectFiles({
   const lastOpen = useRef(0);
   const tree = useRef<HTMLDivElement>(null);
   const shownFocus = useRef<FocusRequest | null>(null);
+  const outsideTree = useRef<HTMLDivElement>(null);
+  /** The file asked for that is in no package: the notebook never gets it, so it stands apart from the tree. */
+  const [outside, setOutside] = useState<string | null>(null);
+
+  useEffect(() => setOutside(null), [requestedRoot, provider]);
 
   useEffect(() => {
     if (requestedRoot === "") return;
@@ -383,18 +392,26 @@ export function ProjectFiles({
   };
 
   useEffect(() => {
-    if (focusPath === null || shownFocus.current === focusPath) return;
+    if (focusPath === null || shownFocus.current === focusPath || listed === null) return;
     const leaf = leaves.find((candidate) => candidate.path === focusPath.path);
-    if (leaf === undefined) return;
-    if (!passes(leaf)) {
+    if (leaf === undefined) {
+      if (focusPath.outside !== true) return;
+      if (outside !== focusPath.path) {
+        setOutside(focusPath.path);
+        return;
+      }
+    } else if (outside !== null) {
+      setOutside(null);
+      return;
+    } else if (!passes(leaf)) {
       setQuery("");
       setFilter("all");
       setHiddenLayers(new Set());
       return;
     }
-    const item = [...(tree.current?.querySelectorAll<HTMLElement>("[data-path]") ?? [])].find(
-      (candidate) => candidate.dataset.path === focusPath.path,
-    );
+    const item = [tree.current, outsideTree.current]
+      .flatMap((holder) => [...(holder?.querySelectorAll<HTMLElement>("[data-path]") ?? [])])
+      .find((candidate) => candidate.dataset.path === focusPath.path);
     if (item === undefined) return;
     shownFocus.current = focusPath;
     for (let parent = item.parentElement; parent; parent = parent.parentElement) {
@@ -496,6 +513,27 @@ export function ProjectFiles({
             <FolderSummary name={folderName} cited={false} />
             <FolderView folder={buildTree(visible)} numbers={highlight ? numbers : null} onOpen={open} />
           </details>
+        </div>
+      )}
+      {listed && outside !== null && (
+        <div role="tree" aria-label="Файлы вне знаний" className="tree tree-outside" ref={outsideTree}>
+          <p aria-hidden="true" className="tree-outside-title">
+            Вне знаний
+          </p>
+          <ul role="group" aria-label="Вне знаний" className="tree-level">
+            <li
+              role="treeitem"
+              aria-label={outside}
+              data-path={outside}
+              tabIndex={-1}
+              title={`${outside} — не отправляется в блокнот`}
+              className="tree-node tree-node--last tree-file tree-file--outside"
+            >
+              <span className="tree-open">
+                <span className="tree-name">{outside.split("/").pop()}</span>
+              </span>
+            </li>
+          </ul>
         </div>
       )}
       {empty && (

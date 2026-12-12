@@ -157,7 +157,9 @@ body {
 
   .modal-backdrop,
   .modal-backdrop > .modal,
-  .settings-panel {
+  .settings-panel,
+  .summary-drawer,
+  .chat-turn--highlighted .chat-reply {
     animation: none;
   }
 
@@ -1576,6 +1578,20 @@ body {
   margin-bottom: 16px;
 }
 
+/* The summary the feed led to: its reply ringed in the summary's hue, with a glow that fades once. */
+.chat-turn--highlighted .chat-reply {
+  border-radius: 14px;
+  outline: 2px solid var(--hue-sum);
+  outline-offset: 4px;
+  animation: summary-lit 1.6s ease-out;
+}
+
+@keyframes summary-lit {
+  from {
+    box-shadow: 0 0 0 10px color-mix(in srgb, var(--hue-sum) 22%, transparent);
+  }
+}
+
 .chat-asked-of {
   margin: 0 4px 2px;
   font-size: 12px;
@@ -2297,13 +2313,31 @@ button.tree-open:hover {
 
 .tree-file--skipped .tree-open,
 .tree-file--failed .tree-open,
-.tree-file--not_in_notebook .tree-open {
+.tree-file--not_in_notebook .tree-open,
+.tree-file--outside .tree-open {
   color: var(--fg3);
 }
 
 .tree-file--skipped .tree-open,
-.tree-file--failed .tree-open {
+.tree-file--failed .tree-open,
+.tree-file--outside .tree-open {
   cursor: default;
+}
+
+/* A file the notebook never gets, shown apart below the tree when asked for. */
+.tree-outside {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.tree-outside-title {
+  margin: 0 0 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg3);
 }
 
 .tree-state {
@@ -3286,4 +3320,124 @@ button.tree-open:hover {
   display: flex;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* The summary panel: slides in from the right edge over the feed, the chat beside it untouched; above a pane opened
+   over the chat, below the modal windows (10) that the feed can still open while it is out. */
+.summary-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100vw);
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  animation: drawer-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+.summary-drawer-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 14px 14px 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.summary-drawer-titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.summary-drawer-title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.summary-drawer-path {
+  margin: 2px 0 0;
+  overflow: hidden;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  color: var(--fg3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-drawer-close {
+  flex: none;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.summary-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 18px 16px;
+  color: var(--fg);
+  line-height: 1.55;
+}
+
+.summary-drawer-foot {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.summary-drawer-foot .chat-hint {
+  flex: 1;
+  margin: 0;
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 16px 0 6px;
+  font-family: Fraunces, Georgia, serif;
+  line-height: 1.3;
+}
+
+.markdown h3 {
+  font-size: 20px;
+}
+
+.markdown h4 {
+  font-size: 16px;
+}
+
+.markdown h5,
+.markdown h6 {
+  font-size: 14px;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol {
+  margin: 0 0 10px;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 20px;
+}
+
+.markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 0.9em;
 }

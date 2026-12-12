@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, KeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, KeyboardEvent, ReactNode, Ref, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AnswerSource,
@@ -67,6 +67,9 @@ type Outcome =
  * «Внести договорённости в проект» without claiming a refusal; `unasked` lets the button ask for it first.
  * The fake model needs none, so it is `given`.
  */
+/** A request to bring a summary's reply to view; `id` tells a repeated request for the same file from the one shown. */
+export type HighlightRequest = { file: string; id: number };
+
 export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
 type Turn = {
@@ -470,6 +473,8 @@ function TurnView({
   onOpenSource,
   onShowFile,
   onOpenSummary,
+  highlighted = false,
+  highlightRef,
 }: {
   turn: Turn;
   selected: boolean;
@@ -478,6 +483,8 @@ function TurnView({
   onOpenSource: OpenSource;
   onShowFile?: (path: string) => void;
   onOpenSummary?: (file: string) => void;
+  highlighted?: boolean;
+  highlightRef?: Ref<HTMLLIElement>;
 }) {
   if (turn.kind === "document") {
     return (
@@ -506,7 +513,7 @@ function TurnView({
     );
   }
   return (
-    <li className="chat-turn">
+    <li className={`chat-turn${highlighted ? " chat-turn--highlighted" : ""}`} ref={highlighted ? highlightRef : undefined}>
       <div className="chat-mine">
         <p className="chat-asked-of">{turn.askedOf}</p>
         <p className="chat-question">{turn.question}</p>
@@ -709,6 +716,7 @@ export function ChatPanel({
   onCreated,
   onLoginRequired,
   loginRestored = 0,
+  highlight,
 }: {
   root: string;
   chat: string;
@@ -729,6 +737,11 @@ export function ChatPanel({
   onLoginRequired?: () => void;
   /** Grows with each login made over the window; a question waiting for it then goes again. */
   loginRestored?: number;
+  /**
+   * A summary to bring to the middle of the chat and light, by its file, as the feed's «Открыть чат» asks; `id` tells
+   * a repeated request from the one already shown.
+   */
+  highlight?: HighlightRequest;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
@@ -1074,6 +1087,17 @@ export function ChatPanel({
     const history = scroller.current;
     if (history) history.scrollTop = history.scrollHeight;
   }, [turns]);
+
+  const highlightedId =
+    highlight === undefined
+      ? undefined
+      : shownTurns.find((turn) => turn.kind === "summary" && turn.state === "answered" && turn.file === highlight.file)?.id;
+  const highlightedTurn = useRef<HTMLLIElement>(null);
+  /** Runs after the scroll to the end above, so the summary asked for is what stays in view. */
+  const highlightRequest = highlight?.id;
+  useEffect(() => {
+    if (highlightedId !== undefined) highlightedTurn.current?.scrollIntoView?.({ block: "center" });
+  }, [highlightedId, highlightRequest]);
 
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
@@ -1569,6 +1593,8 @@ export function ChatPanel({
                 onOpenSource={(pkg, cited) => void openSource(pkg, cited)}
                 onShowFile={onShowFile}
                 onOpenSummary={openSummaryFile}
+                highlighted={turn.id === highlightedId}
+                highlightRef={highlightedTurn}
               />
             ))}
           </ol>
