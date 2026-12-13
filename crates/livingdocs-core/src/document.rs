@@ -147,12 +147,40 @@ impl<'a> Catalog<'a> {
     /// the file (and page) it names, the text before the first one in every file, longest part
     /// first; a part too short to tell one file from another is not looked for.
     pub(crate) fn find(&self, package: &str, cited_text: &str) -> Result<Option<Found>, SyncError> {
+        self.find_within(package, None, cited_text)
+    }
+
+    /// As `find`, within the file of `package` at `path` alone.
+    pub(crate) fn find_in_file(
+        &self,
+        package: &str,
+        path: &str,
+        cited_text: &str,
+    ) -> Result<Option<Found>, SyncError> {
+        self.find_within(package, Some(path), cited_text)
+    }
+
+    /// The package that sends the file at `path` to the notebook now, whatever part of it the
+    /// file went in before.
+    pub(crate) fn package_of(&self, path: &str) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.package.as_str())
+    }
+
+    fn find_within(
+        &self,
+        package: &str,
+        only: Option<&str>,
+        cited_text: &str,
+    ) -> Result<Option<Found>, SyncError> {
         let whole = QuotedPart {
             path: None,
             page: None,
             text: cited_text,
         };
-        if let Some(found) = self.find_part(package, &whole)? {
+        if let Some(found) = self.find_part(package, only, &whole)? {
             return Ok(Some(found));
         }
         let mut parts: Vec<(usize, QuotedPart)> = quoted_parts(cited_text)
@@ -162,7 +190,7 @@ impl<'a> Catalog<'a> {
             .collect();
         parts.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
         for (_, part) in &parts {
-            if let Some(found) = self.find_part(package, part)? {
+            if let Some(found) = self.find_part(package, only, part)? {
                 return Ok(Some(found));
             }
         }
@@ -170,13 +198,20 @@ impl<'a> Catalog<'a> {
     }
 
     /// The first file of `package`, in catalog order, that holds `part`, within the file and page
-    /// its separator names, if any; paths compare by letters and digits, as quotes do.
-    fn find_part(&self, package: &str, part: &QuotedPart) -> Result<Option<Found>, SyncError> {
+    /// its separator names, if any, and the file at `only`, if given; paths named by a separator
+    /// compare by letters and digits, as quotes do.
+    fn find_part(
+        &self,
+        package: &str,
+        only: Option<&str>,
+        part: &QuotedPart,
+    ) -> Result<Option<Found>, SyncError> {
         let wanted = part.path.map(|path| letters_and_digits(path).0);
         let named = |file: &&CatalogFile| {
-            wanted
-                .as_ref()
-                .is_none_or(|wanted| letters_and_digits(&file.path).0 == *wanted)
+            only.is_none_or(|only| file.path == only)
+                && wanted
+                    .as_ref()
+                    .is_none_or(|wanted| letters_and_digits(&file.path).0 == *wanted)
         };
         for file in self.files_of(package).filter(named) {
             for piece in self.read(file)? {

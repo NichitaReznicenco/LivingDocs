@@ -22,11 +22,105 @@ import type {
   MediaGenerating,
   MediaKind,
   PackageFiles,
+  Place,
+  PlaceNow,
   Remark,
+  ReportComparison,
   SaveOutcome,
   Settings,
   SyncSummary,
 } from "../api";
+
+const DEMO_CLIENT = [
+  "# Общие требования",
+  "",
+  "## Отчёты",
+  "",
+  "- **REQ-010** Отчёт о несоответствиях хранится в проекте.",
+  "- **REQ-011** Каждая находка ссылается на строки обеих сторон.",
+  "- **REQ-012** Отчёт пишется на русском языке.",
+  "- **REQ-013** Находки нумеруются по порядку.",
+  "",
+  "## Ограничения",
+  "",
+  "- Отчёт не отправляется по почте.",
+  "- Отчёт не удаляется сам.",
+  "",
+].join("\n");
+const DEMO_SPEC = [
+  "# Отчёт о несоответствиях",
+  "",
+  "Отчёт сохраняется в `docs/mismatches/` двумя файлами.",
+  "",
+  "Отчёт пишется на английском, чтобы его читали все команды.",
+  "",
+  "Каждый пункт хранит пути и строки мест.",
+  "",
+  "Отчёт рассылается по почте после каждой сверки.",
+  "",
+].join("\n");
+const DEMO_CODE = [
+  "use std::fs;",
+  "",
+  "pub const REPORTS_DIR: &str = \"docs/mismatches\";",
+  "",
+  "/// Writes both files of a report.",
+  "pub(crate) fn save(root: &Path, report: &MismatchReport) -> io::Result<String> {",
+  "    let json = serde_json::to_string_pretty(report)?;",
+  "    write_pair(root, &json)",
+  "}",
+  "",
+].join("\n");
+
+/** A comparison of three findings over a client file, a spec and a code file, for checking the view by eye. */
+function demoComparison(path: string): ReportComparison {
+  const files = [
+    { path: "docs/client/project.md", page: null, text: DEMO_CLIENT },
+    { path: "docs/specs/report.md", page: null, text: DEMO_SPEC },
+    { path: "crates/livingdocs-core/src/report_files.rs", page: null, text: DEMO_CODE },
+  ];
+  const packages = { client: "Документация заказчика", tech_docs: "Спеки и тикеты", code: "Код: crates" } as const;
+  const at = (file: number, cited: string, moved: [number, number] | null = null): [Place, PlaceNow] => {
+    const text = files[file].text;
+    const from = text.indexOf(cited);
+    const line = text.slice(0, from).split("\n").length;
+    const layer = (["client", "tech_docs", "code"] as const)[file];
+    return [
+      { layer, package: packages[layer], path: files[file].path, line_from: moved?.[0] ?? line, line_to: moved?.[1] ?? line, cited_text: cited, footnotes: [1] },
+      { state: "found", file, line_from: line, line_to: line, mark_from: from, mark_to: from + cited.length, moved_from: moved },
+    ];
+  };
+  const language = [at(0, "Отчёт пишется на русском языке"), at(1, "Отчёт пишется на английском")];
+  const mail = [at(1, "Отчёт рассылается по почте после каждой сверки")];
+  const save = [at(1, "Каждый пункт хранит пути и строки мест"), at(2, "pub(crate) fn save", [4, 4])];
+  return {
+    path,
+    report: {
+      started_at: localRfc3339(new Date(hoursAgo(2))),
+      commit: "1dbd8b8c0ffee00",
+      pairs: [
+        {
+          left: "client",
+          right: "tech_docs",
+          state: "checked",
+          items: [
+            { number: 1, kind: "contradiction", text: "Заказчик просит отчёт на русском [1], а спека пишет его на английском [2].", places: language.map(([place]) => place) },
+            { number: 2, kind: "unrequested", text: "Спека рассылает отчёт по почте [1], а заказчик этого не просил и вынес за рамки.", places: mail.map(([place]) => place) },
+          ],
+        },
+        {
+          left: "tech_docs",
+          right: "code",
+          state: "checked",
+          items: [{ number: 1, kind: "unimplemented", text: "Спека требует пути и строки мест [1], а код сохраняет отчёт без них [2].", places: save.map(([place]) => place) }],
+        },
+        { left: "client", right: "code", state: "not_checked", missing: "code" },
+      ],
+    },
+    files,
+    places_now: [[language.map(([, now]) => now), mail.map(([, now]) => now)], [save.map(([, now]) => now)], []],
+  };
+}
 
 /**
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
@@ -603,6 +697,7 @@ export function installBrowserBackend(params: URLSearchParams) {
       marked: null,
       after: "",
     }),
+    compare_report: ({ path }): ReportComparison => demoComparison(String(path)),
     "plugin:dialog|open": () => OTHER_ROOT,
   };
 

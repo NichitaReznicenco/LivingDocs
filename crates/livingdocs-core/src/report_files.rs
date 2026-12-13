@@ -266,6 +266,25 @@ pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncErr
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
+/// The report saved beside its Markdown file at `path`, as its `.json` holds it: only a name a
+/// report is saved under, reached through no link, since the path comes from the window.
+pub(crate) fn saved_report(root: &Path, path: &str) -> Result<MismatchReport, SyncError> {
+    if !is_report(path) {
+        return Err(unreadable(
+            path.to_string(),
+            "это не отчёт о несоответствиях",
+        ));
+    }
+    let json_path = format!("{}.json", path.trim_end_matches(".md"));
+    if !stays_inside(root, &json_path) {
+        return Err(unreadable(json_path, "это ссылка за пределы проекта"));
+    }
+    let text = fs::read_to_string(root.join(&json_path))
+        .map_err(|error| unreadable(json_path.clone(), error))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|error| unreadable(json_path, error))
+}
+
 /// Whether `path`, relative to the project, is the Markdown name a report is saved under.
 pub(crate) fn is_report(path: &str) -> bool {
     path.strip_prefix(REPORTS_DIR)

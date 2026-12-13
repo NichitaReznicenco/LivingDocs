@@ -33,7 +33,7 @@ import {
   startChatsOver,
 } from "./api";
 import { ChatList } from "./ChatList";
-import { ChatPanel, EditModelConsent, HighlightRequest } from "./ChatPanel";
+import { ChatPanel, EditModelConsent, HighlightRequest, PrefillRequest } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTab } from "./DocumentTab";
 import { ActionSet, NO_ACTIONS } from "./feedActions";
@@ -750,8 +750,18 @@ export function Shell() {
   /** The summary the feed's «Открыть чат» asked to bring to view in its chat; let go once another chat is open. */
   const [litSummary, setLitSummary] = useState<(HighlightRequest & { chat: string }) | null>(null);
   const litRequests = useRef(0);
+  /**
+   * A finding to discuss, put into the question of the chat open when it was asked (or, with none open yet, of the
+   * next one to open), and of that chat only; let go once another chat is open, so coming back does not put it again.
+   */
+  const [discussed, setDiscussed] = useState<(PrefillRequest & { chat: string | null }) | null>(null);
+  const discussRequests = useRef(0);
   useEffect(() => {
     setLitSummary((current) => (current !== null && current.chat !== chats.id ? null : current));
+    setDiscussed((current) => {
+      if (current === null || current.chat === chats.id) return current;
+      return current.chat === null ? { ...current, chat: chats.id } : null;
+    });
   }, [chats.id]);
   const focusRequests = useRef(0);
   const [askingEditModel, setAskingEditModel] = useState(false);
@@ -1105,6 +1115,7 @@ export function Shell() {
               onLoginRequired={() => setLoginAgain((current) => current ?? "expired")}
               loginRestored={loginRestored}
               highlight={litSummary !== null && litSummary.chat === chats.id ? litSummary : undefined}
+              prefill={discussed !== null && discussed.chat === chats.id ? discussed : undefined}
             />
           ) : chats.failure !== null ? (
             <p role="alert" className="error">
@@ -1159,6 +1170,10 @@ export function Shell() {
               onOpenChat={(chat, file) => {
                 setLitSummary({ chat, file, id: ++litRequests.current });
                 openChat(chat);
+              }}
+              onDiscuss={(text) => {
+                documents.showChat();
+                setDiscussed({ text, id: ++discussRequests.current, chat: chats.id });
               }}
               onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {

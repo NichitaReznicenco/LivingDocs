@@ -257,6 +257,42 @@ export function openCitation(root: string, pkg: string, citedText: string): Prom
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
 }
 
+/** A file a place stands in, as the notebook gets it; for a PDF, `text` is the text of `page` alone. */
+export type ComparedFile = { path: string; page: number | null; text: string };
+
+/**
+ * Where a place's quote stands now. `found` names its file in `files`, its lines, 1-based and inclusive, and the
+ * quote's span in the file's text (`text.slice(mark_from, mark_to)`); `moved_from` keeps the saved lines when the quote
+ * stands elsewhere now. `changed`: the file holds the quote no longer; `not_sent`: the file lies in the project, but no
+ * package sends it to the notebook now; `gone`: the file is no longer in the project.
+ */
+export type PlaceNow =
+  | {
+      state: "found";
+      file: number;
+      line_from: number;
+      line_to: number;
+      mark_from: number;
+      mark_to: number;
+      moved_from: [number, number] | null;
+    }
+  | { state: "changed" }
+  | { state: "not_sent" }
+  | { state: "gone" };
+
+/** A saved report with every file its places quote, each once, and `places_now[pair][item][place]` in its order. */
+export type ReportComparison = {
+  path: string;
+  report: MismatchReport;
+  files: ComparedFile[];
+  places_now: PlaceNow[][][];
+};
+
+/** The report of the feed at `path` (its Markdown file) with the files its places quote, as they read now. */
+export function compareReport(root: string, path: string): Promise<ReportComparison> {
+  return invoke<ReportComparison>("compare_report", { root, path });
+}
+
 /** Opens the mismatch report a summary's footnote leads to, with the quote marked when it still holds it. */
 export function openReportCitation(root: string, path: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_report_citation", { root, path, citedText });

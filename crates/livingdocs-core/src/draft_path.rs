@@ -94,7 +94,7 @@ pub(crate) fn check_edit(root: &Path, path: &str) -> Result<String, PathProblem>
     Ok(relative)
 }
 
-fn plain_relative(path: &str) -> Result<String, PathProblem> {
+pub(crate) fn plain_relative(path: &str) -> Result<String, PathProblem> {
     let parts = relative_parts(path).ok_or(PathProblem::NotRelative)?;
     if let Some(part) = parts.iter().find(|part| !plain_name(part)) {
         return Err(PathProblem::BadName(part.to_string()));
