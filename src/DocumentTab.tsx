@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import {
   DiffBlock,
@@ -9,24 +9,85 @@ import {
   projectFeed,
   saveDocument,
 } from "./api";
+import { DEEPEST_SECTION, Section, editedSections, sectionsOf } from "./documentSections";
 import { lineCount } from "./DraftModal";
 import { MarkdownText, headingsOf } from "./MarkdownText";
 
 type Loaded = { state: "loading" } | { state: "shown"; source: DocumentSource } | { state: "failed"; message: string };
+/** «edit» is the whole file in one field, «Править весь файл»; a section is edited in its place in the view. */
 type Mode = "view" | "edit" | "changes";
 /** What the last save said: written, refused as the file changed on disk (`sha256` is its hash now), gone, or failed. */
 type Notice = { kind: "saved" } | { kind: "changed"; sha256: string } | { kind: "missing" } | { kind: "failed"; message: string };
+/** The section edited in its own field: the part of the text the field holds, and the name it was opened under. */
+type OpenSection = { start: number; end: number; title: string };
 
 const MODES: [Mode, string][] = [
   ["view", "Просмотр"],
-  ["edit", "Правка"],
   ["changes", "Изменения"],
 ];
 
 const INLINE_MARKS = /\*\*|`/g;
 const MISSING = "Файл не найден";
+const INTRO = "Вступление";
+/** The line breaks a section ends with stay out of its field, so text typed at its end never runs into the next heading. */
+const TRAILING_BREAKS = /(?:\r?\n)+$/;
+const EDITED_MARK = " ●";
+const FIELD_MIN_ROWS = 3;
 /** The pause after typing before the changes are counted again. */
 const CHANGES_PAUSE_MS = 400;
+
+const plain = (heading: string) => heading.replace(INLINE_MARKS, "");
+const isBlank = (text: string) => text.trim() === "";
+
+/**
+ * The sections of `text` laid out one by one, each with its «Правка»: a heading's section, or the file's own
+ * introduction when it holds text. `offset` is where `text` starts in the file, `headingsBefore` how many headings
+ * stand before it, so the anchors and the parts handed to `onEdit` count in the whole file.
+ */
+function SectionViews({
+  text,
+  offset,
+  headingsBefore,
+  headingId,
+  introId,
+  onEdit,
+}: {
+  text: string;
+  offset: number;
+  headingsBefore: number;
+  headingId: (index: number) => string;
+  introId: string;
+  onEdit: (section: Section, title: string) => void;
+}) {
+  let headings = headingsBefore;
+  return (
+    <>
+      {sectionsOf(text).map((section) => {
+        const first = headings;
+        headings += headingsOf(section.text).length;
+        const start = offset + section.start;
+        const intro = section.heading === null && start === 0;
+        const editable = section.heading !== null || (intro && !isBlank(section.text));
+        const title = section.heading === null ? INTRO : plain(section.heading.text);
+        return (
+          <div key={start} id={intro ? introId : undefined} className={intro ? "doc-section doc-section--intro" : "doc-section"}>
+            {editable && (
+              <button
+                type="button"
+                className="doc-section-edit"
+                aria-label={`Правка раздела «${title}»`}
+                onClick={() => onEdit({ ...section, start }, title)}
+              >
+                Правка
+              </button>
+            )}
+            <MarkdownText text={section.text} headingId={(index) => headingId(first + index)} />
+          </div>
+        );
+      })}
+    </>
+  );
+}
 
 /** What changes against the file on disk: what stays folded, each line added or removed with its sign. */
 function ChangesView({ blocks }: { blocks: DiffBlock[] }) {
@@ -69,8 +130,10 @@ async function goneFromFeed(root: string, path: string): Promise<boolean> {
 }
 
 /**
- * A project document in a tab of the middle column: the outline of its Markdown headings on the left, and on the right
- * the laid-out text («Просмотр») or its markdown in a field («Правка»). The file is read whole as it lies on disk when
+ * A project document in a tab of the middle column: the outline of its Markdown headings on the left, edited sections
+ * marked, and on the right the laid-out text («Просмотр»), where «Правка» opens one section's markdown in its place, or
+ * the whole file's markdown in one field («Править весь файл»). Either edits the one draft of the whole file, which a
+ * save writes and «Изменения» compares with the disk. The file is read whole as it lies on disk when
  * the tab opens and again each time `read` grows; a text already shown stays until the new one comes, so the place in it
  * holds. A file it cannot read is told by `onFailed`, so the window reads the feed again, and named «Файл не найден» once
  * the feed no longer lists it.
@@ -106,6 +169,8 @@ export function DocumentTab({
   /** «Перечитать с диска» asked this many times: each reads the file again, dropping the edits. */
   const [rereads, setRereads] = useState(0);
   const field = useRef<HTMLTextAreaElement>(null);
+  const [openSection, setOpenSection] = useState<OpenSection | null>(null);
+  const sectionField = useRef<HTMLTextAreaElement>(null);
   const onDirtyRef = useRef(onDirty);
   onDirtyRef.current = onDirty;
   const diskText = loaded.state === "shown" ? loaded.source.text : null;
@@ -116,6 +181,21 @@ export function DocumentTab({
     onDirtyRef.current?.(dirty);
   }, [dirty]);
   useEffect(() => () => onDirtyRef.current?.(false), []);
+
+  /**
+   * The section's field grows with its text, wrapped lines too, so the section reads whole without its own scroll. It is
+   * measured collapsed, which may pull the view's scroll up, so the view's place is put back.
+   */
+  useLayoutEffect(() => {
+    const box = sectionField.current;
+    if (box === null) return;
+    const view = box.closest(".doc-text");
+    const place = view?.scrollTop ?? 0;
+    const borders = box.offsetHeight - box.clientHeight;
+    box.style.height = "auto";
+    box.style.height = `${box.scrollHeight + borders}px`;
+    if (view !== null) view.scrollTop = place;
+  }, [openSection, text]);
 
   /**
    * Writes the edits while the file still hashes to `base`; true once they are on disk. Text typed while it goes stays
@@ -153,6 +233,12 @@ export function DocumentTab({
   function revert() {
     setDraft(null);
     setNotice(null);
+    setOpenSection(null);
+  }
+
+  function showMode(next: Mode) {
+    setMode(next);
+    setOpenSection(null);
   }
 
   function readAgain() {
@@ -208,6 +294,8 @@ export function DocumentTab({
         if (cancelled) return;
         const editedOn = editing();
         if (editedOn === null) {
+          const { loaded: before } = shownNow.current;
+          if (before.state !== "shown" || before.source.text !== source.text) setOpenSection(null);
           setLoaded({ state: "shown", source });
           setDraft(null);
         } else if (source.sha256 !== editedOn.sha256) setNotice({ kind: "changed", sha256: source.sha256 });
@@ -240,26 +328,67 @@ export function DocumentTab({
     name === "changes" && counted !== null ? `${label} · +${countLines(counted, "added")} −${countLines(counted, "removed")}` : label;
   const headings = headingsOf(shownText);
   const headingId = (index: number) => `${anchors}-${index}`;
+  const introId = `${anchors}-intro`;
+  const sections = sectionsOf(shownText);
+  const edited = dirty ? editedSections(loaded.source.text, shownText) : sections.map(() => false);
+  const intro = sections[0]?.heading === null && !isBlank(sections[0].text);
+  /** Each heading's mark: a heading `#`–`###` heads the next section with a heading, deeper ones head none. */
+  const headedSections = sections.flatMap((section, index) => (section.heading === null ? [] : [index]));
+  let heads = 0;
+  const headingEdited = headings.map((heading) => heading.level <= DEEPEST_SECTION && edited[headedSections[heads++]]);
+  const openText = openSection === null ? "" : shownText.slice(openSection.start, openSection.end);
 
-  /** In the view, scrolls to the heading; in the field, puts the caret on its line and brings it near the top. */
-  function goToHeading(index: number) {
+  function editSection(section: Section, title: string) {
+    const kept = section.text.replace(TRAILING_BREAKS, "");
+    setOpenSection({ start: section.start, end: section.start + kept.length, title });
+  }
+
+  function typeInSection(open: OpenSection, value: string) {
+    setDraft(shownText.slice(0, open.start) + value + shownText.slice(open.end));
+    setOpenSection({ ...open, end: open.start + value.length });
+    setNotice((current) => (current?.kind === "saved" ? null : current));
+  }
+
+  /**
+   * In the view, scrolls to the heading, or to the open field when the heading is in it; in the whole file's field, puts
+   * the caret on its line and brings it near the top. `null` is the introduction, at the very start.
+   */
+  function goToHeading(index: number | null) {
     if (mode !== "edit") {
-      document.getElementById(headingId(index))?.scrollIntoView({ block: "start", behavior: "smooth" });
+      const target = document.getElementById(index === null ? introId : headingId(index)) ?? sectionField.current;
+      target?.scrollIntoView({ block: "start", behavior: "smooth" });
       return;
     }
     const box = field.current;
     if (box === null) return;
     const lines = shownText.split("\n");
-    const { line } = headings[index];
+    const line = index === null ? 0 : headings[index].line;
     const offset = lines.slice(0, line).reduce((sum, before) => sum + before.length + 1, 0);
     box.focus();
     box.setSelectionRange(offset, offset);
     box.scrollTop = Math.max(0, (box.scrollHeight * line) / lines.length - box.clientHeight / 4);
   }
+
+  const sectionViews = (text: string, offset: number, headingsBefore: number) => (
+    <SectionViews
+      text={text}
+      offset={offset}
+      headingsBefore={headingsBefore}
+      headingId={headingId}
+      introId={introId}
+      onEdit={editSection}
+    />
+  );
   return (
     <div className="doc-view">
-      {headings.length > 0 && (
+      {(intro || headings.length > 0) && (
         <nav aria-label="Оглавление" className="doc-outline">
+          {intro && (
+            <button type="button" className="doc-outline-item" onClick={() => goToHeading(null)}>
+              {INTRO}
+              {edited[0] && EDITED_MARK}
+            </button>
+          )}
           {headings.map((heading, index) => (
             <button
               key={index}
@@ -267,14 +396,15 @@ export function DocumentTab({
               className={`doc-outline-item doc-outline-item--${heading.level}`}
               onClick={() => goToHeading(index)}
             >
-              {heading.text.replace(INLINE_MARKS, "")}
+              {plain(heading.text)}
+              {headingEdited[index] && EDITED_MARK}
             </button>
           ))}
         </nav>
       )}
       <div className="doc-main">
         <div className="doc-toolbar">
-          <div role="radiogroup" aria-label="Режим документа" className="segmented segmented--three doc-modes">
+          <div role="radiogroup" aria-label="Режим документа" className="segmented doc-modes">
             {MODES.map(([name, label]) => (
               <button
                 key={name}
@@ -282,12 +412,20 @@ export function DocumentTab({
                 role="radio"
                 aria-checked={mode === name}
                 className="segmented-item"
-                onClick={() => setMode(name)}
+                onClick={() => showMode(name)}
               >
                 {modeLabel(name, label)}
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            aria-pressed={mode === "edit"}
+            className="button-quiet doc-whole-file"
+            onClick={() => showMode(mode === "edit" ? "view" : "edit")}
+          >
+            Править весь файл
+          </button>
           <span className="doc-status">{dirty && "● не сохранено"}</span>
           {dirty && (
             <button type="button" className="button-quiet" onClick={revert}>
@@ -326,7 +464,33 @@ export function DocumentTab({
         )}
         {mode === "view" && (
           <article className="doc-text">
-            <MarkdownText text={shownText} headingId={headingId} />
+            {openSection === null ? (
+              sectionViews(shownText, 0, 0)
+            ) : (
+              <>
+                {sectionViews(shownText.slice(0, openSection.start), 0, 0)}
+                <div key={openSection.start} className="doc-section doc-section--open">
+                  <textarea
+                    ref={sectionField}
+                    aria-label={`Раздел «${openSection.title}»`}
+                    className="doc-section-field"
+                    spellCheck={false}
+                    autoFocus
+                    rows={FIELD_MIN_ROWS}
+                    value={openText}
+                    onChange={(event) => typeInSection(openSection, event.target.value)}
+                  />
+                  <button type="button" className="button-quiet doc-section-done" onClick={() => setOpenSection(null)}>
+                    Готово
+                  </button>
+                </div>
+                {sectionViews(
+                  shownText.slice(openSection.end),
+                  openSection.end,
+                  headingsOf(shownText.slice(0, openSection.end)).length,
+                )}
+              </>
+            )}
           </article>
         )}
         {mode === "edit" && (
