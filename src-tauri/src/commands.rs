@@ -2282,7 +2282,7 @@ pub async fn delete_feed_item(
     .map_err(CommandError::internal)?
 }
 
-/// A report or a summary of the feed, whole.
+/// A summary of the feed, whole; a report is shown by `compare_report`.
 #[tauri::command]
 pub async fn open_created(
     root: String,

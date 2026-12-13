@@ -706,7 +706,7 @@ export function deleteFeedItem(root: string, kind: FeedKind, path: string): Prom
   return invoke<void>("delete_feed_item", { root, kind, path });
 }
 
-/** A report or a summary of the feed, whole. */
+/** A summary of the feed, whole; a report is shown by `compareReport`. */
 export function openCreated(root: string, kind: FeedKind, path: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_created", { root, kind, path });
 }

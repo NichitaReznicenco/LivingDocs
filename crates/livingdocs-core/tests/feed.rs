@@ -297,17 +297,24 @@ fn deleting_what_the_feed_does_not_hold_is_refused_and_touches_nothing() {
 }
 
 #[test]
-fn a_summary_and_a_report_open_whole() {
+fn a_summary_opens_whole() {
     let app = app();
 
     let summary = open_created(&app.root, FeedKind::Summary, SUMMARY).unwrap();
-    let report = open_created(&app.root, FeedKind::Report, REPORT).unwrap();
 
     assert_eq!(summary.path, SUMMARY);
     assert_eq!(summary.kind, ViewKind::Report);
     assert_eq!(summary.before, SUMMARY_TEXT);
     assert_eq!(summary.marked, None);
-    assert_eq!(report.before, "# Отчёт о несоответствиях\n");
+}
+
+#[test]
+fn a_report_is_not_opened_as_a_document_since_the_window_compares_it() {
+    let app = app();
+
+    let result = open_created(&app.root, FeedKind::Report, REPORT);
+
+    assert!(matches!(result, Err(SyncError::Refused(_))), "{result:?}");
 }
 
 #[test]

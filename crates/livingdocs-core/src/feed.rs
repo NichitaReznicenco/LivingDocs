@@ -214,14 +214,11 @@ pub fn delete_feed_item(
     }
 }
 
-/// The report or summary at `path` as saved, whole and unmarked.
+/// The summary at `path` as saved, whole and unmarked. A report is not opened here: the window
+/// shows it as a comparison (`report_comparison`).
 pub fn open_created(root: &Path, kind: FeedKind, path: &str) -> Result<DocumentView, SyncError> {
     project_key(root)?;
     let text = match kind {
-        FeedKind::Report => {
-            held(root, path, report_files::is_report(path))?;
-            report_files::report_markdown(root, path)?
-        }
         FeedKind::Summary => {
             held(root, path, summary_files::is_summary(path))?;
             fs::read_to_string(root.join(path))
