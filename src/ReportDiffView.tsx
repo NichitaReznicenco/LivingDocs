@@ -1,29 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
 import { compareReport, errorMessage } from "./api";
-import type {
-  ComparedFile,
-  Layer,
-  MismatchItem,
-  PairReport,
-  Place,
-  PlaceNow,
-  ReportComparison,
-} from "./api";
-import {
-  LAYER_MISSING,
-  LAYER_NAMES,
-  MISMATCH_KIND_NAMES,
-  UNKNOWN_MISMATCH_KIND,
-} from "./kinds";
+import type { ComparedFile, Layer, MismatchItem, PairReport, Place, PlaceNow, ReportComparison } from "./api";
+import { LAYER_MISSING, LAYER_NAMES, MISMATCH_KIND_NAMES, UNKNOWN_MISMATCH_KIND } from "./kinds";
 
 /** What a fresh read of the feed says of a report whose files could not be read: still listed, or gone. */
 export type ReportVerdict = "listed" | "missing";
 
-type Shown =
-  | { state: "loading" }
-  | { state: "shown"; comparison: ReportComparison }
-  | { state: "failed"; message: string };
+type Shown = { state: "loading" } | { state: "shown"; comparison: ReportComparison } | { state: "failed"; message: string };
 
 type CheckedPair = Extract<PairReport, { state: "checked" }>;
 
@@ -72,29 +56,20 @@ function counted(count: number, [one, few, many]: PluralForms): string {
   const tens = count % 100;
   const ones = count % 10;
   if (ones === 1 && tens !== 11) return `${count} ${one}`;
-  if (ones >= 2 && ones <= 4 && (tens < 12 || tens > 14))
-    return `${count} ${few}`;
+  if (ones >= 2 && ones <= 4 && (tens < 12 || tens > 14)) return `${count} ${few}`;
   return `${count} ${many}`;
 }
 
 function findingsOf(comparison: ReportComparison): Finding[] {
   return comparison.report.pairs.flatMap((pair, at) =>
     pair.state === "checked"
-      ? pair.items.map((item, itemAt) => ({
-          pair,
-          item,
-          now: comparison.places_now[at]?.[itemAt] ?? [],
-        }))
+      ? pair.items.map((item, itemAt) => ({ pair, item, now: comparison.places_now[at]?.[itemAt] ?? [] }))
       : [],
   );
 }
 
 function numbered(finding: Finding): Numbered[] {
-  return finding.item.places.map((place, at) => ({
-    number: at + 1,
-    place,
-    now: finding.now[at] ?? { state: "gone" },
-  }));
+  return finding.item.places.map((place, at) => ({ number: at + 1, place, now: finding.now[at] ?? { state: "gone" } }));
 }
 
 function commitLabel(comparison: ReportComparison): string {
@@ -105,19 +80,13 @@ function commitLabel(comparison: ReportComparison): string {
 
 /** "(1) docs/client/a.md" for a list row; several places of a side joined, none as "—". */
 function sideSummary(places: Numbered[]): string {
-  return places.length === 0
-    ? "—"
-    : places.map(({ number, place }) => `(${number}) ${place.path}`).join(", ");
+  return places.length === 0 ? "—" : places.map(({ number, place }) => `(${number}) ${place.path}`).join(", ");
 }
 
 /** "(1) docs/client/a.md:6–6", or "(1) brief.pdf, стр. 2"; a found place by its lines now. */
 function placeTitle({ number, place, now }: Numbered): string {
-  if (place.page !== undefined)
-    return `(${number}) ${place.path}, стр. ${place.page}`;
-  const [from, to] =
-    now.state === "found"
-      ? [now.line_from, now.line_to]
-      : [place.line_from, place.line_to];
+  if (place.page !== undefined) return `(${number}) ${place.path}, стр. ${place.page}`;
+  const [from, to] = now.state === "found" ? [now.line_from, now.line_to] : [place.line_from, place.line_to];
   return `(${number}) ${place.path}:${from}–${to}`;
 }
 
@@ -190,10 +159,7 @@ export function ReportDiffView({
 
   const findings = shown.state === "shown" ? findingsOf(shown.comparison) : [];
   const finding = findings[current];
-  step.current = (by) =>
-    setCurrent((at) =>
-      Math.min(Math.max(at + by, 0), Math.max(findings.length - 1, 0)),
-    );
+  step.current = (by) => setCurrent((at) => Math.min(Math.max(at + by, 0), Math.max(findings.length - 1, 0)));
 
   return (
     <div role="dialog" aria-label={TITLE} className="report-diff">
@@ -230,47 +196,28 @@ export function ReportDiffView({
             </button>
           </div>
         )}
-        <div
-          role="group"
-          aria-label="Вид сравнения"
-          className="report-diff-modes"
-        >
+        <div role="group" aria-label="Вид сравнения" className="report-diff-modes">
           {(
             [
               ["split", "Рядом"],
               ["unified", "Одной колонкой"],
             ] as const
           ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={mode === value}
-              onClick={() => setMode(value)}
-            >
+            <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>
               {label}
             </button>
           ))}
         </div>
         {finding !== undefined && (
-          <button
-            type="button"
-            className="button-primary"
-            onClick={() => onDiscuss(discussText(when, current + 1, finding))}
-          >
+          <button type="button" className="button-primary" onClick={() => onDiscuss(discussText(when, current + 1, finding))}>
             Обсудить в чате
           </button>
         )}
-        <button
-          ref={closeButton}
-          type="button"
-          className="button-quiet"
-          onClick={onClose}
-        >
+        <button ref={closeButton} type="button" className="button-quiet" onClick={onClose}>
           Закрыть
         </button>
       </header>
-      {(shown.state === "loading" ||
-        (shown.state === "failed" && verdict === undefined)) && (
+      {(shown.state === "loading" || (shown.state === "failed" && verdict === undefined)) && (
         <p className="modal-note">Открываю…</p>
       )}
       {shown.state === "failed" && verdict !== undefined && (
@@ -302,17 +249,9 @@ export function ReportDiffView({
                         {at + 1}. {kindName(one.item)}
                       </span>
                       <span className="report-diff-list-places">
-                        {sideSummary(
-                          places.filter(
-                            ({ place }) => place.layer === one.pair.left,
-                          ),
-                        )}{" "}
+                        {sideSummary(places.filter(({ place }) => place.layer === one.pair.left))}{" "}
                         ↔{" "}
-                        {sideSummary(
-                          places.filter(
-                            ({ place }) => place.layer === one.pair.right,
-                          ),
-                        )}
+                        {sideSummary(places.filter(({ place }) => place.layer === one.pair.right))}
                       </span>
                     </button>
                   </li>
@@ -322,13 +261,7 @@ export function ReportDiffView({
             <UncheckedPairs pairs={shown.comparison.report.pairs} />
           </div>
           {finding !== undefined && (
-            <FindingView
-              key={current}
-              position={current + 1}
-              finding={finding}
-              files={shown.comparison.files}
-              mode={mode}
-            />
+            <FindingView key={current} position={current + 1} finding={finding} files={shown.comparison.files} mode={mode} />
           )}
         </div>
       )}
@@ -357,32 +290,16 @@ function withoutFootnotes(text: string): string {
 }
 
 function kindName(item: MismatchItem): string {
-  return item.kind === null
-    ? UNKNOWN_MISMATCH_KIND
-    : MISMATCH_KIND_NAMES[item.kind];
+  return item.kind === null ? UNKNOWN_MISMATCH_KIND : MISMATCH_KIND_NAMES[item.kind];
 }
 
-function FindingView({
-  position,
-  finding,
-  files,
-  mode,
-}: {
-  position: number;
-  finding: Finding;
-  files: ComparedFile[];
-  mode: ViewMode;
-}) {
+function FindingView({ position, finding, files, mode }: { position: number; finding: Finding; files: ComparedFile[]; mode: ViewMode }) {
   const places = numbered(finding);
   const { left, right } = finding.pair;
   return (
     <article aria-label={`Находка ${position}`} className="report-diff-finding">
       <p className="report-diff-finding-head">
-        <span
-          className={`mismatch-kind mismatch-kind--${finding.item.kind ?? "unknown"}`}
-        >
-          {kindName(finding.item)}
-        </span>
+        <span className={`mismatch-kind mismatch-kind--${finding.item.kind ?? "unknown"}`}>{kindName(finding.item)}</span>
         <span className="report-layers">
           {LAYER_NAMES[left]} ↔ {LAYER_NAMES[right]}
         </span>
@@ -393,53 +310,23 @@ function FindingView({
       ) : (
         <>
           <div className={`report-diff-sides report-diff-sides--${mode}`}>
-            <Side
-              sign="−"
-              layer={left}
-              places={places.filter(({ place }) => place.layer === left)}
-              files={files}
-            />
-            <Side
-              sign="+"
-              layer={right}
-              places={places.filter(({ place }) => place.layer === right)}
-              files={files}
-            />
+            <Side sign="−" layer={left} places={places.filter(({ place }) => place.layer === left)} files={files} />
+            <Side sign="+" layer={right} places={places.filter(({ place }) => place.layer === right)} files={files} />
           </div>
-          <AlsoCited
-            places={places.filter(
-              ({ place }) => place.layer !== left && place.layer !== right,
-            )}
-            files={files}
-          />
+          <AlsoCited places={places.filter(({ place }) => place.layer !== left && place.layer !== right)} files={files} />
         </>
       )}
     </article>
   );
 }
 
-function Side({
-  sign,
-  layer,
-  places,
-  files,
-}: {
-  sign: string;
-  layer: Layer;
-  places: Numbered[];
-  files: ComparedFile[];
-}) {
+function Side({ sign, layer, places, files }: { sign: string; layer: Layer; places: Numbered[]; files: ComparedFile[] }) {
   const name = `${sign} ${LAYER_NAMES[layer]}`;
   return (
-    <section
-      aria-label={name}
-      className={`report-diff-side report-diff-side--${layer}`}
-    >
+    <section aria-label={name} className={`report-diff-side report-diff-side--${layer}`}>
       <h3 className="report-diff-side-title">{name}</h3>
       {places.length === 0 && (
-        <p className="report-diff-band">
-          Соответствующей строки нет — в этом файле об этом ничего не сказано
-        </p>
+        <p className="report-diff-band">Соответствующей строки нет — в этом файле об этом ничего не сказано</p>
       )}
       {places.map((one) => (
         <PlaceView key={one.number} one={one} files={files} sign={sign} />
@@ -449,19 +336,10 @@ function Side({
 }
 
 /** Places of a layer outside the finding's pair, under both sides. */
-function AlsoCited({
-  places,
-  files,
-}: {
-  places: Numbered[];
-  files: ComparedFile[];
-}) {
+function AlsoCited({ places, files }: { places: Numbered[]; files: ComparedFile[] }) {
   if (places.length === 0) return null;
   return (
-    <section
-      aria-label="Также цитируется"
-      className="report-diff-side report-diff-also"
-    >
+    <section aria-label="Также цитируется" className="report-diff-side report-diff-also">
       <h3 className="report-diff-side-title">Также цитируется</h3>
       {places.map((one) => (
         <PlaceView key={one.number} one={one} files={files} sign="" />
@@ -477,28 +355,17 @@ const ABSENT_NOTES: Record<Exclude<PlaceNow["state"], "found">, string> = {
   gone: "Файл больше не в проекте",
 };
 
-function PlaceView({
-  one,
-  files,
-  sign,
-}: {
-  one: Numbered;
-  files: ComparedFile[];
-  sign: string;
-}) {
+function PlaceView({ one, files, sign }: { one: Numbered; files: ComparedFile[]; sign: string }) {
   const { now, place } = one;
   return (
     <div className={`report-diff-place report-diff-place--${place.layer}`}>
       <p className="report-diff-place-title">{placeTitle(one)}</p>
       {now.state === "found" && now.moved_from !== null && (
         <p className="report-diff-note">
-          строки сдвинулись после сверки (было {now.moved_from[0]}–
-          {now.moved_from[1]})
+          строки сдвинулись после сверки (было {now.moved_from[0]}–{now.moved_from[1]})
         </p>
       )}
-      {now.state === "found" && (
-        <Excerpt file={files[now.file]} now={now} sign={sign} />
-      )}
+      {now.state === "found" && <Excerpt file={files[now.file]} now={now} sign={sign} />}
       {now.state !== "found" && (
         <div className="report-diff-band">
           <p>{ABSENT_NOTES[now.state]}. Блокнот цитировал:</p>
@@ -512,17 +379,13 @@ function PlaceView({
 /** "техническая документация ↔ код: не проверена — нет кода" for a pair the analysis did not check. */
 function uncheckedNote(pair: PairReport): string | null {
   const layers = `${LAYER_NAMES[pair.left]} ↔ ${LAYER_NAMES[pair.right]}`;
-  if (pair.state === "not_checked")
-    return `${layers}: не проверена — ${LAYER_MISSING[pair.missing]}`;
-  if (pair.state === "package_failed")
-    return `${layers}: не проверена — пакет «${pair.package}» не собран: ${pair.reason}`;
+  if (pair.state === "not_checked") return `${layers}: не проверена — ${LAYER_MISSING[pair.missing]}`;
+  if (pair.state === "package_failed") return `${layers}: не проверена — пакет «${pair.package}» не собран: ${pair.reason}`;
   return null;
 }
 
 function UncheckedPairs({ pairs }: { pairs: PairReport[] }) {
-  const notes = pairs
-    .map(uncheckedNote)
-    .filter((note): note is string => note !== null);
+  const notes = pairs.map(uncheckedNote).filter((note): note is string => note !== null);
   if (notes.length === 0) return null;
   return (
     <div className="report-diff-notes">
@@ -536,15 +399,7 @@ function UncheckedPairs({ pairs }: { pairs: PairReport[] }) {
 type FoundNow = Extract<PlaceNow, { state: "found" }>;
 
 /** The file's lines around the place, numbered; the place's lines lit, the quote in them marked, the rest folded. */
-function Excerpt({
-  file,
-  now,
-  sign,
-}: {
-  file: ComparedFile;
-  now: FoundNow;
-  sign: string;
-}) {
+function Excerpt({ file, now, sign }: { file: ComparedFile; now: FoundNow; sign: string }) {
   const lines = file.text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const starts: number[] = [];
@@ -552,42 +407,26 @@ function Excerpt({
     starts.push(at);
     return at + line.length + 1;
   }, 0);
-  const [shownFrom, setShownFrom] = useState(
-    Math.max(1, now.line_from - CONTEXT_LINES),
-  );
-  const [shownTo, setShownTo] = useState(
-    Math.min(lines.length, now.line_to + CONTEXT_LINES),
-  );
+  const [shownFrom, setShownFrom] = useState(Math.max(1, now.line_from - CONTEXT_LINES));
+  const [shownTo, setShownTo] = useState(Math.min(lines.length, now.line_to + CONTEXT_LINES));
 
   const rows = [];
   for (let number = shownFrom; number <= shownTo; number++) {
     const line = lines[number - 1].replace(/\r$/, "");
     const lit = number >= now.line_from && number <= now.line_to;
     rows.push(
-      <div
-        key={number}
-        className={`report-diff-line${lit ? " report-diff-line--lit" : ""}`}
-      >
+      <div key={number} className={`report-diff-line${lit ? " report-diff-line--lit" : ""}`}>
         <span className="report-diff-number">{number}</span>
         <span className="report-diff-sign">{lit ? sign : ""}</span>
-        <code className="report-diff-code">
-          {lit ? marked(line, starts[number - 1], now) : line}
-        </code>
+        <code className="report-diff-code">{lit ? marked(line, starts[number - 1], now) : line}</code>
       </div>,
     );
   }
   return (
     <div className="report-diff-excerpt">
-      {shownFrom > 1 && (
-        <Fold count={shownFrom - 1} onOpen={() => setShownFrom(1)} />
-      )}
+      {shownFrom > 1 && <Fold count={shownFrom - 1} onOpen={() => setShownFrom(1)} />}
       {rows}
-      {shownTo < lines.length && (
-        <Fold
-          count={lines.length - shownTo}
-          onOpen={() => setShownTo(lines.length)}
-        />
-      )}
+      {shownTo < lines.length && <Fold count={lines.length - shownTo} onOpen={() => setShownTo(lines.length)} />}
     </div>
   );
 }
