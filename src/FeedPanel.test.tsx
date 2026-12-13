@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, DocumentView, FeedItem, MediaFile, MediaGenerating } from "./api";
+import type { CommandError, DocumentView, FeedItem, MediaFile, MediaGenerating, ReportComparison } from "./api";
 import type { ActionSet, Creating } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { Call, callsOf, mockWindow } from "./test-backend";
@@ -339,15 +339,50 @@ describe("FeedPanel", () => {
   });
 
   describe("opening a card", () => {
-    it("opens a report through the app's reader", async () => {
-      const calls = mockFeed(() => [report], { open_created: ({ path }) => viewOf(path as string) });
+    const clean: ReportComparison = {
+      path: report.path,
+      report: {
+        started_at: "2026-12-09T09:30:00+02:00",
+        commit: "abc1234def5678",
+        pairs: [{ left: "client", right: "tech_docs", state: "no_mismatches" }],
+      },
+      files: [],
+      places_now: [[]],
+    };
+
+    it("opens a report as the whole-window comparison, not in the document reader (С1)", async () => {
+      const calls = mockFeed(() => [report], { compare_report: () => clean });
       const user = userEvent.setup();
       renderPanel();
 
       await user.click(await screen.findByRole("button", { name: /^Открыть: Сверка/ }));
 
-      expect(await screen.findByRole("dialog")).toBeInTheDocument();
-      expect(callsOf(calls, "open_created")).toEqual([{ root: ROOT, kind: "report", path: report.path }]);
+      const view = await screen.findByRole("dialog", { name: "Сверка" });
+      expect(await within(view).findByText("Несоответствий не найдено · коммит abc1234")).toBeInTheDocument();
+      expect(within(view).getByText("Сверка · сегодня 09:30 · коммит abc1234 · 0 находок")).toBeInTheDocument();
+      expect(callsOf(calls, "compare_report")).toEqual([{ root: ROOT, path: report.path }]);
+      expect(callsOf(calls, "open_created")).toEqual([]);
+
+      await user.click(within(view).getByRole("button", { name: "Закрыть" }));
+      expect(screen.queryByRole("dialog", { name: "Сверка" })).not.toBeInTheDocument();
+    });
+
+    it("tells «Файл не найден» for a report deleted past the app, and the feed reads again without its card (С1б, С5и)", async () => {
+      let items = [report];
+      mockFeed(() => items, {
+        compare_report: () => {
+          items = [];
+          return Promise.reject({ kind: "internal", message: `Отчёт ${report.path} не прочитан` } satisfies CommandError);
+        },
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сверка/ }));
+
+      const view = await screen.findByRole("dialog", { name: "Сверка" });
+      expect(await within(view).findByText("Файл не найден")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Открыть: Сверка/ })).not.toBeInTheDocument();
     });
 
     it("hands a document to the window to open as a tab, with no dialog of its own (С5е)", async () => {

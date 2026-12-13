@@ -70,6 +70,9 @@ type Outcome =
 /** A request to bring a summary's reply to view; `id` tells a repeated request for the same file from the one shown. */
 export type HighlightRequest = { file: string; id: number };
 
+/** Text to put into the question, unsent, as the comparison's «Обсудить в чате» asks; `id` tells a repeated request. */
+export type PrefillRequest = { text: string; id: number };
+
 export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
 type Turn = {
@@ -717,6 +720,7 @@ export function ChatPanel({
   onLoginRequired,
   loginRestored = 0,
   highlight,
+  prefill,
 }: {
   root: string;
   chat: string;
@@ -742,9 +746,18 @@ export function ChatPanel({
    * a repeated request from the one already shown.
    */
   highlight?: HighlightRequest;
+  prefill?: PrefillRequest;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
+  const prefillId = prefill?.id;
+  const prefillText = useRef(prefill?.text);
+  prefillText.current = prefill?.text;
+  useEffect(() => {
+    if (prefillId === undefined || prefillText.current === undefined) return;
+    setQuestion(prefillText.current);
+    document.getElementById("chat-question")?.focus();
+  }, [prefillId]);
   /** The question refused for the login and the `loginRestored` it met: sent again once a later login is made. */
   const waitingForLogin = useRef<{ asked: string; since: number } | null>(null);
   const loginRestoredNow = useRef(loginRestored);

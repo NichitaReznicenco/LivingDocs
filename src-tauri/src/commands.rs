@@ -35,6 +35,7 @@ use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
+use livingdocs_core::report_comparison::{self, ReportComparison};
 use livingdocs_core::report_files;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
@@ -2532,6 +2533,18 @@ pub async fn open_report_citation(
 ) -> Result<DocumentView, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         report_files::open_report_citation(Path::new(&root), &path, &cited_text)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
+/// The report of the feed at `path` with the files its places quote, as they read now; `path` is
+/// checked again in the core, since it comes from the window.
+#[tauri::command]
+pub async fn compare_report(root: String, path: String) -> Result<ReportComparison, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        report_comparison::compare_report(Path::new(&root), &path)
     })
     .await
     .map_err(CommandError::internal)?

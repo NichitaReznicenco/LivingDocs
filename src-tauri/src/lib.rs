@@ -106,6 +106,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::save_document,
             commands::open_citation,
             commands::open_report_citation,
+            commands::compare_report,
             commands::last_background_sync,
             commands::discussion,
             commands::ask_in_discussion,

@@ -14,17 +14,15 @@ import {
   isCommandError,
   mediaGenerating,
   mediaSupported,
-  openCreated,
-  openFile,
   projectFeed,
 } from "./api";
 import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CreatingCard } from "./CreatingCard";
-import { DocumentModal, Opened } from "./DocumentModal";
 import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
+import { ReportDiffView, ReportVerdict } from "./ReportDiffView";
 import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
 import { VideoPlayer } from "./VideoPlayer";
 
@@ -184,6 +182,7 @@ export function FeedPanel({
   chatActions = NO_ACTIONS,
   onMediaActions,
   onOpenChat,
+  onDiscuss,
   onShowFile,
   onDeleted,
   onOpenDocument,
@@ -198,6 +197,8 @@ export function FeedPanel({
   onMediaActions?: (set: ActionSet) => void;
   /** Opens a summary's chat with that summary's reply brought to view; `summary` is the summary's file. */
   onOpenChat: (chat: string, summary: string) => void;
+  /** Puts a finding of the comparison, quoted, into the open chat's question, unsent. */
+  onDiscuss?: (text: string) => void;
   onShowFile?: (path: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
@@ -216,18 +217,19 @@ export function FeedPanel({
   const [deleting, setDeleting] = useState<FeedItem | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
-  const [opened, setOpened] = useState<Opened | null>(null);
   const [playing, setPlaying] = useState<(FeedItem & { kind: MediaKind }) | null>(null);
   const [reading, setReading] = useState<FeedItem | null>(null);
   /** Like `failedAt`, for the summary whose file the panel could not read. */
   const [readingFailedAt, setReadingFailedAt] = useState<number | null>(null);
+  const [comparing, setComparing] = useState<FeedItem | null>(null);
+  /** Like `failedAt`, for the report the comparison could not read. */
+  const [comparingFailedAt, setComparingFailedAt] = useState<number | null>(null);
   /**
    * Feed reads that came back, answered or refused; a failed video or summary waits for the first one after its failure
    * to learn if its file is gone. A refused read leaves the last items, so the file counts as still there.
    */
   const [feedReads, setFeedReads] = useState(0);
   const [failedAt, setFailedAt] = useState<number | null>(null);
-  const lastOpen = useRef(0);
   const runsStarted = useRef(0);
   const requestedRoot = root.trim();
   const busy = run.state === "generating" || run.state === "resumed";
@@ -240,6 +242,8 @@ export function FeedPanel({
     setDeleteFailure(null);
     setReading(null);
     setReadingFailedAt(null);
+    setComparing(null);
+    setComparingFailedAt(null);
   }, [requestedRoot, provider]);
 
   useEffect(() => {
@@ -341,18 +345,6 @@ export function FeedPanel({
     }
   }
 
-  /** Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. */
-  async function openView(title: string, open: () => ReturnType<typeof openFile>) {
-    const id = ++lastOpen.current;
-    setOpened({ state: "loading", title, cited: null });
-    try {
-      const view = await open();
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited: null });
-    } catch (failure) {
-      if (id === lastOpen.current) setOpened({ state: "failed", title, message: errorMessage(failure) });
-    }
-  }
-
   function openItem(item: FeedItem) {
     if (item.kind === "podcast") {
       onOpenPodcast?.({ path: item.path, when: whenOf(item.at, new Date()) });
@@ -360,7 +352,8 @@ export function FeedPanel({
       setFailedAt(null);
       setPlaying({ ...item, kind: item.kind });
     } else if (item.kind === "report") {
-      void openView(item.path, () => openCreated(requestedRoot, "report", item.path));
+      setComparingFailedAt(null);
+      setComparing(item);
     } else if (item.kind === "summary") {
       setReadingFailedAt(null);
       setReading(item);
@@ -441,6 +434,12 @@ export function FeedPanel({
     reading === null || readingFailedAt === null || feedReads <= readingFailedAt
       ? undefined
       : readingNow !== null
+        ? "listed"
+        : "missing";
+  const comparingVerdict: ReportVerdict | undefined =
+    comparing === null || comparingFailedAt === null || feedReads <= comparingFailedAt
+      ? undefined
+      : items.some((item) => item.kind === "report" && item.path === comparing.path)
         ? "listed"
         : "missing";
   const quiet = items.length === 0 && loadFailure === null && creatings.length === 0;
@@ -576,13 +575,21 @@ export function FeedPanel({
           verdict={readingVerdict}
         />
       )}
-      {opened && (
-        <DocumentModal
-          opened={opened}
-          onClose={() => {
-            lastOpen.current++;
-            setOpened(null);
+      {comparing && (
+        <ReportDiffView
+          root={requestedRoot}
+          path={comparing.path}
+          when={whenOf(comparing.at, now)}
+          onClose={() => setComparing(null)}
+          onDiscuss={(text) => {
+            setComparing(null);
+            onDiscuss?.(text);
           }}
+          onFailed={() => {
+            setComparingFailedAt(feedReads);
+            reread();
+          }}
+          verdict={comparingVerdict}
         />
       )}
     </section>

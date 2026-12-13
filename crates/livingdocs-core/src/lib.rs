@@ -33,6 +33,7 @@ pub mod project_files;
 pub mod provider;
 mod reconcile;
 pub mod recovering;
+pub mod report_comparison;
 pub mod report_files;
 pub mod secrets;
 pub mod store_file;
