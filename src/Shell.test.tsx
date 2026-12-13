@@ -1406,7 +1406,7 @@ describe("Shell", () => {
       async function editDecision(user: ReturnType<typeof userEvent.setup>, typed: string) {
         await openDecision(user);
         await within(decisionPanel()).findByText("Берём Rust.");
-        await user.click(within(decisionPanel()).getByRole("radio", { name: "Правка" }));
+        await user.click(within(decisionPanel()).getByRole("button", { name: "Править весь файл" }));
         await user.type(within(decisionPanel()).getByRole("textbox", { name: "Текст документа" }), typed);
       }
 

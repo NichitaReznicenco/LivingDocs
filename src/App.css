@@ -924,7 +924,85 @@ body {
 }
 
 .doc-modes {
-  grid-template-columns: repeat(3, auto);
+  grid-template-columns: repeat(2, auto);
+}
+
+.doc-toolbar .doc-whole-file[aria-pressed="true"] {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.doc-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  max-width: 760px;
+}
+
+.doc-section > .markdown {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.doc-section-edit {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: start;
+  margin-top: 17px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.doc-section--intro .doc-section-edit {
+  margin-top: 0;
+}
+
+.doc-section:hover .doc-section-edit,
+.doc-section-edit:focus-visible {
+  border-color: var(--border);
+  color: var(--fg);
+}
+
+.doc-section-edit:hover {
+  background: var(--hover);
+}
+
+.doc-section--open {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.doc-section-field {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  outline: none;
+  resize: none;
+  background: var(--card);
+  color: var(--fg);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.doc-section-done {
+  align-self: flex-end;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
 }
 
 .doc-modes .segmented-item {
