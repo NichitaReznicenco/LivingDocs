@@ -13,7 +13,8 @@ use livingdocs_core::analysis::{
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::provider::{
-    Answer, NotebookId, NotebookProvider, ProviderError, Reference, SourceId, SourceInfo,
+    Answer, CreationStage, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
+    SourceInfo,
 };
 use livingdocs_core::report_files::latest_report;
 
@@ -357,6 +358,32 @@ fn questions_are_counted_among_the_pairs_really_asked() {
             step("вопрос 1 из 1: техническая документация ↔ код", 0),
             step("точные строки", 1),
             step("запись отчёта", 1),
+        ]
+    );
+}
+
+#[test]
+fn analysis_steps_fold_into_the_three_stages_of_creation() {
+    let asking = AnalysisStep::Asking {
+        number: 2,
+        of: 3,
+        left: Layer::Client,
+        right: Layer::Code,
+    };
+
+    assert_eq!(
+        [
+            AnalysisStep::Syncing,
+            asking,
+            AnalysisStep::Placing,
+            AnalysisStep::Writing
+        ]
+        .map(|step| step.stage()),
+        [
+            CreationStage::Sending,
+            CreationStage::Generating,
+            CreationStage::Saving,
+            CreationStage::Saving
         ]
     );
 }

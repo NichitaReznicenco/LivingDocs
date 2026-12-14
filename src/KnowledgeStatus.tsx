@@ -3,12 +3,20 @@ import { useEffect, useRef, useState } from "react";
 import { KnowledgeStatus as Status, PackageStatus, PackageSummary } from "./api";
 import { KIND_NAMES } from "./kinds";
 
-const STATE_TEXT: Record<Status["state"], string> = {
+/**
+ * What the window shows: the app's states, and for a window gone on without the notebook `login_expired` (the session
+ * expired) or `login_needed` (the login could not be checked, or there is no `notebooklm`).
+ */
+export type ShownStatus = Omit<Status, "state"> & { state: Status["state"] | "login_expired" | "login_needed" };
+
+const STATE_TEXT: Record<ShownStatus["state"], string> = {
   idle: "Знания ещё не отправлены",
   syncing: "Обновляю знания…",
   fresh: "Знания актуальны",
   not_sent: "Знания не отправляются — разрешить",
   failed: "Знания не обновились",
+  login_expired: "Знания не обновляются — вход истёк",
+  login_needed: "Знания не обновляются — нужен вход",
 };
 
 const EXPLAINER =
@@ -64,12 +72,22 @@ function clockTime(isoTime: string): string {
 /**
  * The knowledge status in the chat header. A click opens what the last sync did: when it finished, the tally, the
  * packages and files that need attention, why it failed and the console of every package. Without the notebook
- * consent the click leads to the project settings (`onAllow`) instead.
+ * consent the click leads to the project settings (`onAllow`) instead; without the login, to the login (`onLogin`).
  */
-export function KnowledgeStatus({ status, onAllow }: { status: Status | null; onAllow: () => void }) {
+export function KnowledgeStatus({
+  status,
+  onAllow,
+  onLogin,
+}: {
+  status: ShownStatus | null;
+  onAllow: () => void;
+  onLogin: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const state = status?.state ?? "idle";
+  const leadsTo = state === "not_sent" ? onAllow : state === "login_expired" || state === "login_needed" ? onLogin : null;
+  const leadsAway = leadsTo !== null;
 
   useEffect(() => {
     if (!open) return;
@@ -88,8 +106,8 @@ export function KnowledgeStatus({ status, onAllow }: { status: Status | null; on
   }, [open]);
 
   useEffect(() => {
-    if (state === "not_sent") setOpen(false);
-  }, [state]);
+    if (leadsAway) setOpen(false);
+  }, [leadsAway]);
 
   const summary = status?.summary ?? null;
   const attention = summary?.packages.filter((report) => attentionNotes(report).length > 0) ?? [];
@@ -100,8 +118,8 @@ export function KnowledgeStatus({ status, onAllow }: { status: Status | null; on
         type="button"
         className={`knowledge-button knowledge-button--${state}`}
         title={EXPLAINER}
-        aria-expanded={state === "not_sent" ? undefined : open}
-        onClick={() => (state === "not_sent" ? onAllow() : setOpen((current) => !current))}
+        aria-expanded={leadsAway ? undefined : open}
+        onClick={() => (leadsTo ? leadsTo() : setOpen((current) => !current))}
       >
         {state === "syncing" ? (
           <svg aria-hidden="true" className="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">

@@ -3,6 +3,7 @@ mod background;
 mod cli;
 mod commands;
 mod settings;
+mod tray;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,20 +81,32 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             let data_dir = app.path().app_data_dir()?;
             let state = Arc::new(AppState::new(&data_dir));
             AppState::run_auto_sync(Arc::clone(&state));
+            AppState::run_keepalive(Arc::clone(&state));
             app.manage(state);
+            app.manage(tray::TrayState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::default_project_root,
+            commands::open_test_project,
+            commands::reset_test_project,
+            commands::running_operation,
             commands::open_project,
             commands::knowledge_status,
             commands::accounts,
+            commands::check_login,
+            commands::restore_login,
+            commands::log_in_notebook,
             commands::sync,
             commands::notebook_freshness,
             commands::project_files,
             commands::open_file,
+            commands::document_source,
+            commands::document_changes,
+            commands::save_document,
             commands::open_citation,
             commands::open_report_citation,
+            commands::compare_report,
             commands::last_background_sync,
             commands::discussion,
             commands::ask_in_discussion,
@@ -120,6 +133,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::podcast,
             commands::video,
             commands::media_state,
+            commands::media_generating,
             commands::media_supported,
             commands::project_feed,
             commands::delete_feed_item,
@@ -129,7 +143,9 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::get_edit_model_consent,
             commands::set_edit_model_consent,
             commands::get_settings,
-            commands::save_settings
+            commands::save_settings,
+            tray::hide_to_tray,
+            tray::tray_podcast_state
         ])
         .run(context)
         .expect("error while running tauri application");

@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use livingdocs_core::provider::{
-    Account, Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
-    SourceId, SourceInfo,
+    Account, Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider,
+    ProviderError, SourceId, SourceInfo,
 };
 
 /// A provider under a Google account, as the real one works: everything else is the inner one's.
@@ -78,10 +78,11 @@ impl MediaGenerator for SignedIn<'_> {
         kind: MediaKind,
         notebook: &NotebookId,
         destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         self.inner
             .media()
             .expect("the inner provider generates media")
-            .generate(kind, notebook, destination)
+            .generate(kind, notebook, destination, on_stage)
     }
 }

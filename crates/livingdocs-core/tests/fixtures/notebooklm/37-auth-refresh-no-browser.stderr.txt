@@ -1,0 +1,8 @@
+12:16:06 INFO [notebooklm.auth] Attempting layer-3 headless re-auth against persisted browser profile (opt-in honored); no cookie values are logged.
+12:16:06 DEBUG [notebooklm._browser.browser_capture] Login failed: BrowserType.launch_persistent_context: Executable doesn't exist at C:\Users\dev\AppData\Local\ms-playwright\chromium_headless_shell-1248\chrome-headless-shell-win64\chrome-headless-shell.exe
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║     playwright install                                     ║
+playwright._impl._errors.Error: BrowserType.launch_persistent_context: Executable doesn't exist at C:\Users\dev\AppData\Local\ms-playwright\chromium_headless_shell-1248\chrome-headless-shell-win64\chrome-headless-shell.exe
+12:16:06 WARNING [notebooklm.auth] Layer-3 re-auth errored: Error
+12:16:06 DEBUG [notebooklm.auth] Headless re-auth did not succeed (failed): headless capture failed: Error

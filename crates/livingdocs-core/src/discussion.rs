@@ -604,7 +604,8 @@ fn cut(text: &str) -> String {
 
 /// What a summary or a draft is doing now, told as it begins: uploading the discussion
 /// materials, then waiting for the notebook's answer: the summary's one, or the plan of a draft,
-/// the intro of the file on disk and each section of the plan, `number` of `of` counted from 1.
+/// the intro of the file on disk and each section of the plan, `number` of `of` counted from 1;
+/// last, for a summary, saving its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiscussionStep {
@@ -613,6 +614,7 @@ pub enum DiscussionStep {
     Planning,
     Intro,
     Section { number: usize, of: usize },
+    Saving,
 }
 
 /// The notebook's summary of the project and what the window shows beside it (a notebook
@@ -631,7 +633,7 @@ pub struct ProjectSummary {
 /// Without a report the materials are left as they are and not asked by; their footnotes lead to
 /// the report's file. Neither analyses nor syncs. The discussion is read before asking and again
 /// after, as for a question. `on_step` hears of the upload of the materials, when there is one,
-/// and of the question.
+/// of the question and of saving the summary's file.
 pub fn summarize_project(
     root: &Path,
     provider: &dyn NotebookProvider,
@@ -661,6 +663,7 @@ pub fn summarize_project(
     let question = summary_question(latest.as_ref(), &manifest);
     on_step(DiscussionStep::Asking);
     let answer = chat::ask_project_with(root, &question, report, provider, manifests)?;
+    on_step(DiscussionStep::Saving);
     let path = summary_files::save(root, &answer.answer, at)
         .inspect_err(|error| warnings.push(format!("{SUMMARY_NOT_SAVED}: {error}")))
         .ok();
@@ -716,7 +719,7 @@ fn behind_warnings(
 const OTHER_COMMIT: &str = "Блокнот собран не по текущему коммиту: сводка может не знать о \
                             последних изменениях — дождитесь «Знания актуальны» в шапке чата и повторите";
 
-const SUMMARY_TASK: &str = "Составь сводку о состоянии проекта. Ответь на русском, даже если \
+pub(crate) const SUMMARY_TASK: &str = "Составь сводку о состоянии проекта. Ответь на русском, даже если \
                             документы проекта на другом языке. Ответ — четыре раздела с такими \
                             заголовками:\n\n\
                             ## Что просили\n\nЧего заказчик требует в своей документации.\n\n\
@@ -729,7 +732,7 @@ const SUMMARY_TASK: &str = "Составь сводку о состоянии п
                             Опирайся на документацию заказчика, техническую документацию и код \
                             проекта и ставь сноски на них.";
 
-const NO_ANALYSIS: &str = "Анализа несоответствий ещё не было: отчёта о несоответствиях в проекте \
+pub(crate) const NO_ANALYSIS: &str = "Анализа несоответствий ещё не было: отчёта о несоответствиях в проекте \
                            нет. В разделе «Что расходится» так и скажи и посоветуй нажать \
                            «Сверка».";
 

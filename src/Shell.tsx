@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   Accounts,
@@ -7,31 +8,44 @@ import {
   CommandError,
   ConsentState,
   KnowledgeStatus as Status,
+  Mode,
+  Provider,
   Settings,
   accounts as readAccounts,
   createChat,
   defaultProjectRoot,
   errorMessage,
+  isCommandError,
   getConsent,
   getEditModelConsent,
   getSettings,
   knowledgeStatus,
   listChats,
   openProject,
+  openTestProject,
   pickFolder,
+  providerOf,
+  resetTestProject,
+  runningOperation,
   saveSettings,
   setConsent,
   setEditModelConsent,
   startChatsOver,
 } from "./api";
 import { ChatList } from "./ChatList";
-import { ChatPanel, EditModelConsent } from "./ChatPanel";
+import { ChatPanel, EditModelConsent, HighlightRequest, PrefillRequest } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
+import { DocumentTab } from "./DocumentTab";
+import { ActionSet, NO_ACTIONS } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
-import { KnowledgeStatus } from "./KnowledgeStatus";
+import { FeedRailActions } from "./FeedRail";
+import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
+import { PodcastPlayer } from "./PodcastPlayer";
+import { LoginOutcome, Reopened, Startup, WithoutNotebook } from "./Startup";
 import { FocusRequest, ProjectFiles } from "./ProjectFiles";
 import { SettingsPopover, SettingsTab } from "./SettingsPopover";
 import { useVisibleTheme } from "./theme";
+import { usePodcast } from "./usePodcast";
 
 const STATUS_POLL_MS = 1000;
 const LEFT_OPEN_KEY = "livingdocs.left-open";
@@ -49,6 +63,10 @@ const ICONS = {
   dark: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
   person: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 21a8 8 0 0 1 16 0",
 } as const;
+
+function lastSegment(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
 
 function Icon({ name, size = 18 }: { name: keyof typeof ICONS; size?: number }) {
   return (
@@ -126,7 +144,7 @@ const EDIT_MODEL_CONSENT: ConsentApi = { read: getEditModelConsent, write: setEd
  * `consent` is null until the answer for the open folder has come, so nothing is ever sent on another folder's
  * consent. Only the latest request may update the result; `change` tells whether the answer was kept.
  */
-function useConsent(root: string, provider: Settings["provider"] | null, { read, write }: ConsentApi) {
+function useConsent(root: string, provider: Provider | null, { read, write }: ConsentApi) {
   const [answer, setAnswer] = useState<{ root: string; state: ConsentState } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -196,7 +214,7 @@ function useSettings() {
 
   async function save(next: Settings) {
     if (savingNow.current || settings === null) return;
-    const blocks = next.provider !== settings.provider || next.notebooklm_path !== settings.notebooklm_path;
+    const blocks = next.mode !== settings.mode || next.notebooklm_path !== settings.notebooklm_path;
     savingNow.current = true;
     setError(null);
     setSaving(true);
@@ -216,6 +234,97 @@ function useSettings() {
   return { settings, error, saving, blocking, save };
 }
 
+/**
+ * The project the mode brings: the test mode opens the test project by itself (its failure kept for «Повторить»);
+ * leaving it closes the project; the normal mode starts with the folder the app runs from, as before.
+ */
+function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<string>>) {
+  const [failure, setFailure] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const shownMode = useRef<Mode | null>(null);
+
+  useEffect(() => {
+    if (mode === null) return;
+    const before = shownMode.current;
+    shownMode.current = mode;
+    let cancelled = false;
+    if (mode === "test") {
+      setRoot("");
+      setFailure(null);
+      openTestProject()
+        .then((found) => {
+          if (!cancelled) setRoot(found);
+        })
+        .catch((error) => {
+          if (!cancelled) setFailure(errorMessage(error));
+        });
+    } else if (before === "test") {
+      setRoot("");
+    } else if (before === null) {
+      defaultProjectRoot()
+        .then((found) => {
+          if (!cancelled && found) setRoot((current) => current || found);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, attempt, setRoot]);
+
+  /**
+   * Resets the test project, then opens it anew so its chats, files and knowledge are read again. The closing is
+   * rendered at once: left to a timer, it may merge with the reopening into no change at all, and the window would
+   * keep the chats and the feed of the project as it was before the reset. A reset that failed midway may have
+   * changed the project all the same, so it is opened anew then too; one refused as busy changed nothing.
+   */
+  const reset = useCallback(async () => {
+    const reopen = (found: string) => {
+      flushSync(() => setRoot(""));
+      setRoot(found);
+    };
+    try {
+      reopen(await resetTestProject());
+    } catch (error) {
+      if (!isCommandError(error, "busy")) {
+        const found = await openTestProject().catch(() => null);
+        if (found) reopen(found);
+      }
+      throw error;
+    }
+  }, [setRoot]);
+
+  return { failure, retry: () => setAttempt((count) => count + 1), reset };
+}
+
+/** What runs now in the app, asked every second while the settings are open, so the mode and the reset hold. */
+function useRunningOperation(asking: boolean) {
+  const [running, setRunning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!asking) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      runningOperation()
+        .then((now) => {
+          if (!cancelled) setRunning(now);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) timer = setTimeout(poll, STATUS_POLL_MS);
+        });
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [asking]);
+
+  return asking ? running : null;
+}
+
 function asCommandError(failure: unknown): CommandError {
   if (typeof failure === "object" && failure !== null && "kind" in failure && "message" in failure) {
     return failure as CommandError;
@@ -227,7 +336,7 @@ function asCommandError(failure: unknown): CommandError {
  * Opens the project in the app, which syncs it at once and after each quiet pause, then polls what the app knows of
  * its knowledge while it stays open. Opened again when the provider or the notebook consent changes.
  */
-function useKnowledge(root: string, ready: boolean, provider: Settings["provider"] | null, sendAllowed: boolean) {
+function useKnowledge(root: string, ready: boolean, provider: Provider | null, sendAllowed: boolean) {
   const [known, setKnown] = useState<{ root: string; status: Status } | null>(null);
 
   useEffect(() => {
@@ -271,7 +380,7 @@ async function chatToOpen(root: string, fromArchive: boolean): Promise<ChatEntry
 }
 
 /** The chat open in a project under a provider: its id, and its name until the list brings the current one. */
-type OpenChat = { root: string; provider: Settings["provider"]; id: string; title: string };
+type OpenChat = { root: string; provider: Provider; id: string; title: string };
 
 /**
  * The chats of the open project: which one is open, and the project's chats (active and archived) for its name.
@@ -280,18 +389,25 @@ type OpenChat = { root: string; provider: Settings["provider"]; id: string; titl
  * open chat once it is gone. A record of chats that cannot be read is told as `failure`; `startOver` sets it aside
  * and opens a new one, and `moved` tells where it is kept.
  */
-function useChats(root: string, provider: Settings["provider"] | null) {
+function useChats(root: string, provider: Provider | null) {
   const [open, setOpen] = useState<OpenChat | null>(null);
-  const [known, setKnown] = useState<{ root: string; provider: Settings["provider"]; chats: ChatEntry[] } | null>(null);
+  const [known, setKnown] = useState<{ root: string; provider: Provider; chats: ChatEntry[] } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
-  const [setAside, setSetAside] = useState<{ root: string; provider: Settings["provider"]; path: string } | null>(null);
+  const [setAside, setSetAside] = useState<{ root: string; provider: Provider; path: string } | null>(null);
   const choosing = useRef<{ key: string; chat: Promise<ChatEntry> } | null>(null);
   const shownRoot = useRef(root);
   shownRoot.current = root;
   const openId = useRef<string | null>(null);
   const ready = root !== "" && provider !== null;
+
+  /** A project closed even for a moment (a mode switch, a reset) may come back with other chats: nothing is kept. */
+  useEffect(() => {
+    if (root !== "") return;
+    setOpen(null);
+    choosing.current = null;
+  }, [root]);
 
   useEffect(() => {
     if (!ready) return;
@@ -376,10 +492,89 @@ function useChats(root: string, provider: Settings["provider"] | null) {
   const moved = setAside?.root === root && setAside.provider === provider ? setAside.path : null;
   return { id: current?.id ?? null, openId, title, refresh, failure, moved, bump, select, deleted, startOver };
 }
-function profileState(found: Accounts | null): string {
-  if (found === null) return "проверяю аккаунты…";
+
+/** `reads` counts each path's openings past the first: each one asks its tab to read the file anew. */
+type DocumentTabs = { key: string; paths: string[]; active: string | null; reads: Record<string, number> };
+const NO_PATHS: string[] = [];
+const NO_READS: Record<string, number> = {};
+
+/**
+ * The documents open as tabs beside the chat, by path, and which tab is shown: a path, or null for the chat. They are
+ * the window's state: kept for the open project under its provider only, never stored.
+ */
+function useDocumentTabs(project: string, provider: Provider | null) {
+  const key = `${project}\u0000${provider ?? ""}`;
+  const none = useCallback((): DocumentTabs => ({ key, paths: [], active: null, reads: {} }), [key]);
+  const [tabs, setTabs] = useState<DocumentTabs>(none);
+  /** Tabs of another project or provider are as good as none, and each change starts from the current ones. */
+  const change = useCallback(
+    (next: (now: DocumentTabs) => Partial<Omit<DocumentTabs, "key">>) =>
+      setTabs((before) => {
+        const now = before.key === key ? before : none();
+        return { ...now, ...next(now) };
+      }),
+    [key, none],
+  );
+  const current = tabs.key === key ? tabs : null;
+
+  /**
+   * Another project or provider, even for a moment (a reset closes the project and opens it again), drops every tab, so
+   * none comes back on a return.
+   */
+  useEffect(() => {
+    setTabs(none());
+  }, [none]);
+
+  /** Opening an open path shows its tab and reads the file again, so neither a passing refusal nor an older text stays. */
+  const open = useCallback(
+    (path: string) =>
+      change((now) =>
+        now.paths.includes(path)
+          ? { active: path, reads: { ...now.reads, [path]: (now.reads[path] ?? 0) + 1 } }
+          : { paths: [...now.paths, path], active: path },
+      ),
+    [change],
+  );
+  /** Closing the shown tab goes back to the chat. */
+  const close = useCallback(
+    (path: string) =>
+      change((now) => ({ paths: now.paths.filter((one) => one !== path), active: now.active === path ? null : now.active })),
+    [change],
+  );
+  const showChat = useCallback(() => change(() => ({ active: null })), [change]);
+  const show = useCallback((path: string) => change(() => ({ active: path })), [change]);
+
+  return {
+    paths: current?.paths ?? NO_PATHS,
+    active: current?.active ?? null,
+    reads: current?.reads ?? NO_READS,
+    open,
+    close,
+    show,
+    showChat,
+  };
+}
+
+const WITHOUT_NOTEBOOK: ReadonlySet<LoginOutcome> = new Set<WithoutNotebook>(["expired", "unchecked", "not_installed"]);
+
+const isWithoutNotebook = (login: LoginOutcome | null): login is WithoutNotebook => login !== null && WITHOUT_NOTEBOOK.has(login);
+
+type Profile = "checking" | "ready" | "needs_login" | "expired";
+
+const PROFILE_TEXT: Record<Profile, string> = {
+  checking: "проверяю аккаунты…",
+  ready: "аккаунты подключены",
+  needs_login: "нужен вход",
+  expired: "вход истёк",
+};
+
+/** A window gone on without the notebook says so first, whatever the saved cookies suggest. */
+function profileState(found: Accounts | null, login: LoginOutcome | null): Profile {
+  if (login === "expired") return "expired";
+  if (isWithoutNotebook(login)) return "needs_login";
+  if (found === null) return "checking";
   const notebookReady = found.notebook.state !== "unknown";
-  return notebookReady && found.claude_code.state === "found" ? "аккаунты подключены" : "нужен вход";
+  return notebookReady && found.claude_code.state === "found" ? "ready" : "needs_login";
 }
 
 /**
@@ -390,18 +585,37 @@ function profileState(found: Accounts | null): string {
 export function Shell() {
   const [root, setRoot] = useState("");
   const { settings, error: settingsError, saving, blocking, save } = useSettings();
-  const provider = settings?.provider ?? null;
+  const mode = settings?.mode ?? null;
+  const provider = mode === null ? null : providerOf(mode);
+  const testProject = useTestProject(mode, setRoot);
   const visibleTheme = useVisibleTheme(settings?.theme ?? null);
   const notebook = useConsent(root, provider, NOTEBOOK_CONSENT);
   const editModel = useConsent(root, provider, EDIT_MODEL_CONSENT);
   const notebookKnown = !notebook.needed || notebook.consent !== null;
   const sendAllowed = !notebook.needed || notebook.consent?.allowed === true;
   const refused = notebook.needed && notebook.consent?.answered === true && !notebook.consent.allowed;
-  const knowledge = useKnowledge(root, settings !== null && notebookKnown, provider, sendAllowed);
-  const shownStatus: Status | null =
-    notebook.needed && notebook.consent?.allowed === false
-      ? { state: "not_sent", summary: knowledge?.summary ?? null, error: null, finished_at: knowledge?.finished_at ?? null }
-      : knowledge;
+  /** Null until the startup screen is through; the project opens only once the login is known not to be expired. */
+  const [login, setLogin] = useState<LoginOutcome | null>(null);
+  const [loginAgain, setLoginAgain] = useState<Reopened>(null);
+  if (login === null && provider === "fake") setLogin("not_needed");
+  const loginPassed = login !== null && !isWithoutNotebook(login);
+  const knowledge = useKnowledge(root, settings !== null && notebookKnown && loginPassed, provider, sendAllowed);
+  const shownStatus: ShownStatus | null = isWithoutNotebook(login)
+    ? { state: login === "expired" ? "login_expired" : "login_needed", summary: null, error: null, finished_at: null }
+    : notebook.needed && notebook.consent?.allowed === false
+        ? { state: "not_sent", summary: knowledge?.summary ?? null, error: null, finished_at: knowledge?.finished_at ?? null }
+        : knowledge;
+  /** Grows with each login made over the window, so a question refused for the login goes again. */
+  const [loginRestored, setLoginRestored] = useState(0);
+  /** The login shows once each time the app comes to need a person, however many polls repeat it. */
+  const loginWasNeeded = useRef(false);
+  useEffect(() => {
+    if (knowledge === null) return;
+    const needed = knowledge.login_needed === true;
+    const cameToNeed = needed && !loginWasNeeded.current;
+    loginWasNeeded.current = needed;
+    if (cameToNeed && loginPassed && loginAgain === null) setLoginAgain("expired");
+  }, [knowledge, loginPassed, loginAgain]);
 
   const [leftOpen, setLeftOpen] = useStoredOpen(LEFT_OPEN_KEY);
   const [rightOpen, setRightOpen] = useStoredOpen(RIGHT_OPEN_KEY);
@@ -434,15 +648,91 @@ export function Shell() {
   }, [over]);
   const [tab, setTab] = useState<"chats" | "files">("chats");
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const running = useRunningOperation(settingsTab !== null);
   const [foundAccounts, setFoundAccounts] = useState<Accounts | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
   const [feedRefresh, setFeedRefresh] = useState(0);
-  const [feedSlot, setFeedSlot] = useState<HTMLElement | null>(null);
-  const [chatRunning, setChatRunning] = useState<string | null>(null);
+  /** The open chat's actions of the feed's row, kept by the window so the row is not the only place that knows them. */
+  const [chatActions, setChatActions] = useState<ActionSet>(NO_ACTIONS);
+  /** The feed's media actions, for the rail that starts them while the feed is folded. */
+  const [mediaActions, setMediaActions] = useState<ActionSet>(NO_ACTIONS);
   const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
+  const documents = useDocumentTabs(project, provider);
+  const podcast = usePodcast(project, knowledge?.summary?.project ?? lastSegment(project), feedChanged);
+  const openPodcast = podcast.opened;
+  /** The open documents holding edits not saved, as their tabs tell. */
+  const [dirtyDocuments, setDirtyDocuments] = useState<ReadonlySet<string>>(() => new Set());
+  const markDirty = useCallback(
+    (path: string, dirty: boolean) =>
+      setDirtyDocuments((before) => {
+        if (before.has(path) === dirty) return before;
+        const next = new Set(before);
+        if (dirty) next.add(path);
+        else next.delete(path);
+        return next;
+      }),
+    [],
+  );
+  /** Each open document's own save, by path, for «Сохранить и закрыть». */
+  const documentSavers = useRef(new Map<string, () => Promise<boolean>>());
+  /** Documents with edits the window asked about before it goes on with `then`. */
+  const [leaving, setLeaving] = useState<{ paths: string[]; then: () => void } | null>(null);
+
+  /** Goes on with `then` at once, unless some of `paths` hold edits not saved: then it asks first. */
+  function leaveDocuments(paths: readonly string[], then: () => void) {
+    const unsaved = paths.filter((path) => dirtyDocuments.has(path));
+    if (unsaved.length === 0) then();
+    else setLeaving({ paths: unsaved, then });
+  }
+
+  /** Saves every document asked about; one that does not save is shown with why, and nothing goes on. */
+  async function saveAndLeave() {
+    if (leaving === null) return;
+    for (const path of leaving.paths) {
+      const saved = await (documentSavers.current.get(path)?.() ?? Promise.resolve(true));
+      if (!saved) {
+        documents.show(path);
+        setLeaving(null);
+        return;
+      }
+    }
+    setLeaving(null);
+    leaving.then();
+  }
+
+  function leaveUnsaved() {
+    if (leaving === null) return;
+    setLeaving(null);
+    leaving.then();
+  }
+
+  /**
+   * Goes on with `then`, which closes the project and so every tab, once the edits in them are saved or let go; the
+   * settings close for the question, so it is seen.
+   */
+  function leaveProject(then: () => void) {
+    if (documents.paths.some((path) => dirtyDocuments.has(path))) setSettingsTab(null);
+    leaveDocuments(documents.paths, then);
+  }
+
+  /**
+   * The settings' reset of the test project. With edits open it asks first; the settings close for the question, so a
+   * reset that fails after it is not told there.
+   */
+  function resetTestProject(): Promise<void> {
+    if (!documents.paths.some((path) => dirtyDocuments.has(path))) return testProject.reset();
+    leaveProject(() => void testProject.reset().catch(() => {}));
+    return Promise.resolve();
+  }
+
+  /** A chat opened from anywhere is shown at once, over any open document. */
+  const openChat = (id: string) => {
+    documents.showChat();
+    chats.select(id);
+  };
   const [answerSources, setAnswerSources] = useState<AnswerSource[] | null>(null);
   const [rereadChat, setRereadChat] = useState(0);
   const { bump: bumpChats, openId: openChatId } = chats;
@@ -457,21 +747,25 @@ export function Shell() {
     setAnswerSources(null);
   }, [project, provider, chats.id]);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  /** The summary the feed's «Открыть чат» asked to bring to view in its chat; let go once another chat is open. */
+  const [litSummary, setLitSummary] = useState<(HighlightRequest & { chat: string }) | null>(null);
+  const litRequests = useRef(0);
+  /**
+   * A finding to discuss, put into the question of the chat open when it was asked (or, with none open yet, of the
+   * next one to open), and of that chat only; let go once another chat is open, so coming back does not put it again.
+   */
+  const [discussed, setDiscussed] = useState<(PrefillRequest & { chat: string | null }) | null>(null);
+  const discussRequests = useRef(0);
+  useEffect(() => {
+    setLitSummary((current) => (current !== null && current.chat !== chats.id ? null : current));
+    setDiscussed((current) => {
+      if (current === null || current.chat === chats.id) return current;
+      return current.chat === null ? { ...current, chat: chats.id } : null;
+    });
+  }, [chats.id]);
   const focusRequests = useRef(0);
   const [askingEditModel, setAskingEditModel] = useState(false);
   const answerEditModel = useRef<((allowed: boolean) => void) | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    defaultProjectRoot()
-      .then((found) => {
-        if (!cancelled && found) setRoot((current) => current || found);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const loadAccounts = useCallback(() => {
     readAccounts()
@@ -491,17 +785,24 @@ export function Shell() {
     loadAccounts();
   }
 
-  function showFile(path: string) {
+  /** A deleted chat leaves its summaries and documents in the feed without it, so the feed is read again. */
+  function chatDeleted(id: string) {
+    void chats.deleted(id);
+    feedChanged();
+  }
+
+  /** Shows a file in the tree; `outside` for one known to be in no package, such as a summary. */
+  function showFile(path: string, outside = false) {
     setTab("files");
     openSide("left");
-    setFocusRequest({ path, id: ++focusRequests.current });
+    setFocusRequest({ path, id: ++focusRequests.current, outside });
   }
 
   async function pickProjectFolder() {
     setPickError(null);
     try {
       const picked = await pickFolder();
-      if (picked) setRoot(picked);
+      if (picked) leaveProject(() => setRoot(picked));
     } catch (failure) {
       setPickError(errorMessage(failure));
     }
@@ -538,9 +839,26 @@ export function Shell() {
   const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
   const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
   const toggleSettings = () => (settingsTab === null ? openSettings("profile") : setSettingsTab(null));
+  const shownProfile = profileState(foundAccounts, login);
+
+  if (login === null && settingsError === null) {
+    return <Startup provider={provider} reopened={null} onDone={setLogin} />;
+  }
+
+  function loginDone(outcome: LoginOutcome) {
+    setLogin(outcome);
+    setLoginAgain(null);
+    if (outcome === "signed_in") setLoginRestored((count) => count + 1);
+  }
+
+  /** Without `notebooklm` no login helps: the header leads to where its path is set. */
+  function backToLogin() {
+    if (login === "not_installed") openSettings("mode");
+    else if (login === "expired" || login === "unchecked") setLoginAgain(login);
+  }
 
   return (
-    <div className="shell">
+    <div className={`shell${openPodcast !== null && !openPodcast.expanded ? " shell--with-bar" : ""}`}>
       {over !== null && <div className="pane-scrim" data-testid="pane-scrim" onMouseDown={() => setOver(null)} />}
       {folded("left") && over === "left" && <div aria-hidden="true" className="pane-spacer" />}
       <aside
@@ -613,9 +931,9 @@ export function Shell() {
                   root={project}
                   openId={chats.id}
                   refresh={chats.refresh}
-                  onOpen={chats.select}
+                  onOpen={openChat}
                   onChanged={chats.bump}
-                  onDeleted={(id) => void chats.deleted(id)}
+                  onDeleted={chatDeleted}
                 />
               )}
             </div>
@@ -637,8 +955,8 @@ export function Shell() {
             </span>
             <span className="profile-text">
               <span className="profile-name">Мой профиль</span>
-              <span className={`profile-state${profileState(foundAccounts) === "нужен вход" ? " profile-state--warn" : ""}`}>
-                {profileState(foundAccounts)}
+              <span className={`profile-state${shownProfile === "needs_login" || shownProfile === "expired" ? " profile-state--warn" : ""}`}>
+                {PROFILE_TEXT[shownProfile]}
               </span>
             </span>
           </button>
@@ -663,15 +981,116 @@ export function Shell() {
       <main className="center">
         <header className="center-head">
           <h1 className="center-title">{chats.title ?? NO_CHAT_TITLE}</h1>
-          {root === "" ? (
+          {root === "" && mode === "test" ? (
+            testProject.failure !== null ? (
+              <span role="alert" className="error test-project-error">
+                {testProject.failure}
+                <button type="button" className="button-quiet" onClick={testProject.retry}>
+                  Повторить
+                </button>
+              </span>
+            ) : (
+              <span role="status" className="settings-sub">
+                Открываю тестовый проект…
+              </span>
+            )
+          ) : root === "" ? (
             <button type="button" className="button-quiet" onClick={() => void pickProjectFolder()}>
               Открыть папку проекта…
             </button>
           ) : (
-            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} />
+            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} onLogin={backToLogin} />
           )}
         </header>
+        {documents.paths.length > 0 && (
+          <div role="tablist" aria-label="Открытые" className="center-tabs">
+            <button
+              type="button"
+              role="tab"
+              id="center-tab-chat"
+              aria-selected={documents.active === null}
+              aria-controls="center-panel-chat"
+              className="center-tab"
+              onClick={documents.showChat}
+            >
+              Чат: {chats.title ?? NO_CHAT_TITLE}
+            </button>
+            {documents.paths.map((path, index) => (
+              <div key={path} className={`center-tab-doc${documents.active === path ? " is-active" : ""}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  id={`center-tab-doc-${index}`}
+                  aria-selected={documents.active === path}
+                  aria-controls={`center-panel-doc-${index}`}
+                  className="center-tab"
+                  title={path}
+                  onClick={() => documents.show(path)}
+                >
+                  {lastSegment(path)}
+                  {dirtyDocuments.has(path) && " ●"}
+                </button>
+                <button
+                  type="button"
+                  className="center-tab-close"
+                  aria-label={`Закрыть ${lastSegment(path)}`}
+                  title="Закрыть"
+                  onClick={() => leaveDocuments([path], () => documents.close(path))}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {leaving !== null && (
+          <div role="group" aria-label="Несохранённые правки" className="unsaved-bar">
+            <p className="unsaved-bar-text">
+              {leaving.paths.length === 1
+                ? `В ${lastSegment(leaving.paths[0])} есть несохранённые правки`
+                : `Несохранённые правки в ${leaving.paths.map(lastSegment).join(", ")}`}
+            </p>
+            <button type="button" className="button-primary" onClick={() => void saveAndLeave()}>
+              Сохранить и закрыть
+            </button>
+            <button type="button" className="button-quiet" onClick={leaveUnsaved}>
+              Не сохранять
+            </button>
+            <button type="button" className="button-quiet" onClick={() => setLeaving(null)}>
+              Отмена
+            </button>
+          </div>
+        )}
         <div className={`center-body${refused ? " is-dimmed" : ""}`} inert={refused}>
+          {documents.paths.map((path, index) => (
+            <div
+              key={path}
+              role="tabpanel"
+              id={`center-panel-doc-${index}`}
+              aria-labelledby={`center-tab-doc-${index}`}
+              className="center-pane center-doc"
+              hidden={documents.active !== path}
+            >
+              <DocumentTab
+                root={project}
+                path={path}
+                read={documents.reads[path] ?? 0}
+                onFailed={feedChanged}
+                onDirty={(dirty) => markDirty(path, dirty)}
+                onSaver={(save) => {
+                  if (save === null) documentSavers.current.delete(path);
+                  else documentSavers.current.set(path, save);
+                }}
+              />
+            </div>
+          ))}
+          <div
+            role={documents.paths.length > 0 ? "tabpanel" : undefined}
+            id="center-panel-chat"
+            aria-labelledby={documents.paths.length > 0 ? "center-tab-chat" : undefined}
+            className="center-pane"
+            hidden={documents.active !== null}
+          >
           {project === "" || chats.id !== null ? (
             <ChatPanel
               key={`${root}\u0000${provider ?? ""}\u0000${chats.id ?? ""}`}
@@ -687,13 +1106,16 @@ export function Shell() {
                 setFilesRefresh((current) => current + 1);
                 feedChanged();
               }}
-              actionsSlot={feedSlot}
-              onRunning={setChatRunning}
+              onActions={setChatActions}
               onCreated={feedChanged}
               onSourcesChange={setAnswerSources}
               onShowFile={showFile}
               onChatChanged={chatSaved}
               reread={rereadChat}
+              onLoginRequired={() => setLoginAgain((current) => current ?? "expired")}
+              loginRestored={loginRestored}
+              highlight={litSummary !== null && litSummary.chat === chats.id ? litSummary : undefined}
+              prefill={discussed !== null && discussed.chat === chats.id ? discussed : undefined}
             />
           ) : chats.failure !== null ? (
             <p role="alert" className="error">
@@ -704,16 +1126,17 @@ export function Shell() {
               Открываю чат…
             </p>
           )}
+          </div>
         </div>
       </main>
 
-      {folded("right") && over === "right" && <div aria-hidden="true" className="pane-spacer" />}
+      {folded("right") && over === "right" && <div aria-hidden="true" className="pane-spacer pane-spacer--right" />}
       <aside
         aria-label="Создать"
         className={`pane pane--right${rightShown ? "" : " pane--collapsed"}${folded("right") && rightShown ? " pane--over" : ""}`}
       >
         {!rightShown && (
-          <nav aria-label="Свёрнутая панель создания" className="rail">
+          <nav aria-label="Свёрнутая панель создания" className="rail feed-rail">
             <IconButton
               label="Развернуть панель создания"
               icon="expandRight"
@@ -722,6 +1145,13 @@ export function Shell() {
                 feedChanged();
               }}
             />
+            <div className={`rail-actions${refused ? " is-dimmed" : ""}`} inert={refused}>
+              <FeedRailActions
+                actions={[...chatActions.actions, ...mediaActions.actions]}
+                creating={[chatActions.creating, mediaActions.creating].flatMap((creating) => (creating === null ? [] : [creating.kind]))}
+                playing={podcast.playingPath === null ? [] : ["pod"]}
+              />
+            </div>
           </nav>
         )}
         <div className="pane-content" hidden={!rightShown}>
@@ -735,16 +1165,42 @@ export function Shell() {
               provider={provider}
               blocked={blocking}
               refresh={feedRefresh}
-              running={chatRunning}
-              actionsSlot={setFeedSlot}
-              onOpenChat={chats.select}
+              chatActions={chatActions}
+              onMediaActions={setMediaActions}
+              onOpenChat={(chat, file) => {
+                setLitSummary({ chat, file, id: ++litRequests.current });
+                openChat(chat);
+              }}
+              onDiscuss={(text) => {
+                documents.showChat();
+                setDiscussed({ text, id: ++discussRequests.current, chat: chats.id });
+              }}
+              onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+                if (item.kind === "podcast") podcast.forget(item.path);
               }}
+              onOpenDocument={documents.open}
+              onOpenPodcast={podcast.open}
+              playingPodcast={podcast.playingPath}
             />
           </div>
         </div>
       </aside>
+
+      {openPodcast !== null && (
+        <PodcastPlayer
+          key={openPodcast.shown.path}
+          podcast={openPodcast.shown}
+          expanded={openPodcast.expanded}
+          verdict={openPodcast.verdict}
+          onExpand={() => podcast.expand(openPodcast.shown.path)}
+          onCollapse={() => podcast.collapse(openPodcast.shown.path)}
+          onClose={podcast.close}
+          onPlayingChange={(playing) => podcast.playingChanged(openPodcast.shown.path, playing)}
+          onFailed={() => podcast.failed(openPodcast.shown.path)}
+        />
+      )}
 
       {settingsTab !== null && (
         <SettingsPopover
@@ -754,13 +1210,18 @@ export function Shell() {
           settings={settings}
           settingsError={settingsError}
           saving={saving}
-          onSave={(next) => void save(next)}
+          onSave={(next) => {
+            if (settings !== null && next.mode !== settings.mode) leaveProject(() => void save(next));
+            else void save(next);
+          }}
           accounts={foundAccounts}
           root={root}
           onPickFolder={() => void pickProjectFolder()}
           pickError={pickError}
           onChatsChanged={chats.bump}
-          onChatDeleted={(id) => void chats.deleted(id)}
+          onChatDeleted={chatDeleted}
+          running={running}
+          onResetTestProject={resetTestProject}
           notebookConsent={notebook.needed ? notebook : null}
           editModelConsent={editModel.needed ? editModel : null}
         />
@@ -790,6 +1251,12 @@ export function Shell() {
           onAllow={() => void answerEditModelConsent(true)}
           onDeny={() => void answerEditModelConsent(false)}
         />
+      )}
+
+      {loginAgain !== null && (
+        <div className="startup-overlay">
+          <Startup provider={provider} reopened={loginAgain} onDone={loginDone} />
+        </div>
       )}
     </div>
   );

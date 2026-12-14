@@ -12,7 +12,7 @@ use crate::document::Catalog;
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::package::{HISTORY_NAME, PackageKind};
-use crate::provider::{Answer, NotebookId, NotebookProvider, Reference, SourceId};
+use crate::provider::{Answer, CreationStage, NotebookId, NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{
     PackageStatus, SyncError, SyncSummary, lost_notebook, project_key, sync_project_noting_edits,
@@ -107,6 +107,17 @@ pub enum AnalysisStep {
     },
     Placing,
     Writing,
+}
+
+impl AnalysisStep {
+    /// The stage of creation this step belongs to.
+    pub fn stage(&self) -> CreationStage {
+        match self {
+            Self::Syncing => CreationStage::Sending,
+            Self::Asking { .. } => CreationStage::Generating,
+            Self::Placing | Self::Writing => CreationStage::Saving,
+        }
+    }
 }
 
 impl fmt::Display for AnalysisStep {
@@ -297,7 +308,15 @@ const PAIRS: [Pair; 3] = [
     },
 ];
 
-const CLEAN_ANSWER: &str = "Несоответствий нет";
+pub(crate) const CLEAN_ANSWER: &str = "Несоответствий нет";
+
+/// The pair of layers `question` is the analysis question of, told by its very wording.
+pub(crate) fn pair_of_question(question: &str) -> Option<(Layer, Layer)> {
+    PAIRS
+        .iter()
+        .find(|pair| pair.question() == question)
+        .map(|pair| (pair.left, pair.right))
+}
 
 impl Pair {
     fn question(&self) -> String {

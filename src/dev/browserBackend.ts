@@ -7,7 +7,11 @@ import type {
   ChatEntry,
   Citation,
   ConsentState,
+  CreationStage,
+  DiffBlock,
+  DiscussionStep,
   DocumentDraft,
+  DocumentSource,
   DocumentView,
   EditProposal,
   EditsWritten,
@@ -15,21 +19,118 @@ import type {
   InfographicImage,
   KnowledgeStatus,
   MediaFile,
+  MediaGenerating,
   MediaKind,
   PackageFiles,
+  Place,
+  PlaceNow,
   Remark,
+  ReportComparison,
+  SaveOutcome,
   Settings,
   SyncSummary,
 } from "../api";
 
+const DEMO_CLIENT = [
+  "# Общие требования",
+  "",
+  "## Отчёты",
+  "",
+  "- **REQ-010** Отчёт о несоответствиях хранится в проекте.",
+  "- **REQ-011** Каждая находка ссылается на строки обеих сторон.",
+  "- **REQ-012** Отчёт пишется на русском языке.",
+  "- **REQ-013** Находки нумеруются по порядку.",
+  "",
+  "## Ограничения",
+  "",
+  "- Отчёт не отправляется по почте.",
+  "- Отчёт не удаляется сам.",
+  "",
+].join("\n");
+const DEMO_SPEC = [
+  "# Отчёт о несоответствиях",
+  "",
+  "Отчёт сохраняется в `docs/mismatches/` двумя файлами.",
+  "",
+  "Отчёт пишется на английском, чтобы его читали все команды.",
+  "",
+  "Каждый пункт хранит пути и строки мест.",
+  "",
+  "Отчёт рассылается по почте после каждой сверки.",
+  "",
+].join("\n");
+const DEMO_CODE = [
+  "use std::fs;",
+  "",
+  "pub const REPORTS_DIR: &str = \"docs/mismatches\";",
+  "",
+  "/// Writes both files of a report.",
+  "pub(crate) fn save(root: &Path, report: &MismatchReport) -> io::Result<String> {",
+  "    let json = serde_json::to_string_pretty(report)?;",
+  "    write_pair(root, &json)",
+  "}",
+  "",
+].join("\n");
+
+/** A comparison of three findings over a client file, a spec and a code file, for checking the view by eye. */
+function demoComparison(path: string): ReportComparison {
+  const files = [
+    { path: "docs/client/project.md", page: null, text: DEMO_CLIENT },
+    { path: "docs/specs/report.md", page: null, text: DEMO_SPEC },
+    { path: "crates/livingdocs-core/src/report_files.rs", page: null, text: DEMO_CODE },
+  ];
+  const packages = { client: "Документация заказчика", tech_docs: "Спеки и тикеты", code: "Код: crates" } as const;
+  const at = (file: number, cited: string, moved: [number, number] | null = null): [Place, PlaceNow] => {
+    const text = files[file].text;
+    const from = text.indexOf(cited);
+    const line = text.slice(0, from).split("\n").length;
+    const layer = (["client", "tech_docs", "code"] as const)[file];
+    return [
+      { layer, package: packages[layer], path: files[file].path, line_from: moved?.[0] ?? line, line_to: moved?.[1] ?? line, cited_text: cited, footnotes: [1] },
+      { state: "found", file, line_from: line, line_to: line, mark_from: from, mark_to: from + cited.length, moved_from: moved },
+    ];
+  };
+  const language = [at(0, "Отчёт пишется на русском языке"), at(1, "Отчёт пишется на английском")];
+  const mail = [at(1, "Отчёт рассылается по почте после каждой сверки")];
+  const save = [at(1, "Каждый пункт хранит пути и строки мест"), at(2, "pub(crate) fn save", [4, 4])];
+  return {
+    path,
+    report: {
+      started_at: localRfc3339(new Date(hoursAgo(2))),
+      commit: "1dbd8b8c0ffee00",
+      pairs: [
+        {
+          left: "client",
+          right: "tech_docs",
+          state: "checked",
+          items: [
+            { number: 1, kind: "contradiction", text: "Заказчик просит отчёт на русском [1], а спека пишет его на английском [2].", places: language.map(([place]) => place) },
+            { number: 2, kind: "unrequested", text: "Спека рассылает отчёт по почте [1], а заказчик этого не просил и вынес за рамки.", places: mail.map(([place]) => place) },
+          ],
+        },
+        {
+          left: "tech_docs",
+          right: "code",
+          state: "checked",
+          items: [{ number: 1, kind: "unimplemented", text: "Спека требует пути и строки мест [1], а код сохраняет отчёт без них [2].", places: save.map(([place]) => place) }],
+        },
+        { left: "client", right: "code", state: "not_checked", missing: "code" },
+      ],
+    },
+    files,
+    places_now: [[language.map(([, now]) => now), mail.map(([, now]) => now)], [save.map(([, now]) => now)], []],
+  };
+}
+
 /**
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
- * URL parameters pick a scenario: `provider=notebooklm`, `consent=unasked|refused|given` (the notebook's),
+ * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given` (the notebook's),
  * `claude=unasked|refused|given`, `sync=fail`. Imported by `main.tsx` only under `import.meta.env.DEV`.
  */
 
 const ROOT = "D:\\demo\\LivingDocs";
 const OTHER_ROOT = "D:\\demo\\Other";
+const TEST_ROOT = "D:\\demo\\test-project";
 const SYNC_MS = 2000;
 const SETTINGS_KEY = "livingdocs.dev.settings";
 
@@ -90,8 +191,8 @@ function loadSettings(params: URLSearchParams): Settings {
   } catch {
     stored = {};
   }
-  const provider = params.get("provider") === "notebooklm" ? "notebooklm" : (stored.provider ?? "fake");
-  return { provider, notebooklm_path: stored.notebooklm_path ?? null, theme: stored.theme ?? "system" };
+  const mode = params.get("mode") === "normal" ? "normal" : stored.mode === "normal" ? "normal" : "test";
+  return { mode, notebooklm_path: stored.notebooklm_path ?? null, theme: stored.theme ?? "system" };
 }
 
 /** RFC 3339 in the machine's local time with its offset, as the app's core writes times. */
@@ -234,7 +335,9 @@ function seededChats(): StoredChat[] {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const MEDIA_MS = 3000;
+const MEDIA_STAGE_MS = 4000;
+const MEDIA_STAGES: CreationStage[] = ["sending", "generating", "saving"];
+const SUMMARY_STEP_MS = 3000;
 const MEDIA_DIR = "C:\\demo\\AppData\\media\\demo";
 const MEDIA_EXT: Record<MediaKind, string> = { infographic: "png", podcast: "m4a", video: "mp4" };
 const TINY_PNG =
@@ -249,6 +352,48 @@ function localRfc3339(date: Date): string {
   const zone = `${sign}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
   const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
   return `${day}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}${zone}`;
+}
+
+const DEMO_PARAGRAPH =
+  "Демонстрационный абзац браузерного режима: он нужен, чтобы у документа была длина, оглавление вело к разделам, а вкладка помнила прокрутку.";
+
+/** The feed's document in the browser mode: long enough to scroll, with headings for its outline. */
+const DECISION_DEMO = [
+  "# Решение: ядро на Rust",
+  ...["Контекст", "Варианты", "Решение", "Последствия", "Риски"].flatMap((section) => [
+    `## ${section}`,
+    ...Array.from({ length: 5 }, (_, index) => `${section}, абзац ${index + 1}. ${DEMO_PARAGRAPH}`),
+    `### ${section}: подробности`,
+    `- **Пункт** про ${section.toLowerCase()}\n- Ещё пункт с \`кодом\``,
+  ]),
+  "## Сборка",
+  "```bash\n# установка\nnpm ci\nnpm run tauri build\n```",
+  "| Вариант | Скорость | Риск |\n|---|---|---|\n| Rust | высокая | `unsafe` |\n| Node | средняя | память |",
+  "> Решение принято голосованием команды.",
+].join("\n\n");
+
+/** A stand-in for the file's SHA-256: the browser mode only needs it to change with the text. */
+function demoHash(text: string): string {
+  let hash = 5381;
+  for (let at = 0; at < text.length; at++) hash = (hash * 33 + text.charCodeAt(at)) >>> 0;
+  return `demo-${hash.toString(16)}-${text.length}`;
+}
+
+/** A plain line diff for the browser mode: the lines both keep at the start and the end, the middle removed and added. */
+function demoDiff(before: string, after: string): DiffBlock[] {
+  const old = before.split("\n");
+  const now = after.split("\n");
+  let start = 0;
+  while (start < old.length && start < now.length && old[start] === now[start]) start++;
+  let end = 0;
+  while (end < old.length - start && end < now.length - start && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
+  const blocks: DiffBlock[] = [
+    { kind: "unchanged", lines: old.slice(0, start) },
+    { kind: "removed", lines: old.slice(start, old.length - end) },
+    { kind: "added", lines: now.slice(start, now.length - end) },
+    { kind: "unchanged", lines: old.slice(old.length - end) },
+  ];
+  return blocks.filter((block) => block.lines.length > 0);
 }
 
 /** A thing made in the project as the browser backend keeps it: `made` is its time as a number, for the order. */
@@ -279,7 +424,8 @@ export function installBrowserBackend(params: URLSearchParams) {
   const chatsByRoot = new Map<string, StoredChat[]>([[ROOT, seededChats()]]);
   let nextChatId = 3;
   const feedByRoot = new Map<string, MadeItem[]>([[ROOT, seededFeed()]]);
-  const generating = new Map<string, MediaKind>();
+  const generating = new Map<string, MediaGenerating>();
+  const discussionSteps = new Map<string, DiscussionStep>();
 
   const feedOf = (root: unknown): MadeItem[] => {
     const key = String(root);
@@ -291,9 +437,12 @@ export function installBrowserBackend(params: URLSearchParams) {
     list.push({ ...item, made: Date.now() });
     feedByRoot.set(String(root), list);
   };
+  /** Goes through the three stages, `MEDIA_STAGE_MS` each, as the app tells them. */
   async function makeMedia(root: unknown, kind: MediaKind): Promise<InfographicImage | MediaFile> {
-    generating.set(String(root), kind);
-    await pause(MEDIA_MS);
+    for (const stage of MEDIA_STAGES) {
+      generating.set(String(root), { kind, stage });
+      await pause(MEDIA_STAGE_MS);
+    }
     generating.delete(String(root));
     const moment = new Date();
     const path = `${MEDIA_DIR}\\${kind}-${stamp(moment)}${two(moment.getSeconds())}.${MEDIA_EXT[kind]}`;
@@ -328,7 +477,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     editConsents.get(root) ?? consentFrom(params.get("claude"), { allowed: false, answered: false, problem: null });
 
   function status(root: string): KnowledgeStatus {
-    if (settings.provider === "notebooklm" && !notebookConsent(root).allowed) {
+    if (settings.mode === "normal" && !notebookConsent(root).allowed) {
       return { state: "not_sent", summary: null, error: null, finished_at: null };
     }
     const sync = syncs.get(root);
@@ -354,7 +503,7 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   function accounts(): Accounts {
     return {
-      notebook: settings.provider === "fake" ? { state: "not_supported" } : { state: "known", email: "demo@example.com" },
+      notebook: settings.mode === "test" ? { state: "not_supported" } : { state: "known", email: "demo@example.com" },
       claude_code: { state: "found", version: "2.1.3" },
     };
   }
@@ -364,16 +513,35 @@ export function installBrowserBackend(params: URLSearchParams) {
       path,
       kind: "docs",
       page: null,
-      before: `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
+      before: path === "docs/decision.md" ? DECISION_DEMO : `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
       marked: null,
       after: "",
     };
+  }
+
+  /** Documents edited in the window, by path; the rest read as `openFile` gives them. */
+  const editedDocuments = new Map<string, string>();
+  const documentText = (path: string) => editedDocuments.get(path) ?? openFile(path).before;
+
+  function documentSource(path: string): DocumentSource {
+    const text = documentText(path);
+    return { path, text, sha256: demoHash(text) };
+  }
+
+  function saveDocument(path: string, text: string, base: string): SaveOutcome {
+    const now = demoHash(documentText(path));
+    if (now !== base) return { state: "changed", sha256: now };
+    editedDocuments.set(path, text);
+    return { state: "saved", sha256: demoHash(text) };
   }
 
   const answered = (allowed: unknown): ConsentState => ({ allowed: allowed as boolean, answered: true, problem: null });
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     default_project_root: () => ROOT,
+    open_test_project: () => TEST_ROOT,
+    reset_test_project: () => TEST_ROOT,
+    running_operation: () => null,
     get_settings: () => settings,
     save_settings: ({ settings: next }) => {
       settings = next as Settings;
@@ -397,8 +565,15 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     knowledge_status: ({ root }) => status(root as string),
     accounts,
+    check_login: () =>
+      settings.mode === "test" ? { state: "not_needed" } : { state: "signed_in", email: "demo@example.com" },
+    restore_login: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "restored" }),
+    log_in_notebook: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
+    document_source: ({ path }) => documentSource(path as string),
+    document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
+    save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
     chats: ({ root, text, archived }) =>
       chatsOf(root)
@@ -442,7 +617,11 @@ export function installBrowserBackend(params: URLSearchParams) {
       return answer;
     },
     summarize_project: async ({ root, chat }) => {
-      await pause(800);
+      for (const step of ["asking", "saving"] as const) {
+        discussionSteps.set(String(root), step);
+        await pause(SUMMARY_STEP_MS);
+      }
+      discussionSteps.delete(String(root));
       const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
       keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
@@ -473,7 +652,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),
     draftable_documents: () => ["README.md", "docs/architecture.md"],
-    discussion_step: () => null,
+    discussion_step: ({ root }) => discussionSteps.get(String(root)) ?? null,
     propose_edits: async (): Promise<EditProposal> => {
       await pause(1200);
       return { edits: [], file_hashes: {}, warnings: [] };
@@ -485,7 +664,10 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     cancel_edits: () => null,
     media_supported: () => true,
+    hide_to_tray: () => null,
+    tray_podcast_state: () => null,
     media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
+    media_generating: ({ root }) => generating.get(String(root)) ?? null,
     infographic: ({ root }) => makeMedia(root, "infographic"),
     podcast: ({ root }) => makeMedia(root, "podcast"),
     video: ({ root }) => makeMedia(root, "video"),
@@ -515,12 +697,16 @@ export function installBrowserBackend(params: URLSearchParams) {
       marked: null,
       after: "",
     }),
+    compare_report: ({ path }): ReportComparison => demoComparison(String(path)),
     "plugin:dialog|open": () => OTHER_ROOT,
   };
 
-  mockIPC((cmd, args) => {
-    const handler = commands[cmd];
-    if (!handler) throw { kind: "internal", message: `Браузерный режим: команда «${cmd}» не поддержана` };
-    return handler((args ?? {}) as Record<string, unknown>);
-  });
+  mockIPC(
+    (cmd, args) => {
+      const handler = commands[cmd];
+      if (!handler) throw { kind: "internal", message: `Браузерный режим: команда «${cmd}» не поддержана` };
+      return handler((args ?? {}) as Record<string, unknown>);
+    },
+    { shouldMockEvents: true },
+  );
 }

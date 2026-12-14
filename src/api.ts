@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type PackageStatus =
   | { status: "added"; source_id: string }
@@ -33,11 +34,21 @@ export type SyncSummary = {
 /** `system` follows the OS; the quick switch beside the profile picks light or dark. */
 export type Theme = "system" | "light" | "dark";
 
+/** Normal: own projects, Gemini Notebook and Claude Code. Test: the built-in test project, nothing leaves the machine. */
+export type Mode = "normal" | "test";
+
+/** The notebook provider a mode works through; its data folders are kept apart per provider. */
+export type Provider = "fake" | "notebooklm";
+
 export type Settings = {
-  provider: "fake" | "notebooklm";
+  mode: Mode;
   notebooklm_path: string | null;
   theme: Theme;
 };
+
+export function providerOf(mode: Mode): Provider {
+  return mode === "normal" ? "notebooklm" : "fake";
+}
 
 /** The PDF and its 1-based page a citation quotes. */
 export type CitedPage = { path: string; page: number };
@@ -215,12 +226,15 @@ export type MismatchReport = {
 /** A report as saved in the project: `path` is its Markdown file, relative to the project. */
 export type SavedReport = { path: string; report: MismatchReport };
 
+/** The stage a creation is at, in the order it goes: the request is sent, the notebook generates, the result is saved. */
+export type CreationStage = "sending" | "generating" | "saving";
+
 /**
- * What the app knows of a project's analysis: it runs at a step, it failed and why (worded as `analyze` failed,
- * with its step), or neither — a successful one leaves its report file.
+ * What the app knows of a project's analysis: it runs at a step (worded) and a stage, it failed and why (worded as
+ * `analyze` failed, with its step), or neither — a successful one leaves its report file.
  */
 export type AnalysisState =
-  | { state: "running"; step: string }
+  | { state: "running"; step: string; stage: CreationStage }
   | ({ state: "failed" } & CommandError)
   | { state: "idle" };
 
@@ -243,6 +257,42 @@ export function openCitation(root: string, pkg: string, citedText: string): Prom
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
 }
 
+/** A file a place stands in, as the notebook gets it; for a PDF, `text` is the text of `page` alone. */
+export type ComparedFile = { path: string; page: number | null; text: string };
+
+/**
+ * Where a place's quote stands now. `found` names its file in `files`, its lines, 1-based and inclusive, and the
+ * quote's span in the file's text (`text.slice(mark_from, mark_to)`); `moved_from` keeps the saved lines when the quote
+ * stands elsewhere now. `changed`: the file holds the quote no longer; `not_sent`: the file lies in the project, but no
+ * package sends it to the notebook now; `gone`: the file is no longer in the project.
+ */
+export type PlaceNow =
+  | {
+      state: "found";
+      file: number;
+      line_from: number;
+      line_to: number;
+      mark_from: number;
+      mark_to: number;
+      moved_from: [number, number] | null;
+    }
+  | { state: "changed" }
+  | { state: "not_sent" }
+  | { state: "gone" };
+
+/** A saved report with every file its places quote, each once, and `places_now[pair][item][place]` in its order. */
+export type ReportComparison = {
+  path: string;
+  report: MismatchReport;
+  files: ComparedFile[];
+  places_now: PlaceNow[][][];
+};
+
+/** The report of the feed at `path` (its Markdown file) with the files its places quote, as they read now. */
+export function compareReport(root: string, path: string): Promise<ReportComparison> {
+  return invoke<ReportComparison>("compare_report", { root, path });
+}
+
 /** Opens the mismatch report a summary's footnote leads to, with the quote marked when it still holds it. */
 export function openReportCitation(root: string, path: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_report_citation", { root, path, citedText });
@@ -250,6 +300,29 @@ export function openReportCitation(root: string, path: string, citedText: string
 
 export function openFile(root: string, path: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_file", { root, path });
+}
+
+/**
+ * A project document as it lies on disk, for editing: whole (nothing cut out as a secret), with LF line ends and no
+ * byte order mark; `sha256` is the hash of the file's bytes, the base a save is checked against.
+ */
+export type DocumentSource = { path: string; text: string; sha256: string };
+
+/** `changed`: the file is no longer the one read, nothing written, `sha256` is its hash now; `missing`: no file there. */
+export type SaveOutcome = { state: "saved"; sha256: string } | { state: "changed"; sha256: string } | { state: "missing" };
+
+export function documentSource(root: string, path: string): Promise<DocumentSource> {
+  return invoke<DocumentSource>("document_source", { root, path });
+}
+
+/** What `text` drops from the document on disk and brings to it, line by line; line ends do not count. */
+export function documentChanges(root: string, path: string, text: string): Promise<DiffBlock[]> {
+  return invoke<DiffBlock[]>("document_changes", { root, path, text });
+}
+
+/** Writes `text` to the document while its bytes still hash to `base`, keeping its line ends. */
+export function saveDocument(root: string, path: string, text: string, base: string): Promise<SaveOutcome> {
+  return invoke<SaveOutcome>("save_document", { root, path, text, base });
 }
 
 /** The kept infographic: its file on disk, the image itself as a `data:` URL, and when it was made (RFC 3339). */
@@ -267,12 +340,15 @@ export type MediaFile = {
   made_at: string;
 };
 
-/** The project's latest media at the current provider, and which kind is being generated for it now. */
+/** A generation running now: its kind and its stage. */
+export type MediaGenerating = { kind: MediaKind; stage: CreationStage };
+
+/** The project's latest media at the current provider, and what is being generated for it now. */
 export type MediaState = {
   infographic: InfographicImage | null;
   podcast: MediaFile | null;
   video: MediaFile | null;
-  generating: MediaKind | null;
+  generating: MediaGenerating | null;
 };
 
 /** What the last sync run without a window (the Claude Code `Stop` hook) did to this project. */
@@ -291,6 +367,7 @@ export type CommandError = {
     | "no_consent"
     | "refused"
     | "edit_model"
+    | "login_required"
     | "internal";
   message: string;
 };
@@ -312,6 +389,8 @@ export type KnowledgeStatus = {
   summary: SyncSummary | null;
   error: CommandError | null;
   finished_at: string | null;
+  /** The app could not repair the notebook login without a person; absent means it did not happen. */
+  login_needed?: boolean;
 };
 
 /** Opens the project in the window: syncs it at once and then after each quiet pause in its files. */
@@ -331,6 +410,42 @@ export type Accounts = {
 
 export function accounts(): Promise<Accounts> {
   return invoke<Accounts>("accounts");
+}
+
+/** The fake provider has no login: every login step answers this. */
+type NoLogin = { state: "not_needed" };
+
+/** The login as the server sees it, not as the saved cookies suggest. */
+export type LoginCheck =
+  | { state: "signed_in"; email: string | null }
+  | { state: "expired" }
+  | { state: "not_installed"; reason: string }
+  | { state: "offline"; reason: string }
+  | { state: "failed"; reason: string }
+  | NoLogin;
+
+/** A login restored without a person, through the saved browser profile. */
+export type LoginRestore =
+  | { state: "restored" }
+  | { state: "google_signed_out" }
+  | { state: "no_browser" }
+  | { state: "offline"; reason: string }
+  | { state: "failed"; reason: string }
+  | NoLogin;
+
+/** A login a person made through Chrome, confirmed by a check. */
+export type LoginAttempt = { state: "done" } | { state: "not_done"; reason: string } | NoLogin;
+
+export function checkLogin(): Promise<LoginCheck> {
+  return invoke<LoginCheck>("check_login");
+}
+
+export function restoreLogin(): Promise<LoginRestore> {
+  return invoke<LoginRestore>("restore_login");
+}
+
+export function logInNotebook(): Promise<LoginAttempt> {
+  return invoke<LoginAttempt>("log_in_notebook");
 }
 
 /** The system folder picker; null when the person closes it without choosing. */
@@ -359,6 +474,21 @@ export function setEditModelConsent(root: string, allowed: boolean): Promise<Con
 
 export function defaultProjectRoot(): Promise<string | null> {
   return invoke<string | null>("default_project_root");
+}
+
+/** The test mode's project, unpacked on its first open. */
+export function openTestProject(): Promise<string> {
+  return invoke<string>("open_test_project");
+}
+
+/** The test project as it was built in, without the chats, media and manifest kept of it. */
+export function resetTestProject(): Promise<string> {
+  return invoke<string>("reset_test_project");
+}
+
+/** What runs now, in words; null when nothing does, so the mode and the reset may change. */
+export function runningOperation(): Promise<string | null> {
+  return invoke<string | null>("running_operation");
 }
 
 export function syncProject(root: string): Promise<SyncSummary> {
@@ -411,14 +541,15 @@ export function summarizeProject(root: string, chat: string): Promise<ProjectSum
 /**
  * What the project's summary or draft is doing now: uploading the discussion materials, waiting for the summary,
  * for the plan of the draft, for the intro of the file on disk or for section `number` of the plan's `of`, counted
- * from 1.
+ * from 1; last, for a summary, saving its file.
  */
 export type DiscussionStep =
   | "materials"
   | "asking"
   | "planning"
   | "intro"
-  | { section: { number: number; of: number } };
+  | { section: { number: number; of: number } }
+  | "saving";
 
 /** The step of the project's summary or draft running now, null while none runs. */
 export function discussionStep(root: string): Promise<DiscussionStep | null> {
@@ -541,6 +672,11 @@ export function mediaState(root: string): Promise<MediaState> {
   return invoke<MediaState>("media_state", { root });
 }
 
+/** What is generated for the project now and at which stage; reads no media file, so it is cheap to ask each second. */
+export function mediaGenerating(root: string): Promise<MediaGenerating | null> {
+  return invoke<MediaGenerating | null>("media_generating", { root });
+}
+
 export function mediaSupported(): Promise<boolean> {
   return invoke<boolean>("media_supported");
 }
@@ -570,7 +706,7 @@ export function deleteFeedItem(root: string, kind: FeedKind, path: string): Prom
   return invoke<void>("delete_feed_item", { root, kind, path });
 }
 
-/** A report or a summary of the feed, whole. */
+/** A summary of the feed, whole; a report is shown by `compareReport`. */
 export function openCreated(root: string, kind: FeedKind, path: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_created", { root, kind, path });
 }
@@ -588,3 +724,23 @@ export function isCommandError(error: unknown, kind: CommandError["kind"]): bool
   return typeof error === "object" && error !== null && (error as CommandError).kind === kind;
 }
 
+/** The podcast as the tray shows it: the tooltip the window built and whether it is paused. */
+export type TrayPodcast = { tooltip: string; paused: boolean };
+
+/** What the tray's menu asks of the podcast. */
+export type TrayPodcastAction = "toggle" | "back" | "forward";
+
+/** Hides the window to the tray, with an icon told how the podcast stands. */
+export function hideToTray(podcast: TrayPodcast): Promise<void> {
+  return invoke<void>("hide_to_tray", { podcast });
+}
+
+/** How the podcast stands now; the app drops it while the window is not in the tray. */
+export function trayPodcastState(podcast: TrayPodcast): Promise<void> {
+  return invoke<void>("tray_podcast_state", { podcast });
+}
+
+/** Hears the tray's menu; resolves to the function that stops hearing it. */
+export function onTrayPodcast(handler: (action: TrayPodcastAction) => void): Promise<() => void> {
+  return listen<TrayPodcastAction>("tray-podcast", (event) => handler(event.payload));
+}

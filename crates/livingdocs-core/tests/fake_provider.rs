@@ -329,7 +329,7 @@ fn infographic_is_a_prepared_png_written_to_the_destination() {
 
     let media = provider.media().expect("the fake provider generates media");
     media
-        .generate(MediaKind::Infographic, &notebook, &destination)
+        .generate(MediaKind::Infographic, &notebook, &destination, &mut |_| {})
         .unwrap();
 
     let image = fs::read(&destination).unwrap();
@@ -349,7 +349,7 @@ fn podcast_is_a_prepared_m4a_written_to_the_destination() {
 
     let media = provider.media().expect("the fake provider generates media");
     media
-        .generate(MediaKind::Podcast, &notebook, &destination)
+        .generate(MediaKind::Podcast, &notebook, &destination, &mut |_| {})
         .unwrap();
 
     let audio = fs::read(&destination).unwrap();
@@ -363,10 +363,12 @@ fn infographic_of_an_unknown_notebook_is_not_found_and_writes_nothing() {
     let destination = dir.path().join("infographic.png");
     let unknown = NotebookId("fake-notebook-404".into());
 
-    let result = provider
-        .media()
-        .unwrap()
-        .generate(MediaKind::Infographic, &unknown, &destination);
+    let result = provider.media().unwrap().generate(
+        MediaKind::Infographic,
+        &unknown,
+        &destination,
+        &mut |_| {},
+    );
 
     assert_eq!(result, Err(ProviderError::NotebookNotFound(unknown)));
     assert!(!destination.exists());

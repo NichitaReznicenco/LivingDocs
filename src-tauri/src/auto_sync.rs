@@ -35,6 +35,8 @@ pub struct KnowledgeStatus {
     pub summary: Option<SyncSummary>,
     pub error: Option<CommandError>,
     pub finished_at: Option<String>,
+    /// The login could not be repaired without a person: the window shows the login over itself.
+    pub login_needed: bool,
 }
 
 impl KnowledgeStatus {
@@ -44,6 +46,7 @@ impl KnowledgeStatus {
             summary: None,
             error: None,
             finished_at: None,
+            login_needed: false,
         }
     }
 }
@@ -160,6 +163,16 @@ impl AutoSync {
         if let Some(open) = self.lock().as_mut() {
             open.just_opened = true;
         }
+        self.wake.notify_all();
+    }
+
+    /// Closes the project if it is the open one: what was told of its knowledge no longer holds.
+    pub fn forget(&self, key: &Path) {
+        let mut open = self.lock();
+        if open.as_ref().is_some_and(|current| current.key == key) {
+            *open = None;
+        }
+        drop(open);
         self.wake.notify_all();
     }
 

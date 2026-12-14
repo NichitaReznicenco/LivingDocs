@@ -648,12 +648,22 @@ fn the_summary_tells_the_materials_step_only_when_it_uploads_them() {
     let (_, uploading) = project.summarize_noting_steps(&provider);
     let (_, same_report) = project.summarize_noting_steps(&provider);
 
-    assert_eq!(without_report, vec![DiscussionStep::Asking]);
+    assert_eq!(
+        without_report,
+        vec![DiscussionStep::Asking, DiscussionStep::Saving]
+    );
     assert_eq!(
         uploading,
-        vec![DiscussionStep::Materials, DiscussionStep::Asking]
+        vec![
+            DiscussionStep::Materials,
+            DiscussionStep::Asking,
+            DiscussionStep::Saving
+        ]
     );
-    assert_eq!(same_report, vec![DiscussionStep::Asking]);
+    assert_eq!(
+        same_report,
+        vec![DiscussionStep::Asking, DiscussionStep::Saving]
+    );
 }
 
 #[test]

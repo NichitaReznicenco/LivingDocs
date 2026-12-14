@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::provider::{
-    Account, Answer, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
-    Reference, SourceId, SourceInfo,
+    Account, Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider,
+    ProviderError, Reference, SourceId, SourceInfo,
 };
 
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
@@ -427,10 +427,14 @@ impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
         kind: MediaKind,
         notebook: &NotebookId,
         destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError> {
         let recipe = MediaRecipe::of(kind);
+        on_stage(CreationStage::Sending);
         let artifact = self.start_generation(&recipe, notebook)?;
+        on_stage(CreationStage::Generating);
         self.wait_for_artifact(&recipe, &notebook.0, &artifact)?;
+        on_stage(CreationStage::Saving);
         self.download(&recipe, &notebook.0, &artifact, destination)
     }
 }

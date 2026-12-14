@@ -1,0 +1,124 @@
+{
+  "status": "error",
+  "account": {
+    "email": "owner@example.com",
+    "authuser": 0
+  },
+  "profile": null,
+  "storage_path": "C:\\Users\\dev\\.notebooklm\\profiles\\default\\storage_state.json",
+  "master_token": {
+    "present": false,
+    "path": "C:\\Users\\dev\\.notebooklm\\profiles\\default\\master_token.json",
+    "account": null
+  },
+  "psidts": {
+    "present": true,
+    "expires_at": "2027-12-11T10:40:38+00:00"
+  },
+  "checks": {
+    "storage_exists": true,
+    "json_valid": true,
+    "cookies_present": true,
+    "sid_cookie": true,
+    "token_fetch": false
+  },
+  "details": {
+    "storage_path": "C:\\Users\\dev\\.notebooklm\\profiles\\default\\storage_state.json",
+    "auth_source": "file (C:\\Users\\dev\\.notebooklm\\profiles\\default\\storage_state.json)",
+    "cookies_found": [
+      "HSID",
+      "SSID",
+      "APISID",
+      "SAPISID",
+      "__Secure-1PAPISID",
+      "__Secure-3PAPISID",
+      "ACCOUNT_CHOOSER",
+      "_gcl_au",
+      "_ga",
+      "SID",
+      "__Secure-1PSID",
+      "__Secure-3PSID",
+      "__Host-GAPS",
+      "OSID",
+      "__Secure-OSID",
+      "_ga_W0LDH41ZCB",
+      "NID",
+      "__Host-GAPSTS",
+      "LSID",
+      "__Host-1PLSID",
+      "__Host-3PLSID",
+      "__Secure-1PSIDTS",
+      "__Secure-1PSIDRTS",
+      "__Secure-3PSIDTS",
+      "__Secure-3PSIDRTS",
+      "SIDCC",
+      "__Secure-1PSIDCC",
+      "__Secure-3PSIDCC"
+    ],
+    "cookie_domains": [
+      ".google.com",
+      ".notebook.google.com",
+      "accounts.google.com",
+      "myaccount.google.com",
+      "notebook.google.com"
+    ],
+    "error": "Token fetch failed: All connection attempts failed",
+    "account": {
+      "email": "owner@example.com",
+      "authuser": 0
+    },
+    "profile": null,
+    "master_token": {
+      "present": false,
+      "path": "C:\\Users\\dev\\.notebooklm\\profiles\\default\\master_token.json",
+      "account": null
+    },
+    "psidts": {
+      "present": true,
+      "expires_at": "2027-12-11T10:40:38+00:00"
+    },
+    "cookies_by_domain": {
+      ".google.com": [
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "SID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "NID",
+        "__Secure-1PSIDTS",
+        "__Secure-1PSIDRTS",
+        "__Secure-3PSIDTS",
+        "__Secure-3PSIDRTS",
+        "SIDCC",
+        "__Secure-1PSIDCC",
+        "__Secure-3PSIDCC"
+      ],
+      "accounts.google.com": [
+        "ACCOUNT_CHOOSER",
+        "__Host-GAPS",
+        "__Host-GAPSTS",
+        "LSID",
+        "__Host-1PLSID",
+        "__Host-3PLSID"
+      ],
+      ".notebook.google.com": [
+        "_gcl_au",
+        "_ga",
+        "_ga_W0LDH41ZCB"
+      ],
+      "myaccount.google.com": [
+        "OSID",
+        "__Secure-OSID"
+      ],
+      "notebook.google.com": [
+        "OSID",
+        "__Secure-OSID"
+      ]
+    }
+  },
+  "notebook_count": null
+}

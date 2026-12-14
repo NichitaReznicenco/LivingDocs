@@ -91,6 +91,24 @@ pub(crate) fn read(target: &Path, typed: &str) -> Result<Option<DocumentFile>, S
 
 pub(crate) const BYTE_ORDER_MARK: char = '\u{FEFF}';
 
+/// `text` with every line ended in LF, as a text field in the window works with it.
+pub(crate) fn with_lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// `text` with the line ends `like` mostly has: CRLF when it holds more of them than bare LFs, so a
+/// file checked out on Windows stays as it was.
+pub(crate) fn with_line_ends_of(like: &str, text: &str) -> String {
+    let crlf = like.matches("\r\n").count();
+    let bare_lf = like.matches('\n').count() - crlf;
+    let text = with_lf(text);
+    if crlf > bare_lf {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+}
+
 /// A file system that ignores case finds `store.md` for `Store.md`, and writing the draft would
 /// rename the file: the name must be typed as it lies.
 fn same_name_on_disk(target: &Path, typed: &str) -> Result<(), SyncError> {
