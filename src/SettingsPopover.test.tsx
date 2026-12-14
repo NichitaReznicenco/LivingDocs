@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Accounts, ChatEntry, Settings } from "./api";
+import type { Accounts, ChatEntry, FileLayer, FileMark, KnowledgeStatus, LayersMarking, Settings } from "./api";
 import { ConsentControl, SettingsPopover } from "./SettingsPopover";
-import { callsOf, mockWindow } from "./test-backend";
+import { FRESH, callsOf, mockWindow } from "./test-backend";
 
 const REAL: Settings = { mode: "normal", notebooklm_path: null, theme: "system" };
 const TEST: Settings = { ...REAL, mode: "test" };
@@ -44,6 +44,7 @@ function renderPopover(overrides: Partial<Props> = {}) {
     onResetTestProject: vi.fn(async () => {}),
     notebookConsent: consent(),
     editModelConsent: consent(),
+    knowledge: null,
     ...overrides,
   };
   const rendered = render(<SettingsPopover {...props} />);
@@ -66,6 +67,7 @@ describe("SettingsPopover", () => {
       "Профиль",
       "Режим",
       "Папка",
+      "Слои",
       "Разрешения",
       "Архив чатов",
     ]);
@@ -392,6 +394,219 @@ describe("SettingsPopover", () => {
 
         expect(await within(dialog).findByRole("alert")).toHaveTextContent("Файл чатов занят");
       });
+    });
+  });
+
+  describe("«Слои»", () => {
+    const FILES: FileMark[] = [
+      { path: "notes/new.md", layer: null, by: null },
+      { path: "docs/plan.md", layer: "docs", by: "claude_code" },
+      { path: "docs/tz.md", layer: "client", by: "person" },
+      { path: "letters/brief.pdf", layer: "client", by: "claude_code" },
+      { path: "LICENSE.md", layer: "none", by: "folder" },
+    ];
+    const knowledge = (layers?: LayersMarking, state: KnowledgeStatus["state"] = "fresh"): KnowledgeStatus => ({
+      ...FRESH,
+      state,
+      layers,
+    });
+
+    async function openLayers(overrides: Partial<Props> = {}, files: FileMark[] = FILES) {
+      let kept = files;
+      const calls = mockWindow({
+        project_layers: () => kept,
+        set_file_layer: ({ path, layer }) =>
+          (kept = kept.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file))),
+        mark_layers_again: () => null,
+      });
+      const rendered = renderPopover({ tab: "layers", knowledge: knowledge(), ...overrides });
+      const panel = within(rendered.dialog).getByRole("tabpanel", { name: "Слои" });
+      const list = await within(panel).findByRole("list", { name: "Файлы по слоям" });
+      return { ...rendered, calls, panel, list };
+    }
+    const rows = (list: HTMLElement) => within(list).getAllByRole("listitem");
+
+    it("lists every file with its layer and who set it, the unmarked first, under the counts", async () => {
+      const { panel, list } = await openLayers();
+
+      expect(rows(list).map((row) => row.textContent)).toEqual([
+        expect.stringContaining("new.md"),
+        expect.stringContaining("plan.md"),
+        expect.stringContaining("tz.md"),
+        expect.stringContaining("brief.pdf"),
+        expect.stringContaining("LICENSE.md"),
+      ]);
+      expect(within(rows(list)[0]).getByText(/ждёт разметки/)).toBeInTheDocument();
+      expect(within(rows(list)[1]).getByText(/Claude Code/)).toBeInTheDocument();
+      expect(within(rows(list)[2]).getByText(/вручную/)).toBeInTheDocument();
+      expect(within(rows(list)[4]).getByText(/по папке/)).toBeInTheDocument();
+      expect(within(list).getByRole("combobox", { name: "Слой docs/tz.md" })).toHaveDisplayValue("Заказчик");
+      expect(within(list).getByRole("combobox", { name: "Слой notes/new.md" })).toHaveDisplayValue("Не размечен");
+      expect(within(panel).getByText("Заказчик: 2, техдок: 1, код: 0, вне слоёв: 1, не размечено: 1")).toBeInTheDocument();
+    });
+
+    it("finds files by a part of the path", async () => {
+      const { user, panel, list } = await openLayers();
+
+      await user.type(within(panel).getByRole("searchbox", { name: "Поиск по пути" }), "DOCS/");
+
+      expect(rows(list)).toHaveLength(2);
+      await user.type(within(panel).getByRole("searchbox", { name: "Поиск по пути" }), "nothing");
+      expect(within(panel).getByText("Ничего не найдено")).toBeInTheDocument();
+    });
+
+    it("keeps a changed layer at once, «Вне слоёв» too, and shows it as set by hand", async () => {
+      const { user, calls, list } = await openLayers();
+
+      await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Вне слоёв");
+
+      expect(callsOf(calls, "set_file_layer")).toEqual([{ root: "D:\\LivingDocs", path: "docs/plan.md", layer: "none" }]);
+      await waitFor(() =>
+        expect(within(list).getByRole("combobox", { name: "Слой docs/plan.md" })).toHaveDisplayValue("Вне слоёв"),
+      );
+      expect(within(rows(list)[1]).getByText(/вручную/)).toBeInTheDocument();
+    });
+
+    it("offers no code layer for a PDF", async () => {
+      const { list } = await openLayers();
+
+      const options = within(within(list).getByRole("combobox", { name: "Слой letters/brief.pdf" })).getAllByRole("option");
+      expect(options.map((option) => option.textContent)).toEqual(["Заказчик", "Техдок", "Вне слоёв"]);
+    });
+
+    it("tells why a layer was not kept and shows the one it has", async () => {
+      const { user, panel, list } = await openLayers();
+      mockWindow({
+        project_layers: () => FILES,
+        set_file_layer: () => {
+          throw { kind: "internal", message: ".livingdocs.json не записан: занят" };
+        },
+      });
+
+      await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Код");
+
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(".livingdocs.json не записан: занят");
+      expect(within(list).getByRole("combobox", { name: "Слой docs/plan.md" })).toHaveDisplayValue("Техдок");
+    });
+
+    it("changes layers one after another, so an answer never undoes a later change", async () => {
+      const { user, list } = await openLayers();
+      let kept = FILES;
+      const done: (() => void)[] = [];
+      const calls = mockWindow({
+        project_layers: () => kept,
+        set_file_layer: ({ path, layer }) =>
+          new Promise((resolve) =>
+            done.push(() => {
+              kept = kept.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file));
+              resolve(kept);
+            }),
+          ),
+      });
+
+      await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Код");
+      await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/tz.md" }), "Техдок");
+      expect(callsOf(calls, "set_file_layer")).toHaveLength(1);
+      done[0]();
+      await waitFor(() => expect(callsOf(calls, "set_file_layer")).toHaveLength(2));
+      done[1]();
+
+      await waitFor(() =>
+        expect(within(list).getByRole("combobox", { name: "Слой docs/tz.md" })).toHaveDisplayValue("Техдок"),
+      );
+      expect(within(list).getByRole("combobox", { name: "Слой docs/plan.md" })).toHaveDisplayValue("Код");
+    });
+
+    it("keeps telling that a layer was not kept when the layers are read again", async () => {
+      const { user, panel, list, rendered, props } = await openLayers();
+      let fail: (reason: unknown) => void = () => {};
+      const calls = mockWindow({
+        project_layers: () => FILES,
+        set_file_layer: () => new Promise((_, reject) => (fail = reject)),
+      });
+
+      await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Код");
+      rendered.rerender(
+        <SettingsPopover {...props} knowledge={{ ...knowledge(), finished_at: "2026-12-14T12:00:00+02:00" }} />,
+      );
+      fail({ kind: "internal", message: ".livingdocs.json не записан: занят" });
+
+      await waitFor(() => expect(callsOf(calls, "project_layers")).toHaveLength(1));
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(".livingdocs.json не записан: занят");
+    });
+
+    it("tells why new files are not marked and tries again on «Повторить»", async () => {
+      const { user, calls, panel } = await openLayers({
+        knowledge: knowledge({ state: "not_marked", reason: "Claude Code не ответил вовремя" }),
+      });
+
+      expect(within(panel).getByText(/Claude Code не ответил вовремя/)).toHaveTextContent(/новые файлы ждут/i);
+      await user.click(within(panel).getByRole("button", { name: "Повторить" }));
+
+      expect(callsOf(calls, "mark_layers_again")).toEqual([{ root: "D:\\LivingDocs" }]);
+      expect(within(panel).getByRole("button", { name: "Повторить" })).toBeDisabled();
+    });
+
+    it("says the layers follow the folders when the project was never marked", async () => {
+      const { panel } = await openLayers(
+        { knowledge: knowledge({ state: "not_marked", reason: "Нужен Claude Code" }) },
+        FILES.slice(1),
+      );
+
+      expect(within(panel).getByText(/Нужен Claude Code/)).toHaveTextContent(/слои следуют из папок/i);
+    });
+
+    it.each([
+      ["never asked for", knowledge({ state: "needs_consent" }), consent({ consent: { allowed: false, answered: false, problem: null } })],
+      [
+        "refused",
+        knowledge({ state: "not_marked", reason: "Отправка в Claude Code не разрешена" }),
+        consent({ consent: { allowed: false, answered: true, problem: null } }),
+      ],
+    ])("leads to the consents when the consent was %s", async (_, status, editModelConsent) => {
+      const { user, props, panel } = await openLayers({ knowledge: status, editModelConsent });
+
+      expect(within(panel).queryByRole("button", { name: "Повторить" })).not.toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Открыть разрешения" }));
+
+      expect(props.onTab).toHaveBeenCalledWith("consents");
+    });
+
+    it("says the layers are being marked and offers no second run", async () => {
+      const { panel } = await openLayers({ knowledge: knowledge(undefined, "marking") });
+
+      expect(within(panel).getByRole("status")).toHaveTextContent("Claude Code размечает слои…");
+      expect(within(panel).queryByRole("button", { name: "Повторить" })).not.toBeInTheDocument();
+    });
+
+    it("reads the layers again once a sync has finished", async () => {
+      const { calls, rendered, props } = await openLayers();
+      expect(callsOf(calls, "project_layers")).toHaveLength(1);
+
+      rendered.rerender(
+        <SettingsPopover {...props} knowledge={{ ...knowledge(), finished_at: "2026-12-14T12:00:00+02:00" }} />,
+      );
+
+      await waitFor(() => expect(callsOf(calls, "project_layers")).toHaveLength(2));
+    });
+
+    it("shows the first files of a large project and asks to narrow the search", async () => {
+      const many = Array.from({ length: 250 }, (_, n): FileMark => ({ path: `src/${n}.ts`, layer: "code", by: "claude_code" }));
+      const { panel, list } = await openLayers({}, many);
+
+      expect(rows(list)).toHaveLength(200);
+      expect(within(panel).getByText("Показаны первые 200 из 250 — уточните поиск")).toBeInTheDocument();
+    });
+
+    it("tells why the layers cannot be read", async () => {
+      mockWindow({
+        project_layers: () => {
+          throw { kind: "internal", message: "Разметка слоёв в .livingdocs.json не читается" };
+        },
+      });
+      const { dialog } = renderPopover({ tab: "layers", knowledge: knowledge() });
+
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Разметка слоёв в .livingdocs.json не читается");
     });
   });
 });

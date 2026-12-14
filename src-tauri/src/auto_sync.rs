@@ -2,6 +2,7 @@
 //! the window runs, and how the last one ended. The decision itself is the core's `decide`; the
 //! sync runs in `AppState`, under the lock the `Stop` hook also takes.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -30,8 +31,9 @@ pub enum KnowledgeState {
     Failed,
 }
 
-/// What came of marking the layers of the open project since it was opened. Unless `Marked`, they
-/// follow from the folders.
+/// What came of marking the layers of the open project, or of the files that appeared in it, since
+/// it was opened. Unless `Marked`, the layers follow from the folders in a project never marked,
+/// and the new files wait in a marked one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum LayersMarking {
@@ -56,6 +58,8 @@ pub struct KnowledgeStatus {
     /// Absent when nothing was to be marked since the project was opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<LayersMarking>,
+    /// Files that go to no package until their layer is marked, as of the last sync.
+    pub unmarked_files: usize,
 }
 
 impl KnowledgeStatus {
@@ -67,6 +71,7 @@ impl KnowledgeStatus {
             finished_at: None,
             login_needed: false,
             layers: None,
+            unmarked_files: 0,
         }
     }
 }
@@ -120,6 +125,9 @@ struct OpenProject {
     last_error: Option<CommandError>,
     finished_at: Option<String>,
     layers: Option<LayersMarking>,
+    /// The files Claude Code was asked about since the opening and that are without a mark yet.
+    layers_asked_of: BTreeSet<String>,
+    unmarked_files: usize,
     _watcher: Option<Watcher>,
 }
 
@@ -130,6 +138,7 @@ pub struct Snapshot {
     pub error: Option<CommandError>,
     pub finished_at: Option<String>,
     pub layers: Option<LayersMarking>,
+    pub unmarked_files: usize,
 }
 
 #[derive(Default)]
@@ -168,6 +177,8 @@ impl AutoSync {
             last_error: None,
             finished_at: None,
             layers: None,
+            layers_asked_of: BTreeSet::new(),
+            unmarked_files: 0,
             _watcher: watcher,
         });
         drop(open);
@@ -254,10 +265,40 @@ impl AutoSync {
         self.wake.notify_all();
     }
 
-    pub fn layers_marked(&self, key: &Path, marking: LayersMarking) {
+    /// How the layers stand before a sync: what is told of them and which files wait for a mark.
+    /// A file that no longer waits may be asked about again, should it lose its mark.
+    pub fn layers_settled(
+        &self,
+        key: &Path,
+        layers: Option<LayersMarking>,
+        waiting: &BTreeSet<String>,
+    ) {
         if let Some(open) = self.lock().as_mut().filter(|open| open.key == key) {
-            open.layers = Some(marking);
+            open.layers = layers;
+            open.unmarked_files = waiting.len();
+            open.layers_asked_of.retain(|file| waiting.contains(file));
         }
+    }
+
+    pub fn layers(&self, key: &Path) -> Option<LayersMarking> {
+        let open = self.lock();
+        open.as_ref()
+            .filter(|open| open.key == key)
+            .and_then(|open| open.layers.clone())
+    }
+
+    pub fn layers_were_asked_of(&self, key: &Path, files: BTreeSet<String>) {
+        if let Some(open) = self.lock().as_mut().filter(|open| open.key == key) {
+            open.layers_asked_of.extend(files);
+        }
+    }
+
+    /// Whether any of `files` appeared since the layers were last asked about: only then is
+    /// another run worth the subscription. A file the person has marked is no reason for one.
+    pub fn any_not_asked_of(&self, key: &Path, files: &BTreeSet<String>) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|open| open.key == key && !files.is_subset(&open.layers_asked_of))
     }
 
     /// Whether this opening has already tried to mark the layers: a sync asked for again must not
@@ -268,11 +309,12 @@ impl AutoSync {
         })
     }
 
-    /// Syncs the open project anew and lets its layers be tried again: the consent was given, or
-    /// another mode marks them now.
+    /// Syncs the open project anew and lets its layers be tried again: the person asked for it,
+    /// the consent was given, or another mode marks them now.
     pub fn start_over(&self) {
         if let Some(open) = self.lock().as_mut() {
             open.layers = None;
+            open.layers_asked_of.clear();
         }
         self.resync();
     }
@@ -291,6 +333,7 @@ impl AutoSync {
                 error: open.last_error.clone(),
                 finished_at: open.finished_at.clone(),
                 layers: open.layers.clone(),
+                unmarked_files: open.unmarked_files,
             })
     }
 

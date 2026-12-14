@@ -9,7 +9,9 @@ use common::{built_at, pdf_fixture};
 use livingdocs_core::claude_code::ClaudeCodeError;
 use livingdocs_core::fake_layer_model::FakeLayerModel;
 use livingdocs_core::fake_provider::FakeProvider;
-use livingdocs_core::layer_marking::{LayerMarkingError, LayerModel, LayerRule, propose};
+use livingdocs_core::layer_marking::{
+    LayerMarkingError, LayerModel, LayerRule, propose, propose_new,
+};
 use livingdocs_core::layers::{self, FileLayer, LayerCounts};
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::project_files::project_files;
@@ -304,7 +306,7 @@ fn a_marked_project_syncs_by_its_marks_the_same_every_time() {
     let again = sync_project(&root, &provider, &manifests, built_at()).unwrap();
 
     assert_eq!(
-        LayerCounts::of(&marks),
+        LayerCounts::of(marks.values().copied()),
         LayerCounts {
             client: 2,
             docs: 1,
@@ -367,4 +369,179 @@ fn the_fake_model_marks_by_the_folders() {
             ("src/main.rs", FileLayer::Code),
         ])
     );
+}
+
+fn marked_by_claude_code(root: &Path, pairs: &[(&str, FileLayer)]) {
+    layers::write_claude_code(root, &marks(pairs)).unwrap();
+}
+
+fn kept_layers(root: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(root.join(".livingdocs.json")).unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["layers"].clone()
+}
+
+/// The rules touch the new files alone, and the person's word outlives them.
+#[test]
+fn acc_16_new_files_are_marked_and_the_marks_before_stay() {
+    let (_dir, root) = project(&[
+        ("docs/tz.md", "# ТЗ\n"),
+        ("docs/plan.md", "# План\n"),
+        ("notes/letter.md", "# Письмо\n"),
+    ]);
+    marked_by_claude_code(
+        &root,
+        &[
+            ("docs/tz.md", FileLayer::Docs),
+            ("docs/plan.md", FileLayer::Docs),
+            ("notes/letter.md", FileLayer::Client),
+        ],
+    );
+    layers::set_by_person(&root, "docs/tz.md", FileLayer::Client).unwrap();
+    common::write(&root, "notes/second.md", "# Второе письмо\n");
+    common::write(&root, "src/main.rs", "fn main() {}\n");
+    let model = ScriptedModel::answering(&[
+        (".", FileLayer::None),
+        ("notes", FileLayer::Client),
+        ("src", FileLayer::Code),
+    ]);
+
+    let proposed = propose_new(&root, &model).unwrap();
+    assert_eq!(
+        proposed,
+        marks(&[
+            ("notes/second.md", FileLayer::Client),
+            ("src/main.rs", FileLayer::Code),
+        ])
+    );
+    layers::add_claude_code(&root, &proposed).unwrap();
+
+    assert_eq!(
+        kept_layers(&root),
+        serde_json::json!({
+            "claude_code": {
+                "client": ["notes/letter.md", "notes/second.md"],
+                "docs": ["docs/plan.md", "docs/tz.md"],
+                "code": ["src/main.rs"]
+            },
+            "person": { "client": ["docs/tz.md"] }
+        })
+    );
+}
+
+#[test]
+fn the_request_for_new_files_names_them_and_shows_the_marks_as_a_sample() {
+    let (_dir, root) = project(&[
+        ("docs/plan.md", "# План\n"),
+        ("notes/letter.md", "# Письмо\n"),
+        ("notes/second.md", "# Второе\npassword=hunter22\n"),
+    ]);
+    fs::write(
+        root.join("notes/old.pdf"),
+        pdf_fixture("cyrillic-two-pages.pdf"),
+    )
+    .unwrap();
+    marked_by_claude_code(
+        &root,
+        &[
+            ("docs/plan.md", FileLayer::Docs),
+            ("notes/letter.md", FileLayer::Client),
+            ("notes/old.pdf", FileLayer::Client),
+        ],
+    );
+    let model = ScriptedModel::answering(&[("notes", FileLayer::Client)]);
+
+    propose_new(&root, &model).unwrap();
+
+    let request = model.seen.borrow()[0].request.clone();
+    let (sample, new) = request
+        .split_once("Новые файлы:")
+        .expect("the new files have no list of their own");
+    assert!(sample.contains("- notes/letter.md: client"), "{sample}");
+    assert!(sample.contains("- docs/plan.md: docs"), "{sample}");
+    assert!(!sample.contains("second.md"), "{sample}");
+    assert!(new.contains("- notes/second.md"), "{new}");
+    assert!(!new.contains("letter.md"), "{new}");
+    let mirror = model.mirror();
+    assert_eq!(
+        mirror.keys().collect::<Vec<_>>(),
+        ["docs/plan.md", "notes/letter.md", "notes/second.md"],
+        "a PDF marked before is slow to read and stays out"
+    );
+    assert!(!mirror["notes/second.md"].contains("hunter22"));
+}
+
+/// A renamed file is a new one; Claude Code's word about the old path goes, the person's stays
+/// for the file to come back to.
+#[test]
+fn a_renamed_file_is_marked_anew_and_only_the_persons_word_stays_for_the_old_path() {
+    let (_dir, root) = project(&[
+        ("notes/a.md", "# А\n"),
+        ("notes/b.md", "# Б\n"),
+        ("notes/stays.md", "# В\n"),
+    ]);
+    marked_by_claude_code(
+        &root,
+        &[
+            ("notes/a.md", FileLayer::Docs),
+            ("notes/b.md", FileLayer::Docs),
+            ("notes/stays.md", FileLayer::Docs),
+        ],
+    );
+    layers::set_by_person(&root, "notes/b.md", FileLayer::Client).unwrap();
+    fs::rename(root.join("notes/a.md"), root.join("notes/a2.md")).unwrap();
+    fs::rename(root.join("notes/b.md"), root.join("notes/b2.md")).unwrap();
+    let model = ScriptedModel::answering(&[("notes", FileLayer::Client)]);
+
+    let proposed = propose_new(&root, &model).unwrap();
+    layers::add_claude_code(&root, &proposed).unwrap();
+
+    assert_eq!(
+        kept_layers(&root),
+        serde_json::json!({
+            "claude_code": {
+                "client": ["notes/a2.md", "notes/b2.md"],
+                "docs": ["notes/stays.md"]
+            },
+            "person": { "client": ["notes/b.md"] }
+        })
+    );
+}
+
+#[test]
+fn an_answer_about_old_files_only_is_no_answer_for_the_new_ones() {
+    let (_dir, root) = project(&[("docs/plan.md", "# План\n"), ("notes/new.md", "# Новое\n")]);
+    marked_by_claude_code(&root, &[("docs/plan.md", FileLayer::Docs)]);
+    let model = ScriptedModel::answering(&[("docs", FileLayer::Client)]);
+
+    assert!(matches!(
+        propose_new(&root, &model),
+        Err(LayerMarkingError::ClaudeCode(ClaudeCodeError::Unreadable(
+            _
+        )))
+    ));
+}
+
+#[test]
+fn without_new_files_there_is_nothing_to_ask() {
+    let (_dir, root) = project(&[("docs/plan.md", "# План\n")]);
+    marked_by_claude_code(&root, &[("docs/plan.md", FileLayer::Docs)]);
+    let model = ScriptedModel::answering(&[(".", FileLayer::Client)]);
+
+    assert!(matches!(
+        propose_new(&root, &model),
+        Err(LayerMarkingError::NothingToMark)
+    ));
+    assert!(model.seen.borrow().is_empty());
+}
+
+/// A branch switch may take the marks away while Claude Code works: the new files' marks alone
+/// would leave every other file unmarked.
+#[test]
+fn marks_of_new_files_are_not_kept_once_the_marks_they_add_to_are_gone() {
+    let (_dir, root) = project(&[("docs/plan.md", "# План\n"), ("notes/new.md", "# Новое\n")]);
+
+    let added = layers::add_claude_code(&root, &marks(&[("notes/new.md", FileLayer::Client)]));
+
+    assert!(added.is_err());
+    assert!(!root.join(".livingdocs.json").exists());
 }

@@ -379,8 +379,9 @@ export type CommandError = {
 export type ConsentState = { allowed: boolean; answered: boolean; problem: string | null };
 
 /**
- * What came of marking the project's layers since it was opened; unless `marked`, they follow from the folders.
- * `needs_consent` waits for the person's first answer about Claude Code.
+ * What came of marking the project's layers, or those of its new files, since it was opened; unless `marked`, the
+ * layers follow from the folders in a project never marked, and the new files wait in a marked one. `needs_consent`
+ * waits for the person's first answer about Claude Code.
  */
 export type LayersMarking =
   | { state: "needs_consent" }
@@ -402,7 +403,29 @@ export type KnowledgeStatus = {
   login_needed?: boolean;
   /** Absent when nothing was to be marked since the project was opened. */
   layers?: LayersMarking;
+  /** Files that go to no package until their layer is marked, as of the last sync. */
+  unmarked_files?: number;
 };
+
+export type FileLayer = "client" | "docs" | "code" | "none";
+
+/** A file and its layer; `layer` and `by` are null while it waits for a mark, `folder` is where it lies. */
+export type FileMark = { path: string; layer: FileLayer | null; by: "claude_code" | "person" | "folder" | null };
+
+/** Every file a layer may be given to, those waiting for a mark first. */
+export function projectLayers(root: string): Promise<FileMark[]> {
+  return invoke<FileMark[]>("project_layers", { root });
+}
+
+/** Keeps the person's word on a file's layer, stronger than Claude Code's, and answers with all the layers anew. */
+export function setFileLayer(root: string, path: string, layer: FileLayer): Promise<FileMark[]> {
+  return invoke<FileMark[]>("set_file_layer", { root, path, layer });
+}
+
+/** Lets Claude Code try once more what it could not mark. */
+export function markLayersAgain(root: string): Promise<void> {
+  return invoke<void>("mark_layers_again", { root });
+}
 
 /** Opens the project in the window: syncs it at once and then after each quiet pause in its files. */
 export function openProject(root: string): Promise<KnowledgeStatus> {

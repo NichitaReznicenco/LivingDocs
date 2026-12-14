@@ -211,6 +211,12 @@ fn is_markdown_in(path: &str, dir: &str) -> bool {
         .is_some_and(|(folder, name)| folder == dir && is_markdown_file(name))
 }
 
+/// Whether a file `catalog_documents` lists is the client's.
+pub(crate) fn is_client_document(path: &str) -> bool {
+    path.strip_prefix(CLIENT_DIR)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The documentation files packaged by folders: of every package but the journal and code.
 pub(crate) fn catalog_documents(repo: &Path) -> Vec<String> {
     let mut files: Vec<String> = [OVERVIEW.file, GLOSSARY.file]

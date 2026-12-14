@@ -1245,6 +1245,16 @@ describe("Shell", () => {
       });
     });
 
+    it("leads from the files waiting for a layer to «Слои» in the settings", async () => {
+      const waiting: KnowledgeStatus = { ...FRESH, unmarked_files: 2 };
+      mockWindow({ open_project: () => waiting, knowledge_status: () => waiting });
+      const { user } = await renderShell();
+
+      await user.click(await screen.findByRole("button", { name: "Не размечено файлов: 2" }, WINDOW_READY));
+
+      expect(screen.getByRole("tab", { name: "Слои" })).toHaveAttribute("aria-selected", "true");
+    });
+
     it("holds the analysis while the layers are being marked", async () => {
       const marking: KnowledgeStatus = { ...FRESH, state: "marking" };
       mockWindow({ open_project: () => marking, knowledge_status: () => marking });

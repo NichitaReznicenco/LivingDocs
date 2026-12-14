@@ -72,7 +72,8 @@ function clockTime(isoTime: string): string {
 
 /**
  * The knowledge status in the chat header, beside it how many files each layer got when the layers were marked since
- * the project was opened. A click opens what the last sync did: when it finished, the tally, the
+ * the project was opened, or how many files wait for a layer, leading to the layers in the project settings
+ * (`onLayers`). A click opens what the last sync did: when it finished, the tally, the
  * packages and files that need attention, why it failed and the console of every package. Without the notebook
  * consent the click leads to the project settings (`onAllow`) instead; without the login, to the login (`onLogin`).
  */
@@ -80,10 +81,12 @@ export function KnowledgeStatus({
   status,
   onAllow,
   onLogin,
+  onLayers,
 }: {
   status: ShownStatus | null;
   onAllow: () => void;
   onLogin: () => void;
+  onLayers: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -112,12 +115,18 @@ export function KnowledgeStatus({
   }, [leadsAway]);
 
   const layers = status?.layers;
+  const unmarked = status?.unmarked_files ?? 0;
   const summary = status?.summary ?? null;
   const attention = summary?.packages.filter((report) => attentionNotes(report).length > 0) ?? [];
 
   return (
     <div className="knowledge" ref={root}>
-      {layers?.state === "marked" && (
+      {unmarked > 0 && (
+        <button type="button" className="knowledge-unmarked" onClick={onLayers}>
+          Не размечено файлов: {unmarked}
+        </button>
+      )}
+      {unmarked === 0 && layers?.state === "marked" && (
         <span role="status" className="knowledge-layers">
           Заказчик: {layers.client}, техдок: {layers.docs}, код: {layers.code}
         </span>

@@ -1002,7 +1002,7 @@ export function Shell() {
               Открыть папку проекта…
             </button>
           ) : (
-            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} onLogin={backToLogin} />
+            <KnowledgeStatus status={shownStatus} onAllow={() => openSettings("consents")} onLogin={backToLogin} onLayers={() => openSettings("layers")} />
           )}
         </header>
         {documents.paths.length > 0 && (
@@ -1227,6 +1227,7 @@ export function Shell() {
           onResetTestProject={resetTestProject}
           notebookConsent={notebook.needed ? notebook : null}
           editModelConsent={editModel.needed ? editModel : null}
+          knowledge={knowledge}
         />
       )}
 

@@ -8,7 +8,8 @@ use livingdocs_core::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome, compose,
 };
 use livingdocs_core::consent;
-use livingdocs_core::layers::{self, FileLayer};
+use livingdocs_core::document::open_file;
+use livingdocs_core::layers::{self, FileLayer, FileMark, MarkedBy};
 use serde_json::{Value, json};
 
 struct Project {
@@ -502,4 +503,181 @@ fn an_unreadable_marked_document_is_left_out_with_a_warning_and_the_rest_go() {
         client.warnings,
         ["notes/old.md — не в кодировке UTF-8, файл пропущен"]
     );
+}
+
+fn mark(path: &str, layer: FileLayer, by: MarkedBy) -> FileMark {
+    FileMark {
+        path: path.into(),
+        layer: Some(layer),
+        by: Some(by),
+    }
+}
+
+fn unmarked(path: &str) -> FileMark {
+    FileMark {
+        path: path.into(),
+        layer: None,
+        by: None,
+    }
+}
+
+#[test]
+fn without_claude_codes_marks_the_persons_word_goes_over_the_folders() {
+    let project = Project::new();
+    project
+        .file("README.md", "# Магазин\n")
+        .file("docs/tz.md", "# ТЗ\n")
+        .file("docs/plan.md", "# План\n")
+        .file("docs/client/brief.md", "# Бриф\n")
+        .file("docs/client/draft.md", "# Черновик\n")
+        .file("notes/letter.md", "# Письмо\n")
+        .file("notes/other.md", "# Прочее\n")
+        .file("src/main.rs", "fn main() {}\n")
+        .file(".github/check.ts", "export {};\n");
+    let by_folders = project.packages();
+
+    layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::Client).unwrap();
+    layers::set_by_person(&project.repo, "notes/letter.md", FileLayer::Client).unwrap();
+    layers::set_by_person(&project.repo, "docs/client/draft.md", FileLayer::None).unwrap();
+
+    assert_eq!(
+        project.files_of(CLIENT),
+        ["docs/client/brief.md", "docs/tz.md", "notes/letter.md"]
+    );
+    assert_eq!(project.files_of("Описание проекта"), ["docs/plan.md"]);
+    let untouched = |packages: Vec<(String, Vec<String>)>| -> Vec<(String, Vec<String>)> {
+        packages
+            .into_iter()
+            .filter(|(name, _)| name != CLIENT && name != "Описание проекта")
+            .collect()
+    };
+    assert_eq!(
+        untouched(project.packages()),
+        untouched(by_folders),
+        "files the person said nothing of must go as before"
+    );
+    assert_eq!(layers::unmarked(&project.repo).unwrap(), None);
+}
+
+#[test]
+fn the_list_tells_each_files_layer_and_who_set_it_with_the_unmarked_first() {
+    let project = Project::new();
+    project
+        .file("docs/tz.md", "# ТЗ\n")
+        .file("docs/plan.md", "# План\n")
+        .file("docs/journal/2026-12-14/day.md", "# День\n")
+        .file("notes/new.md", "# Новое\n")
+        .file("src/main.rs", "fn main() {}\n")
+        .settings(json!({ "layers": {
+            "claude_code": { "docs": ["docs/plan.md", "docs/tz.md"], "code": ["src/main.rs"] },
+            "person": { "client": ["docs/tz.md"], "none": ["gone.md"] }
+        } }));
+
+    assert_eq!(
+        layers::files(&project.repo).unwrap(),
+        [
+            unmarked("notes/new.md"),
+            mark("docs/plan.md", FileLayer::Docs, MarkedBy::ClaudeCode),
+            mark("docs/tz.md", FileLayer::Client, MarkedBy::Person),
+            mark("src/main.rs", FileLayer::Code, MarkedBy::ClaudeCode),
+        ]
+    );
+    assert_eq!(
+        layers::unmarked(&project.repo).unwrap(),
+        Some(["notes/new.md".to_string()].into())
+    );
+}
+
+#[test]
+fn the_list_of_a_project_without_marks_follows_the_folders() {
+    let project = Project::new();
+    project
+        .file("docs/client/brief.md", "# Бриф\n")
+        .file("docs/plan.md", "# План\n")
+        .file("notes/letter.md", "# Письмо\n")
+        .file("src/main.rs", "fn main() {}\n")
+        .settings(json!({ "layers": { "person": { "docs": ["src/main.rs"] } } }));
+
+    assert_eq!(
+        layers::files(&project.repo).unwrap(),
+        [
+            mark("docs/client/brief.md", FileLayer::Client, MarkedBy::Folder),
+            mark("docs/plan.md", FileLayer::Docs, MarkedBy::Folder),
+            mark("notes/letter.md", FileLayer::None, MarkedBy::Folder),
+            mark("src/main.rs", FileLayer::Docs, MarkedBy::Person),
+        ]
+    );
+}
+
+#[test]
+fn the_persons_word_is_kept_beside_everything_else_and_may_change() {
+    let project = Project::new();
+    project.file("docs/tz.md", "# ТЗ\n").settings(json!({
+        "notebook_upload": true,
+        "layers": { "claude_code": { "docs": ["docs/tz.md"] } }
+    }));
+
+    layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::None).unwrap();
+    layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::Client).unwrap();
+
+    assert_eq!(
+        kept_settings(&project),
+        json!({
+            "notebook_upload": true,
+            "layers": {
+                "claude_code": { "docs": ["docs/tz.md"] },
+                "person": { "client": ["docs/tz.md"] }
+            }
+        })
+    );
+}
+
+#[test]
+fn the_person_marks_only_files_the_project_offers_and_never_over_unreadable_marks() {
+    let project = Project::new();
+    project
+        .file("docs/tz.md", "# ТЗ\n")
+        .file(".gitignore", "private/\n")
+        .file("private/notes.md", "# Личное\n")
+        .file("docs/mismatches/report.md", "# Отчёт\n");
+    for path in [
+        "../outside.md",
+        "private/notes.md",
+        "docs/mismatches/report.md",
+        "gone.md",
+    ] {
+        let refused = layers::set_by_person(&project.repo, path, FileLayer::Client);
+        assert!(refused.is_err(), "{path}");
+    }
+    assert!(!project.repo.join(".livingdocs.json").exists());
+
+    let damaged = r#"{ "layers": { "person": "docs/tz.md" } }"#;
+    project.file(".livingdocs.json", damaged);
+    assert!(layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::Client).is_err());
+    assert_eq!(
+        fs::read_to_string(project.repo.join(".livingdocs.json")).unwrap(),
+        damaged
+    );
+}
+
+/// A document just drafted in the window waits for its mark, but the person may read it.
+#[test]
+fn a_document_waiting_for_a_mark_opens_though_it_goes_to_no_package() {
+    let project = Project::new();
+    project
+        .file("docs/plan.md", "# План\n")
+        .file("docs/decision.md", "# Решение\n")
+        .file("docs/aside.md", "# Чужое\n")
+        .marked(json!({ "docs": ["docs/plan.md"], "none": ["docs/aside.md"] }));
+
+    let opened = open_file(&project.repo, "docs/decision.md").unwrap();
+
+    assert_eq!(opened.before, "# Решение\n");
+    assert!(
+        !project
+            .packaged_files()
+            .contains(&"docs/decision.md".into())
+    );
+    assert!(open_file(&project.repo, "docs/aside.md").is_err());
+    assert!(open_file(&project.repo, "../outside.md").is_err());
 }

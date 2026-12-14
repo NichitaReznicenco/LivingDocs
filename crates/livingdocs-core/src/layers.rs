@@ -1,7 +1,8 @@
 //! The marking of a project's layers: which files are the client's documentation, the technical
 //! one and code, kept in the project's settings. Claude Code's marks and the person's are kept
-//! apart, and the person's word is stronger. A mark only picks the layer of a file the app may
-//! read anyway (a candidate): it never gives access to one.
+//! apart, and the person's word is stronger. Until Claude Code has marked anything, the layers
+//! follow from the folders, with the person's word over them. A mark only picks the layer of a
+//! file the app may read anyway (a candidate): it never gives access to one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -10,12 +11,13 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::code_files::files_of_any_layer;
-use crate::composer::{catalog_documents, is_pdf};
+use crate::code_files::{code_modules, files_of_any_layer};
+use crate::composer::{catalog_documents, is_client_document, is_pdf};
 use crate::project_settings::{self, OnMalformed, SETTINGS_FILE};
 
 const LAYERS_KEY: &str = "layers";
 const CLAUDE_CODE_KEY: &str = "claude_code";
+const PERSON_KEY: &str = "person";
 
 /// The development journal, which is no layer, and what the app writes itself: marked, its own
 /// conclusions would be compared with the project they were drawn from.
@@ -51,33 +53,59 @@ pub struct LayerCounts {
 }
 
 impl LayerCounts {
-    pub fn of(marks: &BTreeMap<String, FileLayer>) -> Self {
-        let count = |wanted| marks.values().filter(|layer| **layer == wanted).count();
-        Self {
-            client: count(FileLayer::Client),
-            docs: count(FileLayer::Docs),
-            code: count(FileLayer::Code),
+    pub fn of(layers: impl IntoIterator<Item = FileLayer>) -> Self {
+        let mut counts = Self::default();
+        for layer in layers {
+            match layer {
+                FileLayer::Client => counts.client += 1,
+                FileLayer::Docs => counts.docs += 1,
+                FileLayer::Code => counts.code += 1,
+                FileLayer::None => {}
+            }
         }
+        counts
     }
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("Разметка слоёв в {SETTINGS_FILE} не читается: {0}")]
+#[error("Разметка слоёв в {SETTINGS_FILE} не читается, исправьте файл: {0}")]
 pub struct LayersError(String);
 
-/// The marks by path, Claude Code's and the person's.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LayerMarks {
-    claude_code: BTreeMap<String, FileLayer>,
+/// Whose word the layer of a file is; `Folder` is where the file lies, in a project Claude Code
+/// has not marked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkedBy {
+    ClaudeCode,
+    Person,
+    Folder,
+}
+
+/// A file and its layer; neither a layer nor an author while the file waits for a mark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileMark {
+    pub path: String,
+    pub layer: Option<FileLayer>,
+    pub by: Option<MarkedBy>,
+}
+
+/// The marks by path. Claude Code's are absent until it has marked the project.
+#[derive(Default)]
+struct LayerMarks {
+    claude_code: Option<BTreeMap<String, FileLayer>>,
     person: BTreeMap<String, FileLayer>,
 }
 
 impl LayerMarks {
-    pub fn layer_of(&self, path: &str) -> Option<FileLayer> {
-        self.person
-            .get(path)
-            .or_else(|| self.claude_code.get(path))
-            .map(|layer| layer.fitting(path))
+    fn of(&self, path: &str) -> Option<(FileLayer, MarkedBy)> {
+        let person = self.person.get(path).map(|layer| (layer, MarkedBy::Person));
+        let claude_code = || {
+            let layer = self.claude_code.as_ref()?.get(path)?;
+            Some((layer, MarkedBy::ClaudeCode))
+        };
+        person
+            .or_else(claude_code)
+            .map(|(layer, by)| (layer.fitting(path), by))
     }
 }
 
@@ -136,44 +164,122 @@ impl PathsByLayer {
     }
 }
 
-/// The marks the project keeps; `None` while Claude Code has marked nothing, and the layers
-/// follow from the folders.
-pub fn read(root: &Path) -> Result<Option<LayerMarks>, LayersError> {
+fn read(root: &Path) -> Result<LayerMarks, LayersError> {
     let settings =
         project_settings::read(root).map_err(|error| LayersError(error.into_reason()))?;
     marks_in(&settings)
 }
 
-fn marks_in(settings: &Map<String, Value>) -> Result<Option<LayerMarks>, LayersError> {
+fn marks_in(settings: &Map<String, Value>) -> Result<LayerMarks, LayersError> {
     let Some(stored) = settings.get(LAYERS_KEY) else {
-        return Ok(None);
+        return Ok(LayerMarks::default());
     };
     let stored =
         StoredMarks::deserialize(stored).map_err(|error| LayersError(error.to_string()))?;
-    let person = stored.person.unwrap_or_default().into_marks()?;
-    let Some(claude_code) = stored.claude_code else {
-        return Ok(None);
-    };
-    Ok(Some(LayerMarks {
-        claude_code: claude_code.into_marks()?,
-        person,
-    }))
+    Ok(LayerMarks {
+        claude_code: stored
+            .claude_code
+            .map(PathsByLayer::into_marks)
+            .transpose()?,
+        person: stored.person.unwrap_or_default().into_marks()?,
+    })
 }
 
 /// Keeps what Claude Code marked in place of its marks before; the person's stay. Settings or
 /// marks that cannot be read are left as they are: the person's word may be in them.
 pub fn write_claude_code(root: &Path, marks: &BTreeMap<String, FileLayer>) -> io::Result<()> {
+    change_marks(root, |_| Ok((CLAUDE_CODE_KEY, marks.clone())))
+}
+
+/// Adds what Claude Code marked of the files that appeared since, and drops its marks of files the
+/// project no longer offers; a mark it made before and the person's stay. Refused once its marks
+/// before are gone: with the new files' alone, every other file would wait for a mark.
+pub fn add_claude_code(root: &Path, marks: &BTreeMap<String, FileLayer>) -> io::Result<()> {
+    let offered = candidates(root);
+    change_marks(root, |kept| {
+        let mut all = kept
+            .claude_code
+            .ok_or_else(|| io::Error::other("прежней разметки слоёв в нём больше нет"))?;
+        all.retain(|path, _| offered.contains(path));
+        for (path, layer) in marks {
+            all.entry(path.clone()).or_insert(*layer);
+        }
+        Ok((CLAUDE_CODE_KEY, all))
+    })
+}
+
+/// Keeps the person's word on the layer of a file, stronger than Claude Code's and the folder's.
+pub fn set_by_person(root: &Path, path: &str, layer: FileLayer) -> io::Result<()> {
+    if !candidates(root).contains(path) {
+        return Err(io::Error::other(format!(
+            "«{path}» нет среди файлов, которым можно поставить слой"
+        )));
+    }
+    change_marks(root, |kept| {
+        let mut person = kept.person;
+        person.insert(path.to_string(), layer.fitting(path));
+        Ok((PERSON_KEY, person))
+    })
+}
+
+/// Replaces the marks of one author with what `alter` makes of the marks kept now.
+fn change_marks(
+    root: &Path,
+    alter: impl FnOnce(LayerMarks) -> io::Result<(&'static str, BTreeMap<String, FileLayer>)>,
+) -> io::Result<()> {
     project_settings::change(root, OnMalformed::Refuse, |settings| {
-        marks_in(settings).map_err(io::Error::other)?;
-        let paths = serde_json::to_value(PathsByLayer::of(marks)).map_err(io::Error::other)?;
+        let kept = marks_in(settings).map_err(io::Error::other)?;
+        let (author, marks) = alter(kept)?;
+        let paths = serde_json::to_value(PathsByLayer::of(&marks)).map_err(io::Error::other)?;
         let layers = settings
             .entry(LAYERS_KEY)
             .or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(layers) = layers {
-            layers.insert(CLAUDE_CODE_KEY.to_string(), paths);
+            layers.insert(author.to_string(), paths);
         }
         Ok(())
     })
+}
+
+/// Every file a layer may be given to, with the layer it has now: those waiting for a mark first,
+/// then by path.
+pub fn files(root: &Path) -> Result<Vec<FileMark>, LayersError> {
+    let marks = read(root)?;
+    let by_folders = marks.claude_code.is_none().then(|| layers_by_folders(root));
+    let by_folder = |path: &str| {
+        let layers = by_folders.as_ref()?;
+        let layer = layers.get(path).copied().unwrap_or(FileLayer::None);
+        Some((layer, MarkedBy::Folder))
+    };
+    let mut files: Vec<FileMark> = candidates(root)
+        .into_iter()
+        .map(|path| {
+            let mark = marks.of(&path).or_else(|| by_folder(&path));
+            FileMark {
+                path,
+                layer: mark.map(|(layer, _)| layer),
+                by: mark.map(|(_, by)| by),
+            }
+        })
+        .collect();
+    files.sort_by_key(|file| file.layer.is_some());
+    Ok(files)
+}
+
+/// The files waiting for a mark, which go to no package; `None` while Claude Code has marked
+/// nothing, and no file waits.
+pub fn unmarked(root: &Path) -> Result<Option<BTreeSet<String>>, LayersError> {
+    let marks = read(root)?;
+    if marks.claude_code.is_none() {
+        return Ok(None);
+    }
+    let mut files = candidates(root);
+    files.retain(|path| marks.of(path).is_none());
+    Ok(Some(files))
+}
+
+pub(crate) fn waits_for_mark(root: &Path, path: &str) -> bool {
+    matches!(unmarked(root), Ok(Some(files)) if files.contains(path))
 }
 
 /// The files a layer may be given to: all the composer packages by folders, and every Markdown
@@ -212,17 +318,45 @@ pub(crate) struct FilesByLayer {
     pub(crate) code: Vec<String>,
 }
 
-/// The project's files by the marks it keeps; `None` without marks that can be read.
+/// The project's files by the marks it keeps; `None` without any, or when they cannot be read. The
+/// person's marks alone go over the folders, so every file they do not name is packaged as before.
 pub(crate) fn files_by_layer(root: &Path) -> Option<FilesByLayer> {
-    let marks = read(root).ok().flatten()?;
-    let mut files = FilesByLayer::default();
+    let marks = read(root).ok()?;
+    let mut layers = match marks.claude_code {
+        Some(_) => BTreeMap::new(),
+        None if marks.person.is_empty() => return None,
+        None => layers_by_folders(root),
+    };
     for path in candidates(root) {
-        match marks.layer_of(&path) {
-            Some(FileLayer::Client) => files.client.push(path),
-            Some(FileLayer::Docs) => files.docs.push(path),
-            Some(FileLayer::Code) => files.code.push(path),
-            Some(FileLayer::None) | None => {}
+        if let Some((layer, _)) = marks.of(&path) {
+            layers.insert(path, layer);
+        }
+    }
+    let mut files = FilesByLayer::default();
+    for (path, layer) in layers {
+        match layer {
+            FileLayer::Client => files.client.push(path),
+            FileLayer::Docs => files.docs.push(path),
+            FileLayer::Code => files.code.push(path),
+            FileLayer::None => {}
         }
     }
     Some(files)
+}
+
+/// Every file packaged by folders, with the layer of its package.
+fn layers_by_folders(root: &Path) -> BTreeMap<String, FileLayer> {
+    let code = code_modules(root)
+        .into_values()
+        .flatten()
+        .map(|path| (path, FileLayer::Code));
+    let documents = catalog_documents(root).into_iter().map(|path| {
+        let layer = if is_client_document(&path) {
+            FileLayer::Client
+        } else {
+            FileLayer::Docs
+        };
+        (path, layer)
+    });
+    code.chain(documents).collect()
 }

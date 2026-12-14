@@ -583,6 +583,123 @@ body {
   color: var(--bad);
 }
 
+/* The settings' «Слои»: a row per file, its layer told by the colour of the choice. */
+.layers-settings {
+  gap: 10px;
+}
+
+.layers-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  font-size: 12.5px;
+  color: var(--fg);
+}
+
+.layers-notice p {
+  margin: 0;
+}
+
+.layers-search {
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+
+.layers-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+}
+
+.layer-row + .layer-row {
+  border-top: 1px solid var(--border);
+}
+
+.layer-file {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.layer-name,
+.layer-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layer-name {
+  font-size: 13px;
+}
+
+.layer-origin {
+  display: flex;
+  font-size: 11.5px;
+  color: var(--fg3);
+}
+
+.layer-author {
+  flex: none;
+  white-space: pre;
+}
+
+.layer-select {
+  --layer: var(--fg3);
+
+  flex: none;
+  width: 126px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--layer) 45%, var(--border));
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--layer);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.layer-select option {
+  color: var(--fg);
+}
+
+.layer-select--client {
+  --layer: var(--client);
+}
+
+.layer-select--docs {
+  --layer: var(--docs);
+}
+
+.layer-select--code {
+  --layer: var(--code);
+}
+
+.layer-select--unmarked {
+  --layer: var(--warn);
+}
+
 /* The settings' «Архив чатов». */
 .archive-list {
   display: flex;
@@ -1184,6 +1301,22 @@ body {
   font-size: 12.5px;
   color: var(--fg3);
   white-space: nowrap;
+}
+
+.knowledge-unmarked {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--warn);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.knowledge-unmarked:hover {
+  background: var(--hover);
 }
 
 @media (max-width: 759px) {

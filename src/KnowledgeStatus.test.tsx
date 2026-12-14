@@ -16,8 +16,9 @@ const fresh = (packages: SyncSummary["packages"]): Status => ({
 
 function renderStatus(status: Status | null) {
   const onAllow = vi.fn();
-  render(<KnowledgeStatus status={status} onAllow={onAllow} onLogin={vi.fn()} />);
-  return { onAllow, user: userEvent.setup() };
+  const onLayers = vi.fn();
+  render(<KnowledgeStatus status={status} onAllow={onAllow} onLogin={vi.fn()} onLayers={onLayers} />);
+  return { onAllow, onLayers, user: userEvent.setup() };
 }
 
 async function openPanel(status: Status) {
@@ -60,6 +61,15 @@ describe("KnowledgeStatus", () => {
     renderStatus({ ...fresh([]), layers });
 
     expect(screen.queryByText(/Заказчик:/)).not.toBeInTheDocument();
+  });
+
+  it("names how many files wait for a layer and leads to the layers", async () => {
+    const reason = "Claude Code не ответил вовремя";
+    const { onLayers, user } = renderStatus({ ...fresh([]), layers: { state: "not_marked", reason }, unmarked_files: 3 });
+
+    await user.click(screen.getByRole("button", { name: "Не размечено файлов: 3" }));
+
+    expect(onLayers).toHaveBeenCalledTimes(1);
   });
 
   it("opens the project settings instead of a panel when nothing is sent", async () => {

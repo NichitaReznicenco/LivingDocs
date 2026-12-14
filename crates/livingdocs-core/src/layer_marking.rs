@@ -1,6 +1,7 @@
 //! Marking the layers: Claude Code reads a mirror of the project without secrets and answers with
 //! rules — a folder or a file and its layer. Nothing it says is trusted: a rule only picks the
-//! layer of files the project offers for marking.
+//! layer of files the project offers for marking. Files that appear later are marked alone, the
+//! marks before them shown as a sample.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::claude_code::ClaudeCodeError;
 use crate::composer::{DEFAULT_MAX_PDF_READING, is_pdf, read_document, read_pdf};
-use crate::layers::{FileLayer, candidates};
+use crate::layers::{self, FileLayer, FileMark, LayersError, candidates};
 use crate::mirror::Mirror;
 
 /// The seam to the model that marks the layers: it reads the files of `mirror` and answers
@@ -35,6 +36,8 @@ pub enum LayerMarkingError {
     MirrorNotBuilt(io::Error),
     #[error("В проекте нет файлов, которым нужен слой")]
     NothingToMark,
+    #[error("{0}")]
+    MarksNotRead(#[from] LayersError),
 }
 
 /// Asks `model` for the layers of the project's files and checks the answer; a file no rule
@@ -45,15 +48,48 @@ pub fn propose(
     model: &dyn LayerModel,
 ) -> Result<BTreeMap<String, FileLayer>, LayerMarkingError> {
     let files = candidates(root);
-    if files.is_empty() {
+    let request = request(&files);
+    marks_by_rules(root, model, &files, &request, files.clone())
+}
+
+/// As `propose`, but only for the files that have appeared since the project was marked: whatever
+/// the rules say of the others is dropped.
+pub fn propose_new(
+    root: &Path,
+    model: &dyn LayerModel,
+) -> Result<BTreeMap<String, FileLayer>, LayerMarkingError> {
+    let (marked, new): (Vec<FileMark>, Vec<FileMark>) = layers::files(root)?
+        .into_iter()
+        .partition(|file| file.layer.is_some());
+    let new: BTreeSet<String> = new.into_iter().map(|file| file.path).collect();
+    let request = new_files_request(&marked, &new);
+    let mut shown = new.clone();
+    shown.extend(
+        marked
+            .into_iter()
+            .map(|file| file.path)
+            .filter(|path| !is_pdf(path)),
+    );
+    marks_by_rules(root, model, &shown, &request, new)
+}
+
+/// Shows `model` the files `shown` and marks `wanted` by its answer.
+fn marks_by_rules(
+    root: &Path,
+    model: &dyn LayerModel,
+    shown: &BTreeSet<String>,
+    request: &str,
+    wanted: BTreeSet<String>,
+) -> Result<BTreeMap<String, FileLayer>, LayerMarkingError> {
+    if wanted.is_empty() {
         return Err(LayerMarkingError::NothingToMark);
     }
     let rules = {
-        let mirror = mirror(root, &files).map_err(LayerMarkingError::MirrorNotBuilt)?;
-        model.rules(mirror.path(), &request(&files))?
+        let mirror = mirror(root, shown).map_err(LayerMarkingError::MirrorNotBuilt)?;
+        model.rules(mirror.path(), request)?
     };
     let rules = checked(rules)?;
-    let marks: BTreeMap<String, FileLayer> = files
+    let marks: BTreeMap<String, FileLayer> = wanted
         .into_iter()
         .filter_map(|file| {
             let layer = layer_by(&rules, &file)?.fitting(&file);
@@ -61,7 +97,7 @@ pub fn propose(
         })
         .collect();
     if marks.is_empty() {
-        return Err(unreadable("ни одно правило не касается файлов проекта".into()).into());
+        return Err(unreadable("ни одно правило не касается нужных файлов".into()).into());
     }
     Ok(marks)
 }
@@ -154,28 +190,86 @@ fn mirror(root: &Path, files: &BTreeSet<String>) -> io::Result<Mirror> {
 const MAX_LISTED_FILES: usize = 2_000;
 
 fn request(files: &BTreeSet<String>) -> String {
-    format!("{TASK}\n\n{}\n", listing(files))
+    format!("{TASK}\n\nФайлы проекта:\n{}\n", listing(files))
+}
+
+fn new_files_request(marked: &[FileMark], new: &BTreeSet<String>) -> String {
+    format!(
+        "{TASK}\n\n{NEW_FILES_TASK}\n\nНынешняя разметка:\n{}\n\nНовые файлы:\n{}\n",
+        sample(marked),
+        listing(new)
+    )
+}
+
+/// The marks the project has: by file, or by folder with the number of files of each layer.
+fn sample(marked: &[FileMark]) -> String {
+    let layers = marked
+        .iter()
+        .filter_map(|file| Some((file.path.as_str(), layer_name(file.layer?))));
+    if marked.len() <= MAX_LISTED_FILES {
+        let lines: Vec<String> = layers
+            .map(|(path, layer)| format!("- {path}: {layer}"))
+            .collect();
+        return lines.join("\n");
+    }
+    let mut folders: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for (path, layer) in layers {
+        let counts = folders.entry(folder_of(path)).or_default();
+        *counts.entry(layer).or_default() += 1;
+    }
+    let lines: Vec<String> = folders
+        .iter()
+        .map(|(folder, counts)| {
+            let counts: Vec<String> = counts
+                .iter()
+                .map(|(layer, count)| format!("{layer} {count}"))
+                .collect();
+            format!("- {folder}: {}", counts.join(", "))
+        })
+        .collect();
+    format!(
+        "(файлов много — папки и число файлов каждого слоя прямо в них)\n{}",
+        lines.join("\n")
+    )
+}
+
+/// As the answer's schema spells it.
+fn layer_name(layer: FileLayer) -> &'static str {
+    match layer {
+        FileLayer::Client => "client",
+        FileLayer::Docs => "docs",
+        FileLayer::Code => "code",
+        FileLayer::None => "none",
+    }
+}
+
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(".", |(folder, _)| folder)
 }
 
 fn listing(files: &BTreeSet<String>) -> String {
     if files.len() <= MAX_LISTED_FILES {
         let lines: Vec<String> = files.iter().map(|file| format!("- {file}")).collect();
-        return format!("Файлы проекта:\n{}", lines.join("\n"));
+        return lines.join("\n");
     }
     let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
     for file in files {
-        let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
-        *folders.entry(folder).or_default() += 1;
+        *folders.entry(folder_of(file)).or_default() += 1;
     }
     let lines: Vec<String> = folders
         .iter()
         .map(|(folder, count)| format!("- {folder}: {count}"))
         .collect();
     format!(
-        "Папки проекта и число файлов прямо в каждой:\n{}",
+        "(файлов много — папки и число файлов прямо в каждой)\n{}",
         lines.join("\n")
     )
 }
+
+const NEW_FILES_TASK: &str = "Проект уже размечен, с тех пор в нём появились новые файлы. Нужны \
+правила только для них: каждый новый файл должен попадать хотя бы под одно, слой прежних файлов \
+правила не изменят. Нынешняя разметка — образец того, что здесь считают каким слоем; часть её \
+поставил человек. Прежних PDF в копии нет.";
 
 const TASK: &str = "В текущей папке — копия проекта. Определи по смыслу, к какому слою относится \
 каждый её файл.
