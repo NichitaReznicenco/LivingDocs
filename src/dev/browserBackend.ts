@@ -15,7 +15,9 @@ import type {
   DocumentView,
   EditProposal,
   EditsWritten,
+  FeedFolder,
   FeedItem,
+  FeedKind,
   FileLayer,
   FileMark,
   InfographicImage,
@@ -406,11 +408,30 @@ const hoursAgo = (hours: number) => Date.now() - hours * 60 * 60 * 1000;
 
 function seededFeed(): MadeItem[] {
   return [
-    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-07-103000.mp4`, made: hoursAgo(50), chat: null, deletable: true },
-    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-08-153000.mp4`, made: hoursAgo(26), chat: null, deletable: true },
-    { kind: "report", path: "docs/mismatches/2026-12-09-0930.md", made: hoursAgo(2), chat: null, deletable: true },
-    { kind: "document", path: "docs/decision.md", made: hoursAgo(1), chat: "1", deletable: false },
+    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-07-103000.mp4`, made: hoursAgo(50), chat: null, deletable: true, size: 27_262_976 },
+    { kind: "video", path: `${MEDIA_DIR}\\video-2026-12-08-153000.mp4`, made: hoursAgo(26), chat: null, deletable: true, size: 31_457_280 },
+    { kind: "podcast", path: `${MEDIA_DIR}\\podcast-2026-12-09-081500.m4a`, made: hoursAgo(3), chat: null, deletable: true, size: 14_889_779 },
+    { kind: "report", path: "docs/mismatches/2026-12-09-0930.md", made: hoursAgo(2), chat: null, deletable: true, size: 18_841 },
+    { kind: "document", path: "docs/decision.md", made: hoursAgo(1), chat: "1", deletable: true, size: 4_301 },
   ];
+}
+
+/** The size a file made in the browser backend gets: something plausible for its kind. */
+const MADE_SIZE: Record<FeedKind, number> = {
+  infographic: 1_468_006,
+  podcast: 15_728_640,
+  video: 27_262_976,
+  report: 12_288,
+  summary: 6_144,
+  document: 3_072,
+};
+
+/** The folder of a path, as the app writes it: the media folder as is, a project folder under the project. */
+function folderOf(root: string, path: string): string {
+  const parts = path.split(/[\\/]/);
+  parts.pop();
+  const folder = parts.join("\\");
+  return /^[A-Za-z]:/.test(folder) ? folder : `${root}\\${folder}`;
 }
 
 /** A file name as the app picks it: the date and the minute, e.g. `2026-12-09-1041`. */
@@ -449,7 +470,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     generating.delete(String(root));
     const moment = new Date();
     const path = `${MEDIA_DIR}\\${kind}-${stamp(moment)}${two(moment.getSeconds())}.${MEDIA_EXT[kind]}`;
-    made(root, { kind, path, chat: null, deletable: true });
+    made(root, { kind, path, chat: null, deletable: true, size: MADE_SIZE[kind] });
     const file = { path, made_at: localRfc3339(moment) };
     return kind === "infographic" ? { ...file, data_url: TINY_PNG } : file;
   }
@@ -675,7 +696,7 @@ export function installBrowserBackend(params: URLSearchParams) {
       const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
       keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
-      made(root, { kind: "summary", path, chat: String(chat), deletable: true });
+      made(root, { kind: "summary", path, chat: String(chat), deletable: true, size: MADE_SIZE.summary });
       return { answer, warnings: [], path };
     },
     draft_document: async ({ path }): Promise<DocumentDraft> => {
@@ -686,7 +707,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     write_draft: ({ root, chat, draft }) => {
       const path = (draft as DocumentDraft).path;
       keep(root, chat, { kind: "document", text: path, citations: [], at: now() });
-      made(root, { kind: "document", path, chat: String(chat), deletable: false });
+      made(root, { kind: "document", path, chat: String(chat), deletable: true, size: MADE_SIZE.document });
       return null;
     },
     write_edits: ({ root, chat, proposal }): EditsWritten => {
@@ -738,6 +759,17 @@ export function installBrowserBackend(params: URLSearchParams) {
         }
       }
       return null;
+    },
+    feed_folder: ({ root, kind, path }): FeedFolder => {
+      if (!feedOf(root).some((one) => one.kind === kind && one.path === path)) {
+        throw { kind: "refused", message: "Этого нет в ленте проекта" };
+      }
+      const folder = folderOf(String(root), String(path));
+      const files = feedOf(root)
+        .filter((one) => folderOf(String(root), one.path) === folder)
+        .map((one) => ({ name: one.path.split(/[\\/]/).pop() ?? one.path, size: one.size }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      return { path: folder, files };
     },
     open_created: ({ path, kind }): DocumentView => ({
       path: String(path),

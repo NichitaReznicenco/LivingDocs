@@ -720,7 +720,8 @@ export type FeedKind = "infographic" | "podcast" | "video" | "report" | "summary
 /**
  * One thing made in the project. `path` is a media file's own path on disk (played through the asset protocol), or
  * the file's path relative to the project; `at` is when it was made (RFC 3339, local time); `chat` is the chat a
- * summary or a document came from while that chat is there; a document is never `deletable`.
+ * summary or a document came from while that chat is there; `size` is the file's length in bytes, left out when it
+ * cannot be read.
  */
 export type FeedItem = {
   kind: FeedKind;
@@ -728,16 +729,28 @@ export type FeedItem = {
   at: string;
   chat: string | null;
   deletable: boolean;
+  size?: number;
 };
+
+/** A plain file of a folder; `size` is left out when it cannot be read. */
+export type FolderFile = { name: string; size?: number };
+
+/** The folder a thing of the feed lies in: its full path and its plain files by name. */
+export type FeedFolder = { path: string; files: FolderFile[] };
 
 /** Everything made in the project, newest first, read anew from disk each time. */
 export function projectFeed(root: string): Promise<FeedItem[]> {
   return invoke<FeedItem[]>("project_feed", { root });
 }
 
-/** Deletes media from the app's data, or a report's or summary's file from the project; a document is refused. */
+/** Deletes media from the app's data, or a report's, summary's or document's file from the project. */
 export function deleteFeedItem(root: string, kind: FeedKind, path: string): Promise<void> {
   return invoke<void>("delete_feed_item", { root, kind, path });
+}
+
+/** The folder of a thing of the feed, refused for anything the feed does not hold. */
+export function feedFolder(root: string, kind: FeedKind, path: string): Promise<FeedFolder> {
+  return invoke<FeedFolder>("feed_folder", { root, kind, path });
 }
 
 /** A summary of the feed, whole; a report is shown by `compareReport`. */

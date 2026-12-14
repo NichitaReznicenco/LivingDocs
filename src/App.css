@@ -1799,6 +1799,7 @@ body {
 .confirm-message {
   margin: 0;
   color: var(--fg2);
+  overflow-wrap: anywhere;
 }
 
 .confirm-actions {
@@ -3760,14 +3761,69 @@ button.tree-open:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.feed-card-delete {
-  width: 32px;
-  height: 32px;
-  margin-right: 2px;
+/* «Показать в папке»: the card's folder by the card, fixed so the scrolling feed never clips it. */
+.feed-folder {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(340px, calc(100vw - 8px));
+  max-height: min(320px, calc(100vh - 8px));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
 }
 
-.feed-card-delete:hover {
-  color: var(--bad);
+/* The folder holds the focus only so Escape reaches it: nothing in it is pressed. */
+.feed-folder:focus {
+  outline: none;
+}
+
+.feed-folder-path {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-folder-files {
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.feed-folder-file {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.feed-folder-file[aria-current="true"] {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.feed-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-folder-size {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* The podcast player: a 540px window in the theme's colours, or collapsed, a 64px bar under the columns. */

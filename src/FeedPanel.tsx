@@ -1,13 +1,15 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { KeyboardEvent, MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
   CreationStage,
+  FeedFolder,
   FeedItem,
   FeedKind,
   MediaKind,
   Provider,
   deleteFeedItem,
   errorMessage,
+  feedFolder,
   generateInfographic,
   generatePodcast,
   generateVideo,
@@ -18,7 +20,9 @@ import {
 } from "./api";
 import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { CardMenu, FolderPeek, Spot } from "./FeedCardMenu";
 import { CreatingCard } from "./CreatingCard";
+import { formatSize } from "./fileSize";
 import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
@@ -159,12 +163,31 @@ function RowAction({ action }: { action: FeedAction }) {
   );
 }
 
-function deleteWarning(item: FeedItem): string {
-  const name = lastSegment(item.path);
-  return isMedia(item.kind)
-    ? `Файл «${name}» будет удалён из данных приложения без возврата.`
-    : `Файл будет удалён из проекта без возврата: ${item.path}.`;
+/** A card's popup: which card, the card's open button to give the focus back to, and where the popup lies. */
+type CardPopup = { item: FeedItem; card: HTMLElement; spot: Spot };
+
+/** A folder shown by its card; `shown` is null until it is read. */
+type FolderPopup = CardPopup & { shown: FeedFolder | null };
+
+const DOCUMENT_NOTE = "Документ — часть проекта: Claude Code и git увидят удаление.";
+const KEYBOARD_MENU_INDENT = 16;
+
+function deleteTitle(item: FeedItem): string {
+  return `Удалить «${lastSegment(item.path)}»?`;
 }
+
+function deleteMessage(item: FeedItem): string {
+  const size = item.size === undefined ? "" : ` (${formatSize(item.size)})`;
+  return `Файл ${item.path}${size} удалится с диска. Отменить нельзя.`;
+}
+
+/** Under the card, a little in from its left: where a popup opened from the keyboard or by the card lies. */
+function underCard(card: HTMLElement): Spot {
+  const rect = card.getBoundingClientRect();
+  return { x: rect.left + KEYBOARD_MENU_INDENT, y: rect.bottom + 4 };
+}
+
+const opensMenu = (event: KeyboardEvent) => (event.key === "F10" && event.shiftKey) || event.key === "ContextMenu";
 
 /**
  * The right column: the actions that make something, and below them everything made in the project by day, read
@@ -217,6 +240,10 @@ export function FeedPanel({
   const [deleting, setDeleting] = useState<FeedItem | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
+  const [menu, setMenu] = useState<CardPopup | null>(null);
+  const [folder, setFolder] = useState<FolderPopup | null>(null);
+  const [folderFailure, setFolderFailure] = useState<string | null>(null);
+  const folderRequests = useRef(0);
   const [playing, setPlaying] = useState<(FeedItem & { kind: MediaKind }) | null>(null);
   const [reading, setReading] = useState<FeedItem | null>(null);
   /** Like `failedAt`, for the summary whose file the panel could not read. */
@@ -240,6 +267,10 @@ export function FeedPanel({
     setItems(NO_ITEMS);
     setLoadFailure(null);
     setDeleteFailure(null);
+    setMenu(null);
+    folderRequests.current += 1;
+    setFolder(null);
+    setFolderFailure(null);
     setReading(null);
     setReadingFailedAt(null);
     setComparing(null);
@@ -362,6 +393,48 @@ export function FeedPanel({
     }
   }
 
+  /** A right click opens the menu at the pointer; a click the keyboard made (at 0, 0) opens it under the card. */
+  function openMenuAtPointer(item: FeedItem, event: MouseEvent<HTMLElement>) {
+    event.preventDefault();
+    const card = event.currentTarget;
+    const byKeyboard = event.clientX === 0 && event.clientY === 0;
+    setMenu({ item, card, spot: byKeyboard ? underCard(card) : { x: event.clientX, y: event.clientY } });
+  }
+
+  function openMenuFromKeyboard(item: FeedItem, event: KeyboardEvent<HTMLElement>) {
+    if (!opensMenu(event)) return;
+    event.preventDefault();
+    setMenu({ item, card: event.currentTarget, spot: underCard(event.currentTarget) });
+  }
+
+  function closeMenu(back: boolean) {
+    if (back) menu?.card.focus();
+    setMenu(null);
+  }
+
+  /** Reads the folder; an answer comes too late once the folder is closed, another opened or the project changed. */
+  function showFolder({ item, card }: CardPopup) {
+    const request = ++folderRequests.current;
+    const current = () => folderRequests.current === request;
+    setFolderFailure(null);
+    setFolder({ item, card, spot: underCard(card), shown: null });
+    feedFolder(requestedRoot, item.kind, item.path)
+      .then((shown) => {
+        if (current()) setFolder((open) => (open === null ? open : { ...open, shown }));
+      })
+      .catch((failure) => {
+        if (!current()) return;
+        setFolder(null);
+        setFolderFailure(errorMessage(failure));
+      });
+  }
+
+  function closeFolder(back: boolean) {
+    folderRequests.current += 1;
+    if (back) folder?.card.focus();
+    setFolder(null);
+  }
+
   async function confirmDelete(item: FeedItem) {
     setDeletingBusy(true);
     setDeleteFailure(null);
@@ -473,6 +546,11 @@ export function FeedPanel({
             {deleteFailure}
           </p>
         )}
+        {folderFailure !== null && (
+          <p role="alert" className="error">
+            {folderFailure}
+          </p>
+        )}
         {quiet && <p className="feed-empty">Здесь появится всё, что вы создадите.</p>}
         {groups.map((group) => (
           <section key={group.title} role="group" aria-label={group.title} className="feed-day">
@@ -490,7 +568,10 @@ export function FeedPanel({
                         type="button"
                         className="feed-card-open"
                         aria-label={`Открыть: ${KIND_NAMES[item.kind]}${name === null ? "" : ` ${name}`}`}
+                        aria-haspopup="menu"
                         onClick={() => openItem(item)}
+                        onContextMenu={(event) => openMenuAtPointer(item, event)}
+                        onKeyDown={(event) => openMenuFromKeyboard(item, event)}
                       >
                         <span className={`feed-icon feed-icon--${item.kind}`}>
                           <FeedIcon kind={item.kind} />
@@ -510,13 +591,6 @@ export function FeedPanel({
                           {item.kind === "podcast" && item.path === playingPodcast && <span className="feed-card-playing">▮▮ играет</span>}
                         </span>
                       </button>
-                      {item.deletable && (
-                        <button type="button" className="icon-button feed-card-delete" aria-label="Удалить" title="Удалить" onClick={() => setDeleting(item)}>
-                          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-                          </svg>
-                        </button>
-                      )}
                     </li>
                   );
                 })}
@@ -525,9 +599,30 @@ export function FeedPanel({
           </section>
         ))}
       </div>
+      {menu && (
+        <CardMenu
+          key={`${menu.item.kind}:${menu.item.path}`}
+          spot={menu.spot}
+          deletable={menu.item.deletable}
+          onShowFolder={() => showFolder(menu)}
+          onDelete={() => setDeleting(menu.item)}
+          onClose={closeMenu}
+        />
+      )}
+      {folder && (
+        <FolderPeek
+          key={`${folder.item.kind}:${folder.item.path}`}
+          spot={folder.spot}
+          current={lastSegment(folder.item.path)}
+          folder={folder.shown}
+          onClose={closeFolder}
+        />
+      )}
       {deleting && (
         <ConfirmDialog
-          message={deleteWarning(deleting)}
+          title={deleteTitle(deleting)}
+          message={deleteMessage(deleting)}
+          note={deleting.kind === "document" ? DOCUMENT_NOTE : undefined}
           confirmLabel="Удалить"
           busy={deletingBusy}
           onConfirm={() => void confirmDelete(deleting)}

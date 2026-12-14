@@ -51,6 +51,13 @@ async function renderShell() {
 const leftPane = () => screen.getByRole("complementary", { name: "Чаты и файлы" });
 const rightPane = () => screen.getByRole("complementary", { name: "Создать" });
 
+/** Deletes a feed card through its menu: a right click, «Удалить», and «Удалить» again in «Удалить «…»?». */
+async function deleteFromFeed(user: ReturnType<typeof userEvent.setup>, card: RegExp) {
+  await user.pointer({ keys: "[MouseRight]", target: await within(rightPane()).findByRole("button", { name: card }) });
+  await user.click(screen.getByRole("menuitem", { name: "Удалить" }));
+  await user.click(within(screen.getByRole("alertdialog", { name: /^Удалить «/ })).getByRole("button", { name: "Удалить" }));
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Профиль и настройки" }));
   return screen.getByRole("dialog", { name: "Профиль и настройки" });
@@ -322,8 +329,7 @@ describe("Shell", () => {
       const chat = within(screen.getByRole("main"));
       expect(await chat.findByRole("button", { name: SUMMARY_FILE })).toBeInTheDocument();
 
-      await user.click(await within(rightPane()).findByRole("button", { name: "Удалить" }));
-      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+      await deleteFromFeed(user, /^Открыть: Сводка/);
 
       expect(await chat.findByText("файл удалён")).toBeInTheDocument();
       expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
@@ -351,8 +357,7 @@ describe("Shell", () => {
       const chat = within(screen.getByRole("main"));
       expect(await chat.findByText("Последний отчёт")).toBeInTheDocument();
 
-      await user.click(await within(rightPane()).findByRole("button", { name: "Удалить" }));
-      await user.click(within(screen.getByRole("alertdialog", { name: "Вы точно уверены?" })).getByRole("button", { name: "Удалить" }));
+      await deleteFromFeed(user, /^Открыть: Сверка/);
 
       await waitFor(() => expect(chat.queryByText("Последний отчёт")).not.toBeInTheDocument());
     });
@@ -1309,6 +1314,28 @@ describe("Shell", () => {
       expect(callsOf(calls, "document_source")).toEqual([{ root: PROJECT, path: "docs/decision.md" }]);
     });
 
+    it("closes the tab of a document deleted in the feed and reads the project's files again", async () => {
+      let gone = false;
+      const calls = mockWindow({
+        project_feed: () => (gone ? [] : [{ ...DECISION, deletable: true }]),
+        document_source: ({ path }) => decisionView(path as string),
+        delete_feed_item: () => {
+          gone = true;
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      await openDecision(user);
+      await within(center()).findByText("Берём Rust.");
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(0));
+      const filesRead = callsOf(calls, "project_files").length;
+
+      await deleteFromFeed(user, /^Открыть: Документ/);
+
+      await waitFor(() => expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument());
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(filesRead));
+    });
+
     it("goes back to the chat with its draft kept, then back to the document as it was (С5е)", async () => {
       const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
@@ -1880,8 +1907,7 @@ describe("Shell", () => {
       await user.click(within(dialog).getByRole("button", { name: "Играть" }));
       await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
 
-      await user.click(within(rightPane()).getByRole("button", { name: "Удалить" }));
-      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
+      await deleteFromFeed(user, /^Открыть: Подкаст/);
 
       await waitFor(() => expect(bar()).not.toBeInTheDocument());
       expect(document.querySelector("audio")).toBeNull();

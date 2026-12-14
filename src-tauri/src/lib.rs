@@ -137,6 +137,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::media_supported,
             commands::project_feed,
             commands::delete_feed_item,
+            commands::feed_folder,
             commands::open_created,
             commands::get_consent,
             commands::set_consent,
