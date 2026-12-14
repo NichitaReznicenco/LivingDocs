@@ -1,8 +1,8 @@
-# NNN: Слои правятся в настройках, новые файлы размечаются сами
+# 087: Слои правятся в настройках, новые файлы размечаются сами
 
 Status: done — 93ff95d на ветке `feat/layers-marked-on-opening`
 Spec: ../specs/agent-layers.md
-Blocked by: NNN-layers-marked-on-opening.md
+Blocked by: 086-layers-marked-on-opening.md
 Touches: core/consent, core/composer, core/auto_sync, tauri/commands, ui/Shell, ui/KnowledgeStatus, ui/SettingsPopover
 Type: AFK
 Triage: ready-for-agent
@@ -81,4 +81,4 @@ Triage: ready-for-agent
 - Документ `.md`, который ждёт разметки (например, только что оформленный), можно открыть, хотя в пакеты он не идёт. В «Файлах проекта» его нет до разметки.
 - Слой «Код» для PDF не предлагается.
 
-**Ревью** (`/code-review medium`): пять находок исправлены, шестая — отдельный тикет `NNN-damaged-settings-replaced-knowingly.md`.
+**Ревью** (`/code-review medium`): пять находок исправлены, шестая — отдельный тикет `088-damaged-settings-replaced-knowingly.md`.

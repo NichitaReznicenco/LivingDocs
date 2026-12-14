@@ -1,13 +1,13 @@
-# NNN: Разрешение не заменяет повреждённый файл настроек молча
+# 088: Разрешение не заменяет повреждённый файл настроек молча
 
 Status: todo
 Spec: ../specs/agent-layers.md
-Blocked by: NNN-layers-settings-and-new-files.md
+Blocked by: 087-layers-settings-and-new-files.md
 Touches: core/consent, core/project_settings, tauri/commands, ui/SettingsPopover, ui/Shell
 Type: AFK
 Triage: ready-for-agent
 
-**Откуда:** ревью тикета `NNN-layers-settings-and-new-files.md`; F-006, REQ-025, сценарий spec С1а.
+**Откуда:** ревью тикета `087-layers-settings-and-new-files.md`; F-006, REQ-025, сценарий spec С1а.
 
 **Проблема:** `.livingdocs.json` повреждён (например, в нём остались метки конфликта слияния), и человек заново включает разрешение. Файл заменяется новым, а прежний остаётся рядом как `.livingdocs.damaged.json`. Вместе с ним перестают действовать слои, поставленные человеком: синхронизация идёт по папкам, и файл, который он отнёс к «вне слоёв», может уйти в блокнот. Окно об этом не говорит.
 

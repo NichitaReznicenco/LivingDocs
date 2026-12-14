@@ -1,6 +1,6 @@
 # Бриф: слои проекта определяет агент (F-006)
 
-- **Status:** sliced — NNN-layers-marked-on-opening.md, NNN-layers-settings-and-new-files.md, NNN-damaged-settings-replaced-knowingly.md; spec утверждена 14.12.2026
+- **Status:** sliced — 086-layers-marked-on-opening.md, 087-layers-settings-and-new-files.md, 088-damaged-settings-replaced-knowingly.md; spec утверждена 14.12.2026
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-006 — REQ-024…027, ACC-15…17
@@ -138,7 +138,7 @@
 
 ## Примечания
 
-- Решение о том, кто размечает и где хранится разметка, — `../adr/NNNN-layers-marked-by-claude-code.md`.
+- Решение о том, кто размечает и где хранится разметка, — `../adr/0011-layers-marked-by-claude-code.md`.
 - Новый термин — **Разметка слоёв** — внесён в `CONTEXT.md`.
 - После реализации — дописать разметку в `docs/architecture.md`.
 
