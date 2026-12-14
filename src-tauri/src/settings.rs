@@ -70,7 +70,16 @@ impl From<StoredSettings> for Settings {
     }
 }
 
+/// A new provider breaks this match, right next to `ProviderChoice::ALL`, until it is listed there.
+const _: fn(ProviderChoice) = |choice| match choice {
+    ProviderChoice::Fake | ProviderChoice::NotebookLm => {}
+};
+
 impl ProviderChoice {
+    /// Every provider: the project's files are theirs alike, so what names a file in one names it
+    /// in all.
+    pub const ALL: [ProviderChoice; 2] = [ProviderChoice::Fake, ProviderChoice::NotebookLm];
+
     /// Stable name for per-provider folders; kept equal to the serde name by a test.
     pub fn key(self) -> &'static str {
         match self {

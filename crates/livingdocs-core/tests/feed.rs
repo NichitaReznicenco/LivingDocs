@@ -9,6 +9,7 @@ use livingdocs_core::discussion::{FileDiscussionStore, read_discussion};
 use livingdocs_core::document::ViewKind;
 use livingdocs_core::feed::{
     FeedFolder, FeedItem, FeedKind, delete_feed_item, feed_folder, open_created, project_feed,
+    rename_feed_item,
 };
 use livingdocs_core::media::MediaStore;
 use livingdocs_core::store_file::project_key_name;
@@ -137,6 +138,26 @@ impl App {
 
     fn delete(&self, kind: FeedKind, path: &str) -> Result<(), SyncError> {
         delete_feed_item(&self.root, &self.media, &self.discussions, kind, path)
+    }
+
+    fn rename(&self, kind: FeedKind, path: &str, name: &str) -> Result<String, SyncError> {
+        rename_feed_item(
+            &self.root,
+            &self.media,
+            &self.discussions,
+            &[&self.discussions],
+            kind,
+            path,
+            name,
+        )
+    }
+
+    fn at_of(&self, path: &str) -> String {
+        self.feed()
+            .into_iter()
+            .find(|item| item.path == path)
+            .map(|item| item.at)
+            .unwrap_or_else(|| panic!("{path} is not in the feed: {:?}", self.shown()))
     }
 
     fn remove(&self, relative: &str) {
@@ -299,6 +320,91 @@ fn a_document_written_twice_is_listed_once_at_its_latest() {
 
     assert_eq!(documents.len(), 1, "{documents:?}");
     assert_eq!(documents[0].at, local("2026-12-09T12:00:00").to_rfc3339());
+}
+
+const RENAMED_SUMMARY: &str = "docs/summaries/Итоги недели.md";
+const RENAMED_REPORT: &str = "docs/mismatches/Аудит.md";
+
+fn item_of(app: &App, path: &str) -> Option<(FeedKind, String, Option<String>)> {
+    app.feed()
+        .into_iter()
+        .find(|item| item.path == path)
+        .map(|item| (item.kind, item.at, item.chat))
+}
+
+#[test]
+fn a_renamed_summary_is_listed_at_the_time_written_in_it_with_its_chat() {
+    let app = app();
+    fs::rename(app.root.join(SUMMARY), app.root.join(RENAMED_SUMMARY)).unwrap();
+    app.write_chats(json!([{
+        "id": "2", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+        "archived": false,
+        "remarks": [remark("summary", "Всё сделано.", "2026-12-09T11:00:00", Some(RENAMED_SUMMARY))]
+    }]));
+
+    assert_eq!(
+        item_of(&app, RENAMED_SUMMARY),
+        Some((
+            FeedKind::Summary,
+            DateTime::parse_from_rfc3339("2026-12-09T11:00:00+02:00")
+                .unwrap()
+                .to_rfc3339(),
+            chat("2")
+        ))
+    );
+}
+
+#[test]
+fn a_renamed_summary_without_its_time_is_listed_at_its_file_time() {
+    let app = app();
+    write(
+        &app.root,
+        RENAMED_SUMMARY,
+        "# Сводка проекта\n\nБез даты.\n",
+    );
+    let modified: DateTime<Local> = fs::metadata(app.root.join(RENAMED_SUMMARY))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .into();
+
+    let (kind, at, _) = item_of(&app, RENAMED_SUMMARY).unwrap();
+
+    assert_eq!(kind, FeedKind::Summary);
+    assert_eq!(at, modified.fixed_offset().to_rfc3339());
+}
+
+#[test]
+fn a_renamed_report_is_listed_at_the_time_its_json_was_started() {
+    let app = app();
+    fs::rename(app.root.join(REPORT), app.root.join(RENAMED_REPORT)).unwrap();
+    write(
+        &app.root,
+        "docs/mismatches/Аудит.json",
+        r#"{"started_at": "2026-12-08T07:45:00+02:00"}"#,
+    );
+
+    assert_eq!(
+        item_of(&app, RENAMED_REPORT),
+        Some((
+            FeedKind::Report,
+            DateTime::parse_from_rfc3339("2026-12-08T07:45:00+02:00")
+                .unwrap()
+                .to_rfc3339(),
+            None
+        ))
+    );
+}
+
+#[test]
+fn markdown_without_its_json_among_reports_is_not_a_report() {
+    let app = app();
+    write(&app.root, "docs/mismatches/README.md", "# Отчёты\n");
+    write(&app.root, "docs/mismatches/Битый.md", "# Отчёт\n");
+    write(&app.root, "docs/mismatches/Битый.json", "{не json");
+
+    assert_eq!(item_of(&app, "docs/mismatches/README.md"), None);
+    assert_eq!(item_of(&app, "docs/mismatches/Битый.md"), None);
 }
 
 #[test]
@@ -506,4 +612,366 @@ fn opening_a_file_that_is_not_a_summary_is_refused() {
     let result = open_created(&app.root, FeedKind::Summary, DECISION);
 
     assert!(matches!(result, Err(SyncError::Refused(_))), "{result:?}");
+}
+
+fn citation_of_report(path: &str) -> serde_json::Value {
+    json!({
+        "number": 1, "package": null, "kind": null, "commit": null, "built_at": null,
+        "cited_text": "пункт 1", "page": null, "report": { "path": path, "lines": null }
+    })
+}
+
+#[test]
+fn renaming_media_renames_its_file_and_keeps_its_time() {
+    let app = app();
+    let video = app.media_path("video-2026-12-08-183000.mp4");
+    let before = app.at_of(&video);
+
+    let renamed = app
+        .rename(FeedKind::Video, &video, "Демо для заказчика")
+        .unwrap();
+
+    assert_eq!(renamed, app.media_path("Демо для заказчика.mp4"));
+    assert!(!Path::new(&video).exists());
+    assert_eq!(fs::read(&renamed).unwrap(), b"video");
+    assert_eq!(app.at_of(&renamed), before);
+}
+
+#[test]
+fn renaming_a_summary_renames_its_file_and_its_chat_follows() {
+    let app = app();
+    // The app writes the name and «Составлена:» from one moment; so does this summary, in the
+    // machine's own zone, whatever it is.
+    let text = format!(
+        "# Сводка проекта\n\n- Составлена: {}\n\nВсё сделано.\n",
+        local("2026-12-09T11:00:00").format("%Y-%m-%d %H:%M %:z")
+    );
+    write(&app.root, SUMMARY, &text);
+    let before = app.at_of(SUMMARY);
+
+    let renamed = app
+        .rename(FeedKind::Summary, SUMMARY, "Итоги недели")
+        .unwrap();
+
+    assert_eq!(renamed, RENAMED_SUMMARY);
+    assert!(!app.root.join(SUMMARY).exists());
+    assert_eq!(
+        fs::read_to_string(app.root.join(RENAMED_SUMMARY)).unwrap(),
+        text
+    );
+    assert_eq!(app.at_of(RENAMED_SUMMARY), before);
+    assert_eq!(
+        item_of(&app, RENAMED_SUMMARY).unwrap().2,
+        chat("2"),
+        "the feed still finds the chat"
+    );
+    let remarks = read_discussion(&app.root, &app.discussions.chat("2"))
+        .unwrap()
+        .remarks;
+    let summary = remarks.last().unwrap();
+    assert_eq!(summary.file.as_deref(), Some(RENAMED_SUMMARY));
+    assert!(!summary.file_deleted);
+}
+
+#[test]
+fn renaming_a_report_renames_both_files_and_summaries_citing_it_follow() {
+    let app = app();
+    write(
+        &app.root,
+        REPORT_JSON,
+        &json!({ "started_at": local("2026-12-09T10:00:00").to_rfc3339() }).to_string(),
+    );
+    let mut summary = remark(
+        "summary",
+        "Сверка нашла [1].",
+        "2026-12-09T11:00:00",
+        Some(SUMMARY),
+    );
+    summary["citations"] = json!([citation_of_report(REPORT)]);
+    app.write_chats(json!([{
+        "id": "2", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+        "archived": false,
+        "remarks": [summary]
+    }]));
+    let before = app.at_of(REPORT);
+
+    let renamed = app.rename(FeedKind::Report, REPORT, "Аудит").unwrap();
+
+    assert_eq!(renamed, RENAMED_REPORT);
+    assert!(!app.root.join(REPORT).exists());
+    assert!(!app.root.join(REPORT_JSON).exists());
+    assert!(app.root.join("docs/mismatches/Аудит.json").is_file());
+    assert_eq!(app.at_of(RENAMED_REPORT), before);
+    let remarks = read_discussion(&app.root, &app.discussions.chat("2"))
+        .unwrap()
+        .remarks;
+    let cited = remarks[0].citations[0].report.as_ref().unwrap();
+    assert_eq!(cited.path, RENAMED_REPORT);
+}
+
+#[test]
+fn renaming_a_document_renames_it_in_its_folder_and_its_chat_follows() {
+    let app = app();
+
+    let renamed = app
+        .rename(FeedKind::Document, DECISION, "Решение по ленте")
+        .unwrap();
+
+    assert_eq!(renamed, "docs/Решение по ленте.md");
+    assert!(!app.root.join(DECISION).exists());
+    assert_eq!(
+        fs::read_to_string(app.root.join(&renamed)).unwrap(),
+        "# Решение\n"
+    );
+    assert_eq!(item_of(&app, &renamed).unwrap().2, chat("1"));
+    let remarks = read_discussion(&app.root, &app.discussions.chat("1"))
+        .unwrap()
+        .remarks;
+    assert_eq!(remarks[1].text, renamed);
+}
+
+#[test]
+fn renaming_to_the_name_it_has_changes_nothing() {
+    let app = app();
+
+    let renamed = app
+        .rename(FeedKind::Summary, SUMMARY, " 2026-12-09-1100 ")
+        .unwrap();
+
+    assert_eq!(renamed, SUMMARY);
+    assert!(app.root.join(SUMMARY).is_file());
+}
+
+#[test]
+fn a_name_that_differs_only_in_case_renames_the_file_itself() {
+    let app = app();
+    write(&app.root, "docs/summaries/Итоги.md", SUMMARY_TEXT);
+
+    let renamed = app
+        .rename(FeedKind::Summary, "docs/summaries/Итоги.md", "ИТОГИ")
+        .unwrap();
+
+    assert_eq!(renamed, "docs/summaries/ИТОГИ.md");
+    assert!(item_of(&app, "docs/summaries/ИТОГИ.md").is_some());
+}
+
+fn refusal(result: Result<String, SyncError>) -> String {
+    match result {
+        Err(SyncError::Refused(message)) => message,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_bad_name_is_refused_with_its_reason_and_touches_nothing() {
+    let app = app();
+    let mut cases: Vec<(String, String)> = vec![
+        (String::new(), "Введите название".to_string()),
+        ("   ".to_string(), "Введите название".to_string()),
+        (
+            "Итоги.".to_string(),
+            "Название не может кончаться точкой".to_string(),
+        ),
+    ];
+    for symbol in ['/', '\\', ':', '*', '?', '"', '«', '»', '<', '>', '|'] {
+        cases.push((
+            format!("Итоги {symbol} неделя"),
+            format!("Название не может содержать {symbol}"),
+        ));
+    }
+
+    for (name, reason) in cases {
+        assert_eq!(
+            refusal(app.rename(FeedKind::Summary, SUMMARY, &name)),
+            reason,
+            "{name:?}"
+        );
+    }
+    assert!(app.root.join(SUMMARY).is_file());
+}
+
+#[test]
+fn a_name_taken_in_the_folder_is_refused_whatever_its_case() {
+    let app = app();
+    write(&app.root, "docs/summaries/Занято.md", "# Другая\n");
+    write(&app.root, "docs/mismatches/Аудит.json", "{}");
+    fs::write(app.media_dir().join("Демо.mp4"), b"other").unwrap();
+    let video = app.media_path("video-2026-12-08-183000.mp4");
+
+    for (kind, path, name, folder) in [
+        (
+            FeedKind::Summary,
+            SUMMARY,
+            "Занято",
+            "docs/summaries".to_string(),
+        ),
+        (
+            FeedKind::Summary,
+            SUMMARY,
+            "занято",
+            "docs/summaries".to_string(),
+        ),
+        (
+            FeedKind::Report,
+            REPORT,
+            "аудит",
+            "docs/mismatches".to_string(),
+        ),
+        (
+            FeedKind::Video,
+            video.as_str(),
+            "Демо",
+            app.media_dir().display().to_string(),
+        ),
+    ] {
+        assert_eq!(
+            refusal(app.rename(kind, path, name)),
+            format!("В {folder} уже есть «{name}» — выберите другое"),
+            "{kind:?} {name}"
+        );
+    }
+    assert!(app.root.join(SUMMARY).is_file());
+    assert!(app.root.join(REPORT).is_file());
+    assert!(app.root.join(REPORT_JSON).is_file());
+    assert_eq!(fs::read(&video).unwrap(), b"video");
+}
+
+#[test]
+fn renaming_what_the_feed_does_not_hold_is_refused_and_touches_nothing() {
+    let app = app();
+
+    for (kind, path) in [
+        (FeedKind::Summary, DECISION),
+        (FeedKind::Document, "CONTEXT.md"),
+        (FeedKind::Report, "docs/mismatches/../decision.md"),
+        (FeedKind::Video, "CONTEXT.md"),
+    ] {
+        assert_eq!(
+            refusal(app.rename(kind, path, "Новое")),
+            "Этого нет в ленте проекта",
+            "{kind:?} {path}"
+        );
+    }
+    assert!(app.root.join("CONTEXT.md").is_file());
+    assert!(app.root.join(DECISION).is_file());
+}
+
+#[test]
+fn renaming_follows_the_chats_of_every_provider() {
+    let app = app();
+    let other_dir = app
+        .discussions_dir
+        .parent()
+        .unwrap()
+        .join("other-discussions");
+    let other = FileDiscussionStore::new(&other_dir);
+    let name = project_key_name(&app.key());
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(
+        other_dir.join(format!("{name}.chats.json")),
+        serde_json::to_string(&json!({ "next_id": 1, "chats": [{
+            "id": "1", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+            "archived": false,
+            "remarks": [remark("summary", "Сводка другого провайдера.", "2026-12-09T11:00:00", Some(SUMMARY))]
+        }] }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let renamed = rename_feed_item(
+        &app.root,
+        &app.media,
+        &app.discussions,
+        &[&app.discussions, &other],
+        FeedKind::Summary,
+        SUMMARY,
+        "Итоги недели",
+    )
+    .unwrap();
+
+    for store in [&app.discussions, &other] {
+        let chat = if std::ptr::eq(store, &other) {
+            "1"
+        } else {
+            "2"
+        };
+        let remarks = read_discussion(&app.root, &store.chat(chat))
+            .unwrap()
+            .remarks;
+        assert_eq!(
+            remarks.last().unwrap().file.as_deref(),
+            Some(renamed.as_str())
+        );
+    }
+}
+
+#[test]
+fn a_report_whose_name_ends_in_md_keeps_its_own_json_when_renamed_and_deleted() {
+    let app = app();
+    let started = json!({ "started_at": local("2026-12-08T07:45:00").to_rfc3339() }).to_string();
+    write(&app.root, "docs/mismatches/Итоги.md.md", "# Отчёт\n");
+    write(&app.root, "docs/mismatches/Итоги.md.json", &started);
+
+    let renamed = app
+        .rename(FeedKind::Report, "docs/mismatches/Итоги.md.md", "Аудит")
+        .unwrap();
+
+    assert_eq!(renamed, RENAMED_REPORT);
+    assert!(app.root.join("docs/mismatches/Аудит.json").is_file());
+    assert!(!app.root.join("docs/mismatches/Итоги.md.json").exists());
+
+    app.rename(FeedKind::Report, RENAMED_REPORT, "Итоги.md")
+        .unwrap();
+    app.delete(FeedKind::Report, "docs/mismatches/Итоги.md.md")
+        .unwrap();
+    assert!(!app.root.join("docs/mismatches/Итоги.md.json").exists());
+}
+
+#[test]
+fn a_report_named_by_its_minute_without_its_json_is_refused_with_its_reason() {
+    let app = app();
+    app.remove(REPORT_JSON);
+
+    assert_eq!(
+        refusal(app.rename(FeedKind::Report, REPORT, "Аудит")),
+        "У сверки нет файла 2026-12-09-1000.json — без него её не переименовать"
+    );
+    assert!(app.root.join(REPORT).is_file());
+}
+
+#[test]
+fn a_renamed_report_is_listed_at_the_minute_it_was_started() {
+    let app = app();
+    fs::rename(app.root.join(REPORT), app.root.join(RENAMED_REPORT)).unwrap();
+    write(
+        &app.root,
+        "docs/mismatches/Аудит.json",
+        r#"{"started_at": "2026-12-08T07:45:31.250+02:00"}"#,
+    );
+
+    assert_eq!(
+        app.at_of(RENAMED_REPORT),
+        DateTime::parse_from_rfc3339("2026-12-08T07:45:00+02:00")
+            .unwrap()
+            .to_rfc3339()
+    );
+}
+
+#[test]
+fn a_document_without_an_extension_is_renamed_as_typed() {
+    let app = app();
+    write(&app.root, "Dockerfile", "FROM rust\n");
+    app.write_chats(json!([{
+        "id": "1", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+        "archived": false,
+        "remarks": [remark("document", "Dockerfile", "2026-12-09T08:00:00", None)]
+    }]));
+
+    let renamed = app
+        .rename(FeedKind::Document, "Dockerfile", "Dockerfile.dev")
+        .unwrap();
+
+    assert_eq!(renamed, "Dockerfile.dev");
+    assert!(app.root.join("Dockerfile.dev").is_file());
+    assert!(!app.root.join("Dockerfile").exists());
 }

@@ -760,6 +760,30 @@ export function installBrowserBackend(params: URLSearchParams) {
       }
       return null;
     },
+    rename_feed_item: ({ root, kind, path, name }) => {
+      const item = feedOf(root).find((one) => one.kind === kind && one.path === path);
+      if (item === undefined) throw { kind: "refused", message: "Этого нет в ленте проекта" };
+      const wanted = String(name).trim();
+      if (wanted === "") throw { kind: "refused", message: "Введите название" };
+      const symbol = [...wanted].find((one) => '/\\:*?"«»<>|'.includes(one));
+      if (symbol !== undefined) throw { kind: "refused", message: `Название не может содержать ${symbol}` };
+      if (wanted.endsWith(".")) throw { kind: "refused", message: "Название не может кончаться точкой" };
+      const folder = folderOf(String(root), item.path);
+      const extension = item.path.slice(item.path.lastIndexOf("."));
+      const renamed = `${item.path.slice(0, Math.max(item.path.lastIndexOf("/"), item.path.lastIndexOf("\\")) + 1)}${wanted}${extension}`;
+      const taken = feedOf(root).some(
+        (one) => one !== item && folderOf(String(root), one.path) === folder && one.path.toLowerCase() === renamed.toLowerCase(),
+      );
+      if (taken) throw { kind: "refused", message: `В ${folder} уже есть «${wanted}» — выберите другое` };
+      for (const chat of chatsOf(root)) {
+        for (const remark of chat.remarks) {
+          if (remark.file === item.path) remark.file = renamed;
+          if (remark.kind === "document" && remark.text === item.path) remark.text = renamed;
+        }
+      }
+      item.path = renamed;
+      return renamed;
+    },
     feed_folder: ({ root, kind, path }): FeedFolder => {
       if (!feedOf(root).some((one) => one.kind === kind && one.path === path)) {
         throw { kind: "refused", message: "Этого нет в ленте проекта" };

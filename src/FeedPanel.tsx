@@ -17,6 +17,7 @@ import {
   mediaGenerating,
   mediaSupported,
   projectFeed,
+  renameFeedItem,
 } from "./api";
 import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -26,6 +27,7 @@ import { formatSize } from "./fileSize";
 import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
+import { RenameDialog } from "./RenameDialog";
 import { ReportDiffView, ReportVerdict } from "./ReportDiffView";
 import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
 import { VideoPlayer } from "./VideoPlayer";
@@ -91,7 +93,18 @@ const KIND_ACTIONS: Record<FeedKind, ActionKind> = {
   document: "doc",
 };
 
+/** The kind as «Переименовать <kind>» names it. */
+const KIND_TO_RENAME: Record<FeedKind, string> = {
+  infographic: "инфографику",
+  podcast: "подкаст",
+  video: "видео",
+  report: "сверку",
+  summary: "сводку",
+  document: "документ",
+};
+
 const NO_ITEMS: FeedItem[] = [];
+const NO_PATHS: string[] = [];
 
 const isMedia = (kind: FeedKind): kind is MediaKind => kind === "infographic" || kind === "podcast" || kind === "video";
 
@@ -208,6 +221,8 @@ export function FeedPanel({
   onDiscuss,
   onShowFile,
   onDeleted,
+  onRenamed,
+  unsavedDocuments = NO_PATHS,
   onOpenDocument,
   onOpenPodcast,
   playingPodcast = null,
@@ -225,6 +240,10 @@ export function FeedPanel({
   onShowFile?: (path: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
+  /** Hears of each thing renamed with its new path, so a tab, the player or a chat holding the old one follows. */
+  onRenamed?: (item: FeedItem, path: string) => void;
+  /** Documents open with an edit not saved yet: they are not renamed until it is saved. */
+  unsavedDocuments?: readonly string[];
   /** Opens a document as a tab beside the chat; the window keeps the tabs. */
   onOpenDocument?: (path: string) => void;
   /** Opens a podcast in the window's player, which lives outside the feed so the sound outlasts it. */
@@ -240,6 +259,9 @@ export function FeedPanel({
   const [deleting, setDeleting] = useState<FeedItem | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<FeedItem | null>(null);
+  const [renamingBusy, setRenamingBusy] = useState(false);
+  const [renameFailure, setRenameFailure] = useState<string | null>(null);
   const [menu, setMenu] = useState<CardPopup | null>(null);
   const [folder, setFolder] = useState<FolderPopup | null>(null);
   const [folderFailure, setFolderFailure] = useState<string | null>(null);
@@ -267,6 +289,7 @@ export function FeedPanel({
     setItems(NO_ITEMS);
     setLoadFailure(null);
     setDeleteFailure(null);
+    setRenaming(null);
     setMenu(null);
     folderRequests.current += 1;
     setFolder(null);
@@ -450,6 +473,35 @@ export function FeedPanel({
     }
   }
 
+  function startRenaming(item: FeedItem) {
+    setRenameFailure(null);
+    setRenaming(item);
+  }
+
+  /**
+   * A refused name keeps the dialog open with the reason; a renamed one closes it, the summary, comparison or media open
+   * on it follow its new path, and the feed reads itself again.
+   */
+  async function confirmRename(item: FeedItem, name: string) {
+    setRenamingBusy(true);
+    setRenameFailure(null);
+    try {
+      const path = await renameFeedItem(requestedRoot, item.kind, item.path, name);
+      const follow = <T extends FeedItem>(open: T | null): T | null =>
+        open !== null && open.kind === item.kind && open.path === item.path ? { ...open, path } : open;
+      setReading(follow);
+      setComparing(follow);
+      setPlaying(follow);
+      setRenaming(null);
+      onRenamed?.(item, path);
+      reread();
+    } catch (failure) {
+      setRenameFailure(errorMessage(failure));
+    } finally {
+      setRenamingBusy(false);
+    }
+  }
+
   const mediaCreating = useMemo(
     (): Creating | null =>
       run.state === "generating" || run.state === "resumed"
@@ -561,13 +613,13 @@ export function FeedPanel({
             {group.cards.length > 0 && (
               <ul className="feed-list">
                 {group.cards.map((item) => {
-                  const name = isMedia(item.kind) ? null : lastSegment(item.path);
+                  const name = lastSegment(item.path);
                   return (
                     <li key={`${item.kind}:${item.path}`} className="feed-card">
                       <button
                         type="button"
                         className="feed-card-open"
-                        aria-label={`Открыть: ${KIND_NAMES[item.kind]}${name === null ? "" : ` ${name}`}`}
+                        aria-label={`Открыть: ${KIND_NAMES[item.kind]} ${name}`}
                         aria-haspopup="menu"
                         onClick={() => openItem(item)}
                         onContextMenu={(event) => openMenuAtPointer(item, event)}
@@ -578,11 +630,9 @@ export function FeedPanel({
                         </span>
                         <span className="feed-card-text">
                           <span className="feed-card-kind">{KIND_NAMES[item.kind]}</span>
-                          {name !== null && (
-                            <span className="feed-card-name" title={item.path}>
-                              {name}
-                            </span>
-                          )}
+                          <span className="feed-card-name" title={item.path}>
+                            {name}
+                          </span>
                         </span>
                         <span className="feed-card-meta">
                           <time className="feed-card-time" dateTime={item.at}>
@@ -605,6 +655,7 @@ export function FeedPanel({
           spot={menu.spot}
           deletable={menu.item.deletable}
           onShowFolder={() => showFolder(menu)}
+          onRename={() => startRenaming(menu.item)}
           onDelete={() => setDeleting(menu.item)}
           onClose={closeMenu}
         />
@@ -627,6 +678,19 @@ export function FeedPanel({
           busy={deletingBusy}
           onConfirm={() => void confirmDelete(deleting)}
           onCancel={() => setDeleting(null)}
+        />
+      )}
+      {renaming && (
+        <RenameDialog
+          key={`${renaming.kind}:${renaming.path}`}
+          kindName={KIND_TO_RENAME[renaming.kind]}
+          path={renaming.path}
+          unsaved={renaming.kind === "document" && unsavedDocuments.includes(renaming.path)}
+          busy={renamingBusy}
+          failure={renameFailure}
+          onRename={(name) => void confirmRename(renaming, name)}
+          onEdit={() => setRenameFailure(null)}
+          onCancel={() => setRenaming(null)}
         />
       )}
       {playing?.kind === "infographic" && (

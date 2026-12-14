@@ -954,6 +954,46 @@ fn media_kept_by_an_earlier_version_is_listed_beside_the_new() {
 }
 
 #[test]
+fn a_renamed_media_file_stays_listed_by_its_extension_at_its_file_time() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let provider = FakeProvider::new();
+    synced(&root, &provider, &app);
+    let key = project_key(&root).unwrap();
+    let made = generate(&app, &root, &provider, MediaKind::Podcast, NOON);
+    let renamed = made.with_file_name("Обзор проекта.m4a");
+    fs::rename(&made, &renamed).unwrap();
+    let folder = app.media.dir(&key);
+    fs::write(folder.join("Схема.png"), b"png").unwrap();
+    fs::write(folder.join("Заметки.txt"), b"not media").unwrap();
+    fs::write(folder.join("Черновик.mp4.part"), b"cut off").unwrap();
+    fs::create_dir(folder.join("Папка.mp4")).unwrap();
+
+    let listed: Vec<(MediaKind, String, SystemTime)> = app
+        .media
+        .list(&key)
+        .into_iter()
+        .map(|media| (media.kind, file_name(&media.path), media.made_at))
+        .collect();
+
+    let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    let mut expected = vec![
+        (
+            MediaKind::Podcast,
+            "Обзор проекта.m4a".to_string(),
+            modified(&renamed),
+        ),
+        (
+            MediaKind::Infographic,
+            "Схема.png".to_string(),
+            modified(&folder.join("Схема.png")),
+        ),
+    ];
+    expected.sort_by_key(|(_, _, made_at)| std::cmp::Reverse(*made_at));
+    assert_eq!(listed, expected);
+}
+
+#[test]
 fn deleting_media_removes_its_file_and_leaves_the_others() {
     let app = app();
     let (_project, root) = project("LivingDocs");

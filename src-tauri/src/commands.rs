@@ -1838,6 +1838,33 @@ impl AppState {
         .map_err(CommandError::from)
     }
 
+    fn rename_feed_item(
+        &self,
+        root: &Path,
+        kind: FeedKind,
+        path: &str,
+        name: &str,
+    ) -> Result<String, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let choice = self.settings().provider();
+        let every: Vec<FileDiscussionStore> = ProviderChoice::ALL
+            .into_iter()
+            .map(|provider| self.discussions_for(provider))
+            .collect();
+        let every_chats: Vec<&FileDiscussionStore> = every.iter().collect();
+        feed::rename_feed_item(
+            root,
+            &self.media_for(choice),
+            &self.discussions_for(choice),
+            &every_chats,
+            kind,
+            path,
+            name,
+        )
+        .map_err(CommandError::from)
+    }
+
     /// Reads only what is on disk, like the feed itself.
     fn feed_folder(
         &self,
@@ -2594,6 +2621,23 @@ pub async fn delete_feed_item(
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         state.delete_feed_item(Path::new(&root), kind, &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Renames the file of one thing of the feed and returns its new path; the chats naming it follow.
+#[tauri::command]
+pub async fn rename_feed_item(
+    root: String,
+    kind: FeedKind,
+    path: String,
+    name: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.rename_feed_item(Path::new(&root), kind, &path, &name)
     })
     .await
     .map_err(CommandError::internal)?
@@ -7175,6 +7219,37 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::Refused);
         assert!(root.join("CONTEXT.md").is_file());
+    }
+
+    #[test]
+    fn rename_feed_item_renames_media_of_the_current_provider_and_tells_its_new_path() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let video = state.video(&root).unwrap();
+
+        let renamed = state
+            .rename_feed_item(&root, FeedKind::Video, &video.path, "Демо")
+            .unwrap();
+
+        assert_eq!(
+            Path::new(&renamed).file_name().unwrap().to_string_lossy(),
+            "Демо.mp4"
+        );
+        assert!(!Path::new(&video.path).exists());
+        assert!(
+            state
+                .project_feed(&root)
+                .unwrap()
+                .iter()
+                .any(|item| item.kind == FeedKind::Video && item.path == renamed)
+        );
+        let error = state
+            .rename_feed_item(&root, FeedKind::Video, &renamed, "  ")
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Refused);
+        assert_eq!(error.message, "Введите название");
     }
 
     #[test]

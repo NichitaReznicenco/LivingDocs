@@ -1,6 +1,7 @@
 //! Media: generates the project's media from its notebook and keeps every file it made, each
-//! named by the time it was asked for: `video-2026-12-09-174712.mp4`. The one file of each kind an
-//! earlier version kept (`video.mp4`) stays among them.
+//! named by the time it was asked for: `video-2026-12-09-174712.mp4`. A file renamed in the feed,
+//! and the one file of each kind an earlier version kept (`video.mp4`), stay among them by their
+//! extension, at the time the file was last written, which a rename keeps.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,9 +115,18 @@ pub struct KeptMedia {
     pub made_at: SystemTime,
 }
 
-/// "video-2026-12-09-174712-2.mp4" → (video, Some((that second, 2))); "video.mp4" → (video,
-/// None); `None` for a name media is not kept under.
+/// "video-2026-12-09-174712-2.mp4" → (video, Some((that second, 2))); "video.mp4" or a name given
+/// on renaming, "Обзор.mp4" → (video, None); `None` for a name without a media extension.
 fn parsed(name: &str) -> Option<(MediaKind, Option<(NaiveDateTime, u32)>)> {
+    named_by_second(name).or_else(|| {
+        MediaKind::ALL.into_iter().find_map(|kind| {
+            let stem = name.strip_suffix(extension(kind))?.strip_suffix('.')?;
+            (!stem.is_empty()).then_some((kind, None))
+        })
+    })
+}
+
+fn named_by_second(name: &str) -> Option<(MediaKind, Option<(NaiveDateTime, u32)>)> {
     MediaKind::ALL.into_iter().find_map(|kind| {
         let rest = name
             .strip_suffix(extension(kind))?

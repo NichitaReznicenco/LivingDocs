@@ -76,6 +76,17 @@ describe("FeedPanel", () => {
     expect(within(earlier).getByText("08.12 12:00")).toBeInTheDocument();
   });
 
+  it("names media by its file under the kind, the full path in the hint, as documents are named", async () => {
+    mockFeed(() => [yesterdayVideo, document_]);
+    renderPanel();
+
+    const card = await screen.findByRole("button", { name: "Открыть: Видео video-2026-12-08-120000.mp4" });
+    const name = within(card).getByText("video-2026-12-08-120000.mp4");
+    expect(name).toHaveClass("feed-card-name");
+    expect(name).toHaveAttribute("title", yesterdayVideo.path);
+    expect(screen.getByRole("button", { name: "Открыть: Документ decision.md" })).toBeInTheDocument();
+  });
+
   it("leaves an empty group out and tells an empty feed what it will hold", async () => {
     mockFeed(() => [yesterdayVideo]);
     const { unmount } = renderPanel();
@@ -128,7 +139,11 @@ describe("FeedPanel", () => {
       fireEvent.contextMenu(card, { clientX: 120, clientY: 80 });
 
       const menu = screen.getByRole("menu", { name: "Действия с карточкой" });
-      expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Показать в папке", "Удалить"]);
+      expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+        "Показать в папке",
+        "Переименовать",
+        "Удалить",
+      ]);
       expect(within(menu).getByRole("menuitem", { name: "Показать в папке" })).toHaveFocus();
     });
 
@@ -141,6 +156,8 @@ describe("FeedPanel", () => {
       card.focus();
       await user.keyboard("{Shift>}{F10}{/Shift}");
       expect(screen.getByRole("menuitem", { name: "Показать в папке" })).toHaveFocus();
+      await user.keyboard("{ArrowDown}");
+      expect(screen.getByRole("menuitem", { name: "Переименовать" })).toHaveFocus();
       await user.keyboard("{ArrowDown}");
       expect(screen.getByRole("menuitem", { name: "Удалить" })).toHaveFocus();
       await user.keyboard("{ArrowDown}");
@@ -197,7 +214,7 @@ describe("FeedPanel", () => {
 
       fireEvent.contextMenu(await screen.findByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" }));
 
-      expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Показать в папке"]);
+      expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Показать в папке", "Переименовать"]);
     });
   });
 
@@ -238,7 +255,7 @@ describe("FeedPanel", () => {
       mockFeed(() => [todayVideo]);
       renderPanel();
 
-      const dialog = await chooseDelete("Открыть: Видео");
+      const dialog = await chooseDelete("Открыть: Видео video-2026-12-09-120000.mp4");
 
       expect(dialog).toHaveAccessibleName("Удалить «video-2026-12-09-120000.mp4»?");
       expect(dialog).toHaveTextContent("Файл C:\\data\\media\\video-2026-12-09-120000.mp4 удалится с диска. Отменить нельзя.");
@@ -281,6 +298,126 @@ describe("FeedPanel", () => {
       await user.click(within(dialog).getByRole("button", { name: "Удалить" }));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Файл занят");
+    });
+  });
+
+  describe("renaming", () => {
+    const podcast: FeedItem = {
+      kind: "podcast",
+      path: "C:\\data\\media\\podcast-2026-12-09-120000.m4a",
+      at: "2026-12-09T12:00:00+02:00",
+      chat: null,
+      deletable: true,
+    };
+    const PODCAST_CARD = "Открыть: Подкаст podcast-2026-12-09-120000.m4a";
+
+    async function chooseRename(card: string) {
+      fireEvent.contextMenu(await screen.findByRole("button", { name: card }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Переименовать" }));
+      return screen.findByRole("dialog", { name: /^Переименовать/ });
+    }
+
+    it("opens with the name without its extension and tells which file is renamed as the name is typed", async () => {
+      mockFeed(() => [podcast]);
+      const user = userEvent.setup();
+      renderPanel();
+
+      const dialog = await chooseRename(PODCAST_CARD);
+
+      expect(dialog).toHaveAccessibleName("Переименовать подкаст");
+      const field = within(dialog).getByRole("textbox", { name: "Название" });
+      expect(field).toHaveValue("podcast-2026-12-09-120000");
+      expect(field).toHaveFocus();
+      expect(dialog).toHaveTextContent("Файл переименуется: C:\\data\\media\\podcast-2026-12-09-120000.m4a");
+      await user.clear(field);
+      await user.type(field, "Обзор проекта");
+      expect(dialog).toHaveTextContent("Файл переименуется: C:\\data\\media\\Обзор проекта.m4a");
+    });
+
+    it("names each kind in the title", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1"), report, document_]);
+      renderPanel();
+
+      for (const [card, title] of [
+        ["Открыть: Сводка 2026-12-09-1041.md", "Переименовать сводку"],
+        ["Открыть: Сверка 2026-12-09-0930.md", "Переименовать сверку"],
+        ["Открыть: Документ decision.md", "Переименовать документ"],
+      ]) {
+        const dialog = await chooseRename(card);
+        expect(dialog).toHaveAccessibleName(title);
+        fireEvent.keyDown(dialog, { key: "Escape" });
+      }
+    });
+
+    it("renames on Enter, tells the window the new path and reads the feed again", async () => {
+      const renamedPath = "C:\\data\\media\\Обзор.m4a";
+      let items: FeedItem[] = [podcast];
+      const calls = mockFeed(() => items, {
+        rename_feed_item: () => {
+          items = [{ ...podcast, path: renamedPath }];
+          return renamedPath;
+        },
+      });
+      const renamed = vi.fn();
+      const user = userEvent.setup();
+      renderPanel({ onRenamed: renamed });
+
+      const dialog = await chooseRename(PODCAST_CARD);
+      const field = within(dialog).getByRole("textbox", { name: "Название" });
+      await user.clear(field);
+      await user.type(field, "Обзор{Enter}");
+
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(callsOf(calls, "rename_feed_item")).toEqual([{ root: ROOT, kind: "podcast", path: podcast.path, name: "Обзор" }]);
+      expect(renamed).toHaveBeenCalledWith(podcast, renamedPath);
+      expect(await screen.findByRole("button", { name: "Открыть: Подкаст Обзор.m4a" })).toBeInTheDocument();
+    });
+
+    it("keeps the dialog and the name typed when the name is refused, the reason in it", async () => {
+      const calls = mockFeed(() => [podcast], {
+        rename_feed_item: () =>
+          Promise.reject({ kind: "refused", message: "В C:\\data\\media уже есть «Обзор» — выберите другое" } satisfies CommandError),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+
+      const dialog = await chooseRename(PODCAST_CARD);
+      const field = within(dialog).getByRole("textbox", { name: "Название" });
+      await user.clear(field);
+      await user.type(field, "Обзор");
+      await user.click(within(dialog).getByRole("button", { name: "Переименовать" }));
+
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("В C:\\data\\media уже есть «Обзор» — выберите другое");
+      expect(field).toHaveValue("Обзор");
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(callsOf(calls, "rename_feed_item")).toHaveLength(1);
+    });
+
+    it("cancels on Escape without renaming, and gives focus back to the card", async () => {
+      const calls = mockFeed(() => [podcast]);
+      const user = userEvent.setup();
+      renderPanel();
+
+      const dialog = await chooseRename(PODCAST_CARD);
+      await user.type(within(dialog).getByRole("textbox", { name: "Название" }), "x");
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(callsOf(calls, "rename_feed_item")).toHaveLength(0);
+      expect(screen.getByRole("button", { name: PODCAST_CARD })).toHaveFocus();
+    });
+
+    it("asks to save a document's unsaved edit first and does not rename it", async () => {
+      const calls = mockFeed(() => [document_]);
+      const user = userEvent.setup();
+      renderPanel({ unsavedDocuments: [document_.path] });
+
+      const dialog = await chooseRename("Открыть: Документ decision.md");
+
+      expect(dialog).toHaveTextContent("Сохраните правку документа, прежде чем переименовать");
+      expect(within(dialog).getByRole("button", { name: "Переименовать" })).toBeDisabled();
+      await user.type(within(dialog).getByRole("textbox", { name: "Название" }), "{Enter}");
+      expect(callsOf(calls, "rename_feed_item")).toHaveLength(0);
     });
   });
 
@@ -439,6 +576,33 @@ describe("FeedPanel", () => {
       await user.click(within(panel).getByRole("button", { name: "Показать в дереве" }));
 
       expect(onShowFile).toHaveBeenCalledWith(SUMMARY_FILE);
+    });
+
+    it("follows its summary renamed from the card's menu while it is open", async () => {
+      const RENAMED = "docs/summaries/Итоги.md";
+      let items = [summary(SUMMARY_FILE, "7")];
+      mockFeed(() => items, {
+        open_created: ({ path }) => summaryView(path as string),
+        rename_feed_item: () => {
+          items = [summary(RENAMED, "7")];
+          return RENAMED;
+        },
+      });
+      const onShowFile = vi.fn();
+      const user = userEvent.setup();
+      renderPanel({ onShowFile });
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
+      const panel = await screen.findByRole("dialog", { name: "Сводка" });
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: /^Открыть: Сводка/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Переименовать" }));
+      const field = within(screen.getByRole("dialog", { name: "Переименовать сводку" })).getByRole("textbox", { name: "Название" });
+      await user.clear(field);
+      await user.type(field, "Итоги{Enter}");
+
+      expect(await within(panel).findByText(RENAMED)).toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Показать в дереве" }));
+      expect(onShowFile).toHaveBeenCalledWith(RENAMED);
     });
 
     const unread: CommandError = { kind: "refused", message: `${SUMMARY_FILE} не прочитан: файл не найден` };
@@ -846,13 +1010,18 @@ describe("FeedPanel", () => {
       expect(within(card).getByText("шаг 2 из 3 · генерация")).toBeInTheDocument();
       expect(within(card).getByText("0:42")).toBeInTheDocument();
       expect(card).toHaveAttribute("title", "обычно 5–15 минут");
-      const segments = card.querySelectorAll(".feed-creating-step");
-      expect(segments).toHaveLength(3);
-      expect([...segments].map((segment) => segment.className)).toEqual([
-        "feed-creating-step is-done",
-        "feed-creating-step is-current",
-        "feed-creating-step",
+      const ring = within(card).getByRole("progressbar", { name: "Этап создания" });
+      expect(ring).toHaveAttribute("aria-valuemin", "1");
+      expect(ring).toHaveAttribute("aria-valuemax", "3");
+      expect(ring).toHaveAttribute("aria-valuenow", "2");
+      expect(ring).toHaveAttribute("aria-valuetext", "генерация");
+      const arcs = ring.querySelectorAll(".stage-arc");
+      expect([...arcs].map((arc) => arc.getAttribute("class"))).toEqual([
+        "stage-arc is-done",
+        "stage-arc is-current",
+        "stage-arc",
       ]);
+      expect(card.querySelector(".feed-creating-step")).toBeNull();
       expect(screen.getByRole("button", { name: "Подкаст" })).toBeDisabled();
       expect(callsOf(calls, "video")).toEqual([{ root: ROOT }]);
 
@@ -861,6 +1030,12 @@ describe("FeedPanel", () => {
         vi.advanceTimersByTime(1_100);
       });
       expect(within(card).getByText("шаг 3 из 3 · сохранение")).toBeInTheDocument();
+      expect(ring).toHaveAttribute("aria-valuenow", "3");
+      expect([...ring.querySelectorAll(".stage-arc")].map((arc) => arc.getAttribute("class"))).toEqual([
+        "stage-arc is-done",
+        "stage-arc is-done",
+        "stage-arc is-current",
+      ]);
 
       generating = null;
       await act(async () => release({ path: "C:\\data\\video.mp4", made_at: "2026-12-09T15:00:00+02:00" }));
@@ -876,7 +1051,15 @@ describe("FeedPanel", () => {
 
       await user.click(await screen.findByRole("button", { name: "Видео" }));
 
-      expect(within(screen.getByRole("status")).getByText("шаг 1 из 3 · отправка")).toBeInTheDocument();
+      const card = screen.getByRole("status");
+      expect(within(card).getByText("шаг 1 из 3 · отправка")).toBeInTheDocument();
+      const ring = within(card).getByRole("progressbar", { name: "Этап создания" });
+      expect(ring).toHaveAttribute("aria-valuetext", "отправка");
+      expect([...ring.querySelectorAll(".stage-arc")].map((arc) => arc.getAttribute("class"))).toEqual([
+        "stage-arc is-current",
+        "stage-arc",
+        "stage-arc",
+      ]);
     });
 
     it("names the kinds in full for those who hear the short buttons", async () => {
@@ -913,7 +1096,7 @@ describe("FeedPanel", () => {
 
       const iconOf = (root: Element) => root.querySelector("svg path")?.getAttribute("d");
       const tile = await screen.findByRole("button", { name: "Видео" });
-      const card = await screen.findByRole("button", { name: "Открыть: Видео" });
+      const card = await screen.findByRole("button", { name: "Открыть: Видео v.mp4" });
       expect(iconOf(card)).toBe(iconOf(tile));
       expect(card.querySelector(".feed-icon")).toHaveClass("feed-icon--video");
     });
