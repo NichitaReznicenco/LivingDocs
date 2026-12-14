@@ -1,4 +1,5 @@
-//! Code files of a repository, grouped into modules for code packages.
+//! Code files of a repository, grouped into modules for code packages, and the walk that finds
+//! the files a layer may be given to.
 //!
 //! The walk honours `.gitignore` without running git, never follows links, and keeps only
 //! source files from an extension allowlist; lock files, test fixtures and the top-level
@@ -9,7 +10,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
+
+use crate::composer::{is_markdown_file, is_pdf};
 
 pub(crate) const CODE_EXTENSIONS: &[&str] = &[
     "rs", "ts", "tsx", "js", "jsx", "py", "cs", "java", "go", "kt", "vue", "svelte", "css", "toml",
@@ -31,8 +34,12 @@ pub const ROOT_MODULE: &str = "корень";
 
 /// Module name → its code files relative to `repo` (with `/`), modules and files sorted.
 pub fn code_modules(repo: &Path) -> BTreeMap<String, Vec<String>> {
+    by_module(code_files(repo))
+}
+
+pub(crate) fn by_module(files: Vec<String>) -> BTreeMap<String, Vec<String>> {
     let mut modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for relative in code_files(repo) {
+    for relative in files {
         modules
             .entry(module_of(&relative))
             .or_default()
@@ -50,40 +57,74 @@ const MAX_WALKED_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 16;
 
 fn code_files(repo: &Path) -> Vec<String> {
-    let walker = WalkBuilder::new(repo)
+    let outside_docs =
+        |entry: &DirEntry| entry.depth() != TOP_LEVEL || entry.file_name() != DOCS_DIR;
+    walked(repo, outside_docs)
+        .filter(|(kind, relative)| {
+            (kind.is_file() || is_file_link(kind)) && is_code(file_name(relative))
+        })
+        .map(|(_, relative)| relative)
+        .collect()
+}
+
+/// Every Markdown file, PDF and code file of the repository, `docs` included; nothing hidden
+/// and no link.
+pub(crate) fn files_of_any_layer(repo: &Path) -> Vec<String> {
+    let visible = |entry: &DirEntry| !is_hidden_name(&entry.file_name().to_string_lossy());
+    walked(repo, visible)
+        .filter(|(kind, relative)| kind.is_file() && is_of_any_layer(file_name(relative)))
+        .map(|(_, relative)| relative)
+        .collect()
+}
+
+/// Whether a file of this name may be given a layer, wherever it lies.
+pub(crate) fn is_of_any_layer(name: &str) -> bool {
+    !is_hidden_name(name) && (is_markdown_file(name) || is_pdf(name) || is_code(name))
+}
+
+pub(crate) fn is_hidden_name(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+/// The entries of the repository with their paths relative to it, skipping what git ignores,
+/// generated folders and the folders `enter` refuses.
+fn walked(
+    repo: &Path,
+    enter: impl Fn(&DirEntry) -> bool + Send + Sync + 'static,
+) -> impl Iterator<Item = (fs::FileType, String)> {
+    let root = repo.to_path_buf();
+    WalkBuilder::new(repo)
         .hidden(false)
         .parents(false)
         .git_global(false)
         .require_git(false)
         .follow_links(false)
         .max_depth(Some(MAX_DEPTH))
-        .filter_entry(|entry| {
+        .filter_entry(move |entry| {
             if entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
                 return true;
             }
             let name = entry.file_name().to_string_lossy();
-            let documentation = entry.depth() == TOP_LEVEL && name == DOCS_DIR;
-            !documentation && !SKIPPED_DIRS.contains(&name.as_ref())
+            !SKIPPED_DIRS.contains(&name.as_ref()) && enter(entry)
         })
-        .build();
-    walker
+        .build()
         .take(MAX_WALKED_ENTRIES)
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_some_and(|kind| kind.is_file() || is_file_link(&kind))
-        })
-        .filter_map(|entry| {
-            let relative = entry.path().strip_prefix(repo).ok()?;
-            let relative = relative
+        .filter_map(move |entry| {
+            let relative = entry
+                .path()
+                .strip_prefix(&root)
+                .ok()?
                 .components()
                 .map(|part| part.as_os_str().to_str())
                 .collect::<Option<Vec<_>>>()?
                 .join("/");
-            is_code(&relative).then_some(relative)
+            Some((entry.file_type()?, relative))
         })
-        .collect()
+}
+
+fn file_name(relative: &str) -> &str {
+    relative.rsplit('/').next().unwrap_or(relative)
 }
 
 /// A link to a file, told by the link's own kind and never by its target: a target on another
@@ -100,9 +141,8 @@ fn is_file_link(kind: &fs::FileType) -> bool {
     kind.is_symlink()
 }
 
-fn is_code(relative: &str) -> bool {
-    let name = relative.rsplit('/').next().unwrap_or(relative);
-    if name.starts_with('.') || is_lock_file(name) {
+pub(crate) fn is_code(name: &str) -> bool {
+    if is_hidden_name(name) || is_lock_file(name) {
         return false;
     }
     name.rsplit_once('.')

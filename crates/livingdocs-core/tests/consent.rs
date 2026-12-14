@@ -170,9 +170,9 @@ fn mark_written_twice_is_an_error_instead_of_the_last_one_winning() {
 }
 
 #[test]
-fn file_too_large_to_be_a_consent_is_an_error() {
+fn a_file_of_more_than_four_mebibytes_is_an_error() {
     let (_dir, root) = project();
-    let padding = "x".repeat(70 * 1024);
+    let padding = "x".repeat(4 * 1024 * 1024);
     fs::write(
         root.join(".livingdocs.json"),
         format!(r#"{{ "notebook_upload": true, "padding": "{padding}" }}"#),

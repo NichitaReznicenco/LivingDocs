@@ -320,6 +320,42 @@ fn citation_of_a_client_document_is_of_the_client_kind() {
 }
 
 #[test]
+fn citation_of_a_pdf_marked_as_technical_documentation_names_its_file_and_page() {
+    let provider = FakeProvider::new();
+    let (_project, root) = project_root();
+    fs::create_dir_all(root.join("manuals")).unwrap();
+    fs::write(
+        root.join("manuals/reports.pdf"),
+        pdf_fixture("cyrillic-two-pages.pdf"),
+    )
+    .unwrap();
+    fs::write(
+        root.join(".livingdocs.json"),
+        r#"{ "layers": { "claude_code": { "docs": ["manuals/reports.pdf"] } } }"#,
+    )
+    .unwrap();
+    let (_app, store) = app_store();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let answer = ask_project(
+        &root,
+        "На каком языке пишется отчёт о несоответствиях?",
+        &provider,
+        &store,
+    )
+    .unwrap();
+
+    let pages: Vec<_> = answer.citations.iter().map(|c| c.page.clone()).collect();
+    assert_eq!(
+        pages,
+        [Some(CitedPage {
+            path: "manuals/reports.pdf".into(),
+            page: 2,
+        })]
+    );
+}
+
+#[test]
 fn citation_of_a_client_pdf_names_its_file_and_page_and_one_of_markdown_none() {
     let provider = FakeProvider::new();
     let (_project, root) = project_root();
