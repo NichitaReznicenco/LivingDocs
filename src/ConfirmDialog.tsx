@@ -1,18 +1,23 @@
 import { useEffect, useId, useRef } from "react";
 
 /**
- * «Вы точно уверены?» over the window before something that cannot be undone. Focus starts on «Отмена»;
- * Escape and a click on the backdrop cancel; focus goes back where it was.
+ * «Вы точно уверены?» (or another `title`) over the window before something that cannot be undone; `note` is a second
+ * line under the message. Focus starts on «Отмена»; Escape and a click on the backdrop cancel; focus goes back where it
+ * was.
  */
 export function ConfirmDialog({
+  title = "Вы точно уверены?",
   message,
+  note,
   confirmLabel,
   cancelLabel = "Отмена",
   busy = false,
   onConfirm,
   onCancel,
 }: {
+  title?: string;
   message: string;
+  note?: string;
   confirmLabel: string;
   cancelLabel?: string;
   busy?: boolean;
@@ -21,6 +26,7 @@ export function ConfirmDialog({
 }) {
   const titleId = useId();
   const messageId = useId();
+  const noteId = useId();
   const cancelButton = useRef<HTMLButtonElement>(null);
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
@@ -40,13 +46,24 @@ export function ConfirmDialog({
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}>
-      <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId} className="modal confirm">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={note === undefined ? messageId : `${messageId} ${noteId}`}
+        className="modal confirm"
+      >
         <h2 id={titleId} className="confirm-title">
-          Вы точно уверены?
+          {title}
         </h2>
         <p id={messageId} className="confirm-message">
           {message}
         </p>
+        {note !== undefined && (
+          <p id={noteId} className="confirm-message">
+            {note}
+          </p>
+        )}
         <div className="confirm-actions">
           <button ref={cancelButton} type="button" className="button-quiet" onClick={onCancel}>
             {cancelLabel}

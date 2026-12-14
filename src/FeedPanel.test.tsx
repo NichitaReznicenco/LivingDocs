@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, DocumentView, FeedItem, MediaFile, MediaGenerating, ReportComparison } from "./api";
+import type { CommandError, DocumentView, FeedFolder, FeedItem, MediaFile, MediaGenerating, ReportComparison } from "./api";
 import type { ActionSet, Creating } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { Call, callsOf, mockWindow } from "./test-backend";
@@ -30,7 +30,7 @@ const document_: FeedItem = {
   path: "docs/decision.md",
   at: "2026-12-09T08:15:00+02:00",
   chat: "1",
-  deletable: false,
+  deletable: true,
 };
 const todayVideo = video("C:\\data\\media\\video-2026-12-09-120000.mp4", "2026-12-09T12:00:00+02:00");
 const yesterdayVideo = video("C:\\data\\media\\video-2026-12-08-120000.mp4", "2026-12-08T12:00:00+02:00");
@@ -116,9 +116,100 @@ describe("FeedPanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  describe("the card's menu", () => {
+    const SUMMARY_CARD = "Открыть: Сводка 2026-12-09-1041.md";
+
+    it("opens on a right click with «Показать в папке» and «Удалить», the first in focus, and leaves no bin on the card", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1")]);
+      renderPanel();
+
+      const card = await screen.findByRole("button", { name: SUMMARY_CARD });
+      expect(screen.queryByRole("button", { name: "Удалить" })).not.toBeInTheDocument();
+      fireEvent.contextMenu(card, { clientX: 120, clientY: 80 });
+
+      const menu = screen.getByRole("menu", { name: "Действия с карточкой" });
+      expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Показать в папке", "Удалить"]);
+      expect(within(menu).getByRole("menuitem", { name: "Показать в папке" })).toHaveFocus();
+    });
+
+    it("opens from the keyboard, walks with the arrows and closes on Escape back to the card", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1")]);
+      const user = userEvent.setup();
+      renderPanel();
+      const card = await screen.findByRole("button", { name: SUMMARY_CARD });
+
+      card.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      expect(screen.getByRole("menuitem", { name: "Показать в папке" })).toHaveFocus();
+      await user.keyboard("{ArrowDown}");
+      expect(screen.getByRole("menuitem", { name: "Удалить" })).toHaveFocus();
+      await user.keyboard("{ArrowDown}");
+      expect(screen.getByRole("menuitem", { name: "Показать в папке" })).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(card).toHaveFocus();
+
+      await user.keyboard("{ContextMenu}");
+      expect(screen.getByRole("menu", { name: "Действия с карточкой" })).toBeInTheDocument();
+    });
+
+    it("closes on a click outside", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1")]);
+      const user = userEvent.setup();
+      renderPanel();
+      fireEvent.contextMenu(await screen.findByRole("button", { name: SUMMARY_CARD }));
+      expect(screen.getByRole("menu", { name: "Действия с карточкой" })).toBeInTheDocument();
+
+      await user.click(screen.getByRole("group", { name: "Сегодня" }));
+
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    it("keeps its Escape to itself: an open summary stays open", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1"), report], {
+        open_created: ({ path }) => viewOf(path as string),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await screen.findByRole("button", { name: SUMMARY_CARD }));
+      await screen.findByRole("dialog", { name: "Сводка" });
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" }));
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Сводка" })).toBeInTheDocument();
+    });
+
+    it("turns away the window's own menu over its items", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1")]);
+      renderPanel();
+      fireEvent.contextMenu(await screen.findByRole("button", { name: SUMMARY_CARD }));
+
+      const shown = fireEvent.contextMenu(screen.getByRole("menuitem", { name: "Показать в папке" }));
+
+      expect(shown).toBe(false);
+    });
+
+    it("has no «Удалить» for what the app may not delete", async () => {
+      mockFeed(() => [{ ...report, deletable: false }]);
+      renderPanel();
+
+      fireEvent.contextMenu(await screen.findByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" }));
+
+      expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Показать в папке"]);
+    });
+  });
+
   describe("deleting", () => {
-    it("asks first and warns that a summary's file leaves the project, then deletes it and reads the feed again", async () => {
-      let items = [summary("docs/summaries/2026-12-09-1041.md", "1")];
+    async function chooseDelete(card: string) {
+      fireEvent.contextMenu(await screen.findByRole("button", { name: card }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Удалить" }));
+      return screen.findByRole("alertdialog");
+    }
+
+    it("names the file, its path and size, then deletes it and reads the feed again", async () => {
+      let items: FeedItem[] = [{ ...summary("docs/summaries/2026-12-09-1041.md", "1"), size: 1_468_006 }];
       const calls = mockFeed(() => items, {
         delete_feed_item: () => {
           items = [];
@@ -128,10 +219,10 @@ describe("FeedPanel", () => {
       const user = userEvent.setup();
       renderPanel();
 
-      await user.click(await screen.findByRole("button", { name: "Удалить" }));
-      const dialog = await screen.findByRole("alertdialog");
-      expect(dialog).toHaveTextContent("Вы точно уверены?");
-      expect(dialog).toHaveTextContent("Файл будет удалён из проекта");
+      const dialog = await chooseDelete("Открыть: Сводка 2026-12-09-1041.md");
+      expect(dialog).toHaveAccessibleName("Удалить «2026-12-09-1041.md»?");
+      expect(dialog).toHaveTextContent("Файл docs/summaries/2026-12-09-1041.md (1,4 МБ) удалится с диска. Отменить нельзя.");
+      expect(dialog).not.toHaveTextContent("Claude Code");
       expect(callsOf(calls, "delete_feed_item")).toHaveLength(0);
 
       await user.click(within(dialog).getByRole("button", { name: "Удалить" }));
@@ -143,34 +234,40 @@ describe("FeedPanel", () => {
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
 
-    it("tells a media file leaves the app's data", async () => {
+    it("leaves the size out when the feed could not read it", async () => {
       mockFeed(() => [todayVideo]);
+      renderPanel();
+
+      const dialog = await chooseDelete("Открыть: Видео");
+
+      expect(dialog).toHaveAccessibleName("Удалить «video-2026-12-09-120000.mp4»?");
+      expect(dialog).toHaveTextContent("Файл C:\\data\\media\\video-2026-12-09-120000.mp4 удалится с диска. Отменить нельзя.");
+    });
+
+    it("warns that a document is part of the project, and deletes it", async () => {
+      const calls = mockFeed(() => [{ ...document_, size: 980 * 1024 }], { delete_feed_item: () => null });
       const user = userEvent.setup();
       renderPanel();
 
-      await user.click(await screen.findByRole("button", { name: "Удалить" }));
+      const dialog = await chooseDelete("Открыть: Документ decision.md");
+      expect(dialog).toHaveTextContent("Файл docs/decision.md (980 КБ) удалится с диска. Отменить нельзя.");
+      expect(dialog).toHaveTextContent("Документ — часть проекта: Claude Code и git увидят удаление.");
+      await user.click(within(dialog).getByRole("button", { name: "Удалить" }));
 
-      expect(await screen.findByRole("alertdialog")).toHaveTextContent("данных приложения");
+      await vi.waitFor(() => expect(callsOf(calls, "delete_feed_item")).toEqual([{ root: ROOT, kind: "document", path: "docs/decision.md" }]));
     });
 
-    it("does not delete when the person cancels", async () => {
+    it("does not delete when the person cancels, and gives focus back to the card", async () => {
       const calls = mockFeed(() => [report]);
       const user = userEvent.setup();
       renderPanel();
 
-      await user.click(await screen.findByRole("button", { name: "Удалить" }));
-      await user.click(await screen.findByRole("button", { name: "Отмена" }));
+      await chooseDelete("Открыть: Сверка 2026-12-09-0930.md");
+      await user.click(screen.getByRole("button", { name: "Отмена" }));
 
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
       expect(callsOf(calls, "delete_feed_item")).toHaveLength(0);
-    });
-
-    it("has no «Удалить» on a document", async () => {
-      mockFeed(() => [document_]);
-      renderPanel();
-
-      await screen.findByText("decision.md");
-      expect(screen.queryByRole("button", { name: "Удалить" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" })).toHaveFocus();
     });
 
     it("shows a refused delete as an alert", async () => {
@@ -180,10 +277,108 @@ describe("FeedPanel", () => {
       const user = userEvent.setup();
       renderPanel();
 
-      await user.click(await screen.findByRole("button", { name: "Удалить" }));
-      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Удалить" }));
+      const dialog = await chooseDelete("Открыть: Сверка 2026-12-09-0930.md");
+      await user.click(within(dialog).getByRole("button", { name: "Удалить" }));
 
       expect(await screen.findByRole("alert")).toHaveTextContent("Файл занят");
+    });
+  });
+
+  describe("the folder", () => {
+    const FOLDER: FeedFolder = {
+      path: "D:\\LivingDocs\\docs\\summaries",
+      files: [
+        { name: "2026-12-08-0900.md", size: 2048 },
+        { name: "2026-12-09-1041.md", size: 1_468_006 },
+        { name: "locked.md" },
+      ],
+    };
+
+    it("shows the folder's path and files with sizes, the card's own marked", async () => {
+      const calls = mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1")], { feed_folder: () => FOLDER });
+      renderPanel();
+
+      fireEvent.contextMenu(await screen.findByRole("button", { name: "Открыть: Сводка 2026-12-09-1041.md" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Показать в папке" }));
+
+      const folder = await screen.findByRole("dialog", { name: "Папка" });
+      expect(folder).toHaveTextContent("D:\\LivingDocs\\docs\\summaries");
+      const rows = within(folder).getAllByRole("listitem");
+      expect(rows.map((row) => row.textContent)).toEqual(["2026-12-08-0900.md2,0 КБ", "2026-12-09-1041.md1,4 МБ", "locked.md"]);
+      expect(rows[1]).toHaveAttribute("aria-current", "true");
+      expect(rows[0]).not.toHaveAttribute("aria-current");
+      expect(callsOf(calls, "feed_folder")).toEqual([{ root: ROOT, kind: "summary", path: "docs/summaries/2026-12-09-1041.md" }]);
+    });
+
+    it("closes on Escape back to the card, and on a click outside", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1")], { feed_folder: () => FOLDER });
+      const user = userEvent.setup();
+      renderPanel();
+      const card = await screen.findByRole("button", { name: "Открыть: Сводка 2026-12-09-1041.md" });
+
+      fireEvent.contextMenu(card);
+      await user.click(screen.getByRole("menuitem", { name: "Показать в папке" }));
+      await screen.findByRole("dialog", { name: "Папка" });
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Папка" })).not.toBeInTheDocument();
+      expect(card).toHaveFocus();
+
+      fireEvent.contextMenu(card);
+      await user.click(screen.getByRole("menuitem", { name: "Показать в папке" }));
+      await screen.findByRole("dialog", { name: "Папка" });
+      await user.click(screen.getByRole("group", { name: "Сегодня" }));
+      expect(screen.queryByRole("dialog", { name: "Папка" })).not.toBeInTheDocument();
+    });
+
+    it("keeps Escape from an open summary", async () => {
+      mockFeed(() => [summary("docs/summaries/2026-12-09-1041.md", "1"), report], {
+        open_created: ({ path }) => viewOf(path as string),
+        feed_folder: () => FOLDER,
+      });
+      const user = userEvent.setup();
+      renderPanel();
+      await user.click(await screen.findByRole("button", { name: "Открыть: Сводка 2026-12-09-1041.md" }));
+      await screen.findByRole("dialog", { name: "Сводка" });
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" }));
+      await user.click(screen.getByRole("menuitem", { name: "Показать в папке" }));
+      await screen.findByRole("dialog", { name: "Папка" });
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("dialog", { name: "Папка" })).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Сводка" })).toBeInTheDocument();
+    });
+
+    it("drops a failure of a folder already closed", async () => {
+      let refuse: (error: CommandError) => void = () => {};
+      mockFeed(() => [report], {
+        feed_folder: () =>
+          new Promise((_, reject) => {
+            refuse = reject;
+          }),
+      });
+      const user = userEvent.setup();
+      renderPanel();
+      fireEvent.contextMenu(await screen.findByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" }));
+      await user.click(screen.getByRole("menuitem", { name: "Показать в папке" }));
+      await screen.findByRole("dialog", { name: "Папка" });
+      await user.keyboard("{Escape}");
+
+      await act(async () => refuse({ kind: "refused", message: "Этого нет в ленте проекта" }));
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("shows a refused folder as an alert", async () => {
+      mockFeed(() => [report], {
+        feed_folder: () => Promise.reject({ kind: "refused", message: "Этого нет в ленте проекта" } satisfies CommandError),
+      });
+      renderPanel();
+
+      fireEvent.contextMenu(await screen.findByRole("button", { name: "Открыть: Сверка 2026-12-09-0930.md" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Показать в папке" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Этого нет в ленте проекта");
     });
   });
 

@@ -25,7 +25,7 @@ use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_layer_model::FakeLayerModel;
 use livingdocs_core::fake_provider::FakeProvider;
-use livingdocs_core::feed::{self, FeedItem, FeedKind};
+use livingdocs_core::feed::{self, FeedFolder, FeedItem, FeedKind};
 use livingdocs_core::git;
 use livingdocs_core::keepalive::{self, KeepAliveStep};
 use livingdocs_core::layer_marking::{self, LayerModel};
@@ -1828,8 +1828,32 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let choice = self.settings().provider();
-        feed::delete_feed_item(root, &self.media_for(choice), kind, path)
-            .map_err(CommandError::from)
+        feed::delete_feed_item(
+            root,
+            &self.media_for(choice),
+            &self.discussions_for(choice),
+            kind,
+            path,
+        )
+        .map_err(CommandError::from)
+    }
+
+    /// Reads only what is on disk, like the feed itself.
+    fn feed_folder(
+        &self,
+        root: &Path,
+        kind: FeedKind,
+        path: &str,
+    ) -> Result<FeedFolder, CommandError> {
+        let choice = self.settings().provider();
+        feed::feed_folder(
+            root,
+            &self.media_for(choice),
+            &self.discussions_for(choice),
+            kind,
+            path,
+        )
+        .map_err(CommandError::from)
     }
 
     fn media_supported(&self) -> bool {
@@ -2544,8 +2568,22 @@ pub async fn project_feed(
         .map_err(CommandError::internal)?
 }
 
-/// Deletes one thing of the feed: media from the app's data, a report or a summary from the
-/// project; a document is refused.
+/// The folder a thing of the feed lies in, with its files and their sizes.
+#[tauri::command]
+pub async fn feed_folder(
+    root: String,
+    kind: FeedKind,
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<FeedFolder, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.feed_folder(Path::new(&root), kind, &path))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// Deletes one thing of the feed: media from the app's data, a report, a summary or a document
+/// from the project.
 #[tauri::command]
 pub async fn delete_feed_item(
     root: String,
@@ -7103,9 +7141,10 @@ mod tests {
             .expect("the summary is saved in a file");
 
         let feed = serde_json::to_value(state.project_feed(&root).unwrap()).unwrap();
+        let size = fs::metadata(root.join(&path)).unwrap().len();
         assert_eq!(
             feed[0],
-            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": chat, "deletable": true })
+            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": chat, "deletable": true, "size": size })
         );
         state
             .delete_feed_item(&root, FeedKind::Summary, &path)
@@ -7125,7 +7164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_is_refused_by_the_feed_delete_command() {
+    fn a_document_the_feed_does_not_hold_is_refused_by_the_delete_command() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
@@ -7136,5 +7175,30 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::Refused);
         assert!(root.join("CONTEXT.md").is_file());
+    }
+
+    #[test]
+    fn the_folder_of_a_summary_in_the_feed_is_listed_with_sizes() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let path = state
+            .summarize_project(&root, &chat)
+            .unwrap()
+            .path
+            .expect("the summary is saved in a file");
+
+        let folder = state.feed_folder(&root, FeedKind::Summary, &path).unwrap();
+
+        let name = Path::new(&path).file_name().unwrap().to_str().unwrap();
+        let size = fs::metadata(root.join(&path)).unwrap().len();
+        let listed = folder.files.iter().find(|file| file.name == name);
+        assert_eq!(listed.map(|file| file.size), Some(Some(size)), "{folder:?}");
+        let error = state
+            .feed_folder(&root, FeedKind::Summary, "CONTEXT.md")
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Refused);
     }
 }

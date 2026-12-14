@@ -1182,6 +1182,11 @@ export function Shell() {
               onDeleted={(item) => {
                 if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
                 if (item.kind === "podcast") podcast.forget(item.path);
+                if (item.kind === "document") {
+                  markDirty(item.path, false);
+                  documents.close(item.path);
+                  setFilesRefresh((current) => current + 1);
+                }
               }}
               onOpenDocument={documents.open}
               onOpenPodcast={podcast.open}

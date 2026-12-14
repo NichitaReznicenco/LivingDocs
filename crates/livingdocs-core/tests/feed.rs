@@ -7,7 +7,9 @@ use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
 use common::write;
 use livingdocs_core::discussion::{FileDiscussionStore, read_discussion};
 use livingdocs_core::document::ViewKind;
-use livingdocs_core::feed::{FeedItem, FeedKind, delete_feed_item, open_created, project_feed};
+use livingdocs_core::feed::{
+    FeedFolder, FeedItem, FeedKind, delete_feed_item, feed_folder, open_created, project_feed,
+};
 use livingdocs_core::media::MediaStore;
 use livingdocs_core::store_file::project_key_name;
 use livingdocs_core::sync::{SyncError, project_key};
@@ -134,7 +136,7 @@ impl App {
     }
 
     fn delete(&self, kind: FeedKind, path: &str) -> Result<(), SyncError> {
-        delete_feed_item(&self.root, &self.media, kind, path)
+        delete_feed_item(&self.root, &self.media, &self.discussions, kind, path)
     }
 
     fn remove(&self, relative: &str) {
@@ -161,20 +163,91 @@ fn the_feed_gathers_media_reports_summaries_and_documents_of_every_chat_newest_f
                 None,
                 true
             ),
-            (FeedKind::Document, DECISION.to_string(), chat("1"), false),
+            (FeedKind::Document, DECISION.to_string(), chat("1"), true),
             (
                 FeedKind::Video,
                 app.media_path("video-2026-12-08-183000.mp4"),
                 None,
                 true
             ),
-            (FeedKind::Document, ADR.to_string(), chat("2"), false),
+            (FeedKind::Document, ADR.to_string(), chat("2"), true),
         ]
     );
     let times: Vec<String> = app.feed().into_iter().map(|item| item.at).collect();
     assert_eq!(times[0], local("2026-12-09T11:00:00").to_rfc3339());
     assert_eq!(times[1], local("2026-12-09T10:00:00").to_rfc3339());
     assert_eq!(times[4], local("2026-12-08T18:30:00").to_rfc3339());
+}
+
+#[test]
+fn every_item_of_the_feed_carries_its_size_in_bytes() {
+    let app = app();
+
+    let sizes: Vec<(FeedKind, serde_json::Value)> = app
+        .feed()
+        .into_iter()
+        .map(|item| {
+            (
+                item.kind,
+                serde_json::to_value(&item).unwrap()["size"].clone(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        sizes,
+        vec![
+            (FeedKind::Summary, json!(SUMMARY_TEXT.len())),
+            (FeedKind::Report, json!("# Отчёт о несоответствиях\n".len())),
+            (FeedKind::Podcast, json!(7)),
+            (FeedKind::Document, json!("# Решение\n".len())),
+            (FeedKind::Video, json!(5)),
+            (FeedKind::Document, json!("# ADR\n".len())),
+        ]
+    );
+}
+
+#[cfg(windows)]
+fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
+}
+
+#[cfg(unix)]
+fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// The feed never reaches a file through a link, so no size or deletion ever touches a target: a
+/// link to a share would make Windows log in there.
+#[test]
+fn a_document_reached_through_a_link_is_left_out_of_the_feed() {
+    let app = app();
+    let link = "docs/linked.md";
+    if let Err(error) = symlink_file(&app.root.join(DECISION), &app.root.join(link)) {
+        eprintln!("skipped: no link could be made here: {error}");
+        return;
+    }
+    app.write_chats(json!([{
+        "id": "1", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+        "archived": false,
+        "remarks": [remark("document", link, "2026-12-09T08:00:00", None)]
+    }]));
+
+    assert!(app.feed().iter().all(|item| item.path != link));
+}
+
+#[test]
+fn an_item_of_unknown_size_is_sent_without_one() {
+    let item = FeedItem {
+        kind: FeedKind::Video,
+        path: "video.mp4".to_string(),
+        at: local("2026-12-09T08:00:00").to_rfc3339(),
+        chat: None,
+        deletable: true,
+        size: None,
+    };
+
+    assert_eq!(serde_json::to_value(&item).unwrap().get("size"), None);
 }
 
 #[test]
@@ -266,13 +339,39 @@ fn deleting_media_removes_its_file_from_the_app_data() {
 }
 
 #[test]
-fn a_document_is_not_deleted_from_the_feed() {
+fn a_document_of_the_feed_is_deleted_from_the_project() {
     let app = app();
 
-    let result = app.delete(FeedKind::Document, DECISION);
+    app.delete(FeedKind::Document, DECISION).unwrap();
 
-    assert!(matches!(result, Err(SyncError::Refused(_))), "{result:?}");
-    assert!(app.root.join(DECISION).is_file());
+    assert!(!app.root.join(DECISION).exists());
+    assert!(app.feed().iter().all(|item| item.path != DECISION));
+    assert!(app.root.join(ADR).is_file());
+}
+
+#[test]
+fn a_document_the_feed_does_not_hold_or_outside_the_project_is_refused() {
+    let app = app();
+    let outside = app.root.parent().unwrap().join("outside.md");
+    fs::write(&outside, "# Чужой файл\n").unwrap();
+    app.write_chats(json!([{
+        "id": "1", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+        "archived": false,
+        "remarks": [
+            remark("document", DECISION, "2026-12-09T08:00:00", None),
+            remark("document", "../outside.md", "2026-12-09T08:01:00", None),
+        ]
+    }]));
+
+    for path in ["CONTEXT.md", "docs/../CONTEXT.md", "../outside.md"] {
+        let result = app.delete(FeedKind::Document, path);
+        assert!(
+            matches!(result, Err(SyncError::Refused(_))),
+            "{path}: {result:?}"
+        );
+    }
+    assert!(app.root.join("CONTEXT.md").is_file());
+    assert!(outside.is_file());
 }
 
 #[test]
@@ -294,6 +393,89 @@ fn deleting_what_the_feed_does_not_hold_is_refused_and_touches_nothing() {
     }
     assert!(app.root.join("CONTEXT.md").is_file());
     assert!(app.root.join(DECISION).is_file());
+}
+
+fn folder_of(app: &App, kind: FeedKind, path: &str) -> Result<FeedFolder, SyncError> {
+    feed_folder(&app.root, &app.media, &app.discussions, kind, path)
+}
+
+fn files_of(folder: &FeedFolder) -> Vec<(&str, Option<u64>)> {
+    folder
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.size))
+        .collect()
+}
+
+#[test]
+fn the_folder_of_an_item_lists_its_plain_files_with_sizes_by_name() {
+    let app = app();
+    write(&app.root, "docs/summaries/notes.txt", "abc");
+    write(
+        &app.root,
+        "docs/summaries/old/2026-12-01-0900.md",
+        "# Старая\n",
+    );
+
+    let summaries = folder_of(&app, FeedKind::Summary, SUMMARY).unwrap();
+    let podcast = app.media_path("podcast-2026-12-09-090000.m4a");
+    let media = folder_of(&app, FeedKind::Podcast, &podcast).unwrap();
+
+    assert_eq!(
+        summaries.path,
+        app.root
+            .join("docs")
+            .join("summaries")
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        files_of(&summaries),
+        vec![
+            ("2026-12-09-1100.md", Some(SUMMARY_TEXT.len() as u64)),
+            ("notes.txt", Some(3)),
+        ]
+    );
+    assert_eq!(media.path, app.media_dir().display().to_string());
+    assert_eq!(
+        files_of(&media),
+        vec![
+            ("podcast-2026-12-09-090000.m4a", Some(7)),
+            ("video-2026-12-08-183000.mp4", Some(5)),
+        ]
+    );
+}
+
+#[test]
+fn the_folder_of_what_the_feed_does_not_hold_is_refused() {
+    let app = app();
+
+    for (kind, path) in [
+        (FeedKind::Summary, DECISION),
+        (FeedKind::Document, "CONTEXT.md"),
+        (FeedKind::Video, "CONTEXT.md"),
+    ] {
+        let result = folder_of(&app, kind, path);
+        assert!(
+            matches!(result, Err(SyncError::Refused(_))),
+            "{kind:?} {path}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn the_folder_of_a_document_named_out_of_the_project_is_refused() {
+    let app = app();
+    fs::write(app.root.parent().unwrap().join("outside.md"), "# Чужой\n").unwrap();
+    app.write_chats(json!([{
+        "id": "1", "title": null, "created_at": local("2026-12-07T09:00:00").to_rfc3339(),
+        "archived": false,
+        "remarks": [remark("document", "../outside.md", "2026-12-09T08:00:00", None)]
+    }]));
+
+    let result = folder_of(&app, FeedKind::Document, "../outside.md");
+
+    assert!(matches!(result, Err(SyncError::Refused(_))), "{result:?}");
 }
 
 #[test]
