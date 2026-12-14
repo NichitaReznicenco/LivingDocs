@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use crate::code_files::{CODE_EXTENSIONS, SKIPPED_DIRS};
+use crate::code_files::{CODE_EXTENSIONS, SKIPPED_DIRS, is_hidden_name, is_of_any_layer};
+use crate::layers::{FileLayer, may_be_marked};
+use crate::project_settings::SETTINGS_FILE;
 
 /// Files stay unchanged this long before a sync: an editor or Claude Code saving file after
 /// file brings one sync, not one per file.
@@ -66,8 +68,9 @@ const FLAT_DOC_DIRS: &[&str] = &["adr", "specs", "issues"];
 const JOURNAL_DIR: &str = "journal";
 const CLIENT_DIR: &str = "client";
 
-/// Which changed paths may change a package: the composer's catalog and code files, minus what
-/// the root `.gitignore` ignores. Generated folders (`target`, `node_modules` …) never count.
+/// Which changed paths may change a package: the composer's catalog, code files, the files a
+/// layer may be given to and the project's settings with the marks, minus what the root
+/// `.gitignore` ignores. Generated folders (`target`, `node_modules` …) never count.
 /// Nested `.gitignore` files are not read: a change they would hide costs one cheap sync, since
 /// unchanged packages are not uploaded again.
 pub struct WatchScope {
@@ -92,10 +95,11 @@ impl WatchScope {
         let Some(parts) = normal_parts(relative) else {
             return false;
         };
-        if is_git_ref(&parts) {
+        if is_git_ref(&parts) || parts == [SETTINGS_FILE] {
             return true;
         }
-        self.kept(relative, &parts) && (is_document(&parts) || is_code(&parts))
+        self.kept(relative, &parts)
+            && (is_document(&parts) || is_code(&parts) || is_layer_candidate(&parts))
     }
 
     /// A removed or renamed folder is reported once, not file by file: any folder the packages
@@ -149,6 +153,13 @@ fn is_document(parts: &[&str]) -> bool {
     }
 }
 
+/// What the app writes itself (reports, summaries) is no candidate, so it starts no sync.
+fn is_layer_candidate(parts: &[&str]) -> bool {
+    !parts.iter().any(|part| is_hidden_name(part))
+        && is_of_any_layer(parts[parts.len() - 1])
+        && may_be_marked(&parts.join("/"))
+}
+
 fn is_code(parts: &[&str]) -> bool {
     if parts[0] == DOCS_DIR {
         return false;
@@ -156,4 +167,16 @@ fn is_code(parts: &[&str]) -> bool {
     let name = parts[parts.len() - 1];
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| CODE_EXTENSIONS.contains(&extension))
+}
+
+/// The layer of a file by its folder, as the composer packages a project without marks. `path` is
+/// relative to the project, with `/`.
+pub(crate) fn folder_layer(path: &str) -> FileLayer {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [DOCS_DIR, CLIENT_DIR, _, ..] if is_document(&parts) => FileLayer::Client,
+        _ if is_document(&parts) => FileLayer::Docs,
+        _ if is_code(&parts) => FileLayer::Code,
+        _ => FileLayer::None,
+    }
 }

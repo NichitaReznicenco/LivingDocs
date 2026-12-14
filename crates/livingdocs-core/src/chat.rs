@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::citing;
 use crate::document::{self, Catalog};
 use crate::manifest::{FileManifestStore, Manifest};
-use crate::package::PackageKind;
+use crate::package::{PackageKind, may_hold_pdfs};
 use crate::provider::{NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
@@ -228,18 +228,20 @@ pub(crate) fn package_sources(manifest: &Manifest) -> Vec<SourceId> {
         .collect()
 }
 
-/// Composes the catalog only when the answer cites the client's documentation, the one package
-/// with PDFs; a quote that cannot be found leaves the citation without a page, never the answer
+/// Composes the catalog only when the answer cites a package that may hold PDFs; a quote that cannot be found leaves the citation without a page, never the answer
 /// without citations.
 fn with_pdf_pages(root: &Path, mut citations: Vec<Citation>) -> Vec<Citation> {
-    let of_client = |citation: &Citation| citation.kind == Some(PackageKind::Client);
-    if !citations.iter().any(of_client) {
+    let maybe_of_pdf = |citation: &Citation| citation.package.as_deref().is_some_and(may_hold_pdfs);
+    if !citations.iter().any(maybe_of_pdf) {
         return citations;
     }
     let Ok(catalog) = Catalog::load(root) else {
         return citations;
     };
-    for citation in citations.iter_mut().filter(|citation| of_client(citation)) {
+    for citation in citations
+        .iter_mut()
+        .filter(|citation| maybe_of_pdf(citation))
+    {
         let Some(package) = citation.package.as_deref() else {
             continue;
         };

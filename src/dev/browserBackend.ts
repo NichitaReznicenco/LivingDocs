@@ -16,6 +16,8 @@ import type {
   EditProposal,
   EditsWritten,
   FeedItem,
+  FileLayer,
+  FileMark,
   InfographicImage,
   KnowledgeStatus,
   MediaFile,
@@ -125,7 +127,8 @@ function demoComparison(path: string): ReportComparison {
 /**
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
  * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given` (the notebook's),
- * `claude=unasked|refused|given`, `sync=fail`. Imported by `main.tsx` only under `import.meta.env.DEV`.
+ * `claude=unasked|refused|given`, `sync=fail`, `layers=unmarked` (marked on opening, once Claude Code may read the
+ * project), `layers=waiting` (marked, but two new files could not be until «Повторить»). Imported by `main.tsx` only under `import.meta.env.DEV`.
  */
 
 const ROOT = "D:\\demo\\LivingDocs";
@@ -476,7 +479,45 @@ export function installBrowserBackend(params: URLSearchParams) {
   const editModelConsent = (root: string) =>
     editConsents.get(root) ?? consentFrom(params.get("claude"), { allowed: false, answered: false, problem: null });
 
+  const marked = new Map<string, number>();
+
+  const waitsForLayers = params.get("layers") === "waiting";
+  let layerFiles: FileMark[] = [
+    { path: "docs/client/brief.md", layer: "client", by: "claude_code" },
+    { path: "docs/decision.md", layer: "docs", by: "claude_code" },
+    { path: "docs/tz.md", layer: "client", by: "person" },
+    { path: "letters/2026/contract.pdf", layer: "client", by: "claude_code" },
+    { path: "LICENSE.md", layer: "none", by: "claude_code" },
+    { path: "src/main.rs", layer: "code", by: "claude_code" },
+  ];
+  if (waitsForLayers) {
+    layerFiles = [
+      { path: "notes/call.md", layer: null, by: null },
+      { path: "notes/letter.md", layer: null, by: null },
+      ...layerFiles,
+    ];
+  }
+  const unmarkedFiles = () => layerFiles.filter((file) => file.layer === null).length;
+
+  /** The marking starts on the first status asked once Claude Code may run, and takes as long as a sync. */
   function status(root: string): KnowledgeStatus {
+    if (waitsForLayers && unmarkedFiles() > 0) {
+      const layers = { state: "not_marked", reason: "Claude Code не ответил вовремя" } as const;
+      return { ...syncStatus(root), layers, unmarked_files: unmarkedFiles() };
+    }
+    if (params.get("layers") !== "unmarked") return syncStatus(root);
+    const allowed = settings.mode === "test" || editModelConsent(root);
+    if (allowed !== true && !allowed.answered) return { ...syncStatus(root), layers: { state: "needs_consent" } };
+    if (allowed !== true && !allowed.allowed) {
+      return { ...syncStatus(root), layers: { state: "not_marked", reason: "Отправка в Claude Code не разрешена" } };
+    }
+    const startedAt = marked.get(root) ?? Date.now();
+    marked.set(root, startedAt);
+    if (Date.now() - startedAt < SYNC_MS) return { state: "marking", summary: null, error: null, finished_at: null };
+    return { ...syncStatus(root), layers: { state: "marked", client: 4, docs: 12, code: 40 } };
+  }
+
+  function syncStatus(root: string): KnowledgeStatus {
     if (settings.mode === "normal" && !notebookConsent(root).allowed) {
       return { state: "not_sent", summary: null, error: null, finished_at: null };
     }
@@ -564,6 +605,15 @@ export function installBrowserBackend(params: URLSearchParams) {
       return status(root as string);
     },
     knowledge_status: ({ root }) => status(root as string),
+    project_layers: () => layerFiles,
+    set_file_layer: ({ path, layer }) => {
+      layerFiles = layerFiles.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file));
+      return layerFiles;
+    },
+    mark_layers_again: () => {
+      layerFiles = layerFiles.map((file) => (file.layer === null ? { ...file, layer: "client", by: "claude_code" } : file));
+      return null;
+    },
     accounts,
     check_login: () =>
       settings.mode === "test" ? { state: "not_needed" } : { state: "signed_in", email: "demo@example.com" },

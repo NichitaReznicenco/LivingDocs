@@ -1194,6 +1194,76 @@ describe("Shell", () => {
       expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true }]);
     });
 
+    it("names both purposes and the subscription's limit in the question", async () => {
+      mockUnasked();
+      const { user } = await renderShell();
+      await screen.findByText("Почему ядро на Rust?");
+
+      await user.click(editsButton());
+
+      const card = screen.getByRole("dialog", { name: "Разрешить Claude Code читать проект?" });
+      expect(card).toHaveAccessibleDescription(/размечает слои.*правки.*лимит вашей подписки/s);
+    });
+
+    describe("for the layers of a project not marked yet", () => {
+      function mockUnmarked(allowedNotebook = GIVEN) {
+        let consent = UNASKED;
+        const status = (): KnowledgeStatus =>
+          consent.allowed
+            ? { ...FRESH, layers: { state: "marked", client: 2, docs: 5, code: 9 } }
+            : { ...FRESH, layers: { state: "needs_consent" } };
+        return mockWindow({
+          get_settings: () => REAL_SETTINGS,
+          get_consent: () => allowedNotebook,
+          get_edit_model_consent: () => consent,
+          set_edit_model_consent: ({ allowed }) => (consent = { allowed: allowed as boolean, answered: true, problem: null }),
+          open_project: status,
+          knowledge_status: status,
+        });
+      }
+
+      it("asks by itself on opening and shows the layers once allowed", async () => {
+        const calls = mockUnmarked();
+        const { user } = await renderShell();
+
+        const card = await screen.findByRole("dialog", { name: "Разрешить Claude Code читать проект?" });
+        await user.click(within(card).getByRole("button", { name: "Разрешить и продолжить" }));
+
+        expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true }]);
+        await waitFor(() => expect(card).not.toBeInTheDocument());
+        expect(await screen.findByText("Заказчик: 2, техдок: 5, код: 9", {}, WINDOW_READY)).toBeInTheDocument();
+      });
+
+      it("asks no more once refused", async () => {
+        const calls = mockUnmarked();
+        const { user } = await renderShell();
+
+        await user.click(await screen.findByRole("button", { name: "Не сейчас" }));
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: false }]);
+      });
+    });
+
+    it("leads from the files waiting for a layer to «Слои» in the settings", async () => {
+      const waiting: KnowledgeStatus = { ...FRESH, unmarked_files: 2 };
+      mockWindow({ open_project: () => waiting, knowledge_status: () => waiting });
+      const { user } = await renderShell();
+
+      await user.click(await screen.findByRole("button", { name: "Не размечено файлов: 2" }, WINDOW_READY));
+
+      expect(screen.getByRole("tab", { name: "Слои" })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("holds the analysis while the layers are being marked", async () => {
+      const marking: KnowledgeStatus = { ...FRESH, state: "marking" };
+      mockWindow({ open_project: () => marking, knowledge_status: () => marking });
+      render(<Shell />);
+      await screen.findByRole("button", { name: "Размечаю слои…" }, WINDOW_READY);
+
+      expect(await within(rightPane()).findByRole("button", { name: "Сверка" }, WINDOW_READY)).toBeDisabled();
+    });
+
     it("keeps «Не сейчас» as a refusal and does not ask again", async () => {
       const calls = mockUnasked();
       const { user } = await renderShell();

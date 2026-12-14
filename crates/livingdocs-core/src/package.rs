@@ -12,6 +12,10 @@ pub const CODE_PACKAGE_PREFIX: &str = "Код: ";
 /// The package of the client's documentation; its parts add ` (часть i из n)`.
 pub const CLIENT_PACKAGE_NAME: &str = "Документация заказчика";
 
+/// The package of the technical documentation that lies in none of the usual folders, made only
+/// when the layers are marked; named in parts as the client's.
+pub const TECH_DOCS_PACKAGE_NAME: &str = "Техническая документация";
+
 /// Every journal package is named `История разработки <YYYY-MM>`.
 pub const HISTORY_NAME: &str = "История разработки";
 
@@ -33,16 +37,25 @@ impl PackageKind {
     pub fn of(package: &str) -> Self {
         if package.starts_with(CODE_PACKAGE_PREFIX) {
             Self::Code
-        } else if package == CLIENT_PACKAGE_NAME
-            || package
-                .strip_prefix(CLIENT_PACKAGE_NAME)
-                .is_some_and(|rest| rest.starts_with(PART_SUFFIX_START))
-        {
+        } else if is_whole_or_part(package, CLIENT_PACKAGE_NAME) {
             Self::Client
         } else {
             Self::Docs
         }
     }
+}
+
+/// Whether PDFs may lie in a package of this name, beside its text files.
+pub(crate) fn may_hold_pdfs(package: &str) -> bool {
+    [CLIENT_PACKAGE_NAME, TECH_DOCS_PACKAGE_NAME]
+        .iter()
+        .any(|name| is_whole_or_part(package, name))
+}
+
+fn is_whole_or_part(package: &str, name: &str) -> bool {
+    package
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(PART_SUFFIX_START))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

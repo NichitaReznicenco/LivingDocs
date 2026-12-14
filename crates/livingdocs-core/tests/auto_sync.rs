@@ -163,6 +163,32 @@ fn documents_and_code_of_the_packages_are_watched() {
 }
 
 #[test]
+fn files_a_layer_may_be_given_to_and_the_marks_themselves_are_watched() {
+    let (_dir, root) = project();
+
+    for relative in [
+        "docs/tz/brief.md",
+        "docs/examples/client.ts",
+        "notes/letter.md",
+        "letters/2026/Scan.PDF",
+        "CLAUDE.md",
+        ".livingdocs.json",
+    ] {
+        assert!(watched(&root, relative), "{relative} is not watched");
+    }
+    for relative in [
+        ".claude/skills/x.md",
+        ".notes.md",
+        ".livingdocs.json.tmp",
+        "docs/mismatches/2026-12-09.md",
+        "docs/summaries/2026-12-09.md",
+        "node_modules/react/README.md",
+    ] {
+        assert!(!watched(&root, relative), "{relative} is watched");
+    }
+}
+
+#[test]
 fn build_output_reports_and_files_git_ignores_are_not_watched() {
     let (_dir, root) = project();
     fs::write(root.join(".gitignore"), "/scratch/\n*.log\n").unwrap();

@@ -3,7 +3,9 @@
 //! Only the allowlisted catalog is read, all of it from the repository: `README.md`,
 //! `CONTEXT.md`, `docs/adr/*.md`, `docs/journal/<YYYY-MM-DD>/*.md`, `docs/specs/*.md`,
 //! `docs/issues/*.md`, `docs/*.md`, `docs/client/**/*.md`, `docs/client/**/*.pdf` without a
-//! Markdown twin, and the code files (see `code_files`), one code package per module.
+//! Markdown twin, and the code files (see `code_files`), one code package per module. A project
+//! whose layers are marked (see `layers`) has its files packaged by the marks instead, wherever
+//! they lie; the names of the packages stay, so a layer is still told by them.
 //! Every document passes secret redaction before it is packaged.
 
 use std::collections::BTreeMap;
@@ -14,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
-use crate::code_files::code_modules;
+use crate::code_files::{by_module, code_modules};
+use crate::layers::{self, FilesByLayer};
 use crate::package::{
     CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, HISTORY_NAME, Header, PART_SUFFIX_START, Package,
-    content_hash, format_built_at, render,
+    TECH_DOCS_PACKAGE_NAME, content_hash, format_built_at, render,
 };
 use crate::pdf::{self, MAX_PDF_BYTES, Page, PdfProblem};
 use crate::secrets::redact;
@@ -120,24 +123,122 @@ fn compose_into(
     ctx: &BuildContext,
     pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
 ) -> Vec<PackageOutcome> {
+    match layers::files_by_layer(ctx.repo) {
+        Some(files) => by_marks(ctx, files, pdf_pages),
+        None => by_folders(ctx, pdf_pages),
+    }
+}
+
+fn by_folders(
+    ctx: &BuildContext,
+    pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
+) -> Vec<PackageOutcome> {
     let mut outcomes = Vec::new();
     outcomes.extend(single_file(ctx, &OVERVIEW));
     outcomes.extend(single_file(ctx, &GLOSSARY));
-    outcomes.extend(decisions(ctx));
+    outcomes.extend(decisions(ctx, markdown_files(ctx.repo, DECISIONS_DIR)));
     outcomes.extend(history(ctx));
-    outcomes.extend(specs_and_tickets(ctx));
-    outcomes.extend(description(ctx));
+    outcomes.extend(specs_and_tickets(ctx, specs_and_ticket_files(ctx.repo)));
+    outcomes.extend(description(ctx, markdown_files(ctx.repo, DOCS_DIR)));
     outcomes.extend(client(ctx, pdf_pages));
-    outcomes.extend(code(ctx));
+    outcomes.extend(code(ctx, code_modules(ctx.repo)));
     outcomes
+}
+
+/// The technical documentation goes to the package of its folder, or to one of its own from
+/// anywhere else; the journal is no layer and stays as it is. The client's PDFs are read first,
+/// so manuals never use up the time meant for the brief.
+fn by_marks(
+    ctx: &BuildContext,
+    files: FilesByLayer,
+    mut pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
+) -> Vec<PackageOutcome> {
+    let reading = Reading {
+        pdf_deadline: Instant::now() + ctx.max_pdf_reading,
+        unreadable: UnreadableText::LeftOut,
+    };
+    let client = if files.client.is_empty() {
+        let reason = "в разметке слоёв нет документов заказчика";
+        vec![skipped(CLIENT_PACKAGE_NAME, reason)]
+    } else {
+        let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика");
+        documentation(ctx, &plan, &files.client, reading, pdf_pages.as_deref_mut())
+    };
+    let mut tech_docs = files.docs;
+    let mut outcomes = Vec::new();
+    for package in [&OVERVIEW, &GLOSSARY] {
+        let taken = take_files(&mut tech_docs, |path| path == package.file);
+        if taken.is_empty() && ctx.repo.join(package.file).exists() {
+            let reason = format!("{} не размечен как техническая документация", package.file);
+            outcomes.push(skipped(package.name, &reason));
+        } else {
+            outcomes.extend(single_file(ctx, package));
+        }
+    }
+    let adrs = take_files(&mut tech_docs, |path| is_markdown_in(path, DECISIONS_DIR));
+    outcomes.extend(decisions(ctx, adrs));
+    outcomes.extend(history(ctx));
+    let mut specs = take_files(&mut tech_docs, |path| is_markdown_in(path, SPECS_DIR));
+    specs.extend(take_files(&mut tech_docs, |path| {
+        is_markdown_in(path, TICKETS_DIR)
+    }));
+    outcomes.extend(specs_and_tickets(ctx, specs));
+    let described = take_files(&mut tech_docs, |path| is_markdown_in(path, DOCS_DIR));
+    outcomes.extend(description(ctx, described));
+    if !tech_docs.is_empty() {
+        let plan = PackagePlan::marked(
+            TECH_DOCS_PACKAGE_NAME,
+            "техническая документация из остальных папок",
+        );
+        outcomes.extend(documentation(ctx, &plan, &tech_docs, reading, pdf_pages));
+    }
+    outcomes.extend(client);
+    outcomes.extend(code(ctx, by_module(files.code)));
+    outcomes
+}
+
+/// Takes out of `files` those that `wanted` accepts, both keeping their order.
+fn take_files(files: &mut Vec<String>, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let (taken, left) = std::mem::take(files)
+        .into_iter()
+        .partition(|path| wanted(path));
+    *files = left;
+    taken
+}
+
+fn is_markdown_in(path: &str, dir: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(folder, name)| folder == dir && is_markdown_file(name))
+}
+
+/// Whether a file `catalog_documents` lists is the client's.
+pub(crate) fn is_client_document(path: &str) -> bool {
+    path.strip_prefix(CLIENT_DIR)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The documentation files packaged by folders: of every package but the journal and code.
+pub(crate) fn catalog_documents(repo: &Path) -> Vec<String> {
+    let mut files: Vec<String> = [OVERVIEW.file, GLOSSARY.file]
+        .into_iter()
+        .filter(|file| {
+            fs::symlink_metadata(repo.join(file)).is_ok_and(|metadata| metadata.is_file())
+        })
+        .map(str::to_string)
+        .collect();
+    files.extend(markdown_files(repo, DECISIONS_DIR));
+    files.extend(specs_and_ticket_files(repo));
+    files.extend(markdown_files(repo, DOCS_DIR));
+    files.extend(client_tree(repo, CLIENT_DIR));
+    files
 }
 
 /// One package per code module. A project without code gets none, not a skipped one. A file
 /// that is a link, is not UTF-8 or cannot be read is left out with a warning instead of
 /// failing the whole module; a module of only such files is skipped with them. A file that
 /// vanished during the build leaves no trace.
-fn code(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    code_modules(ctx.repo)
+fn code(ctx: &BuildContext, modules: BTreeMap<String, Vec<String>>) -> Vec<PackageOutcome> {
+    modules
         .into_iter()
         .flat_map(|(module, files)| code_module(ctx, &module, files))
         .collect()
@@ -227,8 +328,7 @@ fn single_file(ctx: &BuildContext, package: &SingleFilePackage) -> Vec<PackageOu
 }
 
 /// All ADRs as one package; numbered file names put the newest first when reversed.
-fn decisions(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    let mut files = markdown_files(ctx.repo, DECISIONS_DIR);
+fn decisions(ctx: &BuildContext, mut files: Vec<String>) -> Vec<PackageOutcome> {
     if files.is_empty() {
         return vec![skipped(DECISIONS_NAME, "нет ADR в docs/adr")];
     }
@@ -281,9 +381,13 @@ fn journal_day(name: &str) -> Option<NaiveDate> {
         .filter(|day| day.format(JOURNAL_DAY_FORMAT).to_string() == name)
 }
 
-fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    let mut files = markdown_files(ctx.repo, SPECS_DIR);
-    files.extend(markdown_files(ctx.repo, TICKETS_DIR));
+fn specs_and_ticket_files(repo: &Path) -> Vec<String> {
+    let mut files = markdown_files(repo, SPECS_DIR);
+    files.extend(markdown_files(repo, TICKETS_DIR));
+    files
+}
+
+fn specs_and_tickets(ctx: &BuildContext, files: Vec<String>) -> Vec<PackageOutcome> {
     if files.is_empty() {
         return vec![skipped(SPECS_NAME, "нет docs/specs и docs/issues")];
     }
@@ -296,8 +400,7 @@ fn specs_and_tickets(ctx: &BuildContext) -> Vec<PackageOutcome> {
 
 /// The project's own description: the Markdown files directly in `docs/`. Its subfolders
 /// belong to other packages or to none.
-fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
-    let files = markdown_files(ctx.repo, DOCS_DIR);
+fn description(ctx: &BuildContext, files: Vec<String>) -> Vec<PackageOutcome> {
     if files.is_empty() {
         return vec![skipped(DESCRIPTION_NAME, "нет .md в docs")];
     }
@@ -307,11 +410,10 @@ fn description(ctx: &BuildContext) -> Vec<PackageOutcome> {
 
 /// Everything the client wrote under `docs/client`, subfolders included, in path order: the
 /// Markdown files and the PDFs no Markdown file of the same name stands beside. Styles and
-/// templates are not read; a PDF without text is left out with a warning naming it, and a
-/// folder of only such PDFs skips the package with them.
+/// templates are not read.
 fn client(
     ctx: &BuildContext,
-    mut pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
+    pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
 ) -> Vec<PackageOutcome> {
     if !stays_inside(ctx.repo, CLIENT_DIR) {
         return vec![skipped(CLIENT_PACKAGE_NAME, &linked_reason(CLIENT_DIR))];
@@ -321,18 +423,62 @@ fn client(
     }
     let mut files = client_tree(ctx.repo, CLIENT_DIR);
     files.sort();
+    if files.is_empty() {
+        return vec![skipped(CLIENT_PACKAGE_NAME, "нет .md и .pdf в docs/client")];
+    }
+    let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика (docs/client)");
+    let reading = Reading {
+        pdf_deadline: Instant::now() + ctx.max_pdf_reading,
+        unreadable: UnreadableText::FailsPackage,
+    };
+    documentation(ctx, &plan, &files, reading, pdf_pages)
+}
+
+/// How the files of a documentation package are read.
+#[derive(Clone, Copy)]
+struct Reading {
+    pdf_deadline: Instant,
+    unreadable: UnreadableText,
+}
+
+/// What one text file that cannot be read does to its package: marks gather files from anywhere,
+/// so an old letter in another encoding must not hold back all the others.
+#[derive(Clone, Copy)]
+enum UnreadableText {
+    FailsPackage,
+    LeftOut,
+}
+
+/// A package of text files and PDFs, in the order given. A PDF without text is left out with a
+/// warning naming it, and a package of only such PDFs is skipped with them.
+fn documentation(
+    ctx: &BuildContext,
+    plan: &PackagePlan,
+    files: &[String],
+    reading: Reading,
+    mut pdf_pages: Option<&mut BTreeMap<String, Vec<Page>>>,
+) -> Vec<PackageOutcome> {
     let mut documents = Vec::with_capacity(files.len());
     let mut left_out = LeftOut::default();
-    let pdf_deadline = Instant::now() + ctx.max_pdf_reading;
-    for path in &files {
+    for path in files {
         if !is_pdf(path) {
-            match read_text(ctx.repo, path) {
-                Ok(document) => documents.push(document),
-                Err(reason) => return vec![failed(CLIENT_PACKAGE_NAME, reason, files.clone())],
+            match (read_document(ctx.repo, path), reading.unreadable) {
+                (Ok(text), _) => documents.push(Document {
+                    path: path.clone(),
+                    body: Body::Text(text),
+                }),
+                (Err(problem), UnreadableText::FailsPackage) => {
+                    return vec![failed(plan.name, problem.failure(path), files.to_vec())];
+                }
+                (Err(problem), UnreadableText::LeftOut) => {
+                    if let Some(warning) = problem.left_out_warning(path) {
+                        left_out.push(path.clone(), warning);
+                    }
+                }
             }
             continue;
         }
-        match read_pdf(ctx.repo, path, pdf_deadline) {
+        match read_pdf(ctx.repo, path, reading.pdf_deadline) {
             Ok(pages) => {
                 if let Some(kept) = pdf_pages.as_deref_mut() {
                     kept.insert(path.clone(), pages.clone());
@@ -346,15 +492,9 @@ fn client(
         }
     }
     if documents.is_empty() {
-        let empty = || skipped(CLIENT_PACKAGE_NAME, "нет .md и .pdf в docs/client");
-        return vec![
-            left_out
-                .into_skipped(CLIENT_PACKAGE_NAME)
-                .unwrap_or_else(empty),
-        ];
+        return left_out.into_skipped(plan.name).into_iter().collect();
     }
-    let plan = PackagePlan::marked(CLIENT_PACKAGE_NAME, "документация заказчика (docs/client)");
-    left_out.attach_to_first(assemble(ctx, &plan, &documents))
+    left_out.attach_to_first(assemble(ctx, plan, &documents))
 }
 
 /// The client's files directly in `dir` and in all its visible subfolders. Links are not
@@ -379,6 +519,11 @@ fn client_tree(root: &Path, dir: &str) -> Vec<String> {
 
 pub(crate) fn is_pdf(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(PDF_EXTENSION)
+}
+
+/// As the composer takes Markdown: lowercase only.
+pub(crate) fn is_markdown_file(name: &str) -> bool {
+    name.ends_with(MARKDOWN_EXTENSION)
 }
 
 pub(crate) fn is_markdown(path: &str) -> bool {

@@ -16,8 +16,9 @@ const fresh = (packages: SyncSummary["packages"]): Status => ({
 
 function renderStatus(status: Status | null) {
   const onAllow = vi.fn();
-  render(<KnowledgeStatus status={status} onAllow={onAllow} onLogin={vi.fn()} />);
-  return { onAllow, user: userEvent.setup() };
+  const onLayers = vi.fn();
+  render(<KnowledgeStatus status={status} onAllow={onAllow} onLogin={vi.fn()} onLayers={onLayers} />);
+  return { onAllow, onLayers, user: userEvent.setup() };
 }
 
 async function openPanel(status: Status) {
@@ -29,6 +30,7 @@ async function openPanel(status: Status) {
 describe("KnowledgeStatus", () => {
   it.each([
     ["fresh", "Знания актуальны"],
+    ["marking", "Размечаю слои…"],
     ["syncing", "Обновляю знания…"],
     ["failed", "Знания не обновились"],
     ["idle", "Знания ещё не отправлены"],
@@ -43,6 +45,31 @@ describe("KnowledgeStatus", () => {
     renderStatus(null);
 
     expect(screen.getByRole("button", { name: "Знания ещё не отправлены" })).toBeInTheDocument();
+  });
+
+  it("tells how many files each layer got once the layers are marked", () => {
+    renderStatus({ ...fresh([]), layers: { state: "marked", client: 3, docs: 12, code: 40 } });
+
+    expect(screen.getByText("Заказчик: 3, техдок: 12, код: 40")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["not marked in this opening", undefined],
+    ["waiting for the consent", { state: "needs_consent" }],
+    ["not marked", { state: "not_marked", reason: "Claude Code не ответил вовремя" }],
+  ] as const)("tells no layer counts while the layers are %s", (_, layers) => {
+    renderStatus({ ...fresh([]), layers });
+
+    expect(screen.queryByText(/Заказчик:/)).not.toBeInTheDocument();
+  });
+
+  it("names how many files wait for a layer and leads to the layers", async () => {
+    const reason = "Claude Code не ответил вовремя";
+    const { onLayers, user } = renderStatus({ ...fresh([]), layers: { state: "not_marked", reason }, unmarked_files: 3 });
+
+    await user.click(screen.getByRole("button", { name: "Не размечено файлов: 3" }));
+
+    expect(onLayers).toHaveBeenCalledTimes(1);
   });
 
   it("opens the project settings instead of a panel when nothing is sent", async () => {

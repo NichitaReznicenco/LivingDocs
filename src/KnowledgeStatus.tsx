@@ -11,6 +11,7 @@ export type ShownStatus = Omit<Status, "state"> & { state: Status["state"] | "lo
 
 const STATE_TEXT: Record<ShownStatus["state"], string> = {
   idle: "Знания ещё не отправлены",
+  marking: "Размечаю слои…",
   syncing: "Обновляю знания…",
   fresh: "Знания актуальны",
   not_sent: "Знания не отправляются — разрешить",
@@ -70,7 +71,9 @@ function clockTime(isoTime: string): string {
 }
 
 /**
- * The knowledge status in the chat header. A click opens what the last sync did: when it finished, the tally, the
+ * The knowledge status in the chat header, beside it how many files each layer got when the layers were marked since
+ * the project was opened, or how many files wait for a layer, leading to the layers in the project settings
+ * (`onLayers`). A click opens what the last sync did: when it finished, the tally, the
  * packages and files that need attention, why it failed and the console of every package. Without the notebook
  * consent the click leads to the project settings (`onAllow`) instead; without the login, to the login (`onLogin`).
  */
@@ -78,10 +81,12 @@ export function KnowledgeStatus({
   status,
   onAllow,
   onLogin,
+  onLayers,
 }: {
   status: ShownStatus | null;
   onAllow: () => void;
   onLogin: () => void;
+  onLayers: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -109,11 +114,23 @@ export function KnowledgeStatus({
     if (leadsAway) setOpen(false);
   }, [leadsAway]);
 
+  const layers = status?.layers;
+  const unmarked = status?.unmarked_files ?? 0;
   const summary = status?.summary ?? null;
   const attention = summary?.packages.filter((report) => attentionNotes(report).length > 0) ?? [];
 
   return (
     <div className="knowledge" ref={root}>
+      {unmarked > 0 && (
+        <button type="button" className="knowledge-unmarked" onClick={onLayers}>
+          Не размечено файлов: {unmarked}
+        </button>
+      )}
+      {unmarked === 0 && layers?.state === "marked" && (
+        <span role="status" className="knowledge-layers">
+          Заказчик: {layers.client}, техдок: {layers.docs}, код: {layers.code}
+        </span>
+      )}
       <button
         type="button"
         className={`knowledge-button knowledge-button--${state}`}
@@ -121,7 +138,7 @@ export function KnowledgeStatus({
         aria-expanded={leadsAway ? undefined : open}
         onClick={() => (leadsTo ? leadsTo() : setOpen((current) => !current))}
       >
-        {state === "syncing" ? (
+        {state === "syncing" || state === "marking" ? (
           <svg aria-hidden="true" className="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
             <path d="M21 12a9 9 0 1 1-6.2-8.6" />
           </svg>

@@ -20,7 +20,8 @@ use crate::composer::{
     SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_markdown, is_pdf,
     read_document,
 };
-use crate::package::PackageKind;
+use crate::layers;
+use crate::package::{PackageKind, TECH_DOCS_PACKAGE_NAME};
 use crate::pdf::Page;
 use crate::sync::{SyncError, project_key};
 
@@ -346,14 +347,23 @@ fn quoted_parts(cited_text: &str) -> Vec<QuotedPart<'_>> {
     parts
 }
 
+/// Opens a file of the packages, or a Markdown document that waits for its layer, such as one just
+/// drafted: it goes to no package yet, but it is the project's.
 pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
     let catalog = Catalog::load(root)?;
-    let file = catalog
-        .files
-        .iter()
-        .find(|file| file.path == path)
-        .ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
-    Ok(unmarked(file, catalog.read(file)?))
+    let waiting = || {
+        let waits = is_markdown(path) && layers::waits_for_mark(root, path);
+        waits.then(|| CatalogFile {
+            package: TECH_DOCS_PACKAGE_NAME.to_string(),
+            path: path.to_string(),
+        })
+    };
+    let packaged = catalog.files.iter().find(|file| file.path == path);
+    if let Some(file) = packaged {
+        return Ok(unmarked(file, catalog.read(file)?));
+    }
+    let file = waiting().ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
+    Ok(unmarked(&file, catalog.read(&file)?))
 }
 
 /// Opens the file of `package` that holds `cited_text`, marked; when none does any longer, the

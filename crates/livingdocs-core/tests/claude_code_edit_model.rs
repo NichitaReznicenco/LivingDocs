@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use livingdocs_core::bounded_process::RunStop;
-use livingdocs_core::claude_code_edit_model::{ClaudeCodeEditModel, EditRunner};
+use livingdocs_core::claude_code::ClaudeRunner;
+use livingdocs_core::claude_code_edit_model::ClaudeCodeEditModel;
 use livingdocs_core::edits::{EditModel, EditModelError, SuggestedEdit};
 use livingdocs_core::notebooklm_provider::CliOutput;
 use serde_json::json;
@@ -35,7 +36,7 @@ impl FakeRunner {
     }
 }
 
-impl EditRunner for &FakeRunner {
+impl ClaudeRunner for &FakeRunner {
     fn run(&self, args: &[&str], cwd: &Path, stdin: &str) -> Result<CliOutput, RunStop> {
         self.calls.lock().unwrap().push(Call {
             args: args.iter().map(|arg| arg.to_string()).collect(),

@@ -3,17 +3,16 @@
 //! returns is checked here, since nothing it says is trusted.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
 
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
-use tempfile::TempDir;
 use thiserror::Error;
 
 use crate::analysis::Layer;
+use crate::claude_code::ClaudeCodeError;
 use crate::composer::{is_pdf, read_document};
 use crate::discussion::{
     ChatStore, DiffBlock, DiffKind, Discussion, RejectedEdit, Remark, RemarkKind, pdf_twin,
@@ -22,6 +21,7 @@ use crate::discussion::{
 use crate::document_file::{self, BYTE_ORDER_MARK, line_diff};
 use crate::draft_path;
 use crate::manifest::FileManifestStore;
+use crate::mirror::Mirror;
 use crate::project_files::{PackageFiles, PackageStanding, project_files};
 use crate::secrets::{REDACTED_LINE, redact};
 use crate::sync::{SyncError, project_key};
@@ -61,6 +61,19 @@ pub enum EditModelError {
     Unreadable(String),
     #[error("Модель правок не сработала: {0}")]
     Failed(String),
+}
+
+impl From<ClaudeCodeError> for EditModelError {
+    fn from(error: ClaudeCodeError) -> Self {
+        match error {
+            ClaudeCodeError::NotInstalled => Self::NotInstalled,
+            ClaudeCodeError::NotSignedIn => Self::NotSignedIn,
+            ClaudeCodeError::TimedOut => Self::TimedOut,
+            ClaudeCodeError::Cancelled => Self::Cancelled,
+            ClaudeCodeError::Unreadable(reason) => Self::Unreadable(reason),
+            ClaudeCodeError::Failed(reason) => Self::Failed(reason),
+        }
+    }
 }
 
 /// The checked edits of one run, the SHA-256 of each file they name as it was then, and what the
@@ -593,22 +606,16 @@ fn offered(root: &Path, manifests: &FileManifestStore) -> Result<Vec<PackageFile
 /// with its secret-looking lines cut out as the composer cuts them; PDFs stay out, and so does
 /// anything under a hidden folder: the model runs in the mirror, and a tool's settings there
 /// (`.claude/settings.json` with its hooks) would be read as the run's own. Removed when dropped.
-fn mirror(root: &Path, packages: &[PackageFiles]) -> io::Result<TempDir> {
-    let mirror = tempfile::Builder::new().prefix(MIRROR_PREFIX).tempdir()?;
+fn mirror(root: &Path, packages: &[PackageFiles]) -> io::Result<Mirror> {
+    let mirror = Mirror::empty()?;
     for file in mirrored(packages) {
         let Ok(text) = read_document(root, file) else {
             continue;
         };
-        let target = mirror.path().join(file);
-        if let Some(dir) = target.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        fs::write(target, text)?;
+        mirror.put(file, &text)?;
     }
     Ok(mirror)
 }
-
-const MIRROR_PREFIX: &str = "livingdocs-mirror-";
 
 /// The files of the packages the mirror holds: neither PDFs nor anything under a hidden folder.
 fn mirrored(packages: &[PackageFiles]) -> impl Iterator<Item = &String> {

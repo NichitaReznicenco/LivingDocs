@@ -12,6 +12,7 @@
 | **F-003** | Модель для правок | позже | 🆕 новая | [MD](features/F-003-edit-model.md) / [PDF](features/F-003-edit-model.pdf) |
 | **F-004** | Новый интерфейс | обязательно | 🔧 в работе | [MD](features/F-004-new-interface.md) / [PDF](features/F-004-new-interface.pdf) |
 | **F-005** | Тестовый и обычный режим | обязательно | 🔧 в работе | [MD](features/F-005-test-mode.md) / [PDF](features/F-005-test-mode.pdf) |
+| **F-006** | Слои проекта определяет агент | обязательно | 🆕 новая | [MD](features/F-006-agent-layers.md) / [PDF](features/F-006-agent-layers.pdf) |
 
 **Общие требования** — платформа, язык, конфиденциальность, что вне рамок, термины — действуют для всех заявок: [MD](project.md) / [PDF](project.pdf).
 

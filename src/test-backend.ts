@@ -53,6 +53,7 @@ export const WINDOW: Handlers = {
   set_edit_model_consent: consentAnswer,
   open_project: () => FRESH,
   knowledge_status: () => FRESH,
+  project_layers: () => [],
   accounts: () => SIGNED_IN,
   check_login: () => ({ state: "signed_in", email: "me@example.com" }),
   project_files: () => [],

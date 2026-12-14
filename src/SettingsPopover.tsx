@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { Accounts, ChatEntry, ConsentState, Mode, Settings, archiveChat, deleteChat, errorMessage, listChats } from "./api";
+import {
+  Accounts,
+  ChatEntry,
+  ConsentState,
+  KnowledgeStatus,
+  Mode,
+  Settings,
+  archiveChat,
+  deleteChat,
+  errorMessage,
+  listChats,
+} from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { LayersSettings } from "./LayersSettings";
 
 /** One of the project's upload consents as the window holds it: null while it is read or could not be. */
 export type ConsentControl = {
@@ -11,7 +23,7 @@ export type ConsentControl = {
   change: (allowed: boolean) => void;
 };
 
-export type SettingsTab = "profile" | "mode" | "folder" | "consents" | "archive";
+export type SettingsTab = "profile" | "mode" | "folder" | "layers" | "consents" | "archive";
 
 function NotebookAccount({ account }: { account: Accounts["notebook"] }) {
   if (account.state === "known") return <span className="account-state">{account.email}</span>;
@@ -336,6 +348,7 @@ const SECTIONS: { group: string; items: { id: SettingsTab; label: string; icon: 
     group: "Проект",
     items: [
       { id: "folder", label: "Папка", icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" },
+      { id: "layers", label: "Слои", icon: "M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5" },
       { id: "consents", label: "Разрешения", icon: "M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" },
       { id: "archive", label: "Архив чатов", icon: "M3 5h18v4H3zM5 9v10h14V9M10 13h4" },
     ],
@@ -352,7 +365,7 @@ const LABELS =Object.fromEntries(SECTIONS.flatMap((section) => section.items.map
 /**
  * The profile's settings as a modal window: a menu of the app's sections (profile with read-only accounts, the
  * mode) and the open project's (its folder — picked through the system dialog, or the test project with its reset in
- * the test mode —, both upload consents and the archive of its chats) beside the chosen one. Consents are null in the
+ * the test mode —, the layers of its files, both upload consents and the archive of its chats) beside the chosen one. Consents are null in the
  * test mode, which sends nothing anywhere. `running` names what runs now, holding the mode and the reset. Escape,
  * «Закрыть» and a click beside the window close it.
  */
@@ -374,6 +387,7 @@ export function SettingsPopover({
   onResetTestProject,
   notebookConsent,
   editModelConsent,
+  knowledge,
 }: {
   tab: SettingsTab;
   onTab: (tab: SettingsTab) => void;
@@ -392,6 +406,7 @@ export function SettingsPopover({
   onResetTestProject: () => Promise<void>;
   notebookConsent: ConsentControl | null;
   editModelConsent: ConsentControl | null;
+  knowledge: KnowledgeStatus | null;
 }) {
   const ids = useId();
   const onCloseRef = useRef(onClose);
@@ -560,13 +575,26 @@ export function SettingsPopover({
             </section>
           )}
 
+          {tab === "layers" &&
+            (root.trim() !== "" ? (
+              <LayersSettings
+                key={root.trim()}
+                root={root.trim()}
+                knowledge={knowledge}
+                allowed={editModelConsent === null || editModelConsent.consent?.allowed !== false}
+                onConsents={() => onTab("consents")}
+              />
+            ) : (
+              <p className="settings-sub">Сначала выберите папку проекта</p>
+            ))}
+
           {tab === "consents" && (
             <section className="settings-section">
               <p className="settings-sub">Можно отправлять файлы проекта</p>
               {notebookConsent && editModelConsent ? (
                 <ul className="consents">
                   <ConsentSwitch name="Gemini Notebook" sub="Ответы, сводка, сверка, документ, медиа" control={notebookConsent} />
-                  <ConsentSwitch name="Claude Code" sub="Правки в документации и коде" control={editModelConsent} />
+                  <ConsentSwitch name="Claude Code" sub="Разметка слоёв и правки, расходует лимит подписки" control={editModelConsent} />
                 </ul>
               ) : (
                 <p className="settings-sub">Тестовый режим ничего не отправляет — разрешения не нужны.</p>

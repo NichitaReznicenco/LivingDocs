@@ -1,6 +1,6 @@
 //! Tauri commands: a thin adapter from IPC to livingdocs-core.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
@@ -11,7 +11,9 @@ use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
 use livingdocs_core::bounded_process::Cancel;
 use livingdocs_core::chat::ChatAnswer;
-use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
+use livingdocs_core::claude_code::CLAUDE_ON_PATH;
+use livingdocs_core::claude_code_edit_model::{ClaudeCodeEditModel, claude_runner};
+use livingdocs_core::claude_code_layer_model::{ClaudeCodeLayerModel, layers_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
     self, ChatEntry, ChatQuery, DiffBlock, Discussion, DiscussionStep, DocumentDraft,
@@ -21,10 +23,13 @@ use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::document_edit::{self, DocumentSource, SaveOutcome};
 use livingdocs_core::edits::{self, EditDecisions, EditProposal, EditsWritten};
 use livingdocs_core::fake_edit_model::FakeEditModel;
+use livingdocs_core::fake_layer_model::FakeLayerModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::feed::{self, FeedItem, FeedKind};
 use livingdocs_core::git;
 use livingdocs_core::keepalive::{self, KeepAliveStep};
+use livingdocs_core::layer_marking::{self, LayerModel};
+use livingdocs_core::layers::{self, FileLayer, FileMark, LayerCounts};
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, MediaStore};
 use livingdocs_core::notebook_login::{
@@ -45,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::auto_sync::{
-    self, AutoSync, IDLE_CHECK, KnowledgeState, KnowledgeStatus, Snapshot, Watcher,
+    self, AutoSync, IDLE_CHECK, KnowledgeState, KnowledgeStatus, LayersMarking, Snapshot, Watcher,
 };
 use crate::background::{
     BackgroundOutcome, BackgroundRecord, BackgroundRun, BackgroundStore, HeadlessExit,
@@ -93,6 +98,8 @@ pub struct AppState {
     fake: FakeProvider,
     /// The test mode's edit model, with the edits prepared for the test project.
     fake_edits: FakeEditModel,
+    /// The test mode's layer model; only tests put another one in.
+    fake_layers: Box<dyn LayerModel + Send + Sync>,
     /// One manifest folder per provider: a fake notebook id must never reset the real manifest.
     manifest_root: PathBuf,
     /// One discussion folder per provider: demo answers must never reach the real discussion.
@@ -116,7 +123,10 @@ pub struct AppState {
     /// `claude` on `PATH`; only tests point it elsewhere.
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
-    editing: Mutex<Option<RunningEdits>>,
+    editing: Mutex<Option<ClaudeRun>>,
+    /// The marking of the open project's layers, if one runs. It holds neither the sync lock nor
+    /// `quiet`: a switch of the mode ends it instead of waiting minutes for it.
+    marking: Mutex<Option<ClaudeRun>>,
     /// The step of each project's summary or draft running now, for the window waiting on it to
     /// ask.
     discussion_steps: Mutex<HashMap<PathBuf, DiscussionStep>>,
@@ -230,15 +240,15 @@ impl Drop for DiscussionStepMark<'_> {
     }
 }
 
-/// The project the edit model runs for and the way to cancel it.
-struct RunningEdits {
+/// The project Claude Code runs for and the way to cancel it.
+struct ClaudeRun {
     project: PathBuf,
     cancel: Cancel,
 }
 
 /// Clears the running edit model's run when it ends, however it ends.
 struct EditingMark<'a> {
-    editing: &'a Mutex<Option<RunningEdits>>,
+    editing: &'a Mutex<Option<ClaudeRun>>,
     cancel: Cancel,
 }
 
@@ -246,6 +256,35 @@ impl Drop for EditingMark<'_> {
     fn drop(&mut self) {
         *lock(self.editing) = None;
     }
+}
+
+/// Clears the running marking of the layers when it ends, however it ends.
+struct MarkingMark<'a> {
+    marking: &'a Mutex<Option<ClaudeRun>>,
+    cancel: Cancel,
+}
+
+impl Drop for MarkingMark<'_> {
+    fn drop(&mut self) {
+        *lock(self.marking) = None;
+    }
+}
+
+/// The marking was cancelled: its project is closed, or the mode or the consent changed.
+struct MarkingCancelled;
+
+/// Which files Claude Code is asked to mark.
+#[derive(Clone, Copy)]
+enum MarkingScope {
+    Project,
+    NewFiles,
+}
+
+fn marked_now(root: &Path) -> LayersMarking {
+    let files = layers::files(root).unwrap_or_default();
+    LayersMarking::Marked(LayerCounts::of(
+        files.into_iter().filter_map(|file| file.layer),
+    ))
 }
 
 #[derive(Default)]
@@ -394,6 +433,7 @@ impl AppState {
         Self {
             fake: FakeProvider::with_prepared(&test_project::PREPARED_ANSWERS),
             fake_edits: FakeEditModel::prepared(test_project::PREPARED_EDITS),
+            fake_layers: Box::new(FakeLayerModel),
             manifest_root: data_dir.join(MANIFEST_DIR),
             discussion_root: data_dir.join(DISCUSSION_DIR),
             media_root: data_dir.join(MEDIA_DIR),
@@ -405,6 +445,7 @@ impl AppState {
             analyses: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
+            marking: Mutex::new(None),
             discussion_steps: Mutex::default(),
             login: LoginGate::new(),
             last_keepalive: Mutex::new(None),
@@ -459,6 +500,7 @@ impl AppState {
         })?;
         if let Ok(key) = core_sync::project_key(&self.test_project) {
             self.auto.forget(&key);
+            self.cancel_marking_of_closed();
             self.forget_project(ProviderChoice::Fake, &key)
                 .map_err(|error| {
                     CommandError::internal(format!("данные тестового проекта не удалены: {error}"))
@@ -569,6 +611,7 @@ impl AppState {
         self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
         self.auto.open(root, key, opening, watcher);
+        self.cancel_marking_of_closed();
         Ok(())
     }
 
@@ -592,7 +635,7 @@ impl AppState {
 
     /// One step of the open project's auto-sync: syncs when `decide` says so, waiting for a sync
     /// of another process (the `Stop` hook) to end first, and tells how long to wait before the
-    /// next step.
+    /// next step. Files without a layer are marked before the sync.
     pub fn auto_sync_step(&self, now: Instant) -> Duration {
         let Some((root, key, mut watch)) = self.auto.watch() else {
             return IDLE_CHECK;
@@ -606,6 +649,10 @@ impl AppState {
             Decision::WaitFor(left) => left.min(IDLE_CHECK),
             Decision::SyncNow => {
                 if self.auto.begin(&key, now) {
+                    if self.mark_layers(&root, &key, watch.just_opened).is_err() {
+                        self.auto.abandon(&key);
+                        return Duration::ZERO;
+                    }
                     let result = self.lock_sync(LockWait::Wait).and_then(|lock| {
                         let synced = self.sync_holding_lock(&root, Recovery::Repair);
                         drop(lock);
@@ -617,6 +664,172 @@ impl AppState {
                 Duration::ZERO
             }
         }
+    }
+
+    /// Has the layers marked before a sync: of the whole project on opening it, if Claude Code has
+    /// not marked it yet, else of the files that appeared since. Files asked about once are not
+    /// asked about again until the person wants it. Whatever stands in the way is told to the
+    /// window, and the sync goes on without it.
+    fn mark_layers(
+        &self,
+        root: &Path,
+        key: &Path,
+        just_opened: bool,
+    ) -> Result<(), MarkingCancelled> {
+        let to_mark = match layers::unmarked(root) {
+            Err(error) => {
+                let reason = error.to_string();
+                let told = Some(LayersMarking::NotMarked { reason });
+                self.auto.layers_settled(key, told, &BTreeSet::new());
+                return Ok(());
+            }
+            Ok(None) => (just_opened && !self.auto.layers_tried(key))
+                .then(|| (MarkingScope::Project, layers::candidates(root))),
+            Ok(Some(files)) => self
+                .auto
+                .any_not_asked_of(key, &files)
+                .then_some((MarkingScope::NewFiles, files)),
+        };
+        let mut told = self.auto.layers(key);
+        if let Some((scope, files)) = to_mark {
+            told = Some(self.mark_unmarked(root, key, scope, files)?);
+        }
+        let waiting = layers::unmarked(root).ok().flatten();
+        let told = match (told, &waiting) {
+            (Some(LayersMarking::Marked(_)), Some(_)) => Some(marked_now(root)),
+            (Some(LayersMarking::Marked(_)), None) => None,
+            (Some(_), Some(files)) if files.is_empty() => Some(marked_now(root)),
+            (told, _) => told,
+        };
+        self.auto
+            .layers_settled(key, told, &waiting.unwrap_or_default());
+        Ok(())
+    }
+
+    fn mark_unmarked(
+        &self,
+        root: &Path,
+        key: &Path,
+        scope: MarkingScope,
+        files: BTreeSet<String>,
+    ) -> Result<LayersMarking, MarkingCancelled> {
+        let provider = self.settings().provider();
+        if provider == ProviderChoice::NotebookLm {
+            let consent = self.edit_model_consent(root);
+            if !consent.answered {
+                return Ok(LayersMarking::NeedsConsent);
+            }
+            if !consent.allowed {
+                return Ok(LayersMarking::NotMarked {
+                    reason: consent
+                        .problem
+                        .unwrap_or_else(|| NO_EDIT_MODEL_CONSENT.to_string()),
+                });
+            }
+        }
+        let run = self.start_marking(key);
+        let changed_meanwhile = self.settings().provider() != provider
+            || self.require_folder_of_mode(root).is_err()
+            || (provider == ProviderChoice::NotebookLm && !self.edit_model_consent(root).allowed)
+            || !self.auto.is_open(key);
+        if changed_meanwhile {
+            return Err(MarkingCancelled);
+        }
+        let propose = |model: &dyn LayerModel| match scope {
+            MarkingScope::Project => layer_marking::propose(root, model),
+            MarkingScope::NewFiles => layer_marking::propose_new(root, model),
+        };
+        let proposed = match provider {
+            ProviderChoice::Fake => propose(self.fake_layers.as_ref()),
+            ProviderChoice::NotebookLm => {
+                let runner = layers_runner(&self.edit_model_program, run.cancel.clone());
+                propose(&ClaudeCodeLayerModel::new(runner))
+            }
+        };
+        let _stay = self.stay().map_err(|_| MarkingCancelled)?;
+        let _uncancelled = lock(&self.marking);
+        if run.cancel.is_cancelled() {
+            return Err(MarkingCancelled);
+        }
+        self.auto.layers_were_asked_of(key, files);
+        let kept = proposed
+            .map_err(|error| error.to_string())
+            .and_then(|marks| {
+                let written = match scope {
+                    MarkingScope::Project => layers::write_claude_code(root, &marks),
+                    MarkingScope::NewFiles => layers::add_claude_code(root, &marks),
+                };
+                written.map_err(|error| format!("{} не записан: {error}", consent::CONSENT_FILE))
+            });
+        Ok(match kept {
+            Ok(()) => marked_now(root),
+            Err(reason) => LayersMarking::NotMarked { reason },
+        })
+    }
+
+    fn start_marking(&self, project: &Path) -> MarkingMark<'_> {
+        let cancel = Cancel::new();
+        *lock(&self.marking) = Some(ClaudeRun {
+            project: project.to_path_buf(),
+            cancel: cancel.clone(),
+        });
+        MarkingMark {
+            marking: &self.marking,
+            cancel,
+        }
+    }
+
+    /// Ends the marking that runs, if `ends` says so of its project. The marks are written under
+    /// the same lock, so nothing is written once this returns.
+    fn cancel_marking(&self, ends: impl FnOnce(&Path) -> bool) {
+        if let Some(run) = lock(&self.marking).as_ref()
+            && ends(&run.project)
+        {
+            run.cancel.cancel();
+        }
+    }
+
+    fn cancel_marking_of_closed(&self) {
+        self.cancel_marking(|project| !self.auto.is_open(project));
+    }
+
+    fn marking_now(&self, key: &Path) -> bool {
+        lock(&self.marking)
+            .as_ref()
+            .is_some_and(|run| run.project == key)
+    }
+
+    /// Every file a layer may be given to, those waiting for a mark first.
+    pub fn project_layers(&self, root: &Path) -> Result<Vec<FileMark>, CommandError> {
+        self.require_folder_of_mode(root)?;
+        layers::files(root).map_err(CommandError::internal)
+    }
+
+    /// Keeps the person's word on a file's layer and has the project synced by it after the quiet
+    /// period, so several files set in a row cost one sync. Tells all the layers anew.
+    pub fn set_file_layer(
+        &self,
+        root: &Path,
+        path: &str,
+        layer: FileLayer,
+    ) -> Result<Vec<FileMark>, CommandError> {
+        self.require_folder_of_mode(root)?;
+        let _stay = self.stay()?;
+        layers::set_by_person(root, path, layer).map_err(|error| {
+            CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
+        })?;
+        self.project_changed(root, Instant::now());
+        self.project_layers(root)
+    }
+
+    /// Lets Claude Code try once more what it could not mark; a marking that runs goes on.
+    pub fn mark_layers_again(&self, root: &Path) -> Result<(), CommandError> {
+        self.require_folder_of_mode(root)?;
+        let key = core_sync::project_key(root)?;
+        if self.auto.is_open(&key) && !self.marking_now(&key) {
+            self.auto.start_over();
+        }
+        Ok(())
     }
 
     /// The fake provider sends nothing anywhere; the real one only with the project's consent.
@@ -661,7 +874,10 @@ impl AppState {
                 ..KnowledgeStatus::idle()
             };
         };
-        let state = if snapshot.syncing || self.sync_lock_busy() {
+        let marking = core_sync::project_key(root).is_ok_and(|key| self.marking_now(&key));
+        let state = if marking {
+            KnowledgeState::Marking
+        } else if snapshot.syncing || self.sync_lock_busy() {
             KnowledgeState::Syncing
         } else if !self.sync_allowed(root, self.settings().provider()) {
             KnowledgeState::NotSent
@@ -678,6 +894,8 @@ impl AppState {
             error: snapshot.error,
             finished_at: snapshot.finished_at,
             login_needed: self.login_needed(),
+            layers: snapshot.layers,
+            unmarked_files: snapshot.unmarked_files,
         }
     }
 
@@ -821,6 +1039,11 @@ impl AppState {
         };
         if mode_changed || path_changed {
             self.login.set_live();
+        }
+        if mode_changed {
+            self.cancel_marking(|_| true);
+            self.auto.start_over();
+        } else if path_changed {
             self.auto.resync();
         }
         Ok(())
@@ -1024,7 +1247,14 @@ impl AppState {
         result: Result<SyncSummary, CommandError>,
     ) -> BackgroundRun {
         let (exit, mut report) = match &result {
-            Ok(summary) => background_report(summary),
+            Ok(summary) => {
+                let (exit, mut report) = background_report(summary);
+                if let Some(line) = unmarked_line(root) {
+                    report.push('\n');
+                    report.push_str(&line);
+                }
+                (exit, report)
+            }
             Err(error) => (
                 HeadlessExit::NotSynced,
                 error.shareable_message().to_string(),
@@ -1387,11 +1617,20 @@ impl AppState {
         self
     }
 
+    /// Puts another layer model in place of the test mode's.
+    #[cfg(test)]
+    pub fn with_layer_model(mut self, model: impl LayerModel + Send + Sync + 'static) -> Self {
+        self.fake_layers = Box::new(model);
+        self
+    }
+
     /// As the notebook's consent, but its own mark.
     pub fn edit_model_consent(&self, root: &Path) -> ConsentState {
         consent_state(consent::read_edit_model_answer(root))
     }
 
+    /// A consent given has the open project's layers marked, if they are not yet, and the project
+    /// synced again; one withdrawn ends the marking that runs.
     pub fn set_edit_model_consent(
         &self,
         root: &Path,
@@ -1399,6 +1638,12 @@ impl AppState {
     ) -> Result<ConsentState, CommandError> {
         self.require_folder_of_mode(root)?;
         write_consent(root, || consent::write_edit_model(root, allowed))?;
+        let key = core_sync::project_key(root)?;
+        if !allowed {
+            self.cancel_marking(|project| project == key);
+        } else if self.auto.is_open(&key) && layers_wait_for_claude_code(root) {
+            self.auto.start_over();
+        }
         Ok(self.edit_model_consent(root))
     }
 
@@ -1425,7 +1670,7 @@ impl AppState {
             return Err(CommandError::busy(EDITS_BUSY));
         }
         let cancel = Cancel::new();
-        *editing = Some(RunningEdits {
+        *editing = Some(ClaudeRun {
             project,
             cancel: cancel.clone(),
         });
@@ -1691,6 +1936,40 @@ fn background_report(summary: &SyncSummary) -> (HeadlessExit, String) {
         .chain(summary.packages.iter().flat_map(attention_lines))
         .collect();
     (exit, lines.join("\n"))
+}
+
+/// How many files the report names before it only counts the rest.
+const MAX_NAMED_UNMARKED: usize = 10;
+
+/// A sync without the window never runs Claude Code, so it names the files it left waiting.
+fn unmarked_line(root: &Path) -> Option<String> {
+    let files = layers::unmarked(root).ok().flatten()?;
+    if files.is_empty() {
+        return None;
+    }
+    let named: Vec<&str> = files
+        .iter()
+        .take(MAX_NAMED_UNMARKED)
+        .map(String::as_str)
+        .collect();
+    let mut line = format!(
+        "Не размечено файлов: {} — в блокнот не отправлены, слои им определит окно LivingDocs: {}",
+        files.len(),
+        named.join(", ")
+    );
+    if files.len() > named.len() {
+        line.push_str(&format!(" и ещё {}", files.len() - named.len()));
+    }
+    Some(line)
+}
+
+/// Whether a run of Claude Code would have anything to mark.
+fn layers_wait_for_claude_code(root: &Path) -> bool {
+    match layers::unmarked(root) {
+        Ok(None) => true,
+        Ok(Some(files)) => !files.is_empty(),
+        Err(_) => false,
+    }
 }
 
 /// The window's `attentionNotes` for one package: its reason, then a warning per left-out file.
@@ -2356,6 +2635,43 @@ pub async fn set_edit_model_consent(
 }
 
 #[tauri::command]
+pub async fn project_layers(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<FileMark>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.project_layers(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn set_file_layer(
+    root: String,
+    path: String,
+    layer: FileLayer,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<FileMark>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.set_file_layer(Path::new(&root), &path, layer)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn mark_layers_again(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.mark_layers_again(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
 pub fn media_supported(state: State<'_, Arc<AppState>>) -> bool {
     state.media_supported()
 }
@@ -2585,6 +2901,9 @@ mod tests {
     use livingdocs_core::manifest::ManifestError;
     use livingdocs_core::sync::{PackageStatus, PackageSummary};
     use serde_json::json;
+
+    use livingdocs_core::claude_code::ClaudeCodeError;
+    use livingdocs_core::layer_marking::LayerRule;
 
     use super::*;
     use crate::settings::{Mode, ProviderChoice};
@@ -5399,6 +5718,649 @@ mod tests {
         assert_eq!(status["error"], json!(null));
     }
 
+    /// A layer model the test answers for: it tells when it is asked, then waits for the reply.
+    struct AskedLayerModel {
+        asked: Mutex<mpsc::Sender<()>>,
+        reply: Mutex<mpsc::Receiver<Result<Vec<LayerRule>, ClaudeCodeError>>>,
+    }
+
+    impl LayerModel for AskedLayerModel {
+        fn rules(&self, _: &Path, _: &str) -> Result<Vec<LayerRule>, ClaudeCodeError> {
+            lock(&self.asked).send(()).unwrap();
+            lock(&self.reply).recv_timeout(secs(10)).unwrap()
+        }
+    }
+
+    type LayerReply = mpsc::Sender<Result<Vec<LayerRule>, ClaudeCodeError>>;
+
+    fn asked_layer_model() -> (AskedLayerModel, mpsc::Receiver<()>, LayerReply) {
+        let (asked, was_asked) = mpsc::channel();
+        let (answer, reply) = mpsc::channel();
+        let model = AskedLayerModel {
+            asked: Mutex::new(asked),
+            reply: Mutex::new(reply),
+        };
+        (model, was_asked, answer)
+    }
+
+    fn client_rules() -> Result<Vec<LayerRule>, ClaudeCodeError> {
+        Ok(vec![
+            LayerRule {
+                path: "CONTEXT.md".into(),
+                layer: FileLayer::Docs,
+            },
+            LayerRule {
+                path: "notes".into(),
+                layer: FileLayer::Client,
+            },
+        ])
+    }
+
+    /// The glossary and a letter of the client in a folder the app knows nothing of.
+    fn project_with_letter() -> (tempfile::TempDir, PathBuf) {
+        let (project, root) = project_with_glossary();
+        fs::create_dir(root.join("notes")).unwrap();
+        fs::write(root.join("notes/letter.md"), "# Письмо\n").unwrap();
+        (project, root)
+    }
+
+    fn kept_layers(root: &Path) -> serde_json::Value {
+        match fs::read_to_string(root.join(".livingdocs.json")) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text).unwrap()["layers"].clone(),
+            Err(_) => json!(null),
+        }
+    }
+
+    fn client_package_status(status: &serde_json::Value) -> serde_json::Value {
+        status["summary"]["packages"]
+            .as_array()
+            .expect("a summary with packages")
+            .iter()
+            .find(|package| package["name"] == "Документация заказчика")
+            .expect("the client's package")["status"]
+            .clone()
+    }
+
+    #[test]
+    fn opening_a_project_marks_its_layers_once_and_syncs_by_them() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let (model, asked, answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        answer.send(client_rules()).unwrap();
+        let start = Instant::now();
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(
+            status["layers"],
+            json!({ "state": "marked", "client": 1, "docs": 1, "code": 0 })
+        );
+        assert_eq!(client_package_status(&status), "added");
+        assert_eq!(
+            kept_layers(&root),
+            json!({ "claude_code": { "client": ["notes/letter.md"], "docs": ["CONTEXT.md"] } })
+        );
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start + secs(1));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(status["layers"], json!(null));
+        assert_eq!(client_package_status(&status), "unchanged");
+        assert_eq!(asked.try_iter().count(), 1, "the layers were marked twice");
+    }
+
+    #[test]
+    fn layers_that_could_not_be_marked_follow_from_the_folders_and_are_not_tried_again() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let (model, asked, answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        answer.send(Err(ClaudeCodeError::TimedOut)).unwrap();
+        let start = Instant::now();
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        state.project_changed(&root, start + secs(1));
+        state.auto_sync_step(start + secs(40));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(
+            status["layers"],
+            json!({ "state": "not_marked", "reason": "Claude Code не ответил вовремя" })
+        );
+        assert_eq!(client_package_status(&status), "skipped");
+        assert_eq!(glossary_status(&status), "unchanged");
+        assert!(!root.join(".livingdocs.json").exists());
+        assert_eq!(asked.try_iter().count(), 1, "a failed marking was repeated");
+    }
+
+    #[test]
+    fn layers_that_could_not_be_marked_are_not_tried_again_by_a_resync() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let (model, asked, answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        answer.send(Err(ClaudeCodeError::TimedOut)).unwrap();
+        answer.send(client_rules()).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+
+        state
+            .set_settings(Settings {
+                notebooklm_path: Some("elsewhere".into()),
+                ..state.settings()
+            })
+            .unwrap();
+        state.auto_sync_step(start + secs(1));
+        assert_eq!(asked.try_iter().count(), 1, "a resync marked the layers");
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start + secs(2));
+        assert_eq!(asked.try_iter().count(), 1, "a new opening did not");
+        assert_eq!(status_json(&state, &root)["layers"]["state"], "marked");
+    }
+
+    #[test]
+    fn layers_kept_in_a_shape_not_understood_are_told_and_left_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let (model, asked, _answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        let damaged = r#"{ "layers": { "person": "notes" } }"#;
+        fs::write(root.join(".livingdocs.json"), damaged).unwrap();
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(Instant::now());
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(status["layers"]["state"], "not_marked");
+        assert!(
+            status["layers"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(".livingdocs.json"),
+            "{status}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".livingdocs.json")).unwrap(),
+            damaged
+        );
+        assert_eq!(asked.try_iter().count(), 0);
+    }
+
+    /// Opens the project, waits until its layers are being marked, does `meanwhile`, lets the
+    /// model answer and tells what the step left.
+    fn while_layers_are_marked(root: &Path, meanwhile: impl FnOnce(&AppState)) -> AppState {
+        let data = tempfile::tempdir().unwrap();
+        let (model, asked, answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        state.open_project(root).unwrap();
+        thread::scope(|scope| {
+            let step = scope.spawn(|| state.auto_sync_step(Instant::now()));
+            asked.recv_timeout(secs(10)).unwrap();
+            assert_eq!(status_json(&state, root)["state"], "marking");
+            assert!(!state.sync_lock_busy(), "the marking holds the sync lock");
+            assert_eq!(state.running_operation(), None);
+            meanwhile(&state);
+            answer.send(client_rules()).unwrap();
+            step.join().unwrap();
+        });
+        state
+    }
+
+    #[test]
+    fn opening_another_project_cancels_the_marking_of_layers_and_keeps_nothing() {
+        let (_project, root) = project_with_letter();
+        let (_other_dir, other) = project_with_glossary();
+
+        let state = while_layers_are_marked(&root, |state| state.open_project(&other).unwrap());
+
+        assert_eq!(kept_layers(&root), json!(null));
+        assert_eq!(status_json(&state, &other)["state"], "idle");
+    }
+
+    #[test]
+    fn opening_the_same_project_again_lets_the_marking_of_layers_go_on() {
+        let (_project, root) = project_with_letter();
+
+        while_layers_are_marked(&root, |state| state.open_project(&root).unwrap());
+
+        assert_eq!(
+            kept_layers(&root)["claude_code"]["client"],
+            json!(["notes/letter.md"])
+        );
+    }
+
+    #[test]
+    fn a_switch_of_the_mode_cancels_the_marking_of_layers_and_keeps_nothing() {
+        let (_project, root) = project_with_letter();
+
+        let state = while_layers_are_marked(&root, |state| {
+            state.set_settings(real_provider_without_cli()).unwrap()
+        });
+
+        assert_eq!(kept_layers(&root), json!(null));
+        assert_eq!(status_json(&state, &root)["summary"], json!(null));
+    }
+
+    #[test]
+    fn layers_wait_for_the_consent_while_the_sync_goes_by_folders() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_edit_model_program(CLAUDE_NOWHERE);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+
+        state.auto_sync_step(start);
+        let unasked = status_json(&state, &root);
+        state.set_edit_model_consent(&root, true).unwrap();
+        state.auto_sync_step(start + secs(1));
+        let asked = status_json(&state, &root);
+
+        assert_eq!(unasked["layers"], json!({ "state": "needs_consent" }));
+        assert!(unasked["finished_at"].is_string(), "no sync was tried");
+        assert_eq!(asked["layers"]["state"], "not_marked");
+        assert!(
+            asked["layers"]["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("Нужен Claude Code"),
+            "{asked}"
+        );
+        assert_ne!(asked["finished_at"], unasked["finished_at"]);
+        assert_eq!(kept_layers(&root), json!(null));
+    }
+
+    #[test]
+    fn layers_are_not_marked_once_the_consent_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_edit_model_program(CLAUDE_NOWHERE);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.set_edit_model_consent(&root, false).unwrap();
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(Instant::now());
+
+        assert_eq!(
+            status_json(&state, &root)["layers"],
+            json!({ "state": "not_marked", "reason": NO_EDIT_MODEL_CONSENT_SHOWN })
+        );
+    }
+
+    #[test]
+    fn the_stop_hooks_sync_leaves_the_layers_unmarked() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_edit_model_program(CLAUDE_NOWHERE);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.set_edit_model_consent(&root, true).unwrap();
+        state.open_project(&root).unwrap();
+
+        state.sync_in_background(&root);
+
+        assert_eq!(status_json(&state, &root)["layers"], json!(null));
+        assert_eq!(kept_layers(&root), json!(null));
+    }
+
+    /// A project marked on opening, with the letter the client's and the glossary technical; the
+    /// model waits for the next replies.
+    fn marked_project() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        PathBuf,
+        AppState,
+        mpsc::Receiver<()>,
+        LayerReply,
+        Instant,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let (project, root) = project_with_letter();
+        let (model, asked, answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        answer.send(client_rules()).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        assert_eq!(asked.try_iter().count(), 1);
+        (data, project, root, state, asked, answer, start)
+    }
+
+    /// Writes the file and lets the quiet period pass, as the watcher would have it.
+    fn sync_with_new_file(state: &AppState, root: &Path, path: &str, at: Instant) {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("# {path}\n")).unwrap();
+        state.project_changed(root, at);
+        state.auto_sync_step(at + secs(31));
+    }
+
+    #[test]
+    fn layers_of_new_files_are_marked_before_the_sync_of_the_window() {
+        let (_data, _project, root, state, asked, answer, start) = marked_project();
+        answer.send(client_rules()).unwrap();
+
+        sync_with_new_file(&state, &root, "notes/second.md", start + secs(1));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(
+            status["layers"],
+            json!({ "state": "marked", "client": 2, "docs": 1, "code": 0 })
+        );
+        assert_eq!(status["unmarked_files"], 0);
+        assert_eq!(client_package_status(&status), "replaced");
+        assert_eq!(
+            kept_layers(&root)["claude_code"]["client"],
+            json!(["notes/letter.md", "notes/second.md"])
+        );
+        assert_eq!(asked.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn layers_of_new_files_that_could_not_be_marked_leave_them_waiting_and_the_rest_synced() {
+        let (_data, _project, root, state, asked, answer, start) = marked_project();
+        answer.send(Err(ClaudeCodeError::TimedOut)).unwrap();
+
+        sync_with_new_file(&state, &root, "notes/second.md", start + secs(1));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh");
+        assert_eq!(status["unmarked_files"], 1);
+        assert_eq!(
+            status["layers"],
+            json!({ "state": "not_marked", "reason": "Claude Code не ответил вовремя" })
+        );
+        assert_eq!(client_package_status(&status), "unchanged");
+        assert_eq!(asked.try_iter().count(), 1);
+
+        state.project_changed(&root, start + secs(40));
+        state.auto_sync_step(start + secs(80));
+        assert_eq!(asked.try_iter().count(), 0, "a failed marking was repeated");
+
+        answer.send(client_rules()).unwrap();
+        sync_with_new_file(&state, &root, "notes/third.md", start + secs(90));
+        assert_eq!(
+            asked.try_iter().count(),
+            1,
+            "another new file is worth a run"
+        );
+        let status = status_json(&state, &root);
+        assert_eq!(status["unmarked_files"], 0);
+        assert_eq!(status["layers"]["client"], 3);
+    }
+
+    #[test]
+    fn layers_the_person_sets_by_hand_cost_no_run_and_end_the_waiting() {
+        let (_data, _project, root, state, asked, answer, start) = marked_project();
+        answer.send(Err(ClaudeCodeError::TimedOut)).unwrap();
+        fs::write(root.join("notes/second.md"), "# Второе\n").unwrap();
+        sync_with_new_file(&state, &root, "notes/third.md", start + secs(1));
+        assert_eq!(status_json(&state, &root)["unmarked_files"], 2);
+        asked.try_iter().count();
+
+        state
+            .set_file_layer(&root, "notes/second.md", FileLayer::Client)
+            .unwrap();
+        state.project_changed(&root, start + secs(40));
+        state.auto_sync_step(start + secs(80));
+        let one_left = status_json(&state, &root);
+        state
+            .set_file_layer(&root, "notes/third.md", FileLayer::None)
+            .unwrap();
+        state.project_changed(&root, start + secs(90));
+        state.auto_sync_step(start + secs(130));
+        let none_left = status_json(&state, &root);
+
+        assert_eq!(one_left["unmarked_files"], 1);
+        assert_eq!(one_left["layers"]["state"], "not_marked");
+        assert_eq!(client_package_status(&one_left), "replaced");
+        assert_eq!(none_left["unmarked_files"], 0);
+        assert_eq!(
+            none_left["layers"],
+            json!({ "state": "marked", "client": 2, "docs": 1, "code": 0 })
+        );
+        assert_eq!(asked.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn layers_no_rule_covers_wait_for_the_person_and_are_not_asked_about_again() {
+        let (_data, _project, root, state, asked, answer, start) = marked_project();
+        answer.send(client_rules()).unwrap();
+        fs::write(root.join("notes/second.md"), "# Второе\n").unwrap();
+
+        sync_with_new_file(&state, &root, "drafts/idea.md", start + secs(1));
+        state.project_changed(&root, start + secs(40));
+        state.auto_sync_step(start + secs(80));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["unmarked_files"], 1);
+        assert_eq!(status["layers"]["state"], "marked");
+        assert_eq!(asked.try_iter().count(), 1);
+        assert_eq!(
+            serde_json::to_value(&state.project_layers(&root).unwrap()[0]).unwrap(),
+            json!({ "path": "drafts/idea.md", "layer": null, "by": null })
+        );
+    }
+
+    #[test]
+    fn layers_are_tried_again_when_the_person_asks() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        let (model, asked, answer) = asked_layer_model();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_layer_model(model);
+        answer.send(Err(ClaudeCodeError::TimedOut)).unwrap();
+        answer.send(client_rules()).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        assert_eq!(status_json(&state, &root)["layers"]["state"], "not_marked");
+
+        state.mark_layers_again(&root).unwrap();
+        state.auto_sync_step(start + secs(1));
+
+        assert_eq!(status_json(&state, &root)["layers"]["state"], "marked");
+        assert_eq!(asked.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn a_layer_set_by_the_person_is_kept_at_once_and_synced_after_the_quiet_period() {
+        let (_data, _project, root, state, asked, _answer, _start) = marked_project();
+
+        let files = state
+            .set_file_layer(&root, "notes/letter.md", FileLayer::None)
+            .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&files).unwrap(),
+            json!([
+                { "path": "CONTEXT.md", "layer": "docs", "by": "claude_code" },
+                { "path": "notes/letter.md", "layer": "none", "by": "person" }
+            ])
+        );
+        assert_eq!(
+            kept_layers(&root)["person"],
+            json!({ "none": ["notes/letter.md"] })
+        );
+        state.auto_sync_step(Instant::now() + secs(31));
+        let status = status_json(&state, &root);
+        assert_ne!(client_package_status(&status), "unchanged");
+        assert_eq!(status["layers"]["client"], 0);
+        assert_eq!(asked.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn layers_of_new_files_wait_for_the_consent_in_a_project_marked_by_someone_else() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        layers::write_claude_code(&root, &[("CONTEXT.md".into(), FileLayer::Docs)].into()).unwrap();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_edit_model_program(CLAUDE_NOWHERE);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+
+        state.auto_sync_step(start);
+        let unasked = status_json(&state, &root);
+        state.set_edit_model_consent(&root, true).unwrap();
+        state.auto_sync_step(start + secs(1));
+        let asked = status_json(&state, &root);
+
+        assert_eq!(unasked["layers"], json!({ "state": "needs_consent" }));
+        assert_eq!(unasked["unmarked_files"], 1);
+        assert_eq!(asked["layers"]["state"], "not_marked");
+        assert_eq!(asked["unmarked_files"], 1);
+    }
+
+    /// A rename there and back, as a branch switch makes it: the mark of the first name went with
+    /// the first rename, though no marking ever failed.
+    #[test]
+    fn layers_of_a_file_that_lost_its_mark_are_asked_about_again() {
+        let (_data, _project, root, state, asked, answer, start) = marked_project();
+        let (letter, renamed) = (root.join("notes/letter.md"), root.join("notes/b.md"));
+        answer.send(client_rules()).unwrap();
+        fs::rename(&letter, &renamed).unwrap();
+        state.project_changed(&root, start + secs(1));
+        state.auto_sync_step(start + secs(32));
+        answer.send(client_rules()).unwrap();
+        fs::rename(&renamed, &letter).unwrap();
+        state.project_changed(&root, start + secs(40));
+        state.auto_sync_step(start + secs(71));
+
+        assert_eq!(asked.try_iter().count(), 2);
+        assert_eq!(status_json(&state, &root)["unmarked_files"], 0);
+        assert_eq!(
+            kept_layers(&root)["claude_code"]["client"],
+            json!(["notes/letter.md"])
+        );
+    }
+
+    #[test]
+    fn layers_refused_for_want_of_a_consent_are_marked_once_the_project_file_gives_it() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        layers::write_claude_code(&root, &[("CONTEXT.md".into(), FileLayer::Docs)].into()).unwrap();
+        let state = AppState::new(data.path())
+            .with_any_folder()
+            .with_edit_model_program(CLAUDE_NOWHERE);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(&root, true).unwrap();
+        state.set_edit_model_consent(&root, false).unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        let refused = status_json(&state, &root);
+
+        consent::write_edit_model(&root, true).unwrap();
+        state.project_changed(&root, start + secs(1));
+        state.auto_sync_step(start + secs(32));
+        let given = status_json(&state, &root);
+
+        assert_eq!(refused["layers"]["reason"], NO_EDIT_MODEL_CONSENT_SHOWN);
+        assert!(
+            given["layers"]["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("Нужен Claude Code"),
+            "{given}"
+        );
+    }
+
+    #[test]
+    fn the_stop_hooks_report_names_the_files_whose_layers_wait_for_the_window() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_letter();
+        layers::write_claude_code(&root, &[("CONTEXT.md".into(), FileLayer::Docs)].into()).unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+
+        let one = state.finish_background(&root, Ok(summary_of(vec![])));
+        for number in 10..20 {
+            fs::write(root.join(format!("notes/{number}.md")), "# Новое\n").unwrap();
+        }
+        let many = state.finish_background(&root, Ok(summary_of(vec![])));
+
+        assert_eq!(one.exit.code(), 0);
+        assert_eq!(
+            one.report,
+            "Проект LivingDocs: пакетов 0, с ошибкой 0\n\
+             Не размечено файлов: 1 — в блокнот не отправлены, слои им определит окно LivingDocs: \
+             notes/letter.md"
+        );
+        assert!(
+            many.report.contains("Не размечено файлов: 11"),
+            "{}",
+            many.report
+        );
+        assert!(
+            many.report.ends_with("notes/18.md, notes/19.md и ещё 1"),
+            "{}",
+            many.report
+        );
+    }
+
+    #[test]
+    fn the_test_project_is_marked_without_a_consent_and_its_packages_stay() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let names = |state: &AppState| -> Vec<String> {
+            let mut files: Vec<String> = state
+                .project_files(&root)
+                .unwrap()
+                .into_iter()
+                .flat_map(|package| package.files)
+                .collect();
+            files.sort();
+            files
+        };
+        let by_folders = names(&state);
+
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(Instant::now());
+
+        let status = status_json(&state, &root);
+        assert_eq!(
+            status["layers"],
+            json!({ "state": "marked", "client": 7, "docs": 5, "code": 7 })
+        );
+        assert_eq!(names(&state), by_folders);
+    }
+
     #[test]
     fn a_change_is_synced_after_thirty_quiet_seconds_and_not_before() {
         let data = tempfile::tempdir().unwrap();
@@ -5464,7 +6426,7 @@ mod tests {
 
         assert_eq!(
             status_json(&state, &root),
-            json!({ "state": "not_sent", "summary": null, "error": null, "finished_at": null, "login_needed": false })
+            json!({ "state": "not_sent", "summary": null, "error": null, "finished_at": null, "login_needed": false, "unmarked_files": 0 })
         );
     }
 
