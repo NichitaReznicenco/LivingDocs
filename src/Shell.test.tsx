@@ -1327,12 +1327,13 @@ describe("Shell", () => {
       const { user } = await renderShell();
       await openDecision(user);
       await within(center()).findByText("Берём Rust.");
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(0));
       const filesRead = callsOf(calls, "project_files").length;
 
       await deleteFromFeed(user, /^Открыть: Документ/);
 
       await waitFor(() => expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument());
-      expect(callsOf(calls, "project_files").length).toBeGreaterThan(filesRead);
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(filesRead));
     });
 
     it("goes back to the chat with its draft kept, then back to the document as it was (С5е)", async () => {
