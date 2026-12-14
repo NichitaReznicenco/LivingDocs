@@ -11,7 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
 use livingdocs_core::bounded_process::Cancel;
 use livingdocs_core::chat::ChatAnswer;
-use livingdocs_core::claude_code_edit_model::{CLAUDE_ON_PATH, ClaudeCodeEditModel, claude_runner};
+use livingdocs_core::claude_code::CLAUDE_ON_PATH;
+use livingdocs_core::claude_code_edit_model::{ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
     self, ChatEntry, ChatQuery, DiffBlock, Discussion, DiscussionStep, DocumentDraft,

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::edits::{EditModel, EditModelError, SuggestedEdit};
+use crate::mirror::files_under;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FakeEditModel {
@@ -132,10 +133,7 @@ fn clarified(path: &str, line: &str) -> SuggestedEdit {
 
 /// The files of the mirror that `wanted` takes, by path, each with its non-empty lines.
 fn files(mirror: &Path, wanted: fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
-    let mut files = Vec::new();
-    collect(mirror, mirror, &mut files);
-    files.sort();
-    files
+    files_under(mirror)
         .into_iter()
         .filter(|path| wanted(path))
         .filter_map(|path| {
@@ -148,21 +146,4 @@ fn files(mirror: &Path, wanted: fn(&str) -> bool) -> Vec<(String, Vec<String>)> 
             (!lines.is_empty()).then_some((path, lines))
         })
         .collect()
-}
-
-fn collect(base: &Path, dir: &Path, files: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            collect(base, &path, files);
-        } else if let Some(relative) = path.strip_prefix(base).ok().and_then(Path::to_str) {
-            files.push(relative.replace('\\', "/"));
-        }
-    }
 }
