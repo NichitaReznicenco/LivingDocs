@@ -566,7 +566,7 @@ export function SettingsPopover({
               {notebookConsent && editModelConsent ? (
                 <ul className="consents">
                   <ConsentSwitch name="Gemini Notebook" sub="Ответы, сводка, сверка, документ, медиа" control={notebookConsent} />
-                  <ConsentSwitch name="Claude Code" sub="Правки в документации и коде" control={editModelConsent} />
+                  <ConsentSwitch name="Claude Code" sub="Разметка слоёв и правки, расходует лимит подписки" control={editModelConsent} />
                 </ul>
               ) : (
                 <p className="settings-sub">Тестовый режим ничего не отправляет — разрешения не нужны.</p>

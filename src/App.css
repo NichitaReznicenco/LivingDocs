@@ -1174,6 +1174,29 @@ body {
 /* Knowledge status in the chat header and its panel. */
 .knowledge {
   position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.knowledge-layers {
+  font-size: 12.5px;
+  color: var(--fg3);
+  white-space: nowrap;
+}
+
+@media (max-width: 759px) {
+  .knowledge {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 0;
+  }
+
+  .knowledge-layers {
+    padding-right: 8px;
+    font-size: 11.5px;
+  }
 }
 
 .knowledge-button {

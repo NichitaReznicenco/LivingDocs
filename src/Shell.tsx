@@ -838,6 +838,9 @@ export function Shell() {
   const quickTheme = visibleTheme === "dark" ? "light" : "dark";
   const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
   const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
+  /** The layers need Claude Code and the person has not been asked: asked once the notebook's question is through. */
+  const asksForLayers =
+    !asksNotebook && editModel.needed && editModel.consent?.answered === false && knowledge?.layers?.state === "needs_consent";
   const toggleSettings = () => (settingsTab === null ? openSettings("profile") : setSettingsTab(null));
   const shownProfile = profileState(foundAccounts, login);
 
@@ -1098,7 +1101,7 @@ export function Shell() {
               chat={chats.id ?? ""}
               provider={provider}
               blocked={blocking}
-              syncing={knowledge?.state === "syncing"}
+              syncing={knowledge?.state === "syncing" || knowledge?.state === "marking"}
               consentMissing={notebook.needed && !sendAllowed}
               editModelConsent={editModelState}
               onAskEditModelConsent={askEditModelConsent}
@@ -1240,10 +1243,10 @@ export function Shell() {
         />
       )}
 
-      {askingEditModel && (
+      {(askingEditModel || asksForLayers) && (
         <ConsentPrompt
           title="Разрешить Claude Code читать проект?"
-          text="Правки предлагает Claude Code по вашей подписке. Для этого он читает документы и код проекта — без паролей и токенов. Разрешение сохранится для этого проекта."
+          text="Claude Code размечает слои проекта — где документация заказчика, техническая документация и код — и предлагает правки. Для этого он читает документы и код проекта — без паролей и токенов. Каждый прогон расходует лимит вашей подписки. Ответ сохранится для этого проекта, изменить его можно в настройках проекта."
           allowLabel="Разрешить и продолжить"
           denyLabel="Не сейчас"
           busy={editModel.saving}

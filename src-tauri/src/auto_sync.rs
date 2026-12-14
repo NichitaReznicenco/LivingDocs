@@ -8,6 +8,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use livingdocs_core::auto_sync::ProjectWatch;
+use livingdocs_core::layers::LayerCounts;
 use livingdocs_core::sync::SyncSummary;
 use serde::Serialize;
 
@@ -21,10 +22,25 @@ pub const IDLE_CHECK: Duration = Duration::from_secs(1);
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeState {
     Idle,
+    /// Claude Code marks the layers; the sync comes after.
+    Marking,
     Syncing,
     Fresh,
     NotSent,
     Failed,
+}
+
+/// What came of marking the layers of the open project since it was opened. Unless `Marked`, they
+/// follow from the folders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LayersMarking {
+    /// The person has not been asked yet whether Claude Code may read the project.
+    NeedsConsent,
+    Marked(LayerCounts),
+    NotMarked {
+        reason: String,
+    },
 }
 
 /// What the window shows of the open project's knowledge; `summary` and `finished_at` are of the
@@ -37,6 +53,9 @@ pub struct KnowledgeStatus {
     pub finished_at: Option<String>,
     /// The login could not be repaired without a person: the window shows the login over itself.
     pub login_needed: bool,
+    /// Absent when nothing was to be marked since the project was opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layers: Option<LayersMarking>,
 }
 
 impl KnowledgeStatus {
@@ -47,6 +66,7 @@ impl KnowledgeStatus {
             error: None,
             finished_at: None,
             login_needed: false,
+            layers: None,
         }
     }
 }
@@ -99,6 +119,7 @@ struct OpenProject {
     last_summary: Option<SyncSummary>,
     last_error: Option<CommandError>,
     finished_at: Option<String>,
+    layers: Option<LayersMarking>,
     _watcher: Option<Watcher>,
 }
 
@@ -108,6 +129,7 @@ pub struct Snapshot {
     pub summary: Option<SyncSummary>,
     pub error: Option<CommandError>,
     pub finished_at: Option<String>,
+    pub layers: Option<LayersMarking>,
 }
 
 #[derive(Default)]
@@ -145,6 +167,7 @@ impl AutoSync {
             last_summary: None,
             last_error: None,
             finished_at: None,
+            layers: None,
             _watcher: watcher,
         });
         drop(open);
@@ -221,6 +244,43 @@ impl AutoSync {
         self.wake.notify_all();
     }
 
+    /// Ends what `begin` started without a sync: the opening is still to be done, should the
+    /// project be open yet.
+    pub fn abandon(&self, key: &Path) {
+        if let Some(open) = self.lock().as_mut().filter(|open| open.key == key) {
+            open.syncing = false;
+            open.just_opened = true;
+        }
+        self.wake.notify_all();
+    }
+
+    pub fn layers_marked(&self, key: &Path, marking: LayersMarking) {
+        if let Some(open) = self.lock().as_mut().filter(|open| open.key == key) {
+            open.layers = Some(marking);
+        }
+    }
+
+    /// Whether this opening has already tried to mark the layers: a sync asked for again must not
+    /// spend the subscription on another try.
+    pub fn layers_tried(&self, key: &Path) -> bool {
+        self.lock().as_ref().is_some_and(|open| {
+            open.key == key && matches!(open.layers, Some(LayersMarking::NotMarked { .. }))
+        })
+    }
+
+    /// Syncs the open project anew and lets its layers be tried again: the consent was given, or
+    /// another mode marks them now.
+    pub fn start_over(&self) {
+        if let Some(open) = self.lock().as_mut() {
+            open.layers = None;
+        }
+        self.resync();
+    }
+
+    pub fn is_open(&self, key: &Path) -> bool {
+        self.lock().as_ref().is_some_and(|open| open.key == key)
+    }
+
     pub fn snapshot(&self, key: &Path) -> Option<Snapshot> {
         self.lock()
             .as_ref()
@@ -230,6 +290,7 @@ impl AutoSync {
                 summary: open.last_summary.clone(),
                 error: open.last_error.clone(),
                 finished_at: open.finished_at.clone(),
+                layers: open.layers.clone(),
             })
     }
 

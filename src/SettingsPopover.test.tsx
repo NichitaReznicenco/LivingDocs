@@ -273,6 +273,7 @@ describe("SettingsPopover", () => {
       const claude = within(dialog).getByRole("switch", { name: /Claude Code/ });
       expect(notebook).toBeChecked();
       expect(claude).not.toBeChecked();
+      expect(claude).toHaveAccessibleName(/разметка слоёв.*правки.*лимит подписки/i);
 
       await user.click(notebook);
       await user.click(claude);

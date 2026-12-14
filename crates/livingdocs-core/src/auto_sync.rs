@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::code_files::{CODE_EXTENSIONS, SKIPPED_DIRS, is_hidden_name, is_of_any_layer};
-use crate::layers::may_be_marked;
+use crate::layers::{FileLayer, may_be_marked};
 use crate::project_settings::SETTINGS_FILE;
 
 /// Files stay unchanged this long before a sync: an editor or Claude Code saving file after
@@ -167,4 +167,16 @@ fn is_code(parts: &[&str]) -> bool {
     let name = parts[parts.len() - 1];
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| CODE_EXTENSIONS.contains(&extension))
+}
+
+/// The layer of a file by its folder, as the composer packages a project without marks. `path` is
+/// relative to the project, with `/`.
+pub(crate) fn folder_layer(path: &str) -> FileLayer {
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [DOCS_DIR, CLIENT_DIR, _, ..] if is_document(&parts) => FileLayer::Client,
+        _ if is_document(&parts) => FileLayer::Docs,
+        _ if is_code(&parts) => FileLayer::Code,
+        _ => FileLayer::None,
+    }
 }

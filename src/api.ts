@@ -379,18 +379,29 @@ export type CommandError = {
 export type ConsentState = { allowed: boolean; answered: boolean; problem: string | null };
 
 /**
- * What the window knows of the open project's knowledge in the notebook: `idle` before the first sync, `syncing`
- * while one runs (the window's own or the `Stop` hook's), `fresh` after a sync, `not_sent` without the notebook
+ * What came of marking the project's layers since it was opened; unless `marked`, they follow from the folders.
+ * `needs_consent` waits for the person's first answer about Claude Code.
+ */
+export type LayersMarking =
+  | { state: "needs_consent" }
+  | { state: "marked"; client: number; docs: number; code: number }
+  | { state: "not_marked"; reason: string };
+
+/**
+ * What the window knows of the open project's knowledge in the notebook: `idle` before the first sync, `marking` while
+ * Claude Code marks the layers, `syncing` while a sync runs (the window's own or the `Stop` hook's), `fresh` after a sync, `not_sent` without the notebook
  * consent, `failed` after a failed sync. `summary` and `finished_at` are of the last finished sync, `error` of the
  * failed one.
  */
 export type KnowledgeStatus = {
-  state: "idle" | "syncing" | "fresh" | "not_sent" | "failed";
+  state: "idle" | "marking" | "syncing" | "fresh" | "not_sent" | "failed";
   summary: SyncSummary | null;
   error: CommandError | null;
   finished_at: string | null;
   /** The app could not repair the notebook login without a person; absent means it did not happen. */
   login_needed?: boolean;
+  /** Absent when nothing was to be marked since the project was opened. */
+  layers?: LayersMarking;
 };
 
 /** Opens the project in the window: syncs it at once and then after each quiet pause in its files. */

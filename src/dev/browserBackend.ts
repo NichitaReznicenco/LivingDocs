@@ -125,7 +125,8 @@ function demoComparison(path: string): ReportComparison {
 /**
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
  * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given` (the notebook's),
- * `claude=unasked|refused|given`, `sync=fail`. Imported by `main.tsx` only under `import.meta.env.DEV`.
+ * `claude=unasked|refused|given`, `sync=fail`, `layers=unmarked` (marked on opening, once Claude Code may read the
+ * project). Imported by `main.tsx` only under `import.meta.env.DEV`.
  */
 
 const ROOT = "D:\\demo\\LivingDocs";
@@ -476,7 +477,23 @@ export function installBrowserBackend(params: URLSearchParams) {
   const editModelConsent = (root: string) =>
     editConsents.get(root) ?? consentFrom(params.get("claude"), { allowed: false, answered: false, problem: null });
 
+  const marked = new Map<string, number>();
+
+  /** The marking starts on the first status asked once Claude Code may run, and takes as long as a sync. */
   function status(root: string): KnowledgeStatus {
+    if (params.get("layers") !== "unmarked") return syncStatus(root);
+    const allowed = settings.mode === "test" || editModelConsent(root);
+    if (allowed !== true && !allowed.answered) return { ...syncStatus(root), layers: { state: "needs_consent" } };
+    if (allowed !== true && !allowed.allowed) {
+      return { ...syncStatus(root), layers: { state: "not_marked", reason: "Отправка в Claude Code не разрешена" } };
+    }
+    const startedAt = marked.get(root) ?? Date.now();
+    marked.set(root, startedAt);
+    if (Date.now() - startedAt < SYNC_MS) return { state: "marking", summary: null, error: null, finished_at: null };
+    return { ...syncStatus(root), layers: { state: "marked", client: 4, docs: 12, code: 40 } };
+  }
+
+  function syncStatus(root: string): KnowledgeStatus {
     if (settings.mode === "normal" && !notebookConsent(root).allowed) {
       return { state: "not_sent", summary: null, error: null, finished_at: null };
     }
