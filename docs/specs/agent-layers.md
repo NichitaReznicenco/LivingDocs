@@ -1,6 +1,6 @@
 # Бриф: слои проекта определяет агент (F-006)
 
-- **Status:** sliced — NNN-layers-marked-on-opening.md, NNN-layers-settings-and-new-files.md; spec утверждена 14.12.2026
+- **Status:** sliced — NNN-layers-marked-on-opening.md, NNN-layers-settings-and-new-files.md, NNN-damaged-settings-replaced-knowingly.md; spec утверждена 14.12.2026
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-006 — REQ-024…027, ACC-15…17
