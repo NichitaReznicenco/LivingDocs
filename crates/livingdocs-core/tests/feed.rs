@@ -640,6 +640,13 @@ fn renaming_media_renames_its_file_and_keeps_its_time() {
 #[test]
 fn renaming_a_summary_renames_its_file_and_its_chat_follows() {
     let app = app();
+    // The app writes the name and «Составлена:» from one moment; so does this summary, in the
+    // machine's own zone, whatever it is.
+    let text = format!(
+        "# Сводка проекта\n\n- Составлена: {}\n\nВсё сделано.\n",
+        local("2026-12-09T11:00:00").format("%Y-%m-%d %H:%M %:z")
+    );
+    write(&app.root, SUMMARY, &text);
     let before = app.at_of(SUMMARY);
 
     let renamed = app
@@ -650,7 +657,7 @@ fn renaming_a_summary_renames_its_file_and_its_chat_follows() {
     assert!(!app.root.join(SUMMARY).exists());
     assert_eq!(
         fs::read_to_string(app.root.join(RENAMED_SUMMARY)).unwrap(),
-        SUMMARY_TEXT
+        text
     );
     assert_eq!(app.at_of(RENAMED_SUMMARY), before);
     assert_eq!(
