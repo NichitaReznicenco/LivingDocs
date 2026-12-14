@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::composer::stays_inside;
@@ -16,7 +16,7 @@ use crate::discussion::{FileDiscussionStore, RemarkKind};
 use crate::document::{DocumentView, ViewKind};
 use crate::media::MediaStore;
 use crate::provider::MediaKind;
-use crate::report_files::{self, REPORTS_DIR, minute_order};
+use crate::report_files::{self, REPORTS_DIR};
 use crate::summary_files::{self, SUMMARIES_DIR};
 use crate::sync::{SyncError, project_key};
 
@@ -100,7 +100,7 @@ pub fn project_feed(
         (REPORTS_DIR, FeedKind::Report),
         (SUMMARIES_DIR, FeedKind::Summary),
     ] {
-        for (at, path) in saved_in(root, dir) {
+        for (at, path) in saved_in(root, dir, kind) {
             let chat = summary_chats.get(path.as_str()).map(ToString::to_string);
             items.push((
                 at,
@@ -152,13 +152,14 @@ pub fn project_feed(
     Ok(items.into_iter().map(|(_, item)| item).collect())
 }
 
-/// The Markdown files saved under minute names in `dir`, with the minute each is named by; none
-/// when the folder is not there or leads outside the project.
-fn saved_in(root: &Path, dir: &str) -> Vec<(DateTime<FixedOffset>, String)> {
+/// The reports or summaries saved in `dir`, with the time each was made: named by its minute or
+/// renamed in the feed. None when the folder is not there or leads outside the project.
+fn saved_in(root: &Path, dir: &str, kind: FeedKind) -> Vec<(DateTime<FixedOffset>, String)> {
     if !stays_inside(root, dir) {
         return Vec::new();
     }
-    let Ok(entries) = fs::read_dir(root.join(dir)) else {
+    let folder = root.join(dir);
+    let Ok(entries) = fs::read_dir(&folder) else {
         return Vec::new();
     };
     entries
@@ -167,8 +168,11 @@ fn saved_in(root: &Path, dir: &str) -> Vec<(DateTime<FixedOffset>, String)> {
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let stem = name.strip_suffix(".md")?;
-            let (minute, _) = minute_order(stem)?;
-            Some((local_minute(minute)?, format!("{dir}/{name}")))
+            let at = match kind {
+                FeedKind::Report => report_files::report_started(&folder, stem)?,
+                _ => summary_files::asked_at(&entry.path())?,
+            };
+            Some((at, format!("{dir}/{name}")))
         })
         .collect()
 }
@@ -179,13 +183,6 @@ fn size_of(path: &Path) -> Option<u64> {
         .ok()
         .filter(fs::Metadata::is_file)
         .map(|metadata| metadata.len())
-}
-
-fn local_minute(minute: NaiveDateTime) -> Option<DateTime<FixedOffset>> {
-    Local
-        .from_local_datetime(&minute)
-        .earliest()
-        .map(|at| at.fixed_offset())
 }
 
 fn local_of(time: SystemTime) -> DateTime<FixedOffset> {
@@ -217,8 +214,8 @@ pub fn delete_feed_item(
             remove(root, path)
         }
         FeedKind::Report => {
-            held(root, path, report_files::is_report(path))?;
-            let json = format!("{}.json", path.trim_end_matches(".md"));
+            held(root, path, report_files::is_report(root, path))?;
+            let json = report_json(path);
             match fs::remove_file(root.join(&json)) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     return Err(not_deleted(&json, &error));
@@ -232,6 +229,164 @@ pub fn delete_feed_item(
             remove(root, path)
         }
     }
+}
+
+/// Symbols a name of the feed may not hold: Windows refuses most of them in a file name, and the
+/// quotes would break the window's «…» around it.
+const NOT_IN_NAME: [char; 11] = ['/', '\\', ':', '*', '?', '"', '«', '»', '<', '>', '|'];
+
+/// Renames the file of one thing of the feed to `name` with its extension kept, in its own
+/// folder: a report's `.json` goes with it, and the chats that name it follow in `every_chats`,
+/// the records of every provider, since the project's files are theirs alike. `discussions` are
+/// the chats the feed is read with. Returns its new path, as the feed gives paths. A name that is bad or taken in the folder, whatever its case,
+/// is refused with the reason, and so is anything the feed does not hold; nothing changes then.
+pub fn rename_feed_item(
+    root: &Path,
+    media: &MediaStore,
+    discussions: &FileDiscussionStore,
+    every_chats: &[&FileDiscussionStore],
+    kind: FeedKind,
+    path: &str,
+    name: &str,
+) -> Result<String, SyncError> {
+    let key = project_key(root)?;
+    let item = project_feed(root, media, discussions)?
+        .into_iter()
+        .find(|item| item.kind == kind && item.path == path)
+        .filter(|_| kind.is_media() || (plain_relative(path) && stays_inside(root, path)))
+        .ok_or_else(|| SyncError::Refused(NOT_IN_FEED.to_string()))?;
+    let name = valid_name(name)?;
+    let old = if kind.is_media() {
+        PathBuf::from(path)
+    } else {
+        root.join(path)
+    };
+    let (Some(folder), Some(old_name)) =
+        (old.parent(), old.file_name().and_then(|name| name.to_str()))
+    else {
+        return Err(SyncError::Refused(NOT_IN_FEED.to_string()));
+    };
+    let new_name = match old.extension().and_then(|extension| extension.to_str()) {
+        Some(extension) => format!("{name}.{extension}"),
+        None => name.to_string(),
+    };
+    if new_name == old_name {
+        return Ok(path.to_string());
+    }
+    let shown_folder = match Path::new(path).parent() {
+        Some(parent) if !kind.is_media() => parent.to_string_lossy().replace('\\', "/"),
+        _ => folder.display().to_string(),
+    };
+    let mut moves = vec![(old_name.to_string(), new_name.clone())];
+    if kind == FeedKind::Report {
+        let json = report_json(old_name);
+        if !report_files::plain_file(&folder.join(&json)) {
+            return Err(SyncError::Refused(format!(
+                "У сверки нет файла {json} — без него её не переименовать"
+            )));
+        }
+        moves.insert(0, (json, format!("{name}.json")));
+    }
+    for (from, to) in &moves {
+        if taken(folder, from, to) {
+            return Err(SyncError::Refused(format!(
+                "В {shown_folder} уже есть «{name}» — выберите другое"
+            )));
+        }
+    }
+    if kind.is_media() {
+        keep_made_at(&old, &item.at);
+    }
+    move_all(folder, &moves)?;
+    let new_path = if kind.is_media() {
+        folder.join(&new_name).display().to_string()
+    } else if shown_folder.is_empty() {
+        new_name.clone()
+    } else {
+        format!("{shown_folder}/{new_name}")
+    };
+    if kind.is_media() {
+        return Ok(new_path);
+    }
+    for (done, chats) in every_chats.iter().enumerate() {
+        if let Err(error) = chats.rebind_file(&key, path, &new_path) {
+            for chats in &every_chats[..done] {
+                let _ = chats.rebind_file(&key, &new_path, path);
+            }
+            let back: Vec<(String, String)> = moves
+                .iter()
+                .rev()
+                .map(|(from, to)| (to.clone(), from.clone()))
+                .collect();
+            let _ = move_all(folder, &back);
+            return Err(error.into());
+        }
+    }
+    Ok(new_path)
+}
+
+/// The `.json` beside a report's Markdown file: one `.md` comes off, however its name ends.
+fn report_json(markdown: &str) -> String {
+    format!("{}.json", markdown.strip_suffix(".md").unwrap_or(markdown))
+}
+
+/// Media renamed is listed at the time its file was last written: that time becomes the one the
+/// feed shows now, read off its old name, so the card stays where it was. A file that refuses it
+/// keeps its own time.
+fn keep_made_at(file: &Path, at: &str) {
+    let Ok(at) = DateTime::parse_from_rfc3339(at) else {
+        return;
+    };
+    if let Ok(opened) = fs::File::options().write(true).open(file) {
+        let _ = opened.set_modified(at.into());
+    }
+}
+
+/// The name as typed, without the spaces around it, or why it cannot name a file.
+fn valid_name(name: &str) -> Result<&str, SyncError> {
+    let name = name.trim();
+    let refuse = |reason: String| Err(SyncError::Refused(reason));
+    if name.is_empty() {
+        return refuse("Введите название".to_string());
+    }
+    if let Some(symbol) = name.chars().find(|symbol| NOT_IN_NAME.contains(symbol)) {
+        return refuse(format!("Название не может содержать {symbol}"));
+    }
+    if name.chars().any(char::is_control) {
+        return refuse("Название не может содержать управляющие символы".to_string());
+    }
+    if name.ends_with('.') {
+        return refuse("Название не может кончаться точкой".to_string());
+    }
+    Ok(name)
+}
+
+/// Whether another entry of `folder` already has the name `to`, whatever its case: the file
+/// renamed (`from`) may take its own name in another case.
+fn taken(folder: &Path, from: &str, to: &str) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    let to = to.to_lowercase();
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .any(|name| name != from && name.to_lowercase() == to)
+}
+
+/// Renames each file of `folder` in turn; on a failure the ones already renamed go back.
+fn move_all(folder: &Path, moves: &[(String, String)]) -> Result<(), SyncError> {
+    for (done, (from, to)) in moves.iter().enumerate() {
+        if let Err(error) = fs::rename(folder.join(from), folder.join(to)) {
+            for (from, to) in moves[..done].iter().rev() {
+                let _ = fs::rename(folder.join(to), folder.join(from));
+            }
+            return Err(SyncError::Refused(format!(
+                "{from} не переименован: {error}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A plain file of a folder; `size` is left out when it cannot be read.

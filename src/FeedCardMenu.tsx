@@ -56,19 +56,21 @@ function usePopup(spot: Spot, onClose: (back: boolean) => void, content?: unknow
 const noWindowMenu = (event: { preventDefault: () => void }) => event.preventDefault();
 
 /**
- * The menu of a feed card at `spot`: «Показать в папке», and «Удалить» when the app may delete it. The first item takes
- * the focus; the arrows, Home and End walk the items; Tab and a choice close it.
+ * The menu of a feed card at `spot`: «Показать в папке», «Переименовать», and «Удалить» when the app may delete it. The
+ * first item takes the focus; the arrows, Home and End walk the items; Tab and a choice close it.
  */
 export function CardMenu({
   spot,
   deletable,
   onShowFolder,
+  onRename,
   onDelete,
   onClose,
 }: {
   spot: Spot;
   deletable: boolean;
   onShowFolder: () => void;
+  onRename: () => void;
   onDelete: () => void;
   /** `back`: focus goes back to the card, as after Escape or a choice. */
   onClose: (back: boolean) => void;
@@ -102,6 +104,9 @@ export function CardMenu({
     <div ref={box} role="menu" aria-label="Действия с карточкой" className="chat-menu" style={style} onKeyDown={handleKey} onContextMenu={noWindowMenu}>
       <button type="button" role="menuitem" className="chat-menu-item" onClick={() => choose(onShowFolder)}>
         Показать в папке
+      </button>
+      <button type="button" role="menuitem" className="chat-menu-item" onClick={() => choose(onRename)}>
+        Переименовать
       </button>
       {deletable && (
         <button type="button" role="menuitem" className="chat-menu-item chat-menu-item--danger" onClick={() => choose(onDelete)}>

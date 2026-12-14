@@ -748,6 +748,14 @@ export function deleteFeedItem(root: string, kind: FeedKind, path: string): Prom
   return invoke<void>("delete_feed_item", { root, kind, path });
 }
 
+/**
+ * Renames the file of a thing of the feed to `name` with its extension kept, in its own folder, and gives its new path;
+ * the chats naming it follow. A bad or taken name is refused with the reason, worded for the person.
+ */
+export function renameFeedItem(root: string, kind: FeedKind, path: string, name: string): Promise<string> {
+  return invoke<string>("rename_feed_item", { root, kind, path, name });
+}
+
 /** The folder of a thing of the feed, refused for anything the feed does not hold. */
 export function feedFolder(root: string, kind: FeedKind, path: string): Promise<FeedFolder> {
   return invoke<FeedFolder>("feed_folder", { root, kind, path });

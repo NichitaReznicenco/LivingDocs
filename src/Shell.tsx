@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useCallback, useEffect, useRef, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import {
@@ -543,6 +543,15 @@ function useDocumentTabs(project: string, provider: Provider | null) {
   );
   const showChat = useCallback(() => change(() => ({ active: null })), [change]);
   const show = useCallback((path: string) => change(() => ({ active: path })), [change]);
+  /** A document renamed keeps its place among the tabs under its new path, shown if it was. */
+  const rename = useCallback(
+    (from: string, to: string) =>
+      change((now) => ({
+        paths: now.paths.map((one) => (one === from ? to : one)),
+        active: now.active === from ? to : now.active,
+      })),
+    [change],
+  );
 
   return {
     paths: current?.paths ?? NO_PATHS,
@@ -550,6 +559,7 @@ function useDocumentTabs(project: string, provider: Provider | null) {
     reads: current?.reads ?? NO_READS,
     open,
     close,
+    rename,
     show,
     showChat,
   };
@@ -676,6 +686,7 @@ export function Shell() {
       }),
     [],
   );
+  const unsavedDocuments = useMemo(() => [...dirtyDocuments], [dirtyDocuments]);
   /** Each open document's own save, by path, for «Сохранить и закрыть». */
   const documentSavers = useRef(new Map<string, () => Promise<boolean>>());
   /** Documents with edits the window asked about before it goes on with `then`. */
@@ -1151,7 +1162,7 @@ export function Shell() {
             <div className={`rail-actions${refused ? " is-dimmed" : ""}`} inert={refused}>
               <FeedRailActions
                 actions={[...chatActions.actions, ...mediaActions.actions]}
-                creating={[chatActions.creating, mediaActions.creating].flatMap((creating) => (creating === null ? [] : [creating.kind]))}
+                creating={[chatActions.creating, mediaActions.creating].flatMap((creating) => (creating === null ? [] : [creating]))}
                 playing={podcast.playingPath === null ? [] : ["pod"]}
               />
             </div>
@@ -1188,6 +1199,15 @@ export function Shell() {
                   setFilesRefresh((current) => current + 1);
                 }
               }}
+              onRenamed={(item, path) => {
+                if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+                if (item.kind === "podcast") podcast.rename(item.path, path);
+                if (item.kind === "document") {
+                  documents.rename(item.path, path);
+                  setFilesRefresh((current) => current + 1);
+                }
+              }}
+              unsavedDocuments={unsavedDocuments}
               onOpenDocument={documents.open}
               onOpenPodcast={podcast.open}
               playingPodcast={podcast.playingPath}

@@ -1359,6 +1359,80 @@ fn latest_report_is_the_newest_saved_with_its_suffix_counted_and_other_files_ign
     assert_eq!(latest_report(&root).unwrap(), Some(second));
 }
 
+fn minimal_report(started_at: &str) -> String {
+    format!(
+        r#"{{"started_at":"{started_at}","commit":null,"pairs":[{{"left":"tech_docs","right":"code","state":"no_mismatches"}}]}}"#
+    )
+}
+
+#[test]
+fn latest_report_counts_a_renamed_report_by_the_time_it_was_started() {
+    let (_project, root) = project();
+    let provider = Scripted::new(vec![clean()]);
+    analyze_saving(&root, &provider);
+    let mismatches = root.join("docs/mismatches");
+    fs::rename(
+        mismatches.join("2026-11-08-0346.md"),
+        mismatches.join("Аудит.md"),
+    )
+    .unwrap();
+    fs::rename(
+        mismatches.join("2026-11-08-0346.json"),
+        mismatches.join("Аудит.json"),
+    )
+    .unwrap();
+    write(&root, "docs/mismatches/2026-11-01-1000.md", "# Отчёт\n");
+    write(
+        &root,
+        "docs/mismatches/2026-11-01-1000.json",
+        &minimal_report("2026-11-01T10:00:00+02:00"),
+    );
+    write(
+        &root,
+        "docs/mismatches/Без пары.json",
+        &minimal_report("2026-12-01T10:00:00+02:00"),
+    );
+
+    let latest = latest_report(&root).unwrap().unwrap();
+
+    assert_eq!(latest.path, "docs/mismatches/Аудит.md");
+    assert_eq!(latest.report.started_at, "2026-11-08T03:46:00+02:00");
+
+    write(&root, "docs/mismatches/2026-11-09-1000.md", "# Отчёт\n");
+    write(
+        &root,
+        "docs/mismatches/2026-11-09-1000.json",
+        &minimal_report("2026-11-09T10:00:00+02:00"),
+    );
+
+    assert_eq!(
+        latest_report(&root).unwrap().unwrap().path,
+        "docs/mismatches/2026-11-09-1000.md"
+    );
+}
+
+#[test]
+fn a_report_renamed_within_a_minute_does_not_outrank_one_named_by_that_minute() {
+    let (_project, root) = project();
+    write(&root, "docs/mismatches/Аудит.md", "# Отчёт\n");
+    write(
+        &root,
+        "docs/mismatches/Аудит.json",
+        &minimal_report("2026-11-08T03:46:30+02:00"),
+    );
+    write(&root, "docs/mismatches/2026-11-08-0346.md", "# Отчёт\n");
+    write(
+        &root,
+        "docs/mismatches/2026-11-08-0346.json",
+        &minimal_report("2026-11-08T03:46:50+02:00"),
+    );
+
+    assert_eq!(
+        latest_report(&root).unwrap().unwrap().path,
+        "docs/mismatches/2026-11-08-0346.md"
+    );
+}
+
 #[test]
 fn corrupt_latest_report_is_an_error_naming_its_file() {
     let (_project, root) = project();

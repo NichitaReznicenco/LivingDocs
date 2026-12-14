@@ -59,6 +59,9 @@ export function usePodcast(project: string, notebook: string, onFeedStale: () =>
     close: () => setOpened(null),
     /** A podcast deleted from the feed is let go if it is the one open. */
     forget: (path: string) => setOpened((current) => (current !== null && current.shown.path === path ? null : current)),
+    /** A podcast renamed in the feed stays open on its new file, which the player takes up from the start. */
+    rename: (from: string, to: string) =>
+      update(from, (current) => ({ ...current, shown: { ...current.shown, path: to }, playing: false, verdict: undefined })),
     playingChanged: (path: string, playing: boolean) => update(path, (current) => ({ ...current, playing })),
     failed,
     playingPath: opened !== null && opened.playing ? opened.shown.path : null,

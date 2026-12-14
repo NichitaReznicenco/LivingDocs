@@ -1,12 +1,13 @@
 //! Mismatch reports kept in the project: `docs/mismatches/<YYYY-MM-DD-HHMM>.md` for people and
-//! a `.json` of the same name for the window, both written whole or not at all.
+//! a `.json` of the same name for the window, both written whole or not at all. Renamed in the
+//! feed, the pair keeps one name and the `.json` tells when the report was started.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime};
+use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone, Timelike};
 
 use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
 use crate::citing;
@@ -199,10 +200,12 @@ fn capitalized(text: &str) -> String {
 }
 
 /// The newest report saved in the project, by the minute and suffix in its name rather than by
-/// sorting names (`-2` sorts before `.json`); files named otherwise are not reports. A report that
-/// cannot be read is an error naming its file, never skipped for an older one.
+/// sorting names (`-2` sorts before `.json`), or, for a report renamed in the feed, by the start
+/// its `.json` holds; other files are not reports. A report named by its minute that cannot be
+/// read is an error naming its file, never skipped for an older one.
 pub fn latest_report(root: &Path) -> Result<Option<SavedReport>, SyncError> {
-    let entries = match fs::read_dir(root.join(REPORTS_DIR)) {
+    let dir = root.join(REPORTS_DIR);
+    let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(unreadable(REPORTS_DIR.to_string(), error)),
@@ -212,7 +215,14 @@ pub fn latest_report(root: &Path) -> Result<Option<SavedReport>, SyncError> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter_map(|name| {
             let stem = name.strip_suffix(".json")?;
-            Some((minute_order(stem)?, stem.to_string()))
+            let started = match minute_order(stem) {
+                Some((minute, suffix)) => (local_minute(minute)?, suffix),
+                None if plain_file(&dir.join(format!("{stem}.md"))) => {
+                    (started_at_of(&dir, stem)?, 0)
+                }
+                None => return None,
+            };
+            Some((started, stem.to_string()))
         })
         .max();
     let Some((_, stem)) = newest else {
@@ -245,11 +255,10 @@ pub fn open_report_citation(
     Ok(document::report_view(path, text, cited_text))
 }
 
-/// The text of the report's Markdown file at `path`, relative to the project: only a name a report
-/// is saved under in `REPORTS_DIR`, reached through no link, since the path may come from the
-/// window.
+/// The text of the report's Markdown file at `path`, relative to the project: only a report of
+/// `REPORTS_DIR`, reached through no link, since the path may come from the window.
 pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncError> {
-    if !is_report(path) {
+    if !is_report(root, path) {
         return Err(unreadable(
             path.to_string(),
             "это не отчёт о несоответствиях",
@@ -266,10 +275,10 @@ pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncErr
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
-/// The report saved beside its Markdown file at `path`, as its `.json` holds it: only a name a
-/// report is saved under, reached through no link, since the path comes from the window.
+/// The report saved beside its Markdown file at `path`, as its `.json` holds it: only a report of
+/// `REPORTS_DIR`, reached through no link, since the path comes from the window.
 pub(crate) fn saved_report(root: &Path, path: &str) -> Result<MismatchReport, SyncError> {
-    if !is_report(path) {
+    if !is_report(root, path) {
         return Err(unreadable(
             path.to_string(),
             "это не отчёт о несоответствиях",
@@ -285,13 +294,65 @@ pub(crate) fn saved_report(root: &Path, path: &str) -> Result<MismatchReport, Sy
         .map_err(|error| unreadable(json_path, error))
 }
 
-/// Whether `path`, relative to the project, is the Markdown name a report is saved under.
-pub(crate) fn is_report(path: &str) -> bool {
-    path.strip_prefix(REPORTS_DIR)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .and_then(|name| name.strip_suffix(".md"))
-        .and_then(minute_order)
-        .is_some()
+/// Whether `path`, relative to the project, is a report's Markdown file: named by its minute, or
+/// renamed in the feed with its `.json` beside it telling when it was started.
+pub(crate) fn is_report(root: &Path, path: &str) -> bool {
+    let dir = root.join(REPORTS_DIR);
+    saved_stem(path, REPORTS_DIR).is_some_and(|stem| {
+        minute_order(stem).is_some()
+            || (plain_file(&dir.join(format!("{stem}.md"))) && started_at_of(&dir, stem).is_some())
+    })
+}
+
+/// When the report of `stem` in `dir` was started: by its name, else by its `.json`, which a
+/// report renamed in the feed needs beside it.
+pub(crate) fn report_started(dir: &Path, stem: &str) -> Option<DateTime<FixedOffset>> {
+    match minute_order(stem) {
+        Some((minute, _)) => local_minute(minute),
+        None => started_at_of(dir, stem),
+    }
+}
+
+/// The minute of the start the report's `.json` holds, as a name by the minute tells it, so the
+/// two order alike; `None` when it is not there or does not read as one.
+fn started_at_of(dir: &Path, stem: &str) -> Option<DateTime<FixedOffset>> {
+    #[derive(serde::Deserialize)]
+    struct Started {
+        started_at: String,
+    }
+    let json = dir.join(format!("{stem}.json"));
+    if !plain_file(&json) {
+        return None;
+    }
+    let text = fs::read_to_string(json).ok()?;
+    let started: Started = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    DateTime::parse_from_rfc3339(&started.started_at)
+        .ok()?
+        .with_second(0)?
+        .with_nanosecond(0)
+}
+
+/// The stem of a Markdown file right in `dir`, relative to the project: one plain name, nothing
+/// that leads into another folder or out of this one.
+pub(crate) fn saved_stem<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let name = path.strip_prefix(dir)?.strip_prefix('/')?;
+    let plain = !name.contains(['/', '\\']) && !matches!(name, "." | "..");
+    name.strip_suffix(".md")
+        .filter(|stem| plain && !stem.is_empty())
+}
+
+/// A plain file, told by its own entry: a link is never followed, since its target may be a share
+/// Windows would log in to.
+pub(crate) fn plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// A minute of a file's name as the machine's local time it was named by.
+pub(crate) fn local_minute(minute: NaiveDateTime) -> Option<DateTime<FixedOffset>> {
+    Local
+        .from_local_datetime(&minute)
+        .earliest()
+        .map(|at| at.fixed_offset())
 }
 
 fn unreadable(path: String, reason: impl std::fmt::Display) -> SyncError {

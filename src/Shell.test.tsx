@@ -58,6 +58,15 @@ async function deleteFromFeed(user: ReturnType<typeof userEvent.setup>, card: Re
   await user.click(within(screen.getByRole("alertdialog", { name: /^Удалить «/ })).getByRole("button", { name: "Удалить" }));
 }
 
+/** Renames a feed card through its menu: a right click, «Переименовать», the new name and Enter. */
+async function renameInFeed(user: ReturnType<typeof userEvent.setup>, card: RegExp, name: string) {
+  await user.pointer({ keys: "[MouseRight]", target: await within(rightPane()).findByRole("button", { name: card }) });
+  await user.click(screen.getByRole("menuitem", { name: "Переименовать" }));
+  const field = within(screen.getByRole("dialog", { name: /^Переименовать/ })).getByRole("textbox", { name: "Название" });
+  await user.clear(field);
+  await user.type(field, `${name}{Enter}`);
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Профиль и настройки" }));
   return screen.getByRole("dialog", { name: "Профиль и настройки" });
@@ -332,6 +341,31 @@ describe("Shell", () => {
       await deleteFromFeed(user, /^Открыть: Сводка/);
 
       expect(await chat.findByText("файл удалён")).toBeInTheDocument();
+      expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
+    });
+
+    it("reads the open chat again once the feed renames its summary, so its file button follows", async () => {
+      const SUMMARY_FILE = "docs/summaries/2026-12-09-1041.md";
+      const RENAMED = "docs/summaries/Итоги.md";
+      let renamed = false;
+      const file = () => (renamed ? RENAMED : SUMMARY_FILE);
+      mockWindow({
+        discussion: () => ({
+          remarks: [{ kind: "summary", text: "Всё сделано.", citations: [], at: "2026-12-09T10:41:00+02:00", file: file() }],
+        }),
+        project_feed: () => [{ kind: "summary", path: file(), at: "2026-12-09T10:41:00+02:00", chat: FIRST_CHAT.id, deletable: true }],
+        rename_feed_item: () => {
+          renamed = true;
+          return RENAMED;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+      expect(await chat.findByRole("button", { name: SUMMARY_FILE })).toBeInTheDocument();
+
+      await renameInFeed(user, /^Открыть: Сводка/, "Итоги");
+
+      expect(await chat.findByRole("button", { name: RENAMED })).toBeInTheDocument();
       expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
     });
 
@@ -1336,6 +1370,32 @@ describe("Shell", () => {
       await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(filesRead));
     });
 
+    it("moves the tab of a document renamed in the feed to its new path and reads the project's files again", async () => {
+      const RENAMED = "docs/Решение.md";
+      let renamed = false;
+      const calls = mockWindow({
+        project_feed: () => [{ ...DECISION, path: renamed ? RENAMED : DECISION.path }],
+        document_source: ({ path }) => decisionView(path as string),
+        rename_feed_item: () => {
+          renamed = true;
+          return RENAMED;
+        },
+      });
+      const { user } = await renderShell();
+      await openDecision(user);
+      await within(center()).findByText("Берём Rust.");
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(0));
+      const filesRead = callsOf(calls, "project_files").length;
+
+      await renameInFeed(user, /^Открыть: Документ/, "Решение");
+
+      const tab = await within(tabRow()).findByRole("tab", { name: "Решение.md" });
+      expect(tab).toHaveAttribute("aria-selected", "true");
+      expect(within(tabRow()).queryByRole("tab", { name: "decision.md" })).not.toBeInTheDocument();
+      await waitFor(() => expect(callsOf(calls, "document_source")).toContainEqual({ root: PROJECT, path: RENAMED }));
+      await waitFor(() => expect(callsOf(calls, "project_files").length).toBeGreaterThan(filesRead));
+    });
+
     it("goes back to the chat with its draft kept, then back to the document as it was (С5е)", async () => {
       const calls = mockWindow({ project_feed: () => [DECISION], document_source: ({ path }) => decisionView(path as string) });
       const { user } = await renderShell();
@@ -1519,6 +1579,11 @@ describe("Shell", () => {
 
         expect(decisionTab()).toHaveTextContent("decision.md ●");
         expect(within(decisionPanel()).getByText("● не сохранено")).toBeInTheDocument();
+        await user.pointer({ keys: "[MouseRight]", target: within(rightPane()).getByRole("button", { name: /^Открыть: Документ/ }) });
+        await user.click(screen.getByRole("menuitem", { name: "Переименовать" }));
+        const renaming = screen.getByRole("dialog", { name: "Переименовать документ" });
+        expect(renaming).toHaveTextContent("Сохраните правку документа, прежде чем переименовать");
+        await user.click(within(renaming).getByRole("button", { name: "Отмена" }));
         await user.click(within(decisionPanel()).getByRole("button", { name: "Сохранить" }));
         expect(await within(decisionPanel()).findByText("Сохранено в docs/decision.md")).toBeInTheDocument();
         expect(callsOf(calls, "save_document")).toEqual([
@@ -1913,6 +1978,28 @@ describe("Shell", () => {
       expect(document.querySelector("audio")).toBeNull();
       expect(pause).toHaveBeenCalled();
       expect(document.querySelector(".shell")).not.toHaveClass("shell--with-bar");
+    });
+
+    it("keeps the player of a podcast renamed in the feed, on its new file", async () => {
+      stubPlayback();
+      const RENAMED = "C:\\data\\media\\Обзор.mp3";
+      let renamed = false;
+      mockWindow({
+        project_feed: () => [podcastItem(renamed ? RENAMED : PODCAST_FILE)],
+        rename_feed_item: () => {
+          renamed = true;
+          return RENAMED;
+        },
+      });
+      const { user } = await renderShell();
+      const dialog = await openPodcast(user);
+      await user.click(within(dialog).getByRole("button", { name: "Свернуть" }));
+
+      await renameInFeed(user, /^Открыть: Подкаст/, "Обзор");
+
+      await waitFor(() => expect(bar()).toBeInTheDocument());
+      await user.click(within(bar()!).getByText("Аудиообзор проекта"));
+      expect(within(player()!).getByText("Обзор.mp3")).toBeInTheDocument();
     });
 
     it("tells «Файл не найден» for a podcast deleted behind the app's back, and the feed drops its card (С5и)", async () => {

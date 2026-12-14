@@ -286,7 +286,7 @@ body {
 }
 
 .feed-rail .rail-action[aria-busy="true"] {
-  box-shadow: 0 0 0 2px var(--hue);
+  border-radius: 50%;
   opacity: 1;
 }
 
@@ -1800,6 +1800,47 @@ body {
   margin: 0;
   color: var(--fg2);
   overflow-wrap: anywhere;
+}
+
+.rename-label {
+  color: var(--fg2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rename-field {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 14px;
+}
+
+.rename-field:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.rename-field[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.rename-target {
+  overflow: hidden;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rename-failure {
+  margin: 0;
+  color: var(--bad);
+  font-size: 13px;
 }
 
 .confirm-actions {
@@ -3600,13 +3641,21 @@ button.tree-open:hover {
   color: var(--fg);
 }
 
-.feed-creating-icon {
+.feed-creating-badge {
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
+  width: 40px;
+  height: 40px;
+}
+
+.feed-creating-icon {
+  display: grid;
+  place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: 50%;
   color: var(--hue, var(--accent));
   background: color-mix(in srgb, var(--hue, var(--accent)) 14%, transparent);
 }
@@ -3624,24 +3673,25 @@ button.tree-open:hover {
   font-weight: 600;
 }
 
-.feed-creating-steps {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+.stage-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
-.feed-creating-step {
-  height: 4px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--hue, var(--accent)) 18%, transparent);
+.stage-arc {
+  fill: none;
+  stroke: color-mix(in srgb, var(--muted) 40%, transparent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
 }
 
-.feed-creating-step.is-done {
-  background: var(--hue, var(--accent));
+.stage-arc.is-done {
+  stroke: var(--hue, var(--accent));
 }
 
-.feed-creating-step.is-current {
-  background: var(--hue, var(--accent));
+.stage-arc.is-current {
+  stroke: var(--hue, var(--accent));
   animation: creating-pulse 1.4s ease-in-out infinite;
 }
 
@@ -3652,7 +3702,7 @@ button.tree-open:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .feed-creating-step.is-current {
+  .stage-arc.is-current {
     animation: none;
   }
 }

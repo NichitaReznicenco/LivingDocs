@@ -261,6 +261,45 @@ impl FileDiscussionStore {
             .collect())
     }
 
+    /// Points every remark of the project's chats at `to` where it named `from`: a summary's
+    /// file, a document's path, a summary's citations of a report. The record is written only
+    /// when something changed, under the lock every change of the chats takes.
+    pub(crate) fn rebind_file(
+        &self,
+        project_key: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<(), DiscussionError> {
+        let _held = CHANGES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut chats = self.load_chats(project_key)?;
+        let mut changed = false;
+        let mut rebind = |path: &mut String| {
+            if path == from {
+                *path = to.to_string();
+                changed = true;
+            }
+        };
+        for remark in chats.chats.iter_mut().flat_map(|chat| &mut chat.remarks) {
+            if let Some(file) = remark.file.as_mut() {
+                rebind(file);
+            }
+            if remark.kind == RemarkKind::Document {
+                rebind(&mut remark.text);
+            }
+            for citation in &mut remark.citations {
+                if let Some(report) = citation.report.as_mut() {
+                    rebind(&mut report.path);
+                }
+            }
+        }
+        if changed {
+            self.save_chats(project_key, &chats)?;
+        }
+        Ok(())
+    }
+
     fn chats_path(&self, project_key: &Path) -> PathBuf {
         self.dir
             .join(format!("{}.chats.json", project_key_name(project_key)))

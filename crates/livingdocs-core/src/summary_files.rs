@@ -6,17 +6,20 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Local};
 
 use crate::citing;
 use crate::composer::stays_inside;
-use crate::report_files::{MINUTE_NAME, free_stem, minute_order};
+use crate::report_files::{
+    MINUTE_NAME, free_stem, local_minute, minute_order, plain_file, saved_stem,
+};
 use crate::store_file::write_new;
 
 pub const SUMMARIES_DIR: &str = "docs/summaries";
 
 const TITLE: &str = "# Сводка проекта";
 const ASKED_FORMAT: &str = "%Y-%m-%d %H:%M %:z";
+const ASKED_PREFIX: &str = "- Составлена: ";
 
 /// Writes the summary under a name no summary has yet and returns its path, relative to the root.
 /// The name is claimed by creating its file exclusively, so two summaries of one minute never
@@ -64,18 +67,37 @@ fn claim_name(dir: &Path, base: &str) -> io::Result<String> {
 /// without its footnotes, which lead to quotes kept only in the chat.
 fn markdown(answer: &str, at: DateTime<FixedOffset>) -> String {
     let mut out = format!("{TITLE}\n\n");
-    let _ = writeln!(out, "- Составлена: {}", at.format(ASKED_FORMAT));
+    let _ = writeln!(out, "{ASKED_PREFIX}{}", at.format(ASKED_FORMAT));
     out.push('\n');
     out.push_str(citing::without_footnotes(answer).trim());
     out.push('\n');
     out
 }
 
-/// Whether `path`, relative to the project, is a name a summary is saved under.
+/// Whether `path`, relative to the project, is a summary: a Markdown file right in
+/// `SUMMARIES_DIR`, named by its minute or renamed in the feed.
 pub(crate) fn is_summary(path: &str) -> bool {
-    path.strip_prefix(SUMMARIES_DIR)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .and_then(|name| name.strip_suffix(".md"))
-        .and_then(minute_order)
-        .is_some()
+    saved_stem(path, SUMMARIES_DIR).is_some()
+}
+
+/// When the summary at `path` was asked: by the minute of its name, else by the line it was
+/// saved with, else by the time its file was last written.
+pub(crate) fn asked_at(path: &Path) -> Option<DateTime<FixedOffset>> {
+    let stem = path.file_stem()?.to_str()?;
+    if let Some((minute, _)) = minute_order(stem) {
+        return local_minute(minute);
+    }
+    if !plain_file(path) {
+        return None;
+    }
+    let written = fs::read_to_string(path).ok().and_then(|text| {
+        text.lines().find_map(|line| {
+            let asked = line.trim().strip_prefix(ASKED_PREFIX)?;
+            DateTime::parse_from_str(asked.trim(), ASKED_FORMAT).ok()
+        })
+    });
+    written.or_else(|| {
+        let modified = fs::symlink_metadata(path).ok()?.modified().ok()?;
+        Some(DateTime::<Local>::from(modified).fixed_offset())
+    })
 }
