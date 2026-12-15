@@ -2735,7 +2735,7 @@ describe("ChatPanel answer sources", () => {
       expect(onSourcesChange).toHaveBeenCalledWith(null);
       await screen.findByText("Про архитектуру [1].");
 
-      expect(onSourcesChange).toHaveBeenLastCalledWith(SOURCES);
+      await vi.waitFor(() => expect(onSourcesChange).toHaveBeenLastCalledWith(SOURCES));
       expect(screen.getByRole("group", { name: "Ответ на «Что в архитектуре?»" })).toHaveAttribute("aria-current", "true");
       expect(screen.getByRole("group", { name: "Ответ на «Что в синхронизации?»" })).not.toHaveAttribute("aria-current");
     });
