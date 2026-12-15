@@ -830,6 +830,29 @@ fn a_summary_the_notebook_did_not_answer_is_not_kept() {
 }
 
 #[test]
+fn a_summary_stopped_by_the_person_is_told_cancelled_and_leaves_neither_remark_nor_file() {
+    let provider = Scripted::cancelled();
+    let project = synced_project(&provider);
+
+    let error = project.summarize(&provider).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            SyncError::Provider(ProviderError::Cancelled { started: None })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        read_discussion(&project.root, &project.discussions.chat(&project.chat))
+            .unwrap()
+            .remarks,
+        vec![]
+    );
+    assert!(!project.root.join("docs/summaries").exists());
+}
+
+#[test]
 fn a_summary_before_any_sync_asks_to_sync_first_and_sends_nothing() {
     let provider = Scripted::new(vec![]);
     let project = project();

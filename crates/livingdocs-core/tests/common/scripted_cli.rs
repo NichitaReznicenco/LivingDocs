@@ -12,15 +12,20 @@ pub struct Call {
     pub stdin: Option<String>,
 }
 
-/// Replays canned CLI outputs in order and records every call it receives.
+/// Replays canned CLI outputs, or a stop such as a cancel, in order and records every call it
+/// receives.
 #[derive(Default)]
 pub struct ScriptedRunner {
-    replies: Mutex<VecDeque<CliOutput>>,
+    replies: Mutex<VecDeque<Result<CliOutput, ProviderError>>>,
     calls: Mutex<Vec<Call>>,
 }
 
 impl ScriptedRunner {
     pub fn replying(replies: impl IntoIterator<Item = CliOutput>) -> Self {
+        Self::answering(replies.into_iter().map(Ok))
+    }
+
+    pub fn answering(replies: impl IntoIterator<Item = Result<CliOutput, ProviderError>>) -> Self {
         Self {
             replies: Mutex::new(replies.into_iter().collect()),
             calls: Mutex::default(),
@@ -38,13 +43,17 @@ impl CliRunner for &ScriptedRunner {
             args: args.iter().map(|a| a.to_string()).collect(),
             stdin: stdin.map(str::to_string),
         });
-        Ok(self
-            .replies
+        self.replies
             .lock()
             .unwrap()
             .pop_front()
-            .expect("more CLI calls than scripted replies"))
+            .expect("more CLI calls than scripted replies")
     }
+}
+
+/// The call the person stopped, as `ProcessRunner` reports it.
+pub fn cancelled() -> Result<CliOutput, ProviderError> {
+    Err(ProviderError::Cancelled { started: None })
 }
 
 pub fn fixture(name: &str) -> String {

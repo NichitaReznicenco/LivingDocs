@@ -1154,6 +1154,122 @@ describe("FeedPanel", () => {
       expect(callsOf(calls, "media_state")).toEqual([]);
     });
 
+    it("stops its own generation from the stop inside the stage ring and says so for a few seconds (С1)", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let refuse: (error: CommandError) => void = () => {};
+      let generating: MediaGenerating | null = null;
+      const calls = mockFeed(() => [], {
+        video: () => {
+          generating = { kind: "video", stage: "generating" };
+          return new Promise<MediaFile>((_, reject) => (refuse = reject));
+        },
+        media_generating: () => generating,
+        cancel_creation: () => {
+          generating = null;
+          refuse({ kind: "cancelled", message: "Создание отменено" });
+          return null;
+        },
+      });
+      renderPanel();
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {});
+
+      const card = within(screen.getByRole("group", { name: "Сегодня" })).getByRole("status");
+      const stop = within(card).getByRole("button", { name: "Остановить создание" });
+      stop.focus();
+      expect(stop).toHaveFocus();
+      await act(async () => {
+        fireEvent.click(stop);
+      });
+
+      expect(callsOf(calls, "cancel_creation")).toEqual([{ root: ROOT, kind: "media" }]);
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      const notice = screen.getByRole("status");
+      expect(notice).toHaveTextContent("Создание отменено");
+      expect(notice).toHaveClass("feed-notice");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Видео" })).toBeEnabled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_100);
+      });
+      expect(screen.queryByText("Создание отменено")).not.toBeInTheDocument();
+    });
+
+    it("tells what a stopped media left in the notebook, as the app words it (С1а–С1в)", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const told = "Создание отменено, подкаст остался в блокноте";
+      let refuse: (error: CommandError) => void = () => {};
+      let generating: MediaGenerating | null = null;
+      mockFeed(() => [], {
+        podcast: () => {
+          generating = { kind: "podcast", stage: "saving" };
+          return new Promise<MediaFile>((_, reject) => (refuse = reject));
+        },
+        media_generating: () => generating,
+        cancel_creation: () => {
+          generating = null;
+          refuse({ kind: "cancelled", message: told });
+          return null;
+        },
+      });
+      renderPanel();
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Подкаст" }));
+      await act(async () => {});
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Остановить создание" }));
+      });
+
+      expect(screen.getByRole("status")).toHaveTextContent(told);
+    });
+
+    it("stops its generation in the project it was started for, though another project is shown since", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const calls = mockFeed(() => [], {
+        video: () => new Promise<MediaFile>(() => {}),
+        media_generating: () => null,
+        cancel_creation: () => null,
+      });
+      const { rerender } = renderPanel();
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {});
+
+      rerender(<FeedPanel root="D:\\Other" provider="fake" onOpenChat={() => {}} />);
+      await act(async () => {});
+      const stop = screen.queryByRole("button", { name: "Остановить создание" });
+      if (stop !== null) {
+        await act(async () => {
+          fireEvent.click(stop);
+        });
+      }
+
+      expect(callsOf(calls, "cancel_creation").every((call) => (call as { root: string }).root === ROOT)).toBe(true);
+    });
+
+    it("stops a generation picked up after a reload with the same stop (С4)", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const calls = mockFeed(() => [], {
+        media_generating: () => ({ kind: "podcast", stage: "generating" }),
+        cancel_creation: () => null,
+      });
+      renderPanel();
+      await act(async () => {});
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Остановить создание" }));
+      });
+
+      expect(callsOf(calls, "cancel_creation")).toEqual([{ root: ROOT, kind: "media" }]);
+    });
+
     it("has no media buttons when the provider cannot make media", async () => {
       mockFeed(() => [], { media_supported: () => false });
       renderPanel();

@@ -17,6 +17,7 @@ use livingdocs_core::provider::{
     SourceInfo,
 };
 use livingdocs_core::report_files::latest_report;
+use livingdocs_core::sync::SyncError;
 
 const CLIENT: &str = "Документация заказчика";
 const GLOSSARY: &str = "Глоссарий домена";
@@ -1290,6 +1291,27 @@ fn failed_analysis_leaves_no_new_file_and_earlier_reports_untouched() {
         fs::read_to_string(root.join("docs/mismatches/2026-11-01-1200.md")).unwrap(),
         "прежний отчёт"
     );
+}
+
+#[test]
+fn analysis_stopped_by_the_person_is_told_cancelled_and_saves_no_report() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = Scripted::new(vec![
+        clean(),
+        Reply::Fail(ProviderError::Cancelled { started: None }),
+    ]);
+
+    let error = analyze(&root, &provider).unwrap_err();
+
+    assert!(
+        matches!(
+            error.error,
+            SyncError::Provider(ProviderError::Cancelled { started: None })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(report_files(&root), titles(&[]));
 }
 
 #[test]

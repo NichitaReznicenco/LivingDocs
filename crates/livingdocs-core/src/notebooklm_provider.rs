@@ -1,16 +1,16 @@
 //! Real provider: drives the `notebooklm` CLI (notebooklm-py) as a child process, JSON in and out.
 
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::bounded_process::{BoundedRunner, Cancel, RunStop};
+
 use crate::provider::{
     Account, Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider,
-    ProviderError, Reference, SourceId, SourceInfo,
+    ProviderError, Reference, SourceId, SourceInfo, StartedArtifact,
 };
 
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
@@ -68,72 +68,56 @@ pub trait CliRunner: Send + Sync {
 /// Runs the real `notebooklm` executable: a bare name is looked up on `PATH`.
 pub struct ProcessRunner {
     program: PathBuf,
+    cancel: Cancel,
 }
 
 impl ProcessRunner {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            cancel: Cancel::new(),
         }
     }
 
-    fn spawn_error(&self, error: &io::Error) -> ProviderError {
-        let program = self.program.display().to_string();
-        if error.kind() == io::ErrorKind::NotFound {
-            ProviderError::NotInstalled { program }
-        } else {
-            ProviderError::Failed(format!(
-                "не удалось запустить {program}: {error}. Укажите в настройках путь к notebooklm.exe"
-            ))
-        }
+    /// Calls end at once when `cancel` is set, the processes the CLI started with them.
+    pub fn with_cancel(mut self, cancel: Cancel) -> Self {
+        self.cancel = cancel;
+        self
     }
 }
+
+/// No call of the CLI waits longer on its own: `artifact wait` holds the longest budget, 45 min.
+const CALL_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+const START_FAILED: &str = "не удалось запустить";
 
 impl CliRunner for ProcessRunner {
-    /// UTF-8 forced for Python; stdin written from its own thread so a full pipe cannot deadlock.
+    /// UTF-8 forced for Python. Run in a job, as Claude Code is: `notebooklm.exe` is a launcher,
+    /// and the Python under it would outlive the launcher ended alone.
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<CliOutput, ProviderError> {
-        let mut command = Command::new(&self.program);
-        command
-            .args(args)
-            .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
+        let runner = BoundedRunner::new(&self.program, CALL_LIMIT, self.cancel.clone())
+            .with_env("PYTHONUTF8", "1")
+            .with_env("PYTHONIOENCODING", "utf-8");
+        runner
+            .run(args, Path::new("."), stdin.unwrap_or_default())
+            .map_err(|stop| match stop {
+                RunStop::NotFound => ProviderError::NotInstalled {
+                    program: self.program.display().to_string(),
+                },
+                RunStop::Cancelled => ProviderError::Cancelled { started: None },
+                RunStop::TimedOut => ProviderError::Failed(format!(
+                    "notebooklm не ответил за {} ч",
+                    CALL_LIMIT.as_secs() / 3600
+                )),
+                RunStop::Failed(reason) if reason.starts_with(START_FAILED) => {
+                    ProviderError::Failed(format!(
+                        "{reason}. Укажите в настройках путь к notebooklm.exe"
+                    ))
+                }
+                RunStop::Failed(reason) => ProviderError::Failed(reason),
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_console_window(&mut command);
-
-        let mut child = command.spawn().map_err(|error| self.spawn_error(&error))?;
-        let pipe = child.stdin.take();
-        let output = thread::scope(|scope| {
-            if let (Some(mut pipe), Some(text)) = (pipe, stdin) {
-                scope.spawn(move || pipe.write_all(text.as_bytes()));
-            }
-            child.wait_with_output()
-        })
-        .map_err(|error| ProviderError::Failed(format!("notebooklm прервался: {error}")))?;
-
-        Ok(CliOutput {
-            exit_code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
     }
 }
-
-/// A GUI app spawning a console program would otherwise flash a console window per call.
-#[cfg(windows)]
-fn hide_console_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console_window(_command: &mut Command) {}
 
 pub struct NotebookLmProvider<R> {
     runner: R,
@@ -259,6 +243,12 @@ struct ListedSource {
 
 #[derive(Deserialize)]
 struct Ignored {}
+
+/// `artifact delete --json`: `{"id": …, "deleted": true}`.
+#[derive(Deserialize)]
+struct Deleted {
+    deleted: bool,
+}
 
 #[derive(Deserialize)]
 struct Started {
@@ -433,9 +423,35 @@ impl<R: CliRunner> MediaGenerator for NotebookLmProvider<R> {
         on_stage(CreationStage::Sending);
         let artifact = self.start_generation(&recipe, notebook)?;
         on_stage(CreationStage::Generating);
-        self.wait_for_artifact(&recipe, &notebook.0, &artifact)?;
+        self.wait_for_artifact(&recipe, &notebook.0, &artifact)
+            .map_err(|error| begun(error, &artifact, false))?;
         on_stage(CreationStage::Saving);
         self.download(&recipe, &notebook.0, &artifact, destination)
+            .map_err(|error| begun(error, &artifact, true))
+    }
+
+    /// `--yes`: in JSON mode the CLI refuses to ask, and nobody would answer.
+    fn discard(&self, notebook: &NotebookId, artifact: &str) -> Result<(), ProviderError> {
+        let deleted: Deleted = self.call(
+            &[
+                "artifact",
+                "delete",
+                artifact,
+                "-n",
+                &notebook.0,
+                "-y",
+                "--json",
+            ],
+            None,
+            None,
+        )?;
+        if deleted.deleted {
+            Ok(())
+        } else {
+            Err(ProviderError::Failed(format!(
+                "артефакт {artifact} не удалён из блокнота"
+            )))
+        }
     }
 }
 
@@ -557,6 +573,19 @@ impl<R: CliRunner> NotebookLmProvider<R> {
             .call(args, None, None)
             .map_err(|error| not_generated(recipe, error))?;
         Ok(())
+    }
+}
+
+/// A cancel names the artifact the notebook had begun, and whether it was generated whole by then.
+fn begun(error: ProviderError, artifact: &str, ready: bool) -> ProviderError {
+    match error {
+        ProviderError::Cancelled { .. } => ProviderError::Cancelled {
+            started: Some(StartedArtifact {
+                id: artifact.to_string(),
+                ready,
+            }),
+        },
+        other => other,
     }
 }
 

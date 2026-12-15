@@ -16,7 +16,9 @@ import {
   analysisState,
   analyzeProject,
   askInDiscussion,
+  cancelCreation,
   cancelEdits,
+  CreationKind,
   discussionStep,
   DiscussionStep,
   DocumentView,
@@ -41,7 +43,7 @@ import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
-import { ActionSet, Creating, NO_ACTIONS, discussionStage } from "./feedActions";
+import { ActionSet, Creating, NO_ACTIONS, NOTICE_MS, discussionStage } from "./feedActions";
 import {
   KIND_NAMES,
   LAYER_MISSING,
@@ -792,6 +794,13 @@ export function ChatPanel({
   const [proposingFor, setProposingFor] = useState<string | null>(null);
   const [shownEdits, setShownEdits] = useState<EditProposal | null>(null);
   const [editsFailure, setEditsFailure] = useState<string | null>(null);
+  /** What the app told of a summary, draft or analysis the person stopped; the feed shows it for `NOTICE_MS`. */
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (notice === null) return;
+    const shown = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(shown);
+  }, [notice]);
   /** The folder whose run «Отменить» was pressed for: the refusal that run ends with is the person's own doing. */
   const cancelledFor = useRef<string | null>(null);
   const lastListing = useRef(0);
@@ -864,18 +873,24 @@ export function ChatPanel({
   const pendingSummary = shownTurns.find(
     (turn): turn is PendingTurn => turn.kind === "summary" && turn.state === "pending",
   );
+  /** Stops what the chat is creating for the project shown now; writing a draft to disk is not stopped. */
+  const stopNow = useRef((_kind: CreationKind) => {});
+  stopNow.current = (kind) => void cancelCreation(project, kind).catch(() => {});
   const creatingNow: Creating | null =
     shownRunning !== null
-      ? { kind: "report", stage: shownRunning.stage, startedAt: shownRunning.startedAt }
+      ? { kind: "report", stage: shownRunning.stage, startedAt: shownRunning.startedAt, stop: () => stopNow.current("analysis") }
       : pendingSummary !== undefined
-        ? { kind: "sum", stage: pendingSummary.stage, startedAt: pendingSummary.startedAt }
+        ? { kind: "sum", stage: pendingSummary.stage, startedAt: pendingSummary.startedAt, stop: () => stopNow.current("summary") }
         : drafting
-          ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt }
+          ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt, stop: () => stopNow.current("draft") }
           : shownDraft?.writing
             ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
             : null;
   /** Kept while its fields stay, so the analysis's poll each second does not tell the window again. */
-  const creating = useMemo(() => creatingNow, [creatingNow?.kind, creatingNow?.stage, creatingNow?.startedAt]);
+  const creating = useMemo(
+    () => creatingNow,
+    [creatingNow?.kind, creatingNow?.stage, creatingNow?.startedAt, creatingNow?.stop === undefined],
+  );
   const chatEmpty = project !== "" && !discussed;
   /** The row's actions start through these, so a `run` the window keeps always reaches the panel as it is now. */
   const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {} });
@@ -909,8 +924,9 @@ export function ChatPanel({
         },
       ],
       creating,
+      notice,
     }),
-    [canSummarize, canAnalyze, canDraft, consentMissing, chatEmpty, creating],
+    [canSummarize, canAnalyze, canDraft, consentMissing, chatEmpty, creating, notice],
   );
   const inRow = onActions !== undefined;
   const reportActions = useRef(onActions);
@@ -1144,6 +1160,11 @@ export function ChatPanel({
         setTurns((current) => current.filter((turn) => turn.id !== id));
         return;
       }
+      if (isCommandError(failure, "cancelled")) {
+        setTurns((current) => current.filter((turn) => turn.id !== id));
+        setNotice(errorMessage(failure));
+        return;
+      }
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
   }
@@ -1318,7 +1339,9 @@ export function ChatPanel({
       setDraftForm(null);
       setShownDraft({ draft, writing: false, failure: null });
     } catch (failure) {
-      if (shownProject.current === draftedFor) {
+      if (isCommandError(failure, "cancelled")) {
+        setNotice(errorMessage(failure));
+      } else if (shownProject.current === draftedFor) {
         setDraftForm((form) => form && { ...form, failure: errorMessage(failure) });
       }
     } finally {

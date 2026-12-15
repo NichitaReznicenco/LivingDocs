@@ -2,13 +2,13 @@ mod common;
 
 use std::path::Path;
 
-use common::scripted_cli::{Call, ScriptedRunner, args, exit, ok, with_stderr};
+use common::scripted_cli::{Call, ScriptedRunner, args, cancelled, exit, ok, with_stderr};
 use livingdocs_core::notebooklm_provider::{
     CliOutput, CliRunner, NotebookLmProvider, ProcessRunner,
 };
 use livingdocs_core::provider::{
     Account, CreationStage, MediaKind, NotebookId, NotebookProvider, ProviderError, SourceId,
-    SourceInfo,
+    SourceInfo, StartedArtifact,
 };
 
 #[test]
@@ -346,6 +346,51 @@ fn path_that_cannot_be_run_points_to_the_settings() {
     assert!(error.contains("настройках"), "{error}");
 }
 
+/// Real processes, as for Claude Code: `cmd` starts `ping`, which holds the pipe for about 29 s
+/// unless the whole tree is ended.
+#[cfg(windows)]
+mod cancelled_process {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use livingdocs_core::bounded_process::Cancel;
+    use livingdocs_core::notebooklm_provider::{CliRunner, ProcessRunner};
+    use livingdocs_core::provider::ProviderError;
+
+    const PING_FOR_29_S: [&str; 5] = ["/c", "ping", "-n", "30", "127.0.0.1"];
+    const PROMPTLY: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_cancelled_call_of_the_cli_ends_its_whole_tree_and_says_so() {
+        let cancel = Cancel::new();
+        let runner = ProcessRunner::new("cmd").with_cancel(cancel.clone());
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            cancel.cancel();
+        });
+        let started = Instant::now();
+
+        let stopped = runner.run(&PING_FOR_29_S, None);
+
+        canceller.join().unwrap();
+        assert_eq!(stopped, Err(ProviderError::Cancelled { started: None }));
+        assert!(started.elapsed() < PROMPTLY, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_call_cancelled_before_it_starts_starts_nothing() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let runner = ProcessRunner::new("cmd").with_cancel(cancel);
+        let started = Instant::now();
+
+        let stopped = runner.run(&PING_FOR_29_S, None);
+
+        assert_eq!(stopped, Err(ProviderError::Cancelled { started: None }));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+}
+
 const GLOSSARY_SOURCE: &str = "2737cbdc-8fdc-465a-8f01-b5b63585e7a9";
 const DECISIONS_SOURCE: &str = "ecf1f2ab-07be-4162-a939-646210cf0296";
 
@@ -661,6 +706,99 @@ fn podcast_is_a_russian_audio_overview_awaited_up_to_45_minutes_then_downloaded(
             ]),
         ]
     );
+}
+
+fn podcast_answering(
+    replies: impl IntoIterator<Item = Result<CliOutput, ProviderError>>,
+) -> Result<(), ProviderError> {
+    let runner = ScriptedRunner::answering(replies);
+    let provider = NotebookLmProvider::new(&runner);
+    provider.media().expect("media").generate(
+        MediaKind::Podcast,
+        &notebook(),
+        Path::new(r"C:\media\podcast.m4a.part"),
+        &mut |_| {},
+    )
+}
+
+#[test]
+fn generation_cancelled_while_it_is_sent_has_begun_nothing_known() {
+    let result = podcast_answering([cancelled()]);
+
+    assert_eq!(result, Err(ProviderError::Cancelled { started: None }));
+}
+
+#[test]
+fn generation_cancelled_while_the_notebook_generates_names_the_artifact_begun() {
+    let result = podcast_answering([Ok(ok("22-generate-audio-started")), cancelled()]);
+
+    assert_eq!(
+        result,
+        Err(ProviderError::Cancelled {
+            started: Some(StartedArtifact {
+                id: PODCAST_TASK.to_string(),
+                ready: false
+            })
+        })
+    );
+}
+
+#[test]
+fn generation_cancelled_while_it_is_saved_names_the_artifact_ready() {
+    let result = podcast_answering([
+        Ok(ok("22-generate-audio-started")),
+        Ok(ok("19-artifact-wait-completed")),
+        cancelled(),
+    ]);
+
+    assert_eq!(
+        result,
+        Err(ProviderError::Cancelled {
+            started: Some(StartedArtifact {
+                id: PODCAST_TASK.to_string(),
+                ready: true
+            })
+        })
+    );
+}
+
+#[test]
+fn discard_deletes_the_artifact_begun_without_asking() {
+    let runner = ScriptedRunner::replying([ok("40-artifact-delete")]);
+    let provider = NotebookLmProvider::new(&runner);
+
+    let result = provider
+        .media()
+        .expect("media")
+        .discard(&notebook(), PODCAST_TASK);
+
+    assert_eq!(result, Ok(()));
+    let called: Vec<Vec<String>> = runner.calls().into_iter().map(|call| call.args).collect();
+    assert_eq!(
+        called,
+        vec![args(&[
+            "artifact",
+            "delete",
+            PODCAST_TASK,
+            "-n",
+            NOTEBOOK,
+            "-y",
+            "--json"
+        ])]
+    );
+}
+
+#[test]
+fn discard_that_the_cli_refuses_is_an_error() {
+    let runner = ScriptedRunner::replying([exit(1, "17-network-error")]);
+    let provider = NotebookLmProvider::new(&runner);
+
+    let result = provider
+        .media()
+        .expect("media")
+        .discard(&notebook(), PODCAST_TASK);
+
+    assert!(result.is_err(), "{result:?}");
 }
 
 #[test]

@@ -31,7 +31,7 @@ use livingdocs_core::keepalive::{self, KeepAliveStep};
 use livingdocs_core::layer_marking::{self, LayerModel};
 use livingdocs_core::layers::{self, FileLayer, FileMark, LayerCounts};
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::media::{self, KeptMedia, MediaStore};
+use livingdocs_core::media::{self, KeptMedia, Leftover, MediaStore};
 use livingdocs_core::notebook_login::{
     CHECK_LIMIT, KEEPALIVE_LIMIT, KeepAlive, LOG_IN_LIMIT, LogIn, LoginCheck, NotebookLogin,
     RESTORE_LIMIT, Restore, login_runner,
@@ -130,6 +130,9 @@ pub struct AppState {
     /// The step of each project's summary or draft running now, for the window waiting on it to
     /// ask.
     discussion_steps: Mutex<HashMap<PathBuf, DiscussionStep>>,
+    /// The way to stop each creation running now, by its project and what it makes; any window,
+    /// a reloaded one too, stops it by asking here.
+    creations: Mutex<Creations>,
     /// The notebook login as this app keeps it: live, or awaiting a person after a failed repair.
     login: LoginGate,
     /// When the keepalive last refreshed the login, on the wall clock.
@@ -270,6 +273,39 @@ impl Drop for MarkingMark<'_> {
     }
 }
 
+/// What a creation the person may stop is making.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreationKind {
+    Media,
+    Summary,
+    Draft,
+    Analysis,
+}
+
+/// The ways to stop the creations running now, by project and kind: a second one of the same kind,
+/// refused as busy or started from another window, keeps its own beside the first.
+type Creations = HashMap<(PathBuf, CreationKind), Vec<Cancel>>;
+
+/// Forgets the way to stop its creation when it ends, however it ends, and only its own.
+struct CreationMark<'a> {
+    creations: &'a Mutex<Creations>,
+    key: (PathBuf, CreationKind),
+    cancel: Cancel,
+}
+
+impl Drop for CreationMark<'_> {
+    fn drop(&mut self) {
+        let mut creations = lock(self.creations);
+        if let Some(cancels) = creations.get_mut(&self.key) {
+            cancels.retain(|cancel| !cancel.is(&self.cancel));
+            if cancels.is_empty() {
+                creations.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// The marking was cancelled: its project is closed, or the mode or the consent changed.
 struct MarkingCancelled;
 
@@ -319,7 +355,11 @@ impl AnalysisMark<'_> {
         }
     }
 
+    /// An analysis the person stopped is no failure to tell.
     fn fail(&self, error: &CommandError) {
+        if error.kind == ErrorKind::Cancelled {
+            return;
+        }
         lock(self.analyses)
             .failed
             .insert(self.failure_key.clone(), error.clone());
@@ -447,6 +487,7 @@ impl AppState {
             editing: Mutex::new(None),
             marking: Mutex::new(None),
             discussion_steps: Mutex::default(),
+            creations: Mutex::default(),
             login: LoginGate::new(),
             last_keepalive: Mutex::new(None),
             auto: AutoSync::default(),
@@ -1100,6 +1141,17 @@ impl AppState {
         recovery: Recovery,
         run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
     ) -> T {
+        self.with_provider_stopped_by(recovery, &Cancel::new(), run)
+    }
+
+    /// As `with_provider`, every call of the real CLI ending at once when `cancel` is set. The
+    /// fake notebook answers at once: there is nothing of it to stop.
+    fn with_provider_stopped_by<T>(
+        &self,
+        recovery: Recovery,
+        cancel: &Cancel,
+        run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
+    ) -> T {
         let settings = self.settings();
         let choice = settings.provider();
         let manifests = self.manifests_for(choice);
@@ -1107,7 +1159,9 @@ impl AppState {
             ProviderChoice::Fake => run(&self.fake, &manifests, choice),
             ProviderChoice::NotebookLm => {
                 let program = settings.notebooklm_program();
-                let provider = NotebookLmProvider::new(ProcessRunner::new(program));
+                let provider = NotebookLmProvider::new(
+                    ProcessRunner::new(program).with_cancel(cancel.clone()),
+                );
                 match recovery {
                     Recovery::Off => run(&provider, &manifests, choice),
                     Recovery::Repair => {
@@ -1295,18 +1349,23 @@ impl AppState {
         let _lock = self.lock_sync(LockWait::Refuse)?;
         self.require_folder_of_mode(root)?;
         let started_at = chrono::Local::now().fixed_offset();
-        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
-            self.require_consent(root, choice)?;
-            let mark = self.start_analysis(core_sync::project_key(root)?);
-            analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
-                mark.step(step)
-            })
-            .map_err(|failure| {
-                let error = CommandError::from(failure);
-                mark.fail(&error);
-                error
-            })
-        })
+        let creation = self.start_creation(core_sync::project_key(root)?, CreationKind::Analysis);
+        self.with_provider_stopped_by(
+            Recovery::Repair,
+            &creation.cancel,
+            |provider, manifests, choice| {
+                self.require_consent(root, choice)?;
+                let mark = self.start_analysis(core_sync::project_key(root)?);
+                analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
+                    mark.step(step)
+                })
+                .map_err(|failure| {
+                    let error = CommandError::from(failure);
+                    mark.fail(&error);
+                    error
+                })
+            },
+        )
     }
 
     /// Only one can run, since it holds the sync lock all along; it forgets the project's last
@@ -1458,20 +1517,25 @@ impl AppState {
     ) -> Result<DocumentDraft, CommandError> {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
-        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
-            self.require_consent(root, choice)?;
-            let discussions = self.discussions_for(choice);
-            let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-            discussion::draft_document(
-                root,
-                path,
-                provider,
-                manifests,
-                &discussions.chat(chat),
-                &mut |step| mark.step(step),
-            )
-            .map_err(CommandError::from)
-        })
+        let creation = self.start_creation(core_sync::project_key(root)?, CreationKind::Draft);
+        self.with_provider_stopped_by(
+            Recovery::Repair,
+            &creation.cancel,
+            |provider, manifests, choice| {
+                self.require_consent(root, choice)?;
+                let discussions = self.discussions_for(choice);
+                let mark = self.mark_discussion_step(core_sync::project_key(root)?);
+                discussion::draft_document(
+                    root,
+                    path,
+                    provider,
+                    manifests,
+                    &discussions.chat(chat),
+                    &mut |step| mark.step(step),
+                )
+                .map_err(CommandError::from)
+            },
+        )
     }
 
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
@@ -1481,20 +1545,54 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
-        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
-            self.require_consent(root, choice)?;
-            let discussions = self.discussions_for(choice);
-            let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-            discussion::summarize_project(
-                root,
-                provider,
-                manifests,
-                &discussions.chat(chat),
-                at,
-                &mut |step| mark.step(step),
-            )
-            .map_err(CommandError::from)
-        })
+        let creation = self.start_creation(core_sync::project_key(root)?, CreationKind::Summary);
+        self.with_provider_stopped_by(
+            Recovery::Repair,
+            &creation.cancel,
+            |provider, manifests, choice| {
+                self.require_consent(root, choice)?;
+                let discussions = self.discussions_for(choice);
+                let mark = self.mark_discussion_step(core_sync::project_key(root)?);
+                discussion::summarize_project(
+                    root,
+                    provider,
+                    manifests,
+                    &discussions.chat(chat),
+                    at,
+                    &mut |step| mark.step(step),
+                )
+                .map_err(CommandError::from)
+            },
+        )
+    }
+
+    /// A creation starts with a way to stop it of its own, kept beside any other of the project
+    /// and kind running now.
+    fn start_creation(&self, project: PathBuf, kind: CreationKind) -> CreationMark<'_> {
+        let cancel = Cancel::new();
+        lock(&self.creations)
+            .entry((project.clone(), kind))
+            .or_default()
+            .push(cancel.clone());
+        CreationMark {
+            creations: &self.creations,
+            key: (project, kind),
+            cancel,
+        }
+    }
+
+    /// Stops every creation of `kind` running for the project now; none running, nothing happens.
+    fn cancel_creation(&self, root: &Path, kind: CreationKind) {
+        let Ok(key) = core_sync::project_key(root) else {
+            return;
+        };
+        for cancel in lock(&self.creations)
+            .get(&(key, kind))
+            .into_iter()
+            .flatten()
+        {
+            cancel.cancel();
+        }
     }
 
     fn mark_discussion_step(&self, project: PathBuf) -> DiscussionStepMark<'_> {
@@ -1727,12 +1825,15 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
-        let (path, kept) =
-            self.with_provider(Recovery::Repair, |provider, manifests, choice| {
+        let creation = self.start_creation(key.clone(), CreationKind::Media);
+        let generated = self.with_provider_stopped_by(
+            Recovery::Repair,
+            &creation.cancel,
+            |provider, manifests, choice| {
                 let media = self.media_for(choice);
                 let generating = self.start_generating(media.dir(&key), kind)?;
                 let at = chrono::Local::now().fixed_offset();
-                let path = media::project_media(
+                let path = match media::project_media(
                     root,
                     kind,
                     provider,
@@ -1740,10 +1841,26 @@ impl AppState {
                     &media,
                     at,
                     &mut |stage| generating.stage(stage),
-                )?;
+                ) {
+                    Err(SyncError::Provider(ProviderError::Cancelled { started })) => {
+                        return Ok(Err(started));
+                    }
+                    made => made?,
+                };
                 let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
-                Ok::<_, CommandError>((path, kept))
-            })?;
+                Ok::<_, CommandError>(Ok((path, kept)))
+            },
+        )?;
+        let (path, kept) = match generated {
+            Ok(made) => made,
+            Err(started) => {
+                drop(creation);
+                let leftover = self.with_provider(Recovery::Repair, |provider, manifests, _| {
+                    media::discard_leftover(root, provider, manifests, started.as_ref())
+                });
+                return Err(cancelled_media(kind, &leftover));
+            }
+        };
         kept.ok_or_else(|| {
             CommandError::internal(format!(
                 "медиа {} не найдено после генерации",
@@ -2110,7 +2227,41 @@ pub enum ErrorKind {
     EditModel,
     /// The notebook login expired and could not be repaired without a person.
     LoginRequired,
+    /// The person stopped the creation: not a failure, the window says it was stopped.
+    Cancelled,
     Internal,
+}
+
+const CANCELLED: &str = "Создание отменено";
+
+impl CommandError {
+    fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Cancelled,
+            message: message.into(),
+            redacted: None,
+        }
+    }
+}
+
+/// What the window says of media the person stopped, by what it left in the notebook.
+fn cancelled_media(kind: MediaKind, leftover: &Leftover) -> CommandError {
+    let (name, accusative, it, left, begun) = match kind {
+        MediaKind::Infographic => ("инфографика", "инфографику", "её", "осталась", "начатая"),
+        MediaKind::Podcast => ("подкаст", "подкаст", "его", "остался", "начатый"),
+        MediaKind::Video => ("видео", "видео", "его", "осталось", "начатое"),
+    };
+    CommandError::cancelled(match leftover {
+        Leftover::Discarded => CANCELLED.to_string(),
+        Leftover::KeptReady => format!("{CANCELLED}, {name} {left} в блокноте"),
+        Leftover::Unknown => format!(
+            "{CANCELLED}. Если блокнот успел начать {accusative}, удалите {it} в Gemini Notebook"
+        ),
+        Leftover::NotDiscarded(reason) => format!(
+            "{CANCELLED}, но в блокноте {left} {begun} {name} — удалите {it} в Gemini Notebook \
+             ({reason})"
+        ),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2125,6 +2276,11 @@ pub struct CommandError {
 
 impl From<SyncError> for CommandError {
     fn from(error: SyncError) -> Self {
+        if let SyncError::Provider(ProviderError::Cancelled { .. })
+        | SyncError::NotGenerated(ProviderError::Cancelled { .. }) = error
+        {
+            return Self::cancelled(CANCELLED);
+        }
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
             SyncError::Provider(ProviderError::AuthRequired)
@@ -2158,10 +2314,11 @@ impl From<SyncError> for CommandError {
 impl From<AnalysisError> for CommandError {
     fn from(failure: AnalysisError) -> Self {
         let message = failure.to_string();
-        Self {
-            message,
-            ..failure.error.into()
+        let error = Self::from(failure.error);
+        if error.kind == ErrorKind::Cancelled {
+            return error;
         }
+        Self { message, ..error }
     }
 }
 
@@ -2483,6 +2640,20 @@ pub async fn cancel_edits(
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.cancel_edits(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Stops the creation of `kind` running for this project, if one goes on; the command that runs
+/// it then fails as cancelled.
+#[tauri::command]
+pub async fn cancel_creation(
+    root: String,
+    kind: CreationKind,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.cancel_creation(Path::new(&root), kind))
         .await
         .map_err(CommandError::internal)
 }
@@ -3937,6 +4108,109 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
+    }
+
+    #[test]
+    fn cancelling_a_creation_stops_that_project_and_kind_only_while_it_runs() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let key = core_sync::project_key(&root).unwrap();
+        let media = state.start_creation(key.clone(), CreationKind::Media);
+        let summary = state.start_creation(key.clone(), CreationKind::Summary);
+
+        state.cancel_creation(&elsewhere, CreationKind::Media);
+        state.cancel_creation(&root, CreationKind::Analysis);
+        assert!(!media.cancel.is_cancelled());
+        assert!(!summary.cancel.is_cancelled());
+        state.cancel_creation(&root, CreationKind::Media);
+        assert!(media.cancel.is_cancelled());
+        assert!(!summary.cancel.is_cancelled());
+
+        drop(summary);
+        state.cancel_creation(&root, CreationKind::Summary);
+        let next = state.start_creation(key, CreationKind::Summary);
+        assert!(!next.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_second_creation_of_the_same_kind_neither_takes_nor_drops_the_stop_of_the_first() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let key = core_sync::project_key(&root).unwrap();
+        let first = state.start_creation(key.clone(), CreationKind::Media);
+        let refused = state.start_creation(key, CreationKind::Media);
+
+        drop(refused);
+        state.cancel_creation(&root, CreationKind::Media);
+
+        assert!(first.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_creation_stopped_by_the_person_reaches_the_window_as_cancelled() {
+        for error in [
+            SyncError::Provider(ProviderError::Cancelled { started: None }),
+            SyncError::NotGenerated(ProviderError::Cancelled { started: None }),
+        ] {
+            let error = CommandError::from(error);
+
+            assert_eq!(error.kind, ErrorKind::Cancelled);
+            assert_eq!(error.message, "Создание отменено");
+        }
+    }
+
+    #[test]
+    fn a_stopped_media_tells_what_it_left_in_the_notebook() {
+        for (kind, leftover, expected) in [
+            (MediaKind::Podcast, Leftover::Discarded, "Создание отменено"),
+            (
+                MediaKind::Podcast,
+                Leftover::KeptReady,
+                "Создание отменено, подкаст остался в блокноте",
+            ),
+            (
+                MediaKind::Infographic,
+                Leftover::KeptReady,
+                "Создание отменено, инфографика осталась в блокноте",
+            ),
+            (
+                MediaKind::Video,
+                Leftover::Unknown,
+                "Создание отменено. Если блокнот успел начать видео, удалите его в Gemini Notebook",
+            ),
+            (
+                MediaKind::Infographic,
+                Leftover::NotDiscarded("Блокнот недоступен: нет сети".into()),
+                "Создание отменено, но в блокноте осталась начатая инфографика — удалите её в \
+                 Gemini Notebook (Блокнот недоступен: нет сети)",
+            ),
+        ] {
+            let error = cancelled_media(kind, &leftover);
+
+            assert_eq!(error.kind, ErrorKind::Cancelled, "{kind:?} {leftover:?}");
+            assert_eq!(error.message, expected, "{kind:?} {leftover:?}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_analysis_is_not_kept_as_a_failure() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let mark = state.start_analysis(core_sync::project_key(&root).unwrap());
+
+        mark.fail(&CommandError::from(SyncError::Provider(
+            ProviderError::Cancelled { started: None },
+        )));
+        drop(mark);
+
+        assert_eq!(
+            serde_json::to_value(state.analysis_state(&root)).unwrap(),
+            idle()
+        );
     }
 
     #[test]

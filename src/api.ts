@@ -368,6 +368,7 @@ export type CommandError = {
     | "refused"
     | "edit_model"
     | "login_required"
+    | "cancelled"
     | "internal";
   message: string;
 };
@@ -688,6 +689,17 @@ export function proposeTaskEdits(root: string, chat: string, task: string): Prom
 /** Ends the edit model's run for this folder, if one goes on; its `proposeEdits` then fails as cancelled. */
 export function cancelEdits(root: string): Promise<void> {
   return invoke<void>("cancel_edits", { root });
+}
+
+/** What a creation the person may stop is making. */
+export type CreationKind = "media" | "summary" | "draft" | "analysis";
+
+/**
+ * Stops the creation of `kind` running for the project, if one goes on: the command that runs it then fails with
+ * `kind: "cancelled"` and the words the feed shows.
+ */
+export function cancelCreation(root: string, kind: CreationKind): Promise<void> {
+  return invoke<void>("cancel_creation", { root, kind });
 }
 
 export function generateInfographic(root: string): Promise<InfographicImage> {

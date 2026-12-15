@@ -2,6 +2,7 @@ import { KeyboardEvent, MouseEvent, useEffect, useId, useMemo, useRef, useState 
 
 import {
   CreationStage,
+  cancelCreation,
   FeedFolder,
   FeedItem,
   FeedKind,
@@ -24,7 +25,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { CardMenu, FolderPeek, Spot } from "./FeedCardMenu";
 import { CreatingCard } from "./CreatingCard";
 import { formatSize } from "./fileSize";
-import { ActionSet, Creating, FeedAction, NO_ACTIONS } from "./feedActions";
+import { ActionSet, Creating, FeedAction, NO_ACTIONS, NOTICE_MS } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
 import { RenameDialog } from "./RenameDialog";
@@ -38,8 +39,8 @@ import { VideoPlayer } from "./VideoPlayer";
  */
 type Run =
   | { state: "idle" }
-  | { state: "generating"; kind: MediaKind; stage: CreationStage; startedAt: number }
-  | { state: "resumed"; kind: MediaKind; stage: CreationStage }
+  | { state: "generating"; root: string; kind: MediaKind; stage: CreationStage; startedAt: number }
+  | { state: "resumed"; root: string; kind: MediaKind; stage: CreationStage }
   | { state: "failed"; message: string; notSynced: boolean };
 
 type KindInfo = {
@@ -50,6 +51,7 @@ type KindInfo = {
 };
 
 const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
+const CANCELLED_TEXT = "Создание отменено";
 const RESUMED_POLL_MS = 3000;
 const STAGE_POLL_MS = 1000;
 const RFC3339_MOMENT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
@@ -253,6 +255,8 @@ export function FeedPanel({
 }) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
+  /** What the app told of the media run the person stopped, shown for `NOTICE_MS`. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [items, setItems] = useState<FeedItem[]>(NO_ITEMS);
   const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [rereads, setRereads] = useState(0);
@@ -289,6 +293,7 @@ export function FeedPanel({
     setItems(NO_ITEMS);
     setLoadFailure(null);
     setDeleteFailure(null);
+    setNotice(null);
     setRenaming(null);
     setMenu(null);
     folderRequests.current += 1;
@@ -339,7 +344,9 @@ export function FeedPanel({
           resuming = going !== null;
           if (going !== null) {
             setRun((current) =>
-              current.state === "generating" ? current : { state: "resumed", kind: going.kind, stage: going.stage },
+              current.state === "generating"
+                ? current
+                : { state: "resumed", root: requestedRoot, kind: going.kind, stage: going.stage },
             );
             poll = setTimeout(look, RESUMED_POLL_MS);
           } else {
@@ -386,17 +393,44 @@ export function FeedPanel({
     };
   }, [ownRun, requestedRoot]);
 
+  useEffect(() => {
+    if (notice === null) return;
+    const shown = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(shown);
+  }, [notice]);
+
   async function generate(kind: MediaKind) {
     if (blocked || provider === null || busy) return;
     runsStarted.current += 1;
-    setRun({ state: "generating", kind, stage: "sending", startedAt: Date.now() });
+    setNotice(null);
+    setRun({ state: "generating", root: requestedRoot, kind, stage: "sending", startedAt: Date.now() });
     try {
       await MEDIA[kind].generate(requestedRoot);
       setRun({ state: "idle" });
       reread();
     } catch (failure) {
+      if (isCommandError(failure, "cancelled")) {
+        setRun({ state: "idle" });
+        setNotice(errorMessage(failure));
+        reread();
+        return;
+      }
       setRun({ state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
     }
+  }
+
+  /**
+   * Stops the media run. The window's own run hears how it ended from its generation; one picked up after a reload
+   * is only told stopped, and the feed reads itself again when the app tells it ended.
+   */
+  function stopMedia() {
+    if (run.state !== "generating" && run.state !== "resumed") return;
+    const resumed = run.state === "resumed";
+    cancelCreation(run.root, "media")
+      .then(() => {
+        if (resumed) setNotice(CANCELLED_TEXT);
+      })
+      .catch(() => {});
   }
 
   function openItem(item: FeedItem) {
@@ -502,10 +536,17 @@ export function FeedPanel({
     }
   }
 
+  const stopMediaNow = useRef(stopMedia);
+  stopMediaNow.current = stopMedia;
   const mediaCreating = useMemo(
     (): Creating | null =>
       run.state === "generating" || run.state === "resumed"
-        ? { kind: MEDIA[run.kind].action, stage: run.stage, startedAt: run.state === "generating" ? run.startedAt : null }
+        ? {
+            kind: MEDIA[run.kind].action,
+            stage: run.stage,
+            startedAt: run.state === "generating" ? run.startedAt : null,
+            stop: () => stopMediaNow.current(),
+          }
         : null,
     [run],
   );
@@ -603,6 +644,13 @@ export function FeedPanel({
             {folderFailure}
           </p>
         )}
+        {[notice, chatActions.notice ?? null]
+          .filter((told): told is string => told !== null)
+          .map((told) => (
+            <p key={told} role="status" className="feed-notice">
+              {told}
+            </p>
+          ))}
         {quiet && <p className="feed-empty">Здесь появится всё, что вы создадите.</p>}
         {groups.map((group) => (
           <section key={group.title} role="group" aria-label={group.title} className="feed-day">

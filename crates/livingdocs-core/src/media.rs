@@ -5,12 +5,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
 
 use crate::manifest::FileManifestStore;
-use crate::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
+use crate::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError, StartedArtifact};
 use crate::store_file::project_key_name;
 use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
@@ -178,6 +179,47 @@ fn free_name(folder: &Path, kind: MediaKind, at: DateTime<FixedOffset>) -> Strin
         .expect("some suffix is free")
 }
 
+/// What a stopped generation left in the notebook once it was cleaned up after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leftover {
+    /// The artifact it had begun is deleted.
+    Discarded,
+    /// The artifact was generated whole, only its download was stopped: it stays.
+    KeptReady,
+    /// Stopped before the notebook named an artifact: one may have begun all the same.
+    Unknown,
+    /// The artifact begun could not be deleted, for this reason.
+    NotDiscarded(String),
+}
+
+/// Cleans up after a generation the person stopped: the artifact it had begun is deleted from the
+/// project's notebook, unless it was ready, generated whole and paid for, or never named. Call it
+/// with a provider of its own: the one the generation ran on is cancelled for good.
+pub fn discard_leftover(
+    root: &Path,
+    provider: &dyn NotebookProvider,
+    manifests: &FileManifestStore,
+    started: Option<&StartedArtifact>,
+) -> Leftover {
+    let Some(started) = started else {
+        return Leftover::Unknown;
+    };
+    if started.ready {
+        return Leftover::KeptReady;
+    }
+    let discarded = project_key(root)
+        .and_then(|key| Ok(manifests.load(&key)?))
+        .and_then(|manifest| Ok(synced_notebook(&manifest)?.clone()))
+        .and_then(|notebook| {
+            let media = provider.media().ok_or(ProviderError::MediaUnsupported)?;
+            Ok(media.discard(&notebook, &started.id)?)
+        });
+    match discarded {
+        Ok(()) => Leftover::Discarded,
+        Err(error) => Leftover::NotDiscarded(error.to_string()),
+    }
+}
+
 /// Generates into a side file and renames it to a name of its own only on success, so a failed
 /// or cut-off generation leaves no file and the earlier media as they were. `on_stage` hears of
 /// each stage of the generation before it begins.
@@ -210,7 +252,23 @@ pub fn project_media(
         })
         .and_then(|()| fs::rename(&partial, &path).map_err(SyncError::MediaStore));
     if kept.is_err() {
-        let _ = fs::remove_file(&partial);
+        remove_partial(&partial);
     }
     kept.map(|()| path)
+}
+
+const PARTIAL_TRIES: u32 = 30;
+const PARTIAL_PAUSE: Duration = Duration::from_millis(100);
+
+/// Removes a half-written file. After a stop the CLI's Python may still be exiting and hold it
+/// open for a moment, so the removal is tried again for a few seconds; a file never written is
+/// simply not there.
+fn remove_partial(partial: &Path) {
+    for _ in 0..PARTIAL_TRIES {
+        match fs::remove_file(partial) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => thread::sleep(PARTIAL_PAUSE),
+        }
+    }
 }

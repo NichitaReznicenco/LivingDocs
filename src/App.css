@@ -3673,6 +3673,47 @@ button.tree-open:hover {
   font-weight: 600;
 }
 
+.feed-creating-stop {
+  position: absolute;
+  inset: 6px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hue, var(--accent));
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.feed-creating-badge:hover .feed-creating-stop,
+.feed-creating-stop:focus {
+  opacity: 1;
+}
+
+.feed-creating-stop:focus-visible {
+  outline: 2px solid var(--hue, var(--accent));
+  outline-offset: 3px;
+}
+
+.feed-creating-stop-square {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--card);
+}
+
+.feed-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg2);
+  font-size: 13px;
+}
+
 .stage-ring {
   position: absolute;
   inset: 0;

@@ -369,6 +369,29 @@ describe("Shell", () => {
       expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
     });
 
+    it("stops a summary from the stop in the feed: the chat drops its wait and the feed says it was stopped (С2)", async () => {
+      let refuse: (error: CommandError) => void = () => {};
+      const calls = mockWindow({
+        summarize_project: () => new Promise((_, reject) => (refuse = reject)),
+        cancel_creation: () => {
+          refuse({ kind: "cancelled", message: "Создание отменено" });
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
+      expect(await chat.findByText("Блокнот составляет сводку…")).toBeInTheDocument();
+      await user.click(await within(rightPane()).findByRole("button", { name: "Остановить создание" }));
+
+      await waitFor(() => expect(callsOf(calls, "cancel_creation")).toEqual([{ root: PROJECT, kind: "summary" }]));
+      expect(await within(rightPane()).findByText("Создание отменено")).toBeInTheDocument();
+      expect(chat.queryByText("Блокнот составляет сводку…")).not.toBeInTheDocument();
+      expect(chat.queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(rightPane()).queryByRole("progressbar")).not.toBeInTheDocument();
+    });
+
     it("drops the chat's «Последний отчёт» card once the feed deletes that report", async () => {
       const REPORT = "docs/mismatches/2026-12-09-0930.md";
       let deleted = false;

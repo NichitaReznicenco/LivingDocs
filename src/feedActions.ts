@@ -16,12 +16,18 @@ export type FeedAction = {
 
 /**
  * What is being created now: its kind, its stage, and when it began — null for a creation found running after the
- * window was reloaded.
+ * window was reloaded; `stop` asks the app to stop it.
  */
-export type Creating = { kind: ActionKind; stage: CreationStage; startedAt: number | null };
+export type Creating = { kind: ActionKind; stage: CreationStage; startedAt: number | null; stop?: () => void };
 
-/** A panel's actions in the row's order, and what it is creating now. */
-export type ActionSet = { actions: FeedAction[]; creating: Creating | null };
+/**
+ * A panel's actions in the row's order, what it is creating now, and what it tells of a creation the person stopped,
+ * for the feed to show.
+ */
+export type ActionSet = { actions: FeedAction[]; creating: Creating | null; notice?: string | null };
+
+/** How long the feed tells that a creation was stopped. */
+export const NOTICE_MS = 5000;
 
 export const NO_ACTIONS: ActionSet = { actions: [], creating: null };
 

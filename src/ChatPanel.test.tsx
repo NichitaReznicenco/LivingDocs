@@ -1413,6 +1413,35 @@ describe("ChatPanel document from the discussion", () => {
     expect(screen.queryByText("Блокнот пишет документ…")).not.toBeInTheDocument();
   });
 
+  it("stops a draft from the feed's stop: the form keeps its path without an error and the feed is told (С2)", async () => {
+    let refuse: (error: { kind: "cancelled"; message: string }) => void = () => {};
+    const calls = withKept({
+      draft_document: () => new Promise((_, reject) => (refuse = reject)),
+      cancel_creation: () => {
+        refuse({ kind: "cancelled", message: "Создание отменено" });
+        return null;
+      },
+    });
+    const onActions = vi.fn();
+    const lastSet = () => onActions.mock.lastCall?.[0] as ActionSet | undefined;
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
+    await screen.findByText("Кто выбрал Rust?");
+    await vi.waitFor(() => expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(false));
+
+    act(() => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
+    await user.type(draftPath(), "docs/decision.md");
+    await user.click(screen.getByRole("button", { name: "Оформить" }));
+    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
+    await act(async () => lastSet()!.creating!.stop!());
+
+    expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "draft" } });
+    await vi.waitFor(() => expect(lastSet()?.notice).toBe("Создание отменено"));
+    expect(lastSet()?.creating).toBeNull();
+    expect(draftPath()).toHaveValue("docs/decision.md");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("writes the draft, closes it, marks the feed and has the project's files read again", async () => {
     const calls = withKept({ draft_document: () => DRAFT, write_draft: () => null });
     const written = vi.fn();
@@ -2987,8 +3016,9 @@ describe("ChatPanel in the feed's action row", () => {
       render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
 
       await vi.waitFor(() =>
-        expect(lastSet(onActions)?.creating).toEqual({ kind: "report", stage: "saving", startedAt: null }),
+        expect(lastSet(onActions)?.creating).toMatchObject({ kind: "report", stage: "saving", startedAt: null }),
       );
+      expect(lastSet(onActions)?.creating?.stop).toBeInstanceOf(Function);
     });
 
     it("tells the window a document generates while it is drafted and saves while its draft is written (С5з)", async () => {
