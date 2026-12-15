@@ -497,7 +497,7 @@ export function getConsent(root: string): Promise<ConsentState> {
 
 /**
  * A consent over a damaged `.livingdocs.json` fails with `settings_damaged` and leaves the file; `replaceDamaged` is
- * the person's yes to setting it aside as `.livingdocs.damaged.json` and writing a new one. A refusal never asks.
+ * the person's yes to setting it aside as `.livingdocs.damaged.json` (or the first free `.livingdocs.damaged-N.json`) and writing a new one. A refusal never asks.
  */
 export function setConsent(root: string, allowed: boolean, replaceDamaged = false): Promise<ConsentState> {
   return invoke<ConsentState>("set_consent", { root, allowed, replaceDamaged });
