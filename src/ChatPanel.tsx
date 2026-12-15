@@ -19,6 +19,7 @@ import {
   cancelCreation,
   cancelEdits,
   CreationKind,
+  creationsRunning,
   discussionStep,
   DiscussionStep,
   DocumentView,
@@ -26,6 +27,8 @@ import {
   draftableDocuments,
   EditProposal,
   errorMessage,
+  finishedDraft,
+  forgetDraft,
   isCommandError,
   latestReport,
   openCitation,
@@ -43,7 +46,7 @@ import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
-import { ActionSet, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
+import { ActionSet, CANCELLED_TEXT, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
 import {
   KIND_NAMES,
   LAYER_MISSING,
@@ -673,6 +676,9 @@ type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { sta
  * found running rather than started here, and when it was started here (null when found running).
  */
 type RunningAnalysis = { step: string | null; stage: CreationStage; resumed: boolean; startedAt: number | null };
+/** A summary or draft the app is making for the project that this panel did not ask for: another chat or window did. */
+type PickedUp = { kind: "summary" | "draft"; stage: CreationStage };
+const ACTION_OF = { summary: "sum", draft: "doc" } as const;
 
 /** Running analyses by the folder they run for, so a refused try in one folder leaves another's alone. */
 type RunningByFolder = Record<string, RunningAnalysis>;
@@ -796,6 +802,8 @@ export function ChatPanel({
   const [editsFailure, setEditsFailure] = useState<string | null>(null);
   /** The summary, draft or analysis the person stopped; the window tells it for `NOTICE_MS`. */
   const [notice, setNotice] = useState<StopNotice | null>(null);
+  const [pickedUp, setPickedUp] = useState<PickedUp | null>(null);
+  const pickedUpKind = pickedUp?.kind ?? null;
   useEffect(() => {
     if (notice === null) return;
     const shown = setTimeout(() => setNotice(null), NOTICE_MS);
@@ -809,6 +817,8 @@ export function ChatPanel({
   const lastId = useRef(0);
   const lastOpen = useRef(0);
   const analysisStarts = useRef(0);
+  /** Summaries and drafts this panel started, so the app's answer of what runs is not taken for another's. */
+  const discussionStarts = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const [rereads, setRereads] = useState(0);
   /** Questions answered in each folder, so a read that overlapped one is known to be stale. */
@@ -839,7 +849,12 @@ export function ChatPanel({
   }, []);
   const reportSources = useRef(onSourcesChange);
   reportSources.current = onSourcesChange;
-  const waiting = shownTurns.some((turn) => turn.state === "pending");
+  /** A picked-up summary holds what the panel's own waiting summary holds; a picked-up draft what its own draft holds. */
+  const waiting = shownTurns.some((turn) => turn.state === "pending") || pickedUp?.kind === "summary";
+  const draftingAnywhere = drafting || pickedUp?.kind === "draft";
+  /** What the panel itself is making now, so the app's answer of what runs is not picked up as another's. */
+  const ownDiscussion = useRef({ summary: false, draft: false });
+  ownDiscussion.current = { summary: shownTurns.some((turn) => turn.kind === "summary" && turn.state === "pending"), draft: drafting };
   const asking = shownTurns.some((turn) => turn.state === "pending" && asksNotebook(turn));
   const shownRunning = running[project] ?? null;
   const analyzing = shownRunning !== null;
@@ -862,7 +877,7 @@ export function ChatPanel({
     !blocked &&
     project !== "" &&
     !consentMissing &&
-    !drafting &&
+    !draftingAnywhere &&
     draftForm === null &&
     shownDraft === null &&
     !editing &&
@@ -876,6 +891,22 @@ export function ChatPanel({
   /** Stops what the chat is creating for the project shown now; writing a draft to disk is not stopped. */
   const stopNow = useRef((_kind: CreationKind) => {});
   stopNow.current = (kind) => void cancelCreation(project, kind).catch(() => {});
+  /**
+   * Stops the summary or draft this panel picked up. Its command ran elsewhere, so no refusal comes back here to tell
+   * of it: once the app took the stop, the panel lets it go at once, so «Запустить снова» is not held while the app
+   * unwinds it, and tells it itself.
+   */
+  const stopPickedUp = useRef(() => {});
+  stopPickedUp.current = () => {
+    if (pickedUp === null) return;
+    const { kind } = pickedUp;
+    cancelCreation(project, kind)
+      .then(() => {
+        setPickedUp((current) => (current?.kind === kind ? null : current));
+        setNotice(stoppedNotice(ACTION_OF[kind], CANCELLED_TEXT));
+      })
+      .catch(() => {});
+  };
   const creatingNow: Creating | null =
     shownRunning !== null
       ? { kind: "report", stage: shownRunning.stage, startedAt: shownRunning.startedAt, stop: () => stopNow.current("analysis") }
@@ -885,7 +916,9 @@ export function ChatPanel({
           ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt, stop: () => stopNow.current("draft") }
           : shownDraft?.writing
             ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
-            : null;
+            : pickedUp !== null
+              ? { kind: ACTION_OF[pickedUp.kind], stage: pickedUp.stage, startedAt: null, stop: () => stopPickedUp.current() }
+              : null;
   /** Kept while its fields stay, so the analysis's poll each second does not tell the window again. */
   const creating = useMemo(
     () => creatingNow,
@@ -898,7 +931,11 @@ export function ChatPanel({
     sum: () => void summarize(),
     report: () => void analyze(),
     doc: openDraftForm,
-    again: { sum: () => void summarize(), report: () => void analyze(), doc: () => void draftAt(draftForm) },
+    again: {
+      sum: () => void summarize(),
+      report: () => void analyze(),
+      doc: () => (draftForm !== null ? void draftAt(draftForm) : openDraftForm()),
+    },
   };
   const actionSet = useMemo(
     (): ActionSet => ({
@@ -958,7 +995,7 @@ export function ChatPanel({
     discussed &&
     (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
-    !drafting &&
+    !draftingAnywhere &&
     draftForm === null &&
     shownDraft === null;
   /** An empty chat starts from chips; once anything is in it, «Внести договорённости в проект» takes their place. */
@@ -970,7 +1007,7 @@ export function ChatPanel({
     starting &&
     (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
-    !drafting &&
+    !draftingAnywhere &&
     draftForm === null &&
     shownDraft === null;
 
@@ -1010,10 +1047,79 @@ export function ChatPanel({
         }
       })
       .catch(() => {});
+    const ownAtOpen = discussionStarts.current;
+    creationsRunning(project)
+      .then((kinds) => {
+        if (cancelled || discussionStarts.current !== ownAtOpen) return;
+        const next = nextPickedUp(kinds);
+        if (next !== null) setPickedUp(next);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
+      setPickedUp(null);
     };
   }, [project]);
+
+  /**
+   * Of the creations the app tells running, the summary or else the draft to pick up — none the panel runs itself, so
+   * its own is never shown twice. A summary and a draft may run together; the other is picked up once this one ends.
+   */
+  function nextPickedUp(kinds: CreationKind[]): PickedUp | null {
+    const own = ownDiscussion.current;
+    const kind = kinds.includes("summary") && !own.summary ? "summary" : kinds.includes("draft") && !own.draft ? "draft" : null;
+    return kind === null ? null : { kind, stage: "sending" };
+  }
+
+  /** The draft the app kept for this chat, finished while no panel of the chat waited for it. */
+  function showKeptDraft(folder: string, kept: string) {
+    finishedDraft(folder, kept)
+      .then((draft) => {
+        if (draft === null || shownProject.current !== folder || shownChat.current !== kept) return;
+        setShownDraft((current) => current ?? { draft, writing: false, failure: null });
+      })
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    if (project !== "") showKeptDraft(project, chat);
+  }, [project, chat]);
+
+  /**
+   * Follows the summary or draft picked up, each second: its stage from the discussion's step, and its end. A summary
+   * the app kept by itself, so the feed and the chat are read again; a draft it keeps for its chat.
+   */
+  useEffect(() => {
+    if (pickedUpKind === null || project === "") return;
+    let stopped = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function look() {
+      Promise.all([creationsRunning(project), discussionStep(project)])
+        .then(([kinds, step]) => {
+          if (stopped || pickedUpKind === null) return;
+          if (kinds.includes(pickedUpKind)) {
+            setPickedUp((current) => current && { ...current, stage: discussionStage(step, current.stage) });
+            poll = setTimeout(look, STEP_POLL_MS);
+            return;
+          }
+          setPickedUp(nextPickedUp(kinds));
+          if (pickedUpKind === "summary") {
+            reportCreated.current?.();
+            setRereads((count) => count + 1);
+          } else {
+            showKeptDraft(project, chat);
+          }
+        })
+        .catch(() => {
+          if (!stopped) poll = setTimeout(look, STEP_POLL_MS);
+        });
+    }
+    look();
+    return () => {
+      stopped = true;
+      clearTimeout(poll);
+    };
+  }, [pickedUpKind, project]);
 
   useEffect(() => {
     if (reread === 0 || project === "") return;
@@ -1145,6 +1251,7 @@ export function ChatPanel({
     const id = ++lastId.current;
     setEditsFailure(null);
     if (kind === "summary" || kind === "analysis") setNotice(null);
+    if (kind === "summary") discussionStarts.current += 1;
     setTurns((current) => [
       ...current,
       {
@@ -1348,6 +1455,7 @@ export function ChatPanel({
     const path = form.path.trim();
     if (path === "") return;
     const draftedFor = project;
+    discussionStarts.current += 1;
     setNotice(null);
     setDrafting(true);
     setDraftStartedAt(Date.now());
@@ -1398,10 +1506,12 @@ export function ChatPanel({
     }
   }
 
+  /** Closed without writing: the app forgets the draft it kept for the chat. */
   function closeDraft(rework: boolean) {
     if (shownDraft === null || shownDraft.writing) return;
     reworkPath.current = rework ? shownDraft.draft.path : "";
     setShownDraft(null);
+    void forgetDraft(project, chat).catch(() => {});
   }
 
   /**
