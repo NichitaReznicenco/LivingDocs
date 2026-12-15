@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatEntry,
   CommandError,
+  ConsentState,
   Discussion,
   DocumentSource,
   FeedItem,
@@ -1245,7 +1246,7 @@ describe("Shell", () => {
       await user.click(within(prompt).getByRole("button", { name: "Разрешить" }));
 
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true }]);
+      expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true, replaceDamaged: false }]);
       expect(screen.getByRole("region", { name: "Чат с блокнотом" }).closest("[inert]")).toBeNull();
     });
 
@@ -1272,7 +1273,7 @@ describe("Shell", () => {
       await user.click(await screen.findByRole("button", { name: "Не разрешать" }));
 
       const allow = await screen.findByRole("button", { name: "Знания не отправляются — разрешить" });
-      expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: false }]);
+      expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: false, replaceDamaged: false }]);
       expect(screen.getByRole("region", { name: "Чат с блокнотом" }).closest("[inert]")).not.toBeNull();
       expect(rightPane().querySelector("[inert]")).not.toBeNull();
       expect(leftPane().querySelector("[inert]")).not.toBeNull();
@@ -1300,9 +1301,114 @@ describe("Shell", () => {
 
       await user.click(screen.getByRole("switch", { name: /Gemini Notebook/ }));
 
-      await waitFor(() => expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true }]));
+      await waitFor(() => expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true, replaceDamaged: false }]));
       await waitFor(() => expect(callsOf(calls, "open_project").length).toBeGreaterThan(1));
       expect(screen.getByRole("region", { name: "Чат с блокнотом" }).closest("[inert]")).toBeNull();
+    });
+
+    describe("over a damaged settings file", () => {
+      const DAMAGED: ConsentState = {
+        allowed: false,
+        answered: true,
+        problem: "Файл .livingdocs.json не читается: expected value at line 1 column 1 — отправка не разрешена",
+      };
+
+      function mockDamaged(more: Parameters<typeof mockWindow>[0] = {}) {
+        let consent = DAMAGED;
+        return mockWindow({
+          ...more,
+          get_settings: () => REAL_SETTINGS,
+          get_consent: () => consent,
+          set_consent: ({ allowed, replaceDamaged }) => {
+            if (allowed && !replaceDamaged) {
+              throw { kind: "settings_damaged", message: "Файл .livingdocs.json повреждён: expected value at line 1 column 1" };
+            }
+            return (consent = { allowed: allowed as boolean, answered: true, problem: null });
+          },
+        });
+      }
+
+      async function switchOn() {
+        const user = userEvent.setup();
+        render(<Shell />);
+        await user.click(await screen.findByRole("button", { name: "Знания не отправляются — разрешить" }));
+        await user.click(screen.getByRole("switch", { name: /Gemini Notebook/ }));
+        return user;
+      }
+
+      it("asks before the consent replaces it, naming where the old file stays", async () => {
+        mockDamaged();
+        await switchOn();
+
+        const question = await screen.findByRole("alertdialog", { name: "Заменить повреждённый файл настроек?" });
+        expect(question).toHaveAccessibleDescription(/разметка слоёв.*\.livingdocs\.damaged\.json/s);
+      });
+
+      it("leaves the file as it is on «Оставить как есть», and the project unsent", async () => {
+        const calls = mockDamaged();
+        const user = await switchOn();
+
+        await user.click(await screen.findByRole("button", { name: "Оставить как есть" }));
+
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+        expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true, replaceDamaged: false }]);
+        expect(screen.getByRole("switch", { name: /Gemini Notebook/ })).not.toBeChecked();
+        expect(screen.queryByText(/settings_damaged|повреждён: expected/)).not.toBeInTheDocument();
+      });
+
+      it("replaces it on «Заменить файл» and gives the consent", async () => {
+        const calls = mockDamaged();
+        const user = await switchOn();
+
+        await user.click(await screen.findByRole("button", { name: "Заменить файл" }));
+
+        await waitFor(() => expect(screen.getByRole("switch", { name: /Gemini Notebook/ })).toBeChecked());
+        expect(callsOf(calls, "set_consent")).toEqual([
+          { root: PROJECT, allowed: true, replaceDamaged: false },
+          { root: PROJECT, allowed: true, replaceDamaged: true },
+        ]);
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+
+      it("drops the question when another project opens meanwhile, and leaves the first one's file", async () => {
+        const calls = mockDamaged({ "plugin:dialog|open": () => "D:\\Other" });
+        await switchOn();
+        await screen.findByRole("alertdialog", { name: "Заменить повреждённый файл настроек?" });
+
+        fireEvent.click(screen.getByRole("tab", { name: "Папка" }));
+        fireEvent.click(screen.getByRole("button", { name: "Открыть другую папку…" }));
+
+        await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+        expect(callsOf(calls, "set_consent")).toEqual([{ root: PROJECT, allowed: true, replaceDamaged: false }]);
+      });
+
+      it("asks the same before Claude Code's consent replaces it", async () => {
+        let editModel = DAMAGED;
+        const calls = mockWindow({
+          get_settings: () => REAL_SETTINGS,
+          get_consent: () => DAMAGED,
+          get_edit_model_consent: () => editModel,
+          set_edit_model_consent: ({ allowed, replaceDamaged }) => {
+            if (allowed && !replaceDamaged) {
+              throw { kind: "settings_damaged", message: "Файл .livingdocs.json повреждён: expected value at line 1 column 1" };
+            }
+            return (editModel = { allowed: allowed as boolean, answered: true, problem: null });
+          },
+        });
+        const user = userEvent.setup();
+        render(<Shell />);
+        await user.click(await screen.findByRole("button", { name: "Знания не отправляются — разрешить" }));
+        await user.click(screen.getByRole("switch", { name: /Claude Code/ }));
+
+        await screen.findByRole("alertdialog", { name: "Заменить повреждённый файл настроек?" });
+        await user.click(screen.getByRole("button", { name: "Заменить файл" }));
+
+        await waitFor(() => expect(screen.getByRole("switch", { name: /Claude Code/ })).toBeChecked());
+        expect(callsOf(calls, "set_edit_model_consent")).toEqual([
+          { root: PROJECT, allowed: true, replaceDamaged: false },
+          { root: PROJECT, allowed: true, replaceDamaged: true },
+        ]);
+      });
     });
   });
 
@@ -1331,7 +1437,7 @@ describe("Shell", () => {
       await user.click(within(card).getByRole("button", { name: "Разрешить и продолжить" }));
 
       await waitFor(() => expect(callsOf(calls, "propose_edits")).toEqual([{ root: PROJECT, chat: "1" }]));
-      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true }]);
+      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true, replaceDamaged: false }]);
     });
 
     it("names both purposes and the subscription's limit in the question", async () => {
@@ -1369,7 +1475,7 @@ describe("Shell", () => {
         const card = await screen.findByRole("dialog", { name: "Разрешить Claude Code читать проект?" });
         await user.click(within(card).getByRole("button", { name: "Разрешить и продолжить" }));
 
-        expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true }]);
+        expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: true, replaceDamaged: false }]);
         await waitFor(() => expect(card).not.toBeInTheDocument());
         expect(await screen.findByText("Заказчик: 2, техдок: 5, код: 9", {}, WINDOW_READY)).toBeInTheDocument();
       });
@@ -1381,7 +1487,7 @@ describe("Shell", () => {
         await user.click(await screen.findByRole("button", { name: "Не сейчас" }));
 
         await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-        expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: false }]);
+        expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: false, replaceDamaged: false }]);
       });
     });
 
@@ -1414,7 +1520,7 @@ describe("Shell", () => {
 
       await waitFor(() => expect(editsButton()).toBeDisabled());
       expect(editsButton()).toHaveAccessibleDescription(/запрещена в настройках проекта/);
-      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: false }]);
+      expect(callsOf(calls, "set_edit_model_consent")).toEqual([{ root: PROJECT, allowed: false, replaceDamaged: false }]);
       expect(callsOf(calls, "propose_edits")).toEqual([]);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });

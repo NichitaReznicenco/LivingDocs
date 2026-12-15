@@ -1186,9 +1186,27 @@ impl AppState {
         consent_state(consent::read_answer(root))
     }
 
+    #[cfg(test)]
     pub fn set_consent(&self, root: &Path, allowed: bool) -> Result<ConsentState, CommandError> {
+        self.set_consent_with(root, allowed, false)
+    }
+
+    /// `replace_damaged` is the person's yes to replacing a damaged settings file, which holds
+    /// the layers too; without it a consent over such a file is `SettingsDamaged`.
+    pub fn set_consent_with(
+        &self,
+        root: &Path,
+        allowed: bool,
+        replace_damaged: bool,
+    ) -> Result<ConsentState, CommandError> {
         self.require_folder_of_mode(root)?;
-        write_consent(root, || consent::write(root, allowed))?;
+        write_consent(root, || {
+            if replace_damaged {
+                consent::write_over_damaged(root, allowed)
+            } else {
+                consent::write(root, allowed)
+            }
+        })?;
         Ok(self.consent(root))
     }
 
@@ -1727,15 +1745,32 @@ impl AppState {
         consent_state(consent::read_edit_model_answer(root))
     }
 
-    /// A consent given has the open project's layers marked, if they are not yet, and the project
-    /// synced again; one withdrawn ends the marking that runs.
+    #[cfg(test)]
     pub fn set_edit_model_consent(
         &self,
         root: &Path,
         allowed: bool,
     ) -> Result<ConsentState, CommandError> {
+        self.set_edit_model_consent_with(root, allowed, false)
+    }
+
+    /// A consent given has the open project's layers marked, if they are not yet, and the project
+    /// synced again; one withdrawn ends the marking that runs. `replace_damaged` as for the
+    /// notebook's consent.
+    pub fn set_edit_model_consent_with(
+        &self,
+        root: &Path,
+        allowed: bool,
+        replace_damaged: bool,
+    ) -> Result<ConsentState, CommandError> {
         self.require_folder_of_mode(root)?;
-        write_consent(root, || consent::write_edit_model(root, allowed))?;
+        write_consent(root, || {
+            if replace_damaged {
+                consent::write_edit_model_over_damaged(root, allowed)
+            } else {
+                consent::write_edit_model(root, allowed)
+            }
+        })?;
         let key = core_sync::project_key(root)?;
         if !allowed {
             self.cancel_marking(|project| project == key);
@@ -2180,13 +2215,18 @@ fn consent_state(read: Result<Option<bool>, consent::ConsentError>) -> ConsentSt
 /// Never creates the folder: a mistyped path must not leave a consent file behind.
 fn write_consent(
     root: &Path,
-    write: impl FnOnce() -> std::io::Result<()>,
+    write: impl FnOnce() -> Result<(), consent::WriteError>,
 ) -> Result<(), CommandError> {
     if !root.is_dir() {
         return Err(SyncError::RootNotFound(root.to_path_buf()).into());
     }
-    write().map_err(|error| {
-        CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
+    write().map_err(|error| match error {
+        consent::WriteError::Damaged(_) => {
+            CommandError::new(ErrorKind::SettingsDamaged, error.to_string())
+        }
+        consent::WriteError::Io(error) => {
+            CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
+        }
     })
 }
 
@@ -2229,6 +2269,8 @@ pub enum ErrorKind {
     LoginRequired,
     /// The person stopped the creation: not a failure, the window says it was stopped.
     Cancelled,
+    /// A consent was not written over a damaged settings file: the window asks before replacing it.
+    SettingsDamaged,
     Internal,
 }
 
@@ -2854,12 +2896,15 @@ pub async fn get_consent(
 pub async fn set_consent(
     root: String,
     allowed: bool,
+    replace_damaged: bool,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ConsentState, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.set_consent(Path::new(&root), allowed))
-        .await
-        .map_err(CommandError::internal)?
+    tauri::async_runtime::spawn_blocking(move || {
+        state.set_consent_with(Path::new(&root), allowed, replace_damaged)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
@@ -2877,11 +2922,12 @@ pub async fn get_edit_model_consent(
 pub async fn set_edit_model_consent(
     root: String,
     allowed: bool,
+    replace_damaged: bool,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ConsentState, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.set_edit_model_consent(Path::new(&root), allowed)
+        state.set_edit_model_consent_with(Path::new(&root), allowed, replace_damaged)
     })
     .await
     .map_err(CommandError::internal)?
@@ -5167,6 +5213,71 @@ mod tests {
             error.message.contains(".livingdocs.json"),
             "{}",
             error.message
+        );
+    }
+
+    #[test]
+    fn consent_over_a_damaged_file_is_asked_first_and_the_file_left_until_agreed() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+
+        let notebook = state.set_consent(&root, true).unwrap_err();
+        let edit_model = state.set_edit_model_consent(&root, true).unwrap_err();
+
+        assert_eq!(notebook.kind, ErrorKind::SettingsDamaged);
+        assert_eq!(edit_model.kind, ErrorKind::SettingsDamaged);
+        assert!(
+            notebook.message.contains(".livingdocs.json"),
+            "{}",
+            notebook.message
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".livingdocs.json")).unwrap(),
+            "{ not json"
+        );
+        assert!(!state.consent(&root).allowed);
+
+        let allowed = state.set_consent_with(&root, true, true).unwrap();
+
+        assert!(allowed.allowed);
+        assert_eq!(
+            fs::read_to_string(root.join(".livingdocs.damaged.json")).unwrap(),
+            "{ not json"
+        );
+    }
+
+    #[test]
+    fn edit_model_consent_over_a_damaged_file_once_agreed_keeps_the_old_one_beside() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+
+        let allowed = state
+            .set_edit_model_consent_with(&root, true, true)
+            .unwrap();
+
+        assert!(allowed.allowed);
+        assert_eq!(
+            fs::read_to_string(root.join(".livingdocs.damaged.json")).unwrap(),
+            "{ not json"
+        );
+    }
+
+    #[test]
+    fn refusal_over_a_damaged_file_is_written_without_asking() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+
+        let refused = state.set_consent(&root, false).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            json!({ "allowed": false, "answered": true, "problem": null })
         );
     }
 

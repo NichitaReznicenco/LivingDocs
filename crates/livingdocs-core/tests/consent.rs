@@ -143,13 +143,68 @@ fn mark_that_is_not_yes_or_no_is_an_error_that_names_the_file() {
 }
 
 #[test]
-fn allowing_replaces_a_damaged_file() {
+fn allowing_over_a_damaged_file_is_refused_and_leaves_it_as_it_is() {
     let (_dir, root) = project();
     fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
 
-    consent::write(&root, true).unwrap();
+    let notebook = consent::write(&root, true);
+    let edit_model = consent::write_edit_model(&root, true);
+
+    assert!(
+        matches!(notebook, Err(consent::WriteError::Damaged(_))),
+        "{notebook:?}"
+    );
+    assert!(
+        matches!(edit_model, Err(consent::WriteError::Damaged(_))),
+        "{edit_model:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".livingdocs.json")).unwrap(),
+        "{ not json"
+    );
+    assert!(!root.join(".livingdocs.damaged.json").exists());
+}
+
+#[test]
+fn allowing_over_a_damaged_file_once_agreed_keeps_the_old_one_beside() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+
+    consent::write_over_damaged(&root, true).unwrap();
 
     assert!(consent::read(&root).unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join(".livingdocs.damaged.json")).unwrap(),
+        "{ not json"
+    );
+}
+
+#[test]
+fn allowing_the_edit_model_over_a_damaged_file_once_agreed_keeps_the_old_one_beside() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+
+    consent::write_edit_model_over_damaged(&root, true).unwrap();
+
+    assert!(consent::read_edit_model(&root).unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join(".livingdocs.damaged.json")).unwrap(),
+        "{ not json"
+    );
+}
+
+#[test]
+fn refusing_over_a_damaged_file_is_written_without_asking() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
+
+    consent::write(&root, false).unwrap();
+
+    assert_eq!(consent::read_answer(&root).unwrap(), Some(false));
+    assert_eq!(
+        fs::read_to_string(root.join(".livingdocs.damaged.json")).unwrap(),
+        "{ not json"
+    );
 }
 
 #[test]

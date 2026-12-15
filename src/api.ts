@@ -369,6 +369,7 @@ export type CommandError = {
     | "edit_model"
     | "login_required"
     | "cancelled"
+    | "settings_damaged"
     | "internal";
   message: string;
 };
@@ -494,8 +495,12 @@ export function getConsent(root: string): Promise<ConsentState> {
   return invoke<ConsentState>("get_consent", { root });
 }
 
-export function setConsent(root: string, allowed: boolean): Promise<ConsentState> {
-  return invoke<ConsentState>("set_consent", { root, allowed });
+/**
+ * A consent over a damaged `.livingdocs.json` fails with `settings_damaged` and leaves the file; `replaceDamaged` is
+ * the person's yes to setting it aside as `.livingdocs.damaged.json` and writing a new one. A refusal never asks.
+ */
+export function setConsent(root: string, allowed: boolean, replaceDamaged = false): Promise<ConsentState> {
+  return invoke<ConsentState>("set_consent", { root, allowed, replaceDamaged });
 }
 
 /** The same for the edit model (Claude Code): a mark of its own, which the notebook's neither gives nor takes. */
@@ -503,8 +508,8 @@ export function getEditModelConsent(root: string): Promise<ConsentState> {
   return invoke<ConsentState>("get_edit_model_consent", { root });
 }
 
-export function setEditModelConsent(root: string, allowed: boolean): Promise<ConsentState> {
-  return invoke<ConsentState>("set_edit_model_consent", { root, allowed });
+export function setEditModelConsent(root: string, allowed: boolean, replaceDamaged = false): Promise<ConsentState> {
+  return invoke<ConsentState>("set_edit_model_consent", { root, allowed, replaceDamaged });
 }
 
 export function defaultProjectRoot(): Promise<string | null> {
@@ -696,7 +701,7 @@ export type CreationKind = "media" | "summary" | "draft" | "analysis";
 
 /**
  * Stops the creation of `kind` running for the project, if one goes on: the command that runs it then fails with
- * `kind: "cancelled"` and the words the feed shows.
+ * `kind: "cancelled"` and the words the window tells over the chat.
  */
 export function cancelCreation(root: string, kind: CreationKind): Promise<void> {
   return invoke<void>("cancel_creation", { root, kind });
