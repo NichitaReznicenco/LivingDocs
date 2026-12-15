@@ -368,6 +368,7 @@ export type CommandError = {
     | "refused"
     | "edit_model"
     | "login_required"
+    | "settings_damaged"
     | "internal";
   message: string;
 };
@@ -493,8 +494,12 @@ export function getConsent(root: string): Promise<ConsentState> {
   return invoke<ConsentState>("get_consent", { root });
 }
 
-export function setConsent(root: string, allowed: boolean): Promise<ConsentState> {
-  return invoke<ConsentState>("set_consent", { root, allowed });
+/**
+ * A consent over a damaged `.livingdocs.json` fails with `settings_damaged` and leaves the file; `replaceDamaged` is
+ * the person's yes to setting it aside as `.livingdocs.damaged.json` and writing a new one. A refusal never asks.
+ */
+export function setConsent(root: string, allowed: boolean, replaceDamaged = false): Promise<ConsentState> {
+  return invoke<ConsentState>("set_consent", { root, allowed, replaceDamaged });
 }
 
 /** The same for the edit model (Claude Code): a mark of its own, which the notebook's neither gives nor takes. */
@@ -502,8 +507,8 @@ export function getEditModelConsent(root: string): Promise<ConsentState> {
   return invoke<ConsentState>("get_edit_model_consent", { root });
 }
 
-export function setEditModelConsent(root: string, allowed: boolean): Promise<ConsentState> {
-  return invoke<ConsentState>("set_edit_model_consent", { root, allowed });
+export function setEditModelConsent(root: string, allowed: boolean, replaceDamaged = false): Promise<ConsentState> {
+  return invoke<ConsentState>("set_edit_model_consent", { root, allowed, replaceDamaged });
 }
 
 export function defaultProjectRoot(): Promise<string | null> {

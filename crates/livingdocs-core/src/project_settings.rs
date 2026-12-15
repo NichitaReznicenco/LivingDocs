@@ -42,6 +42,26 @@ impl Unreadable {
     }
 }
 
+/// A change refused over a file of the wrong text, told apart from a file that cannot be touched.
+#[derive(Debug)]
+struct Malformed(String);
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Malformed {}
+
+/// Why a change was refused over a file of the wrong text, or `None` for any other failure.
+pub(crate) fn malformed_reason(error: &io::Error) -> Option<String> {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Malformed>())
+        .map(|malformed| malformed.0.clone())
+}
+
 /// What a change does with a file of the wrong text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OnMalformed {
@@ -93,7 +113,13 @@ pub(crate) fn change(
             write_new(&root.join(DAMAGED_FILE), &damaged)?;
             Map::new()
         }
-        Err(unreadable) => return Err(io::Error::other(unreadable.into_reason())),
+        Err(Unreadable::Malformed(reason)) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                Malformed(reason),
+            ));
+        }
+        Err(Unreadable::Blocked(reason)) => return Err(io::Error::other(reason)),
     };
     alter(&mut settings)?;
     let size = serde_json::to_string_pretty(&settings)

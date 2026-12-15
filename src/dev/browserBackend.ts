@@ -128,8 +128,8 @@ function demoComparison(path: string): ReportComparison {
 
 /**
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
- * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given` (the notebook's),
- * `claude=unasked|refused|given`, `sync=fail`, `layers=unmarked` (marked on opening, once Claude Code may read the
+ * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given|damaged` (the notebook's; `damaged` is
+ * an unreadable `.livingdocs.json`), `claude=unasked|refused|given|damaged`, `sync=fail`, `layers=unmarked` (marked on opening, once Claude Code may read the
  * project), `layers=waiting` (marked, but two new files could not be until «Повторить»). Imported by `main.tsx` only under `import.meta.env.DEV`.
  */
 
@@ -186,7 +186,19 @@ function consentFrom(value: string | null, fallback: ConsentState): ConsentState
   if (value === "unasked") return { allowed: false, answered: false, problem: null };
   if (value === "refused") return { allowed: false, answered: true, problem: null };
   if (value === "given") return { allowed: true, answered: true, problem: null };
+  if (value === "damaged") return { allowed: false, answered: true, problem: DAMAGED_PROBLEM };
   return fallback;
+}
+
+const DAMAGED_PROBLEM =
+  "Файл .livingdocs.json не читается: expected value at line 1 column 1 — отправка не разрешена";
+
+/** A consent over a damaged settings file is refused until the person agrees to replace it, as the backend does. */
+function consentWritten(current: ConsentState, allowed: unknown, replaceDamaged: unknown): ConsentState {
+  if (allowed === true && replaceDamaged !== true && current.problem === DAMAGED_PROBLEM) {
+    throw { kind: "settings_damaged", message: "Файл .livingdocs.json повреждён: expected value at line 1 column 1" };
+  }
+  return { allowed: allowed as boolean, answered: true, problem: null };
 }
 
 function loadSettings(params: URLSearchParams): Settings {
@@ -597,8 +609,6 @@ export function installBrowserBackend(params: URLSearchParams) {
     return { state: "saved", sha256: demoHash(text) };
   }
 
-  const answered = (allowed: unknown): ConsentState => ({ allowed: allowed as boolean, answered: true, problem: null });
-
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     default_project_root: () => ROOT,
     open_test_project: () => TEST_ROOT,
@@ -611,14 +621,16 @@ export function installBrowserBackend(params: URLSearchParams) {
       return null;
     },
     get_consent: ({ root }) => notebookConsent(root as string),
-    set_consent: ({ root, allowed }) => {
-      consents.set(root as string, answered(allowed));
-      return answered(allowed);
+    set_consent: ({ root, allowed, replaceDamaged }) => {
+      const written = consentWritten(notebookConsent(root as string), allowed, replaceDamaged);
+      consents.set(root as string, written);
+      return written;
     },
     get_edit_model_consent: ({ root }) => editModelConsent(root as string),
-    set_edit_model_consent: ({ root, allowed }) => {
-      editConsents.set(root as string, answered(allowed));
-      return answered(allowed);
+    set_edit_model_consent: ({ root, allowed, replaceDamaged }) => {
+      const written = consentWritten(editModelConsent(root as string), allowed, replaceDamaged);
+      editConsents.set(root as string, written);
+      return written;
     },
     open_project: ({ root }) => {
       const previous = syncs.get(root as string);
