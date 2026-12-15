@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -14,14 +14,15 @@ use serde::Deserialize;
 use serde::de::{self, MapAccess, Visitor};
 use serde_json::{Map, Value};
 
-use crate::store_file::{write_json_atomically, write_new};
+use crate::store_file::write_json_atomically;
 
 pub(crate) const SETTINGS_FILE: &str = ".livingdocs.json";
 /// The marks of a project of tens of thousands of files fit in it.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Where a file of the wrong text goes before it is replaced: a merge left half done is the
-/// likely cause, and the person's marks are in it.
-const DAMAGED_FILE: &str = ".livingdocs.damaged.json";
+/// likely cause, and the person's marks are in it. An earlier copy is never replaced: the next
+/// one takes `.livingdocs.damaged-2.json`, then `-3` and on.
+const DAMAGED_STEM: &str = ".livingdocs.damaged";
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// Held from the reading to the writing of every change, so two changes made at once both stay.
@@ -93,6 +94,27 @@ pub(crate) fn read(root: &Path) -> Result<Map<String, Value>, Unreadable> {
         .map_err(|error| Unreadable::Malformed(error.to_string()))
 }
 
+/// Writes the damaged text under the first name not taken. `create_new` refuses whatever stands
+/// there, a planted link included, so a taken name is skipped rather than written through.
+fn keep_damaged(root: &Path, damaged: &[u8]) -> io::Result<()> {
+    for n in 1.. {
+        let name = match n {
+            1 => format!("{DAMAGED_STEM}.json"),
+            n => format!("{DAMAGED_STEM}-{n}.json"),
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(name))
+        {
+            Ok(mut file) => return file.write_all(damaged),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("some name beside the settings is free")
+}
+
 fn too_large() -> String {
     format!("файл больше {} МиБ", MAX_BYTES / 1024 / 1024)
 }
@@ -110,7 +132,7 @@ pub(crate) fn change(
         Ok(settings) => settings,
         Err(Unreadable::Malformed(_)) if on_malformed == OnMalformed::Replace => {
             let damaged = fs::read(root.join(SETTINGS_FILE))?;
-            write_new(&root.join(DAMAGED_FILE), &damaged)?;
+            keep_damaged(root, &damaged)?;
             Map::new()
         }
         Err(Unreadable::Malformed(reason)) => {

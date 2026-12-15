@@ -44,7 +44,8 @@ pub fn write(root: &Path, allowed: bool) -> Result<(), WriteError> {
     write_mark(root, UPLOAD_KEY, allowed, on_damaged(allowed))
 }
 
-/// Once the person agreed: a damaged file is kept beside as `.livingdocs.damaged.json` and replaced.
+/// Once the person agreed: a damaged file is kept beside as `.livingdocs.damaged.json`, or under
+/// the first free `.livingdocs.damaged-N.json` when an earlier copy is there, and replaced.
 pub fn write_over_damaged(root: &Path, allowed: bool) -> Result<(), WriteError> {
     write_mark(root, UPLOAD_KEY, allowed, OnMalformed::Replace)
 }

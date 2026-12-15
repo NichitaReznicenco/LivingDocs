@@ -1314,7 +1314,7 @@ export function Shell() {
         <ConfirmDialog
           title="Заменить повреждённый файл настроек?"
           message="Файл .livingdocs.json не читается. Кроме разрешений в нём хранится разметка слоёв: после замены слои, поставленные вручную, перестанут действовать, и синхронизация пойдёт по папкам."
-          note="Прежний файл останется рядом как .livingdocs.damaged.json — из него можно вернуть слои."
+          note="Прежний файл останется рядом как .livingdocs.damaged.json (если такой уже есть — .livingdocs.damaged-2.json и дальше) — из него можно вернуть слои."
           confirmLabel="Заменить файл"
           cancelLabel="Оставить как есть"
           onConfirm={() => (notebook.damaged ? notebook : editModel).answerDamaged(true)}

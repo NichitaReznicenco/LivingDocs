@@ -194,6 +194,24 @@ fn allowing_the_edit_model_over_a_damaged_file_once_agreed_keeps_the_old_one_bes
 }
 
 #[test]
+fn replacing_a_damaged_file_again_keeps_the_earlier_copy_and_takes_a_free_name() {
+    let (_dir, root) = project();
+    fs::write(root.join(".livingdocs.json"), "{ first").unwrap();
+    consent::write_over_damaged(&root, true).unwrap();
+    fs::write(root.join(".livingdocs.json"), "{ second").unwrap();
+    consent::write_edit_model_over_damaged(&root, true).unwrap();
+    fs::write(root.join(".livingdocs.json"), "{ third").unwrap();
+
+    consent::write_over_damaged(&root, true).unwrap();
+
+    assert!(consent::read(&root).unwrap());
+    let kept = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(kept(".livingdocs.damaged.json"), "{ first");
+    assert_eq!(kept(".livingdocs.damaged-2.json"), "{ second");
+    assert_eq!(kept(".livingdocs.damaged-3.json"), "{ third");
+}
+
+#[test]
 fn refusing_over_a_damaged_file_is_written_without_asking() {
     let (_dir, root) = project();
     fs::write(root.join(".livingdocs.json"), "{ not json").unwrap();
