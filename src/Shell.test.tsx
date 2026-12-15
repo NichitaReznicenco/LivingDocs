@@ -399,6 +399,39 @@ describe("Shell", () => {
       expect(chat.queryByText("Сводка: создание отменено, блокнот остановлен")).not.toBeInTheDocument();
     });
 
+    it("keeps a running summary's card and its stop in the feed after another chat is opened (091, С1)", async () => {
+      const second: ChatEntry = { ...FIRST_CHAT, id: "2", title: "Про сводки" };
+      let running: string[] = [];
+      let refuse: (error: CommandError) => void = () => {};
+      const calls = mockWindow({
+        chats: () => [FIRST_CHAT, second],
+        summarize_project: () => {
+          running = ["summary"];
+          return new Promise((_, reject) => (refuse = reject));
+        },
+        creations_running: () => running,
+        cancel_creation: () => {
+          running = [];
+          refuse({ kind: "cancelled", message: "Создание отменено" });
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
+      expect(await within(rightPane()).findByRole("button", { name: /^Остановить создание: Сводка, идёт/ })).toBeInTheDocument();
+      await user.click(await within(leftPane()).findByRole("button", { name: second.title }));
+      expect(await screen.findByRole("heading", { level: 1, name: second.title })).toBeInTheDocument();
+
+      const stop = await within(rightPane()).findByRole("button", { name: "Остановить создание: Сводка" });
+      await user.click(stop);
+
+      await waitFor(() => expect(callsOf(calls, "cancel_creation")).toEqual([{ root: PROJECT, kind: "summary" }]));
+      expect(
+        await within(screen.getByRole("main")).findByText("Сводка: создание отменено, блокнот остановлен"),
+      ).toBeInTheDocument();
+    });
+
     it("drops a stopped summary's notice once the chat starts creating again from the row", async () => {
       let refuse: (error: CommandError) => void = () => {};
       let summaries = 0;

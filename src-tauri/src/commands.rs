@@ -133,6 +133,9 @@ pub struct AppState {
     /// The way to stop each creation running now, by its project and what it makes; any window,
     /// a reloaded one too, stops it by asking here.
     creations: Mutex<Creations>,
+    /// The draft the notebook finished for each project and chat, kept until written or
+    /// forgotten: the window that asked may have moved to another chat or been reloaded since.
+    finished_drafts: Mutex<HashMap<(PathBuf, String), DocumentDraft>>,
     /// The notebook login as this app keeps it: live, or awaiting a person after a failed repair.
     login: LoginGate,
     /// When the keepalive last refreshed the login, on the wall clock.
@@ -273,8 +276,8 @@ impl Drop for MarkingMark<'_> {
     }
 }
 
-/// What a creation the person may stop is making.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+/// What a creation the person may stop is making; ordered as declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CreationKind {
     Media,
@@ -488,6 +491,7 @@ impl AppState {
             marking: Mutex::new(None),
             discussion_steps: Mutex::default(),
             creations: Mutex::default(),
+            finished_drafts: Mutex::default(),
             login: LoginGate::new(),
             last_keepalive: Mutex::new(None),
             auto: AutoSync::default(),
@@ -1535,8 +1539,9 @@ impl AppState {
     ) -> Result<DocumentDraft, CommandError> {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
-        let creation = self.start_creation(core_sync::project_key(root)?, CreationKind::Draft);
-        self.with_provider_stopped_by(
+        let key = core_sync::project_key(root)?;
+        let creation = self.start_creation(key.clone(), CreationKind::Draft);
+        let draft = self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
             |provider, manifests, choice| {
@@ -1553,7 +1558,9 @@ impl AppState {
                 )
                 .map_err(CommandError::from)
             },
-        )
+        )?;
+        lock(&self.finished_drafts).insert((key, chat.to_string()), draft.clone());
+        Ok(draft)
     }
 
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
@@ -1613,6 +1620,36 @@ impl AppState {
         }
     }
 
+    /// The kinds of creation running for the project now, in their declared order.
+    fn creations_running(&self, root: &Path) -> Vec<CreationKind> {
+        let Ok(key) = core_sync::project_key(root) else {
+            return Vec::new();
+        };
+        let mut kinds: Vec<CreationKind> = lock(&self.creations)
+            .keys()
+            .filter(|(project, _)| *project == key)
+            .map(|(_, kind)| *kind)
+            .collect();
+        kinds.sort();
+        kinds
+    }
+
+    /// The draft the notebook finished for this chat, kept until written or forgotten, so a window
+    /// opened since still shows it.
+    fn finished_draft(&self, root: &Path, chat: &str) -> Option<DocumentDraft> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.finished_drafts)
+            .get(&(key, chat.to_string()))
+            .cloned()
+    }
+
+    /// The person closed the finished draft without writing it.
+    fn forget_draft(&self, root: &Path, chat: &str) {
+        if let Ok(key) = core_sync::project_key(root) {
+            lock(&self.finished_drafts).remove(&(key, chat.to_string()));
+        }
+    }
+
     fn mark_discussion_step(&self, project: PathBuf) -> DiscussionStepMark<'_> {
         DiscussionStepMark {
             steps: &self.discussion_steps,
@@ -1637,7 +1674,9 @@ impl AppState {
         let at = chrono::Local::now().fixed_offset();
         let discussions = self.discussions_for(self.settings().provider());
         discussion::write_draft(root, draft, &discussions.chat(chat), at)
-            .map_err(CommandError::from)
+            .map_err(CommandError::from)?;
+        self.forget_draft(root, chat);
+        Ok(())
     }
 
     /// The fake edit model sends nothing anywhere, so it needs no consent. The real one sends the
@@ -2696,6 +2735,44 @@ pub async fn cancel_creation(
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.cancel_creation(Path::new(&root), kind))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// The draft the notebook finished for this chat and nobody wrote or closed yet, if any.
+#[tauri::command]
+pub async fn finished_draft(
+    root: String,
+    chat: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<DocumentDraft>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.finished_draft(Path::new(&root), &chat))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Forgets the finished draft of this chat: the person closed it without writing it.
+#[tauri::command]
+pub async fn forget_draft(
+    root: String,
+    chat: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.forget_draft(Path::new(&root), &chat))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// The kinds of creation running for this project now, so a window opened since picks them up.
+#[tauri::command]
+pub async fn creations_running(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CreationKind>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.creations_running(Path::new(&root)))
         .await
         .map_err(CommandError::internal)
 }
@@ -4193,6 +4270,32 @@ mod tests {
         state.cancel_creation(&root, CreationKind::Media);
 
         assert!(first.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn the_creations_running_in_a_project_are_told_while_they_run_and_no_longer() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let key = core_sync::project_key(&root).unwrap();
+        let draft = state.start_creation(key.clone(), CreationKind::Draft);
+        let summary = state.start_creation(key, CreationKind::Summary);
+
+        assert_eq!(
+            state.creations_running(&root),
+            vec![CreationKind::Summary, CreationKind::Draft]
+        );
+        assert_eq!(state.creations_running(&elsewhere), Vec::new());
+        assert_eq!(
+            serde_json::to_value(state.creations_running(&root)).unwrap(),
+            json!(["summary", "draft"])
+        );
+
+        drop(summary);
+        assert_eq!(state.creations_running(&root), vec![CreationKind::Draft]);
+        drop(draft);
+        assert_eq!(state.creations_running(&root), Vec::new());
     }
 
     #[test]
@@ -5763,6 +5866,33 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[test]
+    fn a_finished_draft_is_kept_for_its_chat_until_written_or_forgotten() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        state
+            .ask_in_discussion(&root, &chat, "Что такое пакет?")
+            .unwrap();
+
+        let draft = state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap();
+        assert_eq!(state.finished_draft(&root, &chat), Some(draft.clone()));
+        assert_eq!(state.finished_draft(&root, "another-chat"), None);
+        state.write_draft(&root, &chat, &draft).unwrap();
+        assert_eq!(state.finished_draft(&root, &chat), None);
+
+        state.draft_document(&root, &chat, "docs/other.md").unwrap();
+        state.forget_draft(&root, &chat);
+        assert_eq!(state.finished_draft(&root, &chat), None);
+
+        state.draft_document(&root, &chat, "src/x.md").unwrap_err();
+        assert_eq!(state.finished_draft(&root, &chat), None);
     }
 
     #[test]

@@ -707,6 +707,21 @@ export function cancelCreation(root: string, kind: CreationKind): Promise<void> 
   return invoke<void>("cancel_creation", { root, kind });
 }
 
+/** The kinds of creation running for the project now, whichever window started them. */
+export function creationsRunning(root: string): Promise<CreationKind[]> {
+  return invoke<CreationKind[]>("creations_running", { root });
+}
+
+/** The draft the notebook finished for the chat that nobody wrote or closed yet: the app keeps it for the chat. */
+export function finishedDraft(root: string, chat: string): Promise<DocumentDraft | null> {
+  return invoke<DocumentDraft | null>("finished_draft", { root, chat });
+}
+
+/** The finished draft of the chat was closed without writing it; the app forgets it. */
+export function forgetDraft(root: string, chat: string): Promise<void> {
+  return invoke<void>("forget_draft", { root, chat });
+}
+
 export function generateInfographic(root: string): Promise<InfographicImage> {
   return invoke<InfographicImage>("infographic", { root });
 }

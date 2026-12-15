@@ -329,6 +329,9 @@ const NOTHING_SAVED_OR_RUNNING: Handlers = {
   discussion: () => NO_DISCUSSION,
   draftable_documents: () => [],
   discussion_step: () => null,
+  creations_running: () => [],
+  finished_draft: () => null,
+  forget_draft: () => null,
 };
 
 function mockCommands(handlers: Handlers) {
@@ -1745,6 +1748,197 @@ function onTheReport(lines: { from: number; to: number } | null): ChatAnswer {
 const summaryButton = () => screen.getByRole("button", { name: "Сводка" });
 const summaryMark = () => screen.queryByText("Сводка", { selector: ".chat-question" });
 
+describe("ChatPanel picking up a summary or a draft it did not start (091)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A panel opened while the app may be creating something it was not asked for here. */
+  async function openPanel(handlers: Handlers) {
+    const calls = mockCommands(handlers);
+    const onActions = vi.fn();
+    const onCreated = vi.fn();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} onCreated={onCreated} />);
+    await act(async () => {});
+    await act(async () => {});
+    await act(async () => {});
+    const lastSet = () => onActions.mock.lastCall?.[0] as ActionSet | undefined;
+    return { calls, lastSet, onCreated };
+  }
+
+  async function nextPoll() {
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    await act(async () => {});
+    await act(async () => {});
+  }
+
+  it("shows a summary running for the project as a card without a time, holds «Сводка», and stops it (С1, С1а, С3)", async () => {
+    vi.useFakeTimers();
+    let running = ["summary"];
+    const { calls, lastSet } = await openPanel({
+      creations_running: () => running,
+      discussion_step: () => "asking",
+      cancel_creation: () => {
+        running = [];
+        return null;
+      },
+      summarize_project: () => new Promise(() => {}),
+    });
+
+    expect(lastSet()?.creating).toMatchObject({ kind: "sum", stage: "generating", startedAt: null });
+    expect(lastSet()?.creating?.stop).toBeDefined();
+    expect(lastSet()?.actions.find((action) => action.kind === "sum")?.disabled).toBe(true);
+
+    await act(async () => lastSet()!.creating!.stop!());
+    expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "summary" } });
+    expect(lastSet()?.notice).toMatchObject({ kind: "sum", told: "Создание отменено" });
+    await nextPoll();
+    expect(lastSet()?.creating).toBeNull();
+
+    await act(async () => lastSet()!.notice!.again());
+    expect(calls.filter((call) => call.cmd === "summarize_project")).toEqual([
+      { cmd: "summarize_project", args: { root: PROJECT, chat: "c1" } },
+    ]);
+  });
+
+  it("starts the summary again at once after stopping the one it picked up, before the app has unwound it", async () => {
+    vi.useFakeTimers();
+    const { calls, lastSet } = await openPanel({
+      creations_running: () => ["summary"],
+      cancel_creation: () => null,
+      summarize_project: () => new Promise(() => {}),
+    });
+
+    await act(async () => lastSet()!.creating!.stop!());
+    await act(async () => lastSet()!.notice!.again());
+
+    expect(calls.filter((call) => call.cmd === "summarize_project")).toHaveLength(1);
+  });
+
+  it("picks up a draft still running after the summary it picked up ends, and shows the draft when it ends", async () => {
+    vi.useFakeTimers();
+    let running = ["summary", "draft"];
+    const { lastSet } = await openPanel({
+      discussion: () => kept,
+      creations_running: () => running,
+      finished_draft: () => (running.length === 0 ? DRAFT : null),
+    });
+    expect(lastSet()?.creating).toMatchObject({ kind: "sum" });
+
+    running = ["draft"];
+    await nextPoll();
+    expect(lastSet()?.creating).toMatchObject({ kind: "doc", startedAt: null });
+    expect(lastSet()?.creating?.stop).toBeDefined();
+
+    running = [];
+    await nextPoll();
+    expect(lastSet()?.creating).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Черновик: docs/decision.md" })).toBeInTheDocument();
+  });
+
+  it("holds only what the panel's own draft holds while a picked-up draft runs: questions and the summary stay open", async () => {
+    vi.useFakeTimers();
+    const { lastSet } = await openPanel({ discussion: () => kept, creations_running: () => ["draft"] });
+
+    expect(lastSet()?.creating).toMatchObject({ kind: "doc" });
+    fireEvent.change(screen.getByLabelText("Вопрос"), { target: { value: "Что дальше?" } });
+    expect(askButton()).toBeEnabled();
+    expect(lastSet()?.actions.find((action) => action.kind === "sum")?.disabled).toBe(false);
+    expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(true);
+  });
+
+  it("takes the card away once the summary it picked up ends, and has the feed read again (С1б)", async () => {
+    vi.useFakeTimers();
+    let running = ["summary"];
+    const { lastSet, onCreated } = await openPanel({ creations_running: () => running });
+    expect(lastSet()?.creating).toMatchObject({ kind: "sum" });
+
+    running = [];
+    await nextPoll();
+
+    expect(lastSet()?.creating).toBeNull();
+    expect(lastSet()?.notice ?? null).toBeNull();
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(lastSet()?.actions.find((action) => action.kind === "sum")?.disabled).toBe(false);
+  });
+
+  it("shows a draft running for the project as a card, holds «Документ», stops it and opens the form to start again (С2, С2а, С3)", async () => {
+    vi.useFakeTimers();
+    let running = ["draft"];
+    const { calls, lastSet } = await openPanel({
+      discussion: () => kept,
+      creations_running: () => running,
+      discussion_step: () => "planning",
+      cancel_creation: () => {
+        running = [];
+        return null;
+      },
+    });
+
+    expect(lastSet()?.creating).toMatchObject({ kind: "doc", stage: "generating", startedAt: null });
+    expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(true);
+
+    await act(async () => lastSet()!.creating!.stop!());
+    expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "draft" } });
+    expect(lastSet()?.notice).toMatchObject({ kind: "doc", told: "Создание отменено" });
+    await nextPoll();
+    expect(lastSet()?.creating).toBeNull();
+
+    await act(async () => lastSet()!.notice!.again());
+    expect(draftPath()).toBeInTheDocument();
+    expect(calls.filter((call) => call.cmd === "draft_document")).toEqual([]);
+  });
+
+  it("shows the draft the app kept for this chat when the panel opens (С2б)", async () => {
+    const { calls } = await openPanel({
+      discussion: () => kept,
+      finished_draft: (args) => ((args as { chat: string }).chat === "c1" ? DRAFT : null),
+    });
+
+    expect(screen.getByRole("dialog", { name: "Черновик: docs/decision.md" })).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "finished_draft", args: { root: PROJECT, chat: "c1" } });
+  });
+
+  it("shows the draft once the one it picked up ends (С2б)", async () => {
+    vi.useFakeTimers();
+    let running = ["draft"];
+    await openPanel({
+      discussion: () => kept,
+      creations_running: () => running,
+      finished_draft: () => (running.length === 0 ? DRAFT : null),
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    running = [];
+    await nextPoll();
+
+    expect(screen.getByRole("dialog", { name: "Черновик: docs/decision.md" })).toBeInTheDocument();
+  });
+
+  it.each(["Доработать", "Отказаться"])("has the app forget the kept draft on «%s»", async (button) => {
+    const { calls } = await openPanel({ discussion: () => kept, finished_draft: () => DRAFT });
+
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: button }));
+    await act(async () => {});
+
+    expect(calls).toContainEqual({ cmd: "forget_draft", args: { root: PROJECT, chat: "c1" } });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("leaves forgetting to the app when the kept draft is written", async () => {
+    const { calls } = await openPanel({ discussion: () => kept, finished_draft: () => DRAFT, write_draft: () => null });
+
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Записать" }));
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(calls).toContainEqual({ cmd: "write_draft", args: { root: PROJECT, chat: "c1", draft: DRAFT } });
+    expect(calls.filter((call) => call.cmd === "forget_draft")).toEqual([]);
+  });
+});
+
 describe("ChatPanel project summary", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -1993,7 +2187,7 @@ const PROPOSAL: EditProposal = {
 const EDITS_WAIT = "Модель правок ищет правки…";
 const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
 /** What opening the project reads, which proposing and closing the list must not add to. */
-const READS = ["latest_report", "analysis_state", "discussion", "draftable_documents"];
+const READS = ["latest_report", "analysis_state", "discussion", "draftable_documents", "creations_running", "finished_draft"];
 
 describe("ChatPanel edits from the discussion", () => {
   it("starts an empty chat with three chips instead of «Внести договорённости в проект»", async () => {

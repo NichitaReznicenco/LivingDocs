@@ -490,6 +490,19 @@ export function installBrowserBackend(params: URLSearchParams) {
   const stopKey = (root: unknown, kind: CreationKind) => `${String(root)}\u0000${kind}`;
   /** Starts a creation afresh: a stop asked while none ran does not stop the next one. */
   const begin = (root: unknown, kind: CreationKind) => stops.delete(stopKey(root, kind));
+  /** The summaries and drafts running now, by project and kind, as the app tells a window opened since. */
+  const running = new Set<string>();
+  async function tracked<T>(root: unknown, kind: CreationKind, run: () => Promise<T>): Promise<T> {
+    running.add(stopKey(root, kind));
+    try {
+      return await run();
+    } finally {
+      running.delete(stopKey(root, kind));
+    }
+  }
+  /** The drafts finished for each project and chat, kept until written or forgotten. */
+  const finishedDrafts = new Map<string, DocumentDraft>();
+  const chatKey = (root: unknown, chat: unknown) => `${String(root)}\u0000${String(chat)}`;
   /** Waits `ms` a slice at a time and fails as the app does, with `told`, once the person stops `kind`. */
   async function waitUnlessStopped(root: unknown, kind: CreationKind, ms: number, told = CANCELLED_TEXT) {
     for (let waited = 0; waited < ms; waited += STOP_POLL_MS) {
@@ -730,27 +743,40 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     summarize_project: async ({ root, chat }) => {
       begin(root, "summary");
-      try {
-        for (const step of ["asking", "saving"] as const) {
-          discussionSteps.set(String(root), step);
-          await waitUnlessStopped(root, "summary", SUMMARY_STEP_MS);
+      await tracked(root, "summary", async () => {
+        try {
+          for (const step of ["asking", "saving"] as const) {
+            discussionSteps.set(String(root), step);
+            await waitUnlessStopped(root, "summary", SUMMARY_STEP_MS);
+          }
+        } finally {
+          discussionSteps.delete(String(root));
         }
-      } finally {
-        discussionSteps.delete(String(root));
-      }
+      });
       const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
       keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
       made(root, { kind: "summary", path, chat: String(chat), deletable: true, size: MADE_SIZE.summary });
       return { answer, warnings: [], path };
     },
-    draft_document: async ({ root, path }): Promise<DocumentDraft> => {
+    draft_document: async ({ root, chat, path }): Promise<DocumentDraft> => {
       begin(root, "draft");
-      await waitUnlessStopped(root, "draft", DRAFT_MS);
-      const text = "# Решение\n\nДемонстрационный документ браузерного режима.\n";
-      return { path: String(path), text, base_hash: null, diff: [{ kind: "added", lines: text.trimEnd().split("\n") }], warnings: [] };
+      return tracked(root, "draft", async () => {
+        await waitUnlessStopped(root, "draft", DRAFT_MS);
+        const text = "# Решение\n\nДемонстрационный документ браузерного режима.\n";
+        const draft: DocumentDraft = {
+          path: String(path),
+          text,
+          base_hash: null,
+          diff: [{ kind: "added", lines: text.trimEnd().split("\n") }],
+          warnings: [],
+        };
+        finishedDrafts.set(chatKey(root, chat), draft);
+        return draft;
+      });
     },
     write_draft: ({ root, chat, draft }) => {
+      finishedDrafts.delete(chatKey(root, chat));
       const path = (draft as DocumentDraft).path;
       keep(root, chat, { kind: "document", text: path, citations: [], at: now() });
       made(root, { kind: "document", path, chat: String(chat), deletable: true, size: MADE_SIZE.document });
@@ -782,6 +808,13 @@ export function installBrowserBackend(params: URLSearchParams) {
     cancel_edits: () => null,
     cancel_creation: ({ root, kind }) => {
       stops.add(stopKey(root, kind as CreationKind));
+      return null;
+    },
+    creations_running: ({ root }): CreationKind[] =>
+      (["summary", "draft"] as const).filter((kind) => running.has(stopKey(root, kind))),
+    finished_draft: ({ root, chat }) => finishedDrafts.get(chatKey(root, chat)) ?? null,
+    forget_draft: ({ root, chat }) => {
+      finishedDrafts.delete(chatKey(root, chat));
       return null;
     },
     media_supported: () => true,
