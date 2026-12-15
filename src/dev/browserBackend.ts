@@ -1,5 +1,7 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 
+import { CANCELLED_TEXT } from "../feedActions";
+
 import type {
   Accounts,
   AnswerSource,
@@ -345,12 +347,11 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MEDIA_STAGE_MS = 4000;
 const DRAFT_MS = 3000;
 const STOP_POLL_MS = 100;
-const CANCELLED_TEXT = "Создание отменено";
 /** What the app says of media stopped while it was saved: generated whole, it stays in the notebook. */
 const KEPT_READY: Record<MediaKind, string> = {
-  infographic: "Создание отменено, инфографика осталась в блокноте",
-  podcast: "Создание отменено, подкаст остался в блокноте",
-  video: "Создание отменено, видео осталось в блокноте",
+  infographic: `${CANCELLED_TEXT}, инфографика осталась в блокноте`,
+  podcast: `${CANCELLED_TEXT}, подкаст остался в блокноте`,
+  video: `${CANCELLED_TEXT}, видео осталось в блокноте`,
 };
 const MEDIA_STAGES: CreationStage[] = ["sending", "generating", "saving"];
 const SUMMARY_STEP_MS = 3000;

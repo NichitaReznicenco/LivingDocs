@@ -43,7 +43,7 @@ import { DocumentModal, Opened } from "./DocumentModal";
 import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
-import { ActionSet, Creating, NO_ACTIONS, NOTICE_MS, discussionStage } from "./feedActions";
+import { ActionSet, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
 import {
   KIND_NAMES,
   LAYER_MISSING,
@@ -794,8 +794,8 @@ export function ChatPanel({
   const [proposingFor, setProposingFor] = useState<string | null>(null);
   const [shownEdits, setShownEdits] = useState<EditProposal | null>(null);
   const [editsFailure, setEditsFailure] = useState<string | null>(null);
-  /** What the app told of a summary, draft or analysis the person stopped; the feed shows it for `NOTICE_MS`. */
-  const [notice, setNotice] = useState<string | null>(null);
+  /** The summary, draft or analysis the person stopped; the window tells it for `NOTICE_MS`. */
+  const [notice, setNotice] = useState<StopNotice | null>(null);
   useEffect(() => {
     if (notice === null) return;
     const shown = setTimeout(() => setNotice(null), NOTICE_MS);
@@ -893,8 +893,13 @@ export function ChatPanel({
   );
   const chatEmpty = project !== "" && !discussed;
   /** The row's actions start through these, so a `run` the window keeps always reaches the panel as it is now. */
-  const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {} });
-  runs.current = { sum: () => void summarize(), report: () => void analyze(), doc: openDraftForm };
+  const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {}, again: { sum: () => {}, report: () => {}, doc: () => {} } });
+  runs.current = {
+    sum: () => void summarize(),
+    report: () => void analyze(),
+    doc: openDraftForm,
+    again: { sum: () => void summarize(), report: () => void analyze(), doc: () => void draftAt(draftForm) },
+  };
   const actionSet = useMemo(
     (): ActionSet => ({
       actions: [
@@ -1139,6 +1144,7 @@ export function ChatPanel({
   async function start(kind: Turn["kind"], shown: string, wait: string, run: (id: number) => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
+    if (kind === "summary" || kind === "analysis") setNotice(null);
     setTurns((current) => [
       ...current,
       {
@@ -1162,7 +1168,8 @@ export function ChatPanel({
       }
       if (isCommandError(failure, "cancelled")) {
         setTurns((current) => current.filter((turn) => turn.id !== id));
-        setNotice(errorMessage(failure));
+        if (kind === "summary") setNotice(stoppedNotice("sum", errorMessage(failure)));
+        if (kind === "analysis") setNotice(stoppedNotice("report", errorMessage(failure)));
         return;
       }
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
@@ -1317,18 +1324,36 @@ export function ChatPanel({
       });
   }
 
-  /** A refusal keeps the form open with the path as typed; a draft that comes for a folder no longer shown is dropped. */
-  async function submitDraft(event: FormEvent) {
+  /** What the window tells of a stopped creation; starting again clears it and runs that kind as it is now. */
+  function stoppedNotice(kind: "sum" | "report" | "doc", told: string): StopNotice {
+    return {
+      kind,
+      told,
+      at: Date.now(),
+      again: () => {
+        setNotice(null);
+        runs.current.again[kind]();
+      },
+    };
+  }
+
+  function submitDraft(event: FormEvent) {
     event.preventDefault();
-    if (draftForm === null || drafting) return;
-    const path = draftForm.path.trim();
+    void draftAt(draftForm);
+  }
+
+  /** A refusal keeps the form open with the path as typed; a draft that comes for a folder no longer shown is dropped. */
+  async function draftAt(form: DraftForm | null) {
+    if (form === null || drafting) return;
+    const path = form.path.trim();
     if (path === "") return;
     const draftedFor = project;
+    setNotice(null);
     setDrafting(true);
     setDraftStartedAt(Date.now());
     setDraftWait(DRAFT_WAIT);
     setDraftStage("sending");
-    setDraftForm({ path: draftForm.path, failure: null });
+    setDraftForm({ path: form.path, failure: null });
     const stopWatching = watchDiscussionStep(draftedFor, (step) => {
       setDraftWait(draftWaitAt(step));
       setDraftStage((current) => discussionStage(step, current));
@@ -1340,7 +1365,7 @@ export function ChatPanel({
       setShownDraft({ draft, writing: false, failure: null });
     } catch (failure) {
       if (isCommandError(failure, "cancelled")) {
-        setNotice(errorMessage(failure));
+        setNotice(stoppedNotice("doc", errorMessage(failure)));
       } else if (shownProject.current === draftedFor) {
         setDraftForm((form) => form && { ...form, failure: errorMessage(failure) });
       }

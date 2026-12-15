@@ -36,7 +36,7 @@ import { ChatList } from "./ChatList";
 import { ChatPanel, EditModelConsent, HighlightRequest, PrefillRequest } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTab } from "./DocumentTab";
-import { ActionSet, NO_ACTIONS } from "./feedActions";
+import { ActionSet, NO_ACTIONS, latestNotice, stopNoticeText } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { FeedRailActions } from "./FeedRail";
 import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
@@ -667,6 +667,8 @@ export function Shell() {
   const [chatActions, setChatActions] = useState<ActionSet>(NO_ACTIONS);
   /** The feed's media actions, for the rail that starts them while the feed is folded. */
   const [mediaActions, setMediaActions] = useState<ActionSet>(NO_ACTIONS);
+  /** A creation the person stopped, told over the chat for a few seconds. */
+  const stopNotice = latestNotice(mediaActions.notice, chatActions.notice);
   const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
@@ -1142,6 +1144,14 @@ export function Shell() {
           )}
           </div>
         </div>
+        {stopNotice !== null && (
+          <p role="status" className="stop-notice">
+            <span>{stopNoticeText(stopNotice)}</span>
+            <button type="button" className="stop-notice-again" onClick={stopNotice.again}>
+              Запустить снова
+            </button>
+          </p>
+        )}
       </main>
 
       {folded("right") && over === "right" && <div aria-hidden="true" className="pane-spacer pane-spacer--right" />}

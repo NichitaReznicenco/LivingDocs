@@ -1436,10 +1436,50 @@ describe("ChatPanel document from the discussion", () => {
     await act(async () => lastSet()!.creating!.stop!());
 
     expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "draft" } });
-    await vi.waitFor(() => expect(lastSet()?.notice).toBe("Создание отменено"));
+    await vi.waitFor(() => expect(lastSet()?.notice).toMatchObject({ kind: "doc", told: "Создание отменено" }));
     expect(lastSet()?.creating).toBeNull();
     expect(draftPath()).toHaveValue("docs/decision.md");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => lastSet()!.notice!.again());
+    const drafts = calls.filter((call) => call.cmd === "draft_document");
+    expect(drafts).toHaveLength(2);
+    expect(drafts[1].args).toEqual({ root: PROJECT, chat: "c1", path: "docs/decision.md" });
+    expect(lastSet()?.notice ?? null).toBeNull();
+
+    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
+    await act(async () => lastSet()!.creating!.stop!());
+    await vi.waitFor(() => expect(lastSet()?.creating).toBeNull());
+  });
+
+  it("drops a stopped draft's notice once the form drafts again", async () => {
+    let refuse: (error: { kind: "cancelled"; message: string }) => void = () => {};
+    withKept({
+      draft_document: () => new Promise((_, reject) => (refuse = reject)),
+      cancel_creation: () => {
+        refuse({ kind: "cancelled", message: "Создание отменено" });
+        return null;
+      },
+    });
+    const onActions = vi.fn();
+    const lastSet = () => onActions.mock.lastCall?.[0] as ActionSet | undefined;
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
+    await screen.findByText("Кто выбрал Rust?");
+    await vi.waitFor(() => expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(false));
+    act(() => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
+    await user.type(draftPath(), "docs/decision.md");
+    await user.click(screen.getByRole("button", { name: "Оформить" }));
+    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
+    await act(async () => lastSet()!.creating!.stop!());
+    await vi.waitFor(() => expect(lastSet()?.notice).toMatchObject({ kind: "doc" }));
+
+    await user.click(screen.getByRole("button", { name: "Оформить" }));
+
+    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
+    expect(lastSet()?.notice ?? null).toBeNull();
+    await act(async () => lastSet()!.creating!.stop!());
+    await vi.waitFor(() => expect(lastSet()?.creating).toBeNull());
   });
 
   it("writes the draft, closes it, marks the feed and has the project's files read again", async () => {

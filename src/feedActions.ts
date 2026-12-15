@@ -20,14 +20,36 @@ export type FeedAction = {
  */
 export type Creating = { kind: ActionKind; stage: CreationStage; startedAt: number | null; stop?: () => void };
 
-/**
- * A panel's actions in the row's order, what it is creating now, and what it tells of a creation the person stopped,
- * for the feed to show.
- */
-export type ActionSet = { actions: FeedAction[]; creating: Creating | null; notice?: string | null };
+/** A creation the person stopped: its kind, what the app told of it, when, and how to start that kind again. */
+export type StopNotice = { kind: ActionKind; told: string; at: number; again: () => void };
 
-/** How long the feed tells that a creation was stopped. */
-export const NOTICE_MS = 5000;
+/** Of two panels' notices, the one stopped last. */
+export function latestNotice(a: StopNotice | null | undefined, b: StopNotice | null | undefined): StopNotice | null {
+  if (a == null) return b ?? null;
+  if (b == null) return a;
+  return b.at > a.at ? b : a;
+}
+
+/**
+ * A panel's actions in the row's order, what it is creating now, and the creation the person stopped, for the window
+ * to tell over the chat.
+ */
+export type ActionSet = { actions: FeedAction[]; creating: Creating | null; notice?: StopNotice | null };
+
+/** How long the window tells that a creation was stopped. */
+export const NOTICE_MS = 8000;
+
+/** What the app says of a creation stopped with nothing left behind; its words in `src-tauri` (`CANCELLED`). */
+export const CANCELLED_TEXT = "Создание отменено";
+
+/**
+ * «Подкаст: создание отменено, блокнот остановлен», or the app's own words after the kind when it says more — what a
+ * stopped media left in the notebook.
+ */
+export function stopNoticeText({ kind, told }: StopNotice): string {
+  const said = told === CANCELLED_TEXT ? `${CANCELLED_TEXT}, блокнот остановлен` : told;
+  return `${CREATING_NAMES[kind]}: ${said.charAt(0).toLowerCase()}${said.slice(1)}`;
+}
 
 export const NO_ACTIONS: ActionSet = { actions: [], creating: null };
 

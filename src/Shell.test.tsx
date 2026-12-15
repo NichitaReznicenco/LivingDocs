@@ -369,7 +369,7 @@ describe("Shell", () => {
       expect(chat.queryByRole("button", { name: SUMMARY_FILE })).not.toBeInTheDocument();
     });
 
-    it("stops a summary from the stop in the feed: the chat drops its wait and the feed says it was stopped (С2)", async () => {
+    it("stops a summary from the feed's stopwatch: the chat drops its wait and a notice over the chat offers to start it again (С2)", async () => {
       let refuse: (error: CommandError) => void = () => {};
       const calls = mockWindow({
         summarize_project: () => new Promise((_, reject) => (refuse = reject)),
@@ -383,13 +383,91 @@ describe("Shell", () => {
 
       await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
       expect(await chat.findByText("Блокнот составляет сводку…")).toBeInTheDocument();
-      await user.click(await within(rightPane()).findByRole("button", { name: "Остановить создание" }));
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Остановить создание: Сводка/ }));
 
       await waitFor(() => expect(callsOf(calls, "cancel_creation")).toEqual([{ root: PROJECT, kind: "summary" }]));
-      expect(await within(rightPane()).findByText("Создание отменено")).toBeInTheDocument();
+      const notice = await chat.findByText("Сводка: создание отменено, блокнот остановлен");
+      expect(notice.closest("[role=status]")).toHaveClass("stop-notice");
+      expect(within(rightPane()).queryByText(/создание отменено/i)).not.toBeInTheDocument();
       expect(chat.queryByText("Блокнот составляет сводку…")).not.toBeInTheDocument();
       expect(chat.queryByRole("alert")).not.toBeInTheDocument();
       expect(within(rightPane()).queryByRole("progressbar")).not.toBeInTheDocument();
+
+      await user.click(chat.getByRole("button", { name: "Запустить снова" }));
+      await waitFor(() => expect(callsOf(calls, "summarize_project")).toHaveLength(2));
+      expect(chat.queryByText("Сводка: создание отменено, блокнот остановлен")).not.toBeInTheDocument();
+    });
+
+    it("drops a stopped summary's notice once the chat starts creating again from the row", async () => {
+      let refuse: (error: CommandError) => void = () => {};
+      let summaries = 0;
+      mockWindow({
+        summarize_project: () => {
+          summaries += 1;
+          return new Promise((_, reject) => (refuse = reject));
+        },
+        cancel_creation: () => {
+          refuse({ kind: "cancelled", message: "Создание отменено" });
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Остановить создание: Сводка/ }));
+      expect(await chat.findByText("Сводка: создание отменено, блокнот остановлен")).toBeInTheDocument();
+      await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
+
+      await waitFor(() => expect(summaries).toBe(2));
+      expect(chat.queryByText("Сводка: создание отменено, блокнот остановлен")).not.toBeInTheDocument();
+    });
+
+    it("tells the creation stopped last when a podcast and then a summary were stopped", async () => {
+      let refusePodcast: (error: CommandError) => void = () => {};
+      let refuseSummary: (error: CommandError) => void = () => {};
+      mockWindow({
+        podcast: () => new Promise((_, reject) => (refusePodcast = reject)),
+        summarize_project: () => new Promise((_, reject) => (refuseSummary = reject)),
+        media_generating: () => null,
+        cancel_creation: (args) => {
+          const cancelled = { kind: "cancelled", message: "Создание отменено" } as const;
+          if ((args as { kind: string }).kind === "media") refusePodcast(cancelled);
+          else refuseSummary(cancelled);
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+      const chat = within(screen.getByRole("main"));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Подкаст" }));
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Остановить создание: Подкаст/ }));
+      expect(await chat.findByText("Подкаст: создание отменено, блокнот остановлен")).toBeInTheDocument();
+      await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Остановить создание: Сводка/ }));
+
+      expect(await chat.findByText("Сводка: создание отменено, блокнот остановлен")).toBeInTheDocument();
+      expect(chat.queryByText("Подкаст: создание отменено, блокнот остановлен")).not.toBeInTheDocument();
+    });
+
+    it("words a stopped media's notice by what it left in the notebook", async () => {
+      let refuse: (error: CommandError) => void = () => {};
+      mockWindow({
+        podcast: () => new Promise((_, reject) => (refuse = reject)),
+        media_generating: () => null,
+        cancel_creation: () => {
+          refuse({ kind: "cancelled", message: "Создание отменено, подкаст остался в блокноте" });
+          return null;
+        },
+      });
+      const { user } = await renderShell();
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Подкаст" }));
+      await user.click(await within(rightPane()).findByRole("button", { name: /^Остановить создание: Подкаст/ }));
+
+      expect(
+        await within(screen.getByRole("main")).findByText("Подкаст: создание отменено, подкаст остался в блокноте"),
+      ).toBeInTheDocument();
     });
 
     it("drops the chat's «Последний отчёт» card once the feed deletes that report", async () => {

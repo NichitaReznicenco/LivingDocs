@@ -25,7 +25,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { CardMenu, FolderPeek, Spot } from "./FeedCardMenu";
 import { CreatingCard } from "./CreatingCard";
 import { formatSize } from "./fileSize";
-import { ActionSet, Creating, FeedAction, NO_ACTIONS, NOTICE_MS } from "./feedActions";
+import { ActionSet, CANCELLED_TEXT, Creating, FeedAction, NO_ACTIONS, NOTICE_MS, StopNotice } from "./feedActions";
 import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
 import { RenameDialog } from "./RenameDialog";
@@ -51,7 +51,6 @@ type KindInfo = {
 };
 
 const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
-const CANCELLED_TEXT = "Создание отменено";
 const RESUMED_POLL_MS = 3000;
 const STAGE_POLL_MS = 1000;
 const RFC3339_MOMENT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
@@ -255,8 +254,8 @@ export function FeedPanel({
 }) {
   const supported = useMediaSupported(provider);
   const [run, setRun] = useState<Run>({ state: "idle" });
-  /** What the app told of the media run the person stopped, shown for `NOTICE_MS`. */
-  const [notice, setNotice] = useState<string | null>(null);
+  /** The media run the person stopped, handed to the window for `NOTICE_MS`. */
+  const [notice, setNotice] = useState<StopNotice | null>(null);
   const [items, setItems] = useState<FeedItem[]>(NO_ITEMS);
   const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [rereads, setRereads] = useState(0);
@@ -411,7 +410,7 @@ export function FeedPanel({
     } catch (failure) {
       if (isCommandError(failure, "cancelled")) {
         setRun({ state: "idle" });
-        setNotice(errorMessage(failure));
+        setNotice(stoppedMedia(kind, errorMessage(failure)));
         reread();
         return;
       }
@@ -426,11 +425,25 @@ export function FeedPanel({
   function stopMedia() {
     if (run.state !== "generating" && run.state !== "resumed") return;
     const resumed = run.state === "resumed";
+    const { kind } = run;
     cancelCreation(run.root, "media")
       .then(() => {
-        if (resumed) setNotice(CANCELLED_TEXT);
+        if (resumed) setNotice(stoppedMedia(kind, CANCELLED_TEXT));
       })
       .catch(() => {});
+  }
+
+  /** What the window tells of a stopped media run; starting again clears it. */
+  function stoppedMedia(kind: MediaKind, told: string): StopNotice {
+    return {
+      kind: MEDIA[kind].action,
+      told,
+      at: Date.now(),
+      again: () => {
+        setNotice(null);
+        void startMedia.current(kind);
+      },
+    };
   }
 
   function openItem(item: FeedItem) {
@@ -565,8 +578,9 @@ export function FeedPanel({
         run: () => void startMedia.current(kind),
       })),
       creating: mediaCreating,
+      notice,
     }),
-    [supported, mediaHeld, mediaCreating],
+    [supported, mediaHeld, mediaCreating, notice],
   );
   const reportMedia = useRef(onMediaActions);
   reportMedia.current = onMediaActions;
@@ -644,13 +658,6 @@ export function FeedPanel({
             {folderFailure}
           </p>
         )}
-        {[notice, chatActions.notice ?? null]
-          .filter((told): told is string => told !== null)
-          .map((told) => (
-            <p key={told} role="status" className="feed-notice">
-              {told}
-            </p>
-          ))}
         {quiet && <p className="feed-empty">Здесь появится всё, что вы создадите.</p>}
         {groups.map((group) => (
           <section key={group.title} role="group" aria-label={group.title} className="feed-day">
