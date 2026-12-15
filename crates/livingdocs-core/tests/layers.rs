@@ -440,7 +440,7 @@ fn a_damaged_file_is_set_aside_before_a_consent_replaces_it() {
     let damaged = "<<<<<<< HEAD\n{ \"layers\": {} }\n";
     project.file(".livingdocs.json", damaged);
 
-    consent::write(&project.repo, true).unwrap();
+    consent::write_over_damaged(&project.repo, true).unwrap();
 
     assert!(consent::read(&project.repo).unwrap());
     assert_eq!(

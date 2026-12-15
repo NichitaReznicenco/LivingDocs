@@ -37,6 +37,7 @@ import { ChatPanel, EditModelConsent, HighlightRequest, PrefillRequest } from ".
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTab } from "./DocumentTab";
 import { ActionSet, NO_ACTIONS } from "./feedActions";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { FeedPanel } from "./FeedPanel";
 import { FeedRailActions } from "./FeedRail";
 import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
@@ -133,7 +134,7 @@ function useRoom(): Room {
 
 type ConsentApi = {
   read: (root: string) => Promise<ConsentState>;
-  write: (root: string, allowed: boolean) => Promise<ConsentState>;
+  write: (root: string, allowed: boolean, replaceDamaged: boolean) => Promise<ConsentState>;
 };
 
 const NOTEBOOK_CONSENT: ConsentApi = { read: getConsent, write: setConsent };
@@ -142,13 +143,26 @@ const EDIT_MODEL_CONSENT: ConsentApi = { read: getEditModelConsent, write: setEd
 /**
  * One of the project's upload consents, asked only for the real provider: the fake one sends nothing anywhere.
  * `consent` is null until the answer for the open folder has come, so nothing is ever sent on another folder's
- * consent. Only the latest request may update the result; `change` tells whether the answer was kept.
+ * consent. Only the latest request may update the result; `change` tells whether the answer was kept. A consent over a
+ * damaged settings file waits on `damaged` until the person answers `answerDamaged`: replace the file or leave it.
  */
 function useConsent(root: string, provider: Provider | null, { read, write }: ConsentApi) {
   const [answer, setAnswer] = useState<{ root: string; state: ConsentState } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [damaged, setDamaged] = useState(false);
+  const pending = useRef<((replace: boolean) => void) | null>(null);
   const latest = useRef(0);
+
+  /** Settles a waiting question; a new question, another project or unmounting settle the old one as «leave it». */
+  const answerDamaged = useCallback((replace: boolean) => {
+    const resolve = pending.current;
+    pending.current = null;
+    setDamaged(false);
+    resolve?.(replace);
+  }, []);
+
+  useEffect(() => () => answerDamaged(false), [root, answerDamaged]);
   const needed = provider === "notebooklm";
 
   useEffect(() => {
@@ -170,7 +184,21 @@ function useConsent(root: string, provider: Provider | null, { read, write }: Co
       setError(null);
       setSaving(true);
       try {
-        const state = await write(root, allowed);
+        let state: ConsentState;
+        try {
+          state = await write(root, allowed, false);
+        } catch (failure) {
+          if (!isCommandError(failure, "settings_damaged")) throw failure;
+          setSaving(false);
+          const replace = await new Promise<boolean>((resolve) => {
+            answerDamaged(false);
+            pending.current = resolve;
+            setDamaged(true);
+          });
+          if (!replace || id !== latest.current) return false;
+          setSaving(true);
+          state = await write(root, allowed, true);
+        }
         if (id === latest.current) setAnswer({ root, state });
         return true;
       } catch (failure) {
@@ -180,11 +208,11 @@ function useConsent(root: string, provider: Provider | null, { read, write }: Co
         setSaving(false);
       }
     },
-    [root, write],
+    [root, write, answerDamaged],
   );
 
   const consent = answer !== null && answer.root === root ? answer.state : null;
-  return { needed, consent, error, saving, change };
+  return { needed, consent, error, saving, change, damaged, answerDamaged };
 }
 
 /**
@@ -1279,6 +1307,18 @@ export function Shell() {
           error={editModel.error}
           onAllow={() => void answerEditModelConsent(true)}
           onDeny={() => void answerEditModelConsent(false)}
+        />
+      )}
+
+      {(notebook.damaged || editModel.damaged) && (
+        <ConfirmDialog
+          title="Заменить повреждённый файл настроек?"
+          message="Файл .livingdocs.json не читается. Кроме разрешений в нём хранится разметка слоёв: после замены слои, поставленные вручную, перестанут действовать, и синхронизация пойдёт по папкам."
+          note="Прежний файл останется рядом как .livingdocs.damaged.json — из него можно вернуть слои."
+          confirmLabel="Заменить файл"
+          cancelLabel="Оставить как есть"
+          onConfirm={() => (notebook.damaged ? notebook : editModel).answerDamaged(true)}
+          onCancel={() => (notebook.damaged ? notebook : editModel).answerDamaged(false)}
         />
       )}
 
