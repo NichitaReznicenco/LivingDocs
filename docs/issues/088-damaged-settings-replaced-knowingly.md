@@ -1,7 +1,6 @@
 # 088: Разрешение не заменяет повреждённый файл настроек молча
 
-Status: in progress
-Claimed by: feat/damaged-settings-replaced-knowingly
+Status: done — 60422a6
 Spec: ../specs/agent-layers.md
 Blocked by: 087-layers-settings-and-new-files.md
 Touches: core/consent, core/project_settings, tauri/commands, ui/SettingsPopover, ui/Shell
@@ -40,3 +39,10 @@ Triage: ready-for-agent
 | 7 | Руководство: строка про «Файл .livingdocs.json не читается» | `docs/user-guide.md` | чтение |
 
 **Ticket-гейт:** меняются команды Tauri и IPC → `cargo test --workspace`, `npm test`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `npx tsc --noEmit` → 0 failures; живое окно (браузерный dev-бэкенд, Playwright) с повреждённым файлом → вопрос, отказ и согласие, скриншоты в светлой и тёмной темах.
+
+## Итог
+
+- **Ticket-гейт зелёный:** `cargo test --workspace` — 932 passed, 0 failed; `cargo clippy … -D warnings` — exit 0; `cargo fmt --check` — чисто; `npm test` — 507/507; `npx tsc --noEmit` — чисто.
+- **Живая приёмка** (браузерный dev-бэкенд, `?mode=normal&consent=damaged&claude=damaged`): включение Gemini Notebook → вопрос «Заменить повреждённый файл настроек?» с `.livingdocs.damaged.json`; «Оставить как есть» → переключатель выключен, вопроса нет; «Заменить файл» → разрешение включено, ошибка файла пропала, синхронизация началась. Светлая и тёмная темы.
+- **Ревью** (`/code-review medium`): одна находка — вопрос переживал смену проекта, и «Заменить файл» записал бы прежний проект. Исправлено в том же коммите, регрессионный тест без исправления падал.
+- Перенос ручных слоёв из повреждённого файла в новый не делался — не входит в тикет.
