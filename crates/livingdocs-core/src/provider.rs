@@ -85,6 +85,17 @@ pub enum ProviderError {
     MediaTimedOut { kind: MediaKind, minutes: u32 },
     #[error("{0}")]
     Failed(String),
+    /// Stopped by the person; `started` is the media the notebook had begun by then, if any.
+    #[error("создание отменено")]
+    Cancelled { started: Option<StartedArtifact> },
+}
+
+/// Media the notebook began before a creation was stopped: its artifact `id`, and whether it was
+/// `ready`, generated whole, so that only its download was cut short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedArtifact {
+    pub id: String,
+    pub ready: bool,
 }
 
 /// What a notebook can generate from its sources on request.
@@ -129,6 +140,12 @@ pub trait MediaGenerator {
         destination: &Path,
         on_stage: &mut dyn FnMut(CreationStage),
     ) -> Result<(), ProviderError>;
+
+    /// Deletes an artifact a stopped generation had begun, so it does not stay in the notebook.
+    /// A generator that keeps no artifacts has none to delete.
+    fn discard(&self, _notebook: &NotebookId, _artifact: &str) -> Result<(), ProviderError> {
+        Err(ProviderError::MediaUnsupported)
+    }
 }
 
 /// The Google account a provider works under; it tells a lost notebook from one left in another

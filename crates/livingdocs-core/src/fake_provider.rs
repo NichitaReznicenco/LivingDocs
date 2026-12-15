@@ -325,6 +325,11 @@ impl MediaGenerator for FakeProvider {
         std::fs::write(destination, prepared)
             .map_err(|error| ProviderError::Failed(format!("{not_saved}: {error}")))
     }
+
+    /// The fake notebook keeps no artifacts: a generation it began leaves nothing behind.
+    fn discard(&self, notebook: &NotebookId, _artifact: &str) -> Result<(), ProviderError> {
+        self.lock().notebook_mut(notebook).map(|_| ())
+    }
 }
 
 impl PreparedAnswers {

@@ -185,4 +185,9 @@ impl MediaGenerator for Recovering<'_> {
         let media = self.inner.media().ok_or(ProviderError::MediaUnsupported)?;
         self.call(|| media.generate(kind, notebook, destination, on_stage))
     }
+
+    fn discard(&self, notebook: &NotebookId, artifact: &str) -> Result<(), ProviderError> {
+        let media = self.inner.media().ok_or(ProviderError::MediaUnsupported)?;
+        self.call(|| media.discard(notebook, artifact))
+    }
 }

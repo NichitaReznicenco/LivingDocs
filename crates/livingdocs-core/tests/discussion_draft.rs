@@ -11,6 +11,7 @@ use livingdocs_core::discussion::{
     ask_in_discussion, draft_document, draftable_documents, read_discussion, write_draft,
 };
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::provider::ProviderError;
 use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
 /// A synced project beside the app's data folder, with a glossary, a decision, the client's
@@ -402,6 +403,27 @@ fn rewriting_a_document_puts_the_remarks_and_its_text_from_disk_into_the_materia
     assert_eq!(draft.text, STORE_DRAFT);
     assert!(draft.base_hash.is_some());
     assert_eq!(draft.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn a_draft_stopped_by_the_person_is_told_cancelled_and_leaves_the_document_as_it_was() {
+    let provider = Scripted::cancelled_from(1, after_a_remark(store_draft()));
+    let project = project_with_store(&provider, STORE);
+    project.ask("Где живёт обсуждение?", &provider);
+
+    let error = project.draft(STORE_PATH, &provider).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            SyncError::Provider(ProviderError::Cancelled { started: None })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(project.root.join(STORE_PATH)).unwrap(),
+        STORE
+    );
 }
 
 #[test]

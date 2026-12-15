@@ -25,6 +25,8 @@ pub struct Scripted {
     replies: Mutex<VecDeque<Reply>>,
     /// The questions answered before every next one fails.
     failing_from: Option<usize>,
+    /// What every failing question fails with.
+    failure: ProviderError,
     asked: Mutex<Vec<(String, Vec<SourceId>)>>,
     added: Mutex<Vec<Added>>,
     deleted: Mutex<Vec<SourceId>>,
@@ -36,6 +38,7 @@ impl Scripted {
             fake: FakeProvider::new(),
             replies: Mutex::new(replies.into()),
             failing_from: None,
+            failure: ProviderError::Network("connection reset".into()),
             asked: Mutex::default(),
             added: Mutex::default(),
             deleted: Mutex::default(),
@@ -44,6 +47,19 @@ impl Scripted {
 
     pub fn failing() -> Self {
         Self::failing_from(0, vec![])
+    }
+
+    /// Every question is stopped by the person while the notebook thinks.
+    pub fn cancelled() -> Self {
+        Self::cancelled_from(0, vec![])
+    }
+
+    /// Answers the first `answered` questions with `replies`, then the person stops every one.
+    pub fn cancelled_from(answered: usize, replies: Vec<Reply>) -> Self {
+        Self {
+            failure: ProviderError::Cancelled { started: None },
+            ..Self::failing_from(answered, replies)
+        }
     }
 
     /// Answers the first `answered` questions with `replies`, then fails every one.
@@ -137,7 +153,7 @@ impl NotebookProvider for Scripted {
             .failing_from
             .is_some_and(|answered| asked_before >= answered)
         {
-            return Err(ProviderError::Network("connection reset".into()));
+            return Err(self.failure.clone());
         }
         let known = self.fake.list_sources(notebook)?;
         let (text, references) = self

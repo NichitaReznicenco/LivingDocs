@@ -1154,6 +1154,185 @@ describe("FeedPanel", () => {
       expect(callsOf(calls, "media_state")).toEqual([]);
     });
 
+    it("puts a stopwatch at the card's right: the time it runs inside a ring, the stage ring around the icon left alone", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      mockFeed(() => [], { video: () => new Promise<MediaFile>(() => {}), media_generating: () => null });
+      renderPanel();
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {
+        vi.advanceTimersByTime(42_000);
+      });
+
+      const card = within(screen.getByRole("group", { name: "Сегодня" })).getByRole("status");
+      const stop = within(card).getByRole("button", { name: "Остановить создание: Видео, идёт 0:42" });
+      expect(stop).toHaveClass("feed-creating-dial");
+      expect(stop).toHaveAttribute("title", "Остановить создание");
+      expect(stop).toHaveTextContent("0:42");
+      expect(stop.style.getPropertyValue("--sweep")).toBe("252deg");
+      expect(card.lastElementChild).toBe(stop);
+      expect(card.querySelector(".feed-creating-badge button")).toBeNull();
+      expect(card.querySelector(".feed-creating-time")).toBeNull();
+      stop.focus();
+      expect(stop).toHaveFocus();
+    });
+
+    it("gives a creation picked up after a reload a stopwatch without a time", async () => {
+      mockFeed(() => [], { media_generating: () => ({ kind: "podcast", stage: "generating" }) });
+      renderPanel();
+
+      const stop = await screen.findByRole("button", { name: "Остановить создание: Подкаст" });
+      expect(stop).toHaveClass("feed-creating-dial");
+      expect(stop).toHaveTextContent("");
+    });
+
+    it("stops its own generation at once and hands the window what to tell, with a way to start it again (С1)", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let refuse: (error: CommandError) => void = () => {};
+      let generating: MediaGenerating | null = null;
+      const calls = mockFeed(() => [], {
+        video: () => {
+          generating = { kind: "video", stage: "generating" };
+          return new Promise<MediaFile>((_, reject) => (refuse = reject));
+        },
+        media_generating: () => generating,
+        cancel_creation: () => {
+          generating = null;
+          refuse({ kind: "cancelled", message: "Создание отменено" });
+          return null;
+        },
+      });
+      const onMediaActions = vi.fn();
+      const lastSet = () => onMediaActions.mock.lastCall?.[0] as ActionSet | undefined;
+      renderPanel({ onMediaActions });
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {});
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /^Остановить создание: Видео/ }));
+      });
+
+      expect(callsOf(calls, "cancel_creation")).toEqual([{ root: ROOT, kind: "media" }]);
+      expect(lastSet()?.notice).toMatchObject({ kind: "vid", told: "Создание отменено" });
+      expect(screen.queryByText(/Создание отменено/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Видео" })).toBeEnabled();
+
+      await act(async () => lastSet()!.notice!.again());
+      expect(callsOf(calls, "video")).toHaveLength(2);
+      expect(lastSet()?.notice ?? null).toBeNull();
+    });
+
+    it("keeps the notice for 8 seconds only", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let refuse: (error: CommandError) => void = () => {};
+      mockFeed(() => [], {
+        video: () => new Promise<MediaFile>((_, reject) => (refuse = reject)),
+        media_generating: () => null,
+        cancel_creation: () => {
+          refuse({ kind: "cancelled", message: "Создание отменено" });
+          return null;
+        },
+      });
+      const onMediaActions = vi.fn();
+      const lastSet = () => onMediaActions.mock.lastCall?.[0] as ActionSet | undefined;
+      renderPanel({ onMediaActions });
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {});
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /^Остановить создание/ }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(7_900);
+      });
+      expect(lastSet()?.notice).toMatchObject({ kind: "vid" });
+
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(lastSet()?.notice ?? null).toBeNull();
+    });
+
+    it("tells what a stopped media left in the notebook, as the app words it (С1а–С1в)", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const told = "Создание отменено, подкаст остался в блокноте";
+      let refuse: (error: CommandError) => void = () => {};
+      let generating: MediaGenerating | null = null;
+      mockFeed(() => [], {
+        podcast: () => {
+          generating = { kind: "podcast", stage: "saving" };
+          return new Promise<MediaFile>((_, reject) => (refuse = reject));
+        },
+        media_generating: () => generating,
+        cancel_creation: () => {
+          generating = null;
+          refuse({ kind: "cancelled", message: told });
+          return null;
+        },
+      });
+      const onMediaActions = vi.fn();
+      renderPanel({ onMediaActions });
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Подкаст" }));
+      await act(async () => {});
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /^Остановить создание: Подкаст/ }));
+      });
+
+      expect((onMediaActions.mock.lastCall?.[0] as ActionSet).notice).toMatchObject({ kind: "pod", told });
+    });
+
+    it("stops its generation in the project it was started for, though another project is shown since", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const calls = mockFeed(() => [], {
+        video: () => new Promise<MediaFile>(() => {}),
+        media_generating: () => null,
+        cancel_creation: () => null,
+      });
+      const { rerender } = renderPanel();
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      await act(async () => {});
+
+      rerender(<FeedPanel root="D:\\Other" provider="fake" onOpenChat={() => {}} />);
+      await act(async () => {});
+      const stop = screen.queryByRole("button", { name: /^Остановить создание/ });
+      if (stop !== null) {
+        await act(async () => {
+          fireEvent.click(stop);
+        });
+      }
+
+      expect(callsOf(calls, "cancel_creation").every((call) => (call as { root: string }).root === ROOT)).toBe(true);
+    });
+
+    it("stops a generation picked up after a reload with the same stop (С4)", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const calls = mockFeed(() => [], {
+        media_generating: () => ({ kind: "podcast", stage: "generating" }),
+        cancel_creation: () => null,
+      });
+      const onMediaActions = vi.fn();
+      renderPanel({ onMediaActions });
+      await act(async () => {});
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Остановить создание: Подкаст" }));
+      });
+
+      expect(callsOf(calls, "cancel_creation")).toEqual([{ root: ROOT, kind: "media" }]);
+      expect((onMediaActions.mock.lastCall?.[0] as ActionSet).notice).toMatchObject({ kind: "pod", told: "Создание отменено" });
+    });
+
     it("has no media buttons when the provider cannot make media", async () => {
       mockFeed(() => [], { media_supported: () => false });
       renderPanel();

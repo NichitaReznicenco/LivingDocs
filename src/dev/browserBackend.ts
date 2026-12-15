@@ -1,12 +1,16 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 
+import { CANCELLED_TEXT } from "../feedActions";
+
 import type {
   Accounts,
   AnswerSource,
   ChatAnswer,
   ChatEntry,
   Citation,
+  CommandError,
   ConsentState,
+  CreationKind,
   CreationStage,
   DiffBlock,
   DiscussionStep,
@@ -353,6 +357,14 @@ function seededChats(): StoredChat[] {
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const MEDIA_STAGE_MS = 4000;
+const DRAFT_MS = 3000;
+const STOP_POLL_MS = 100;
+/** What the app says of media stopped while it was saved: generated whole, it stays in the notebook. */
+const KEPT_READY: Record<MediaKind, string> = {
+  infographic: `${CANCELLED_TEXT}, инфографика осталась в блокноте`,
+  podcast: `${CANCELLED_TEXT}, подкаст остался в блокноте`,
+  video: `${CANCELLED_TEXT}, видео осталось в блокноте`,
+};
 const MEDIA_STAGES: CreationStage[] = ["sending", "generating", "saving"];
 const SUMMARY_STEP_MS = 3000;
 const MEDIA_DIR = "C:\\demo\\AppData\\media\\demo";
@@ -473,13 +485,30 @@ export function installBrowserBackend(params: URLSearchParams) {
     list.push({ ...item, made: Date.now() });
     feedByRoot.set(String(root), list);
   };
-  /** Goes through the three stages, `MEDIA_STAGE_MS` each, as the app tells them. */
-  async function makeMedia(root: unknown, kind: MediaKind): Promise<InfographicImage | MediaFile> {
-    for (const stage of MEDIA_STAGES) {
-      generating.set(String(root), { kind, stage });
-      await pause(MEDIA_STAGE_MS);
+  /** The creations the person stopped, by project and kind, until they notice it. */
+  const stops = new Set<string>();
+  const stopKey = (root: unknown, kind: CreationKind) => `${String(root)}\u0000${kind}`;
+  /** Starts a creation afresh: a stop asked while none ran does not stop the next one. */
+  const begin = (root: unknown, kind: CreationKind) => stops.delete(stopKey(root, kind));
+  /** Waits `ms` a slice at a time and fails as the app does, with `told`, once the person stops `kind`. */
+  async function waitUnlessStopped(root: unknown, kind: CreationKind, ms: number, told = CANCELLED_TEXT) {
+    for (let waited = 0; waited < ms; waited += STOP_POLL_MS) {
+      if (stops.delete(stopKey(root, kind))) throw { kind: "cancelled", message: told } satisfies CommandError;
+      await pause(STOP_POLL_MS);
     }
-    generating.delete(String(root));
+  }
+
+  /** Goes through the three stages, `MEDIA_STAGE_MS` each, as the app tells them; a stop while saving keeps it. */
+  async function makeMedia(root: unknown, kind: MediaKind): Promise<InfographicImage | MediaFile> {
+    begin(root, "media");
+    try {
+      for (const stage of MEDIA_STAGES) {
+        generating.set(String(root), { kind, stage });
+        await waitUnlessStopped(root, "media", MEDIA_STAGE_MS, stage === "saving" ? KEPT_READY[kind] : CANCELLED_TEXT);
+      }
+    } finally {
+      generating.delete(String(root));
+    }
     const moment = new Date();
     const path = `${MEDIA_DIR}\\${kind}-${stamp(moment)}${two(moment.getSeconds())}.${MEDIA_EXT[kind]}`;
     made(root, { kind, path, chat: null, deletable: true, size: MADE_SIZE[kind] });
@@ -700,19 +729,24 @@ export function installBrowserBackend(params: URLSearchParams) {
       return answer;
     },
     summarize_project: async ({ root, chat }) => {
-      for (const step of ["asking", "saving"] as const) {
-        discussionSteps.set(String(root), step);
-        await pause(SUMMARY_STEP_MS);
+      begin(root, "summary");
+      try {
+        for (const step of ["asking", "saving"] as const) {
+          discussionSteps.set(String(root), step);
+          await waitUnlessStopped(root, "summary", SUMMARY_STEP_MS);
+        }
+      } finally {
+        discussionSteps.delete(String(root));
       }
-      discussionSteps.delete(String(root));
       const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
       keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
       made(root, { kind: "summary", path, chat: String(chat), deletable: true, size: MADE_SIZE.summary });
       return { answer, warnings: [], path };
     },
-    draft_document: async ({ path }): Promise<DocumentDraft> => {
-      await pause(800);
+    draft_document: async ({ root, path }): Promise<DocumentDraft> => {
+      begin(root, "draft");
+      await waitUnlessStopped(root, "draft", DRAFT_MS);
       const text = "# Решение\n\nДемонстрационный документ браузерного режима.\n";
       return { path: String(path), text, base_hash: null, diff: [{ kind: "added", lines: text.trimEnd().split("\n") }], warnings: [] };
     },
@@ -746,6 +780,10 @@ export function installBrowserBackend(params: URLSearchParams) {
       return { edits: [], file_hashes: {}, warnings: [] };
     },
     cancel_edits: () => null,
+    cancel_creation: ({ root, kind }) => {
+      stops.add(stopKey(root, kind as CreationKind));
+      return null;
+    },
     media_supported: () => true,
     hide_to_tray: () => null,
     tray_podcast_state: () => null,

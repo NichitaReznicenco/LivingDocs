@@ -10,10 +10,10 @@ use common::denying::Denying;
 use common::signed_in::SignedIn;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::media::{MediaStore, project_media};
+use livingdocs_core::media::{Leftover, MediaStore, discard_leftover, project_media};
 use livingdocs_core::provider::{
     Answer, CreationStage, MediaGenerator, MediaKind, NotebookId, NotebookProvider, ProviderError,
-    SourceId, SourceInfo,
+    SourceId, SourceInfo, StartedArtifact,
 };
 use livingdocs_core::sync::{SyncError, project_key, sync_project};
 
@@ -836,6 +836,219 @@ fn failure_at_the_second_stage_ends_the_generation_there_with_no_file() {
         .map(|file| file.unwrap().file_name())
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Writes part of the file, then is stopped by the person with what it had begun by then.
+struct StoppedWith(Option<StartedArtifact>);
+
+impl MediaGenerator for StoppedWith {
+    fn generate(
+        &self,
+        _kind: MediaKind,
+        _notebook: &NotebookId,
+        destination: &Path,
+        on_stage: &mut dyn FnMut(CreationStage),
+    ) -> Result<(), ProviderError> {
+        on_stage(CreationStage::Sending);
+        fs::write(destination, b"half").unwrap();
+        Err(ProviderError::Cancelled {
+            started: self.0.clone(),
+        })
+    }
+}
+
+fn started(ready: bool) -> Option<StartedArtifact> {
+    Some(StartedArtifact {
+        id: "art-1".to_string(),
+        ready,
+    })
+}
+
+#[test]
+fn a_cancelled_generation_leaves_no_file_and_is_told_as_cancelled_with_what_it_began() {
+    for begun in [None, started(false), started(true)] {
+        let app = app();
+        let (_project, root) = project("LivingDocs");
+        let fake = FakeProvider::new();
+        synced(&root, &fake, &app);
+        let stopped = StoppedWith(begun.clone());
+        let provider = WithMedia {
+            fake: &fake,
+            media: Some(&stopped),
+        };
+
+        let result = project_media(
+            &root,
+            MediaKind::Podcast,
+            &provider,
+            &app.manifests,
+            &app.media,
+            at(),
+            &mut |_| {},
+        );
+
+        assert!(
+            matches!(
+                &result,
+                Err(SyncError::Provider(ProviderError::Cancelled { started })) if *started == begun
+            ),
+            "{begun:?}: {result:?}"
+        );
+        let left: Vec<_> = fs::read_dir(app.media.dir(&project_key(&root).unwrap()))
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{begun:?}: {left:?}");
+    }
+}
+
+/// Stopped while the CLI's Python still holds the half-written file, as Windows lets it for a
+/// moment after its job is ended: opened without sharing deletion, let go 400 ms later.
+#[cfg(windows)]
+struct StoppedHoldingTheFile;
+
+#[cfg(windows)]
+impl MediaGenerator for StoppedHoldingTheFile {
+    fn generate(
+        &self,
+        _kind: MediaKind,
+        _notebook: &NotebookId,
+        destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
+    ) -> Result<(), ProviderError> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        fs::write(destination, b"half").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(destination)
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(held);
+        });
+        Err(ProviderError::Cancelled {
+            started: started(true),
+        })
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_half_written_file_still_held_when_the_generation_is_stopped_is_removed_once_let_go() {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    synced(&root, &fake, &app);
+    let provider = WithMedia {
+        fake: &fake,
+        media: Some(&StoppedHoldingTheFile),
+    };
+
+    let result = project_media(
+        &root,
+        MediaKind::Video,
+        &provider,
+        &app.manifests,
+        &app.media,
+        at(),
+        &mut |_| {},
+    );
+
+    assert!(result.is_err());
+    let left: Vec<_> = fs::read_dir(app.media.dir(&project_key(&root).unwrap()))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Deletes the artifacts it is asked to, answering each time with `answer`.
+struct Discarding {
+    answer: Result<(), ProviderError>,
+    discarded: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+impl Discarding {
+    fn answering(answer: Result<(), ProviderError>) -> Self {
+        Self {
+            answer,
+            discarded: std::sync::Mutex::default(),
+        }
+    }
+}
+
+impl MediaGenerator for Discarding {
+    fn generate(
+        &self,
+        _kind: MediaKind,
+        _notebook: &NotebookId,
+        _destination: &Path,
+        _on_stage: &mut dyn FnMut(CreationStage),
+    ) -> Result<(), ProviderError> {
+        unreachable!("only leftovers are discarded here")
+    }
+
+    fn discard(&self, notebook: &NotebookId, artifact: &str) -> Result<(), ProviderError> {
+        self.discarded
+            .lock()
+            .unwrap()
+            .push((notebook.0.clone(), artifact.to_string()));
+        self.answer.clone()
+    }
+}
+
+fn leftover_of(begun: Option<StartedArtifact>, media: &Discarding) -> Leftover {
+    let app = app();
+    let (_project, root) = project("LivingDocs");
+    let fake = FakeProvider::new();
+    synced(&root, &fake, &app);
+    let provider = WithMedia {
+        fake: &fake,
+        media: Some(media),
+    };
+    discard_leftover(&root, &provider, &app.manifests, begun.as_ref())
+}
+
+#[test]
+fn an_artifact_begun_but_not_ready_is_deleted_from_the_notebook() {
+    let media = Discarding::answering(Ok(()));
+
+    assert_eq!(leftover_of(started(false), &media), Leftover::Discarded);
+    let discarded = media.discarded.lock().unwrap().clone();
+    assert_eq!(discarded.len(), 1);
+    assert_eq!(discarded[0].1, "art-1");
+}
+
+#[test]
+fn an_artifact_ready_stays_in_the_notebook() {
+    let media = Discarding::answering(Ok(()));
+
+    assert_eq!(leftover_of(started(true), &media), Leftover::KeptReady);
+    assert!(media.discarded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_generation_stopped_before_its_artifact_was_named_leaves_it_unknown() {
+    let media = Discarding::answering(Ok(()));
+
+    assert_eq!(leftover_of(None, &media), Leftover::Unknown);
+    assert!(media.discarded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_artifact_the_notebook_does_not_delete_is_told_left_with_the_reason() {
+    let media = Discarding::answering(Err(ProviderError::Network("нет сети".into())));
+
+    assert_eq!(
+        leftover_of(started(false), &media),
+        Leftover::NotDiscarded(
+            "Блокнот недоступен: нет связи с Gemini Notebook (нет сети). Проверьте подключение к \
+             интернету и повторите"
+                .to_string()
+        )
+    );
 }
 
 fn generate(
