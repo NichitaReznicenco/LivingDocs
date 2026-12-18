@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { AnswerSource, CommandError, DocumentView, PackageFiles } from "./api";
+import type { AnswerSource, CommandError, DocumentView, FileMark, PackageFiles } from "./api";
 import { ProjectFiles } from "./ProjectFiles";
 
 type FilesHandler = (root: string) => PackageFiles[] | Promise<PackageFiles[]>;
@@ -12,11 +12,13 @@ function mockFiles(
   onFiles: FilesHandler,
   onOpen?: (path: string) => DocumentView,
   changed: string[] | (() => string[]) = [],
+  layers?: FileMark[],
 ) {
   const calls: string[] = [];
   const opened: string[] = [];
   const changedCalls: string[] = [];
   mockIPC((cmd, args) => {
+    if (cmd === "project_layers" && layers) return layers;
     if (cmd === "open_file" && onOpen) {
       const path = (args as { path: string }).path;
       opened.push(path);
@@ -139,6 +141,65 @@ describe("ProjectFiles", () => {
     expect(requirements).not.toHaveTextContent("в блокноте");
     expect(within(requirements).getByRole("button")).toBeInTheDocument();
     expect(screen.queryByText(/Документация заказчика — пропущен/)).not.toBeInTheDocument();
+  });
+
+  describe("files waiting for a layer", () => {
+    const waiting: FileMark[] = [
+      { path: "docs/drafts/onboarding.md", layer: null, by: null },
+      { path: "src/new.ts", layer: null, by: null },
+      { path: "CONTEXT.md", layer: null, by: null },
+      { path: "src/api.ts", layer: "code", by: "claude_code" },
+    ];
+
+    it("shows them in their folders, marked as not marked yet, and does not repeat a packaged one", async () => {
+      mockFiles(() => listed, undefined, [], waiting);
+      render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+
+      const draft = await fileItem("docs/drafts/onboarding.md");
+      expect(within(draft).getByText("не размечен")).toBeInTheDocument();
+      expect(draft.querySelector(".tree-dot")).toHaveClass("tree-dot--unmarked");
+      expect(draft).toHaveAttribute("title", "Слой не определён");
+      expect(screen.getByText("drafts")).toBeInTheDocument();
+      expect(await fileItem("src/new.ts")).toHaveTextContent("не размечен");
+
+      expect(screen.getAllByRole("treeitem", { name: "CONTEXT.md" })).toHaveLength(1);
+      expect(await fileItem("CONTEXT.md")).not.toHaveTextContent("не размечен");
+      expect(await fileItem("src/api.ts")).not.toHaveTextContent("не размечен");
+    });
+
+    it("opens a waiting Markdown file but not waiting code", async () => {
+      const calls = mockFiles(
+        () => listed,
+        (path) => ({ path, kind: "docs", page: null, before: "# Онбординг\n", marked: null, after: "" }),
+        [],
+        waiting,
+      );
+      const user = userEvent.setup();
+      render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+
+      expect(within(await fileItem("src/new.ts")).queryByRole("button")).not.toBeInTheDocument();
+      await user.click(within(await fileItem("docs/drafts/onboarding.md")).getByRole("button"));
+
+      expect(await screen.findByRole("dialog", { name: "docs/drafts/onboarding.md" })).toHaveTextContent("Онбординг");
+      expect(calls.opened).toEqual(["docs/drafts/onboarding.md"]);
+    });
+
+    it("keeps them when every layer is hidden, since they have none", async () => {
+      mockFiles(() => listed, undefined, [], waiting);
+      const user = userEvent.setup();
+      render(<ProjectFiles root={"D:\\LivingDocs"} provider="fake" refresh={0} />);
+      await fileItem("src/new.ts");
+
+      await user.click(screen.getByRole("button", { name: "Слои" }));
+      const layers = screen.getByRole("group", { name: "Слои" });
+      for (const name of ["Документация заказчика", "Техническая документация", "Код"]) {
+        await user.click(within(layers).getByRole("checkbox", { name }));
+      }
+
+      expect(screen.queryByRole("treeitem", { name: "src/api.ts" })).not.toBeInTheDocument();
+      expect(screen.getByRole("treeitem", { name: "src/new.ts" })).toBeInTheDocument();
+      expect(screen.getByRole("treeitem", { name: "docs/drafts/onboarding.md" })).toBeInTheDocument();
+    });
   });
 
   it("opens a file of the tree in the document dialog", async () => {

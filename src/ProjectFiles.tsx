@@ -9,6 +9,7 @@ import {
   errorMessage,
   openFile,
   projectFiles,
+  projectLayers,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 
@@ -25,13 +26,17 @@ const LAYERS: readonly { kind: PackageKind; name: string }[] = [
 
 type Filter = "all" | "answer" | "changed";
 
-type FileState = PackageFiles["state"];
+/** `unmarked`: a file waiting for Claude Code to give it a layer, which goes to no package until then. */
+type FileState = PackageFiles["state"] | "unmarked";
+type LeafKind = PackageKind | "unmarked";
 
 /** The short label a row carries only while its file is not in the notebook; a file that is in it shows nothing. */
 function stateMark(state: FileState): string | null {
   switch (state) {
     case "in_notebook":
       return null;
+    case "unmarked":
+      return "не размечен";
     case "changed":
       return "изменён";
     case "not_in_notebook":
@@ -49,15 +54,23 @@ const STATE_HINT: Record<FileState, string> = {
   not_in_notebook: "не в блокноте",
   skipped: "пропущен",
   failed: "ошибка",
+  unmarked: "не в блокноте, пока Claude Code не определит слой",
 };
 
-const layerName = (kind: PackageKind) => LAYERS.find((layer) => layer.kind === kind)?.name ?? kind;
+const layerName = (kind: LeafKind) =>
+  kind === "unmarked" ? "Слой не определён" : (LAYERS.find((layer) => layer.kind === kind)?.name ?? kind);
 
-/** A package that did not reach the notebook: its files are listed but cannot be opened from the catalog. */
-const leftOut = (state: FileState) => state === "skipped" || state === "failed";
+/**
+ * Whether the catalog can open the file: not one of a package that did not reach the notebook, nor one waiting for a
+ * layer unless it is Markdown, which the catalog opens as technical documentation meanwhile.
+ */
+function opens(file: FileLeaf): boolean {
+  if (file.state === "unmarked") return file.path.endsWith(".md");
+  return file.state !== "skipped" && file.state !== "failed";
+}
 
 /** `alone` marks a file left out of a package that went to the notebook without it. */
-type FileLeaf = { path: string; name: string; packageName: string; kind: PackageKind; state: FileState; alone: boolean };
+type FileLeaf = { path: string; name: string; packageName: string; kind: LeafKind; state: FileState; alone: boolean };
 type Folder = { name: string; folders: Map<string, Folder>; files: FileLeaf[] };
 
 const newFolder = (name: string): Folder => ({ name, folders: new Map(), files: [] });
@@ -78,9 +91,10 @@ function addLeaf(root: Folder, leaf: FileLeaf) {
 
 /**
  * The files each package is made of, left-out ones included: those of a package that did not reach the notebook, and
- * those a built package went without, both marked «пропущен». A file in two packages is listed once.
+ * those a built package went without, both marked «пропущен»; then the files waiting for a layer. A file in two
+ * packages is listed once.
  */
-function listLeaves(packages: PackageFiles[]): FileLeaf[] {
+function listLeaves(packages: PackageFiles[], waiting: string[]): FileLeaf[] {
   const leaves = new Map<string, FileLeaf>();
   const add = (path: string, leaf: Omit<FileLeaf, "path" | "name">) => {
     if (!leaves.has(path)) leaves.set(path, { path, name: path.slice(path.lastIndexOf("/") + 1), ...leaf });
@@ -90,6 +104,7 @@ function listLeaves(packages: PackageFiles[]): FileLeaf[] {
     for (const path of item.files) add(path, { ...leaf, state: item.state, alone: false });
     for (const path of item.left_out ?? []) add(path, { ...leaf, state: "skipped", alone: true });
   }
+  for (const path of waiting) add(path, { packageName: "", kind: "unmarked", state: "unmarked", alone: false });
   return [...leaves.values()];
 }
 
@@ -100,7 +115,8 @@ function buildTree(leaves: FileLeaf[]): Folder {
   return root;
 }
 
-function leftOutTitle(file: FileLeaf): string {
+function closedTitle(file: FileLeaf): string {
+  if (file.state === "unmarked") return `${file.path} — ${STATE_HINT.unmarked}`;
   return file.alone
     ? `${file.path} — файл не вошёл в пакет «${file.packageName}»`
     : `${file.path} — пакет «${file.packageName}» не попал в блокнот`;
@@ -167,15 +183,19 @@ function FolderView({
             className={`${node} tree-file tree-file--${file.state}${number === undefined ? "" : " tree-file--cited"}`}
           >
             <span aria-hidden="true" className={`tree-dot tree-dot--${file.kind}`} />
-            {leftOut(file.state) ? (
-              <span className="tree-open" title={leftOutTitle(file)}>
+            {!opens(file) ? (
+              <span className="tree-open" title={closedTitle(file)}>
                 <span className="tree-name">{file.name}</span>
               </span>
             ) : (
               <button
                 type="button"
                 className="tree-open"
-                title={`${file.path} — ${layer.toLowerCase()}, пакет «${file.packageName}», ${STATE_HINT[file.state]}`}
+                title={
+                  file.state === "unmarked"
+                    ? `${file.path} — ${STATE_HINT.unmarked}`
+                    : `${file.path} — ${layer.toLowerCase()}, пакет «${file.packageName}», ${STATE_HINT[file.state]}`
+                }
                 onClick={() => onOpen(file.path)}
               >
                 <span className="tree-name">{file.name}</span>
@@ -214,7 +234,9 @@ function FolderSummary({ name, cited }: { name: string; cited: boolean }) {
   );
 }
 
-type Answer = { state: "listed"; packages: PackageFiles[]; changed: string[] } | { state: "failed"; message: string };
+type Answer =
+  | { state: "listed"; packages: PackageFiles[]; changed: string[]; waiting: string[] }
+  | { state: "failed"; message: string };
 
 /** An answer with the folder and provider it was asked for; shown only while both are still current. */
 type Listing = { root: string; provider: Provider | null; answer: Answer };
@@ -343,8 +365,14 @@ export function ProjectFiles({
       if (!cancelled) setListing({ root: requestedRoot, provider, answer });
     };
     const timer = setTimeout(() => {
-      Promise.all([projectFiles(requestedRoot), changedFiles(requestedRoot).catch((): string[] => [])])
-        .then(([packages, changed]) => keep({ state: "listed", packages, changed }))
+      Promise.all([
+        projectFiles(requestedRoot),
+        changedFiles(requestedRoot).catch((): string[] => []),
+        projectLayers(requestedRoot)
+          .then((marks) => marks.filter((mark) => mark.layer === null).map((mark) => mark.path))
+          .catch((): string[] => []),
+      ])
+        .then(([packages, changed, waiting]) => keep({ state: "listed", packages, changed, waiting }))
         .catch((failure) => keep({ state: "failed", message: errorMessage(failure) }));
     }, TYPING_PAUSE_MS);
     return () => {
@@ -372,7 +400,7 @@ export function ProjectFiles({
   const answer =
     listing !== null && listing.root === requestedRoot && listing.provider === provider ? listing.answer : null;
   const listed = answer?.state === "listed" ? answer : null;
-  const leaves = useMemo(() => (listed ? listLeaves(listed.packages) : []), [listed]);
+  const leaves = useMemo(() => (listed ? listLeaves(listed.packages, listed.waiting) : []), [listed]);
   const changed = useMemo(() => new Set(listed?.changed ?? []), [listed]);
   const numbers = useMemo(
     () => new Map((sources ?? []).flatMap((source) => (source.path === null ? [] : [[source.path, source.number] as const]))),
@@ -381,7 +409,7 @@ export function ProjectFiles({
 
   const search = query.trim().toLowerCase();
   const passes = (leaf: FileLeaf) =>
-    !hiddenLayers.has(leaf.kind) &&
+    (leaf.kind === "unmarked" || !hiddenLayers.has(leaf.kind)) &&
     (search === "" || leaf.path.toLowerCase().includes(search)) &&
     (filter === "all" || (filter === "answer" ? numbers.has(leaf.path) : changed.has(leaf.path)));
   const visible = leaves.filter(passes);
