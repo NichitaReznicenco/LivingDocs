@@ -134,7 +134,8 @@ function demoComparison(path: string): ReportComparison {
  * Dev-only: an in-memory backend for `vite dev` in a browser, so the window can be opened and checked without Tauri.
  * URL parameters pick a scenario: `mode=normal`, `consent=unasked|refused|given|damaged` (the notebook's; `damaged` is
  * an unreadable `.livingdocs.json`), `claude=unasked|refused|given|damaged`, `sync=fail`, `layers=unmarked` (marked on opening, once Claude Code may read the
- * project), `layers=waiting` (marked, but two new files could not be until «Повторить»). Imported by `main.tsx` only under `import.meta.env.DEV`.
+ * project), `layers=waiting` (marked, but two new files could not be until «Повторить»), `login=missing` (no `notebooklm`:
+ * the window goes on without the notebook). Imported by `main.tsx` only under `import.meta.env.DEV`.
  */
 
 const ROOT = "D:\\demo\\LivingDocs";
@@ -466,6 +467,7 @@ function stamp(date: Date): string {
 export function installBrowserBackend(params: URLSearchParams) {
   let settings = loadSettings(params);
   const failing = params.get("sync") === "fail";
+  const noNotebook = params.get("login") === "missing";
   const consents = new Map<string, ConsentState>();
   const editConsents = new Map<string, ConsentState>();
   const syncs = new Map<string, { startedAt: number; finishedAt: string | null }>();
@@ -691,7 +693,11 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     accounts,
     check_login: () =>
-      settings.mode === "test" ? { state: "not_needed" } : { state: "signed_in", email: "demo@example.com" },
+      settings.mode === "test"
+        ? { state: "not_needed" }
+        : noNotebook
+          ? { state: "not_installed", reason: "программа notebooklm не найдена (notebooklm)" }
+          : { state: "signed_in", email: "demo@example.com" },
     restore_login: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "restored" }),
     log_in_notebook: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
