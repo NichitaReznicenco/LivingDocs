@@ -388,6 +388,7 @@ export function SettingsPopover({
   notebookConsent,
   editModelConsent,
   knowledge,
+  withoutNotebook = false,
 }: {
   tab: SettingsTab;
   onTab: (tab: SettingsTab) => void;
@@ -407,6 +408,8 @@ export function SettingsPopover({
   notebookConsent: ConsentControl | null;
   editModelConsent: ConsentControl | null;
   knowledge: KnowledgeStatus | null;
+  /** The window went on without the notebook's sign-in: no sync runs, so the layers cannot be marked again. */
+  withoutNotebook?: boolean;
 }) {
   const ids = useId();
   const onCloseRef = useRef(onClose);
@@ -582,6 +585,7 @@ export function SettingsPopover({
                 root={root.trim()}
                 knowledge={knowledge}
                 allowed={editModelConsent === null || editModelConsent.consent?.allowed !== false}
+                withoutNotebook={withoutNotebook}
                 onConsents={() => onTab("consents")}
               />
             ) : (

@@ -28,11 +28,16 @@ function tally(files: FileMark[]): string {
   return unmarked > 0 ? `${counts}, не размечено: ${unmarked}` : counts;
 }
 
-/** Why files have no layer of Claude Code's and what the person can do about it; nothing when all is marked. */
+/**
+ * Why files have no layer of Claude Code's and what the person can do about it; nothing when all is marked. Without the
+ * notebook no sync runs, and new files are marked only before one, so «Повторить» would do nothing: the notice says
+ * the sign-in is needed instead.
+ */
 function MarkingNotice({
   knowledge,
   waiting,
   allowed,
+  withoutNotebook,
   retrying,
   onRetry,
   onConsents,
@@ -40,6 +45,7 @@ function MarkingNotice({
   knowledge: KnowledgeStatus | null;
   waiting: boolean;
   allowed: boolean;
+  withoutNotebook: boolean;
   retrying: boolean;
   onRetry: () => void;
   onConsents: () => void;
@@ -58,7 +64,12 @@ function MarkingNotice({
 
   const reason = asksConsent ? "Claude Code ещё не разрешено читать проект" : failed ? layers.reason : null;
   const leadsToConsents = !allowed && (asksConsent || failed);
-  const remedy = leadsToConsents ? "разрешите разметку" : "повторите разметку";
+  const signInFirst = withoutNotebook && !leadsToConsents;
+  const remedy = leadsToConsents
+    ? "разрешите разметку"
+    : signInFirst
+      ? "войдите в Gemini Notebook: Claude Code размечает новые файлы перед синхронизацией"
+      : "повторите разметку";
   const outcome = waiting
     ? `Новые файлы ждут и не синхронизируются: поставьте им слой вручную или ${remedy}.`
     : "Пока слои следуют из папок.";
@@ -73,7 +84,8 @@ function MarkingNotice({
           Открыть разрешения
         </button>
       ) : (
-        knowledge?.state !== "not_sent" && (
+        knowledge?.state !== "not_sent" &&
+        !signInFirst && (
           <button type="button" className="button-quiet" disabled={retrying} onClick={onRetry}>
             Повторить
           </button>
@@ -118,17 +130,20 @@ function LayerRow({ file, onChange }: { file: FileMark; onChange: (layer: FileLa
 /**
  * The settings' «Слои»: how many files each layer holds, the files waiting for a mark first, each with its layer and
  * who set it. A changed layer is kept at once and is stronger than Claude Code's. Above the list — why Claude Code has
- * not marked the files and «Повторить», or the way to the consents when it may not read the project (`allowed`).
+ * not marked the files and «Повторить», or the way to the consents when it may not read the project (`allowed`);
+ * `withoutNotebook`: the window went on without the notebook's sign-in, so no sync, and no marking, can run.
  */
 export function LayersSettings({
   root,
   knowledge,
   allowed,
+  withoutNotebook = false,
   onConsents,
 }: {
   root: string;
   knowledge: KnowledgeStatus | null;
   allowed: boolean;
+  withoutNotebook?: boolean;
   onConsents: () => void;
 }) {
   const [files, setFiles] = useState<FileMark[] | null>(null);
@@ -192,6 +207,7 @@ export function LayersSettings({
         knowledge={knowledge}
         waiting={files?.some((file) => file.layer === null) ?? false}
         allowed={allowed}
+        withoutNotebook={withoutNotebook}
         retrying={retriedAt === told}
         onRetry={() => void retry()}
         onConsents={onConsents}

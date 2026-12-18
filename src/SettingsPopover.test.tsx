@@ -547,6 +547,20 @@ describe("SettingsPopover", () => {
       expect(within(panel).getByRole("button", { name: "Повторить" })).toBeDisabled();
     });
 
+    it("offers no «Повторить» without the notebook and tells the marking waits for the sign-in", async () => {
+      const { calls, panel } = await openLayers({ knowledge: null, withoutNotebook: true });
+
+      expect(within(panel).getByText(/новые файлы ждут/i)).toHaveTextContent(/войдите в Gemini Notebook/);
+      expect(within(panel).queryByRole("button", { name: "Повторить" })).not.toBeInTheDocument();
+      expect(callsOf(calls, "mark_layers_again")).toEqual([]);
+    });
+
+    it("still offers «Повторить» without the notebook's knowledge once the window is signed in", async () => {
+      const { panel } = await openLayers({ knowledge: null, withoutNotebook: false });
+
+      expect(within(panel).getByRole("button", { name: "Повторить" })).toBeEnabled();
+    });
+
     it("says the layers follow the folders when the project was never marked", async () => {
       const { panel } = await openLayers(
         { knowledge: knowledge({ state: "not_marked", reason: "Нужен Claude Code" }) },

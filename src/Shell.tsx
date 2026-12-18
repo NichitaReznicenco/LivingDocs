@@ -1291,6 +1291,7 @@ export function Shell() {
           notebookConsent={notebook.needed ? notebook : null}
           editModelConsent={editModel.needed ? editModel : null}
           knowledge={knowledge}
+          withoutNotebook={isWithoutNotebook(login)}
         />
       )}
 
