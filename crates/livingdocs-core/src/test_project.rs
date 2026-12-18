@@ -263,15 +263,24 @@ pub static PREPARED_EDITS: &[PreparedEdit] = &[
     },
 ];
 
-/// The summary's section on mismatches while the analysis has not run yet, as the real notebook
-/// is asked to put it.
-const NO_ANALYSIS_YET: PreparedSection = PreparedSection {
-    heading: "Что расходится",
-    points: &[point(
-        "Сверки ещё не было: отчёта о несоответствиях нет. Нажмите «Сверка», чтобы найти, где документация заказчика, техническая документация и код говорят разное.",
-        &[],
-    )],
-};
+/// The summary's sections on mismatches and next steps while the analysis has not run yet, as the
+/// real notebook is asked to put them: nothing it advises may rest on mismatches no one has found.
+const NO_ANALYSIS_YET: &[PreparedSection] = &[
+    PreparedSection {
+        heading: "Что расходится",
+        points: &[point(
+            "Сверки ещё не было: отчёта о несоответствиях нет. Нажмите «Сверка», чтобы найти, где документация заказчика, техническая документация и код говорят разное.",
+            &[],
+        )],
+    },
+    PreparedSection {
+        heading: "Что дальше",
+        points: &[point(
+            "Первым делом запустить «Сверка»: по её отчёту станет видно, что согласовать и доделать в первую очередь.",
+            &[],
+        )],
+    },
+];
 
 /// A line of the analysis's report on the discount, which the summary cites as its ground.
 const REPORT_DISCOUNT: &str =

@@ -412,6 +412,14 @@ fn a_summary_before_any_analysis_says_there_was_none() {
     assert!(mismatches.contains("Сверки ещё не было"), "{mismatches}");
     assert!(mismatches.contains("«Сверка»"), "{mismatches}");
     assert!(!mismatches.contains("15%"), "{mismatches}");
+    let next = text
+        .split("## Что дальше")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no «Что дальше» in {text}"));
+    assert!(next.contains("«Сверка»"), "{next}");
+    for found_only_by_analysis in ["скидк", "картой", "доставк", "чаевые"] {
+        assert!(!next.contains(found_only_by_analysis), "{next}");
+    }
     assert!(text.contains("## Что просили"), "{text}");
     assert!(
         summary

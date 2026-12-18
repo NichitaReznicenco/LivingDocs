@@ -63,8 +63,8 @@ pub struct FakeProvider {
 pub struct PreparedAnswers {
     pub analysis: &'static [PreparedPair],
     pub summary: &'static [PreparedSection],
-    /// Takes the place of the summary's section with its heading while there is no report yet.
-    pub summary_without_report: PreparedSection,
+    /// Each takes the place of the summary's section with its heading while there is no report yet.
+    pub summary_without_report: &'static [PreparedSection],
 }
 
 #[derive(Debug)]
@@ -342,19 +342,19 @@ impl PreparedAnswers {
     }
 
     /// The sections in order, each point under its heading as a bullet; a point whose quotes are
-    /// gone is left out. Before any analysis the section on mismatches says there was none.
+    /// gone is left out. Before any analysis the sections on mismatches and next steps say there
+    /// was none.
     fn summary_answer(&self, asked: &[&Source], no_report: bool) -> Answer {
         let mut cited = Cited::new(asked);
         let sections: Vec<String> = self
             .summary
             .iter()
             .map(|section| {
-                let section = if no_report && section.heading == self.summary_without_report.heading
-                {
-                    &self.summary_without_report
-                } else {
-                    section
-                };
+                let instead = self
+                    .summary_without_report
+                    .iter()
+                    .find(|instead| no_report && instead.heading == section.heading);
+                let section = instead.unwrap_or(section);
                 let points: Vec<String> = section
                     .points
                     .iter()
