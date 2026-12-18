@@ -10,9 +10,6 @@ export const KIND_NAMES: Record<PackageKind, string> = {
 /** The same for whatever a footnote or an opened file may come from, the mismatch report included. */
 export const SOURCE_NAMES: Record<SourceKind, string> = { ...KIND_NAMES, report: "отчёт о несоответствиях" };
 
-/** Short enough for a row of the file tree. */
-export const KIND_MARKS: Record<PackageKind, string> = { client: "заказчик", docs: "док", code: "код" };
-
 export const LAYER_NAMES: Record<Layer, string> = {
   client: "документация заказчика",
   tech_docs: "техническая документация",
