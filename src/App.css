@@ -3050,6 +3050,12 @@ details[open] > summary > .tree-chevron {
   background: var(--code);
 }
 
+/* A file waiting for its layer: a hollow dot, no layer color yet. */
+.tree-dot--unmarked {
+  box-sizing: border-box;
+  border: 1px solid var(--fg3);
+}
+
 .tree-open {
   flex: 1;
   display: block;
@@ -3078,12 +3084,14 @@ button.tree-open:hover {
 .tree-file--skipped .tree-open,
 .tree-file--failed .tree-open,
 .tree-file--not_in_notebook .tree-open,
+.tree-file--unmarked .tree-open,
 .tree-file--outside .tree-open {
   color: var(--fg3);
 }
 
 .tree-file--skipped .tree-open,
 .tree-file--failed .tree-open,
+.tree-file--unmarked span.tree-open,
 .tree-file--outside .tree-open {
   cursor: default;
 }
