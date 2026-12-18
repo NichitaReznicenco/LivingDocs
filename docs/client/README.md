@@ -7,12 +7,12 @@
 
 | Заявка | Что нужно | Приоритет | Статус | Документ |
 |---|---|---|---|---|
-| **F-001** | Анализ несоответствий | обязательно | 🆕 новая | [MD](features/F-001-mismatch-analysis.md) / [PDF](features/F-001-mismatch-analysis.pdf) |
-| **F-002** | Сводка и новая документация через обсуждение | обязательно | 🆕 новая | [MD](features/F-002-summary-and-discussion.md) / [PDF](features/F-002-summary-and-discussion.pdf) |
-| **F-003** | Модель для правок | позже | 🆕 новая | [MD](features/F-003-edit-model.md) / [PDF](features/F-003-edit-model.pdf) |
-| **F-004** | Новый интерфейс | обязательно | 🔧 в работе | [MD](features/F-004-new-interface.md) / [PDF](features/F-004-new-interface.pdf) |
-| **F-005** | Тестовый и обычный режим | обязательно | 🔧 в работе | [MD](features/F-005-test-mode.md) / [PDF](features/F-005-test-mode.pdf) |
-| **F-006** | Слои проекта определяет агент | обязательно | 🆕 новая | [MD](features/F-006-agent-layers.md) / [PDF](features/F-006-agent-layers.pdf) |
+| **F-001** | Анализ несоответствий | обязательно | ✅ готова | [MD](features/F-001-mismatch-analysis.md) / [PDF](features/F-001-mismatch-analysis.pdf) |
+| **F-002** | Сводка и новая документация через обсуждение | обязательно | ✅ готова | [MD](features/F-002-summary-and-discussion.md) / [PDF](features/F-002-summary-and-discussion.pdf) |
+| **F-003** | Модель для правок | позже | ✅ готова | [MD](features/F-003-edit-model.md) / [PDF](features/F-003-edit-model.pdf) |
+| **F-004** | Новый интерфейс | обязательно | ✅ готова | [MD](features/F-004-new-interface.md) / [PDF](features/F-004-new-interface.pdf) |
+| **F-005** | Тестовый и обычный режим | обязательно | ✅ готова | [MD](features/F-005-test-mode.md) / [PDF](features/F-005-test-mode.pdf) |
+| **F-006** | Слои проекта определяет агент | обязательно | ✅ готова | [MD](features/F-006-agent-layers.md) / [PDF](features/F-006-agent-layers.pdf) |
 
 **Общие требования** — платформа, язык, конфиденциальность, что вне рамок, термины — действуют для всех заявок: [MD](project.md) / [PDF](project.pdf).
 
