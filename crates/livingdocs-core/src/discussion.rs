@@ -773,7 +773,8 @@ pub(crate) const SUMMARY_TASK: &str = "Составь сводку о состо
 
 pub(crate) const NO_ANALYSIS: &str = "Анализа несоответствий ещё не было: отчёта о несоответствиях в проекте \
                            нет. В разделе «Что расходится» так и скажи и посоветуй нажать \
-                           «Сверка».";
+                           «Сверка». В разделе «Что дальше» не советуй исправлять расхождения, \
+                           которых сверка ещё не нашла: первым шагом назови «Сверка».";
 
 /// The materials a summary stands on, in the form tried on the live notebook: the report as
 /// people read it, every secret-looking line cut out, since the web version shows the materials.
