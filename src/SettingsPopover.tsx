@@ -136,16 +136,33 @@ function ModeSettings({
   );
 }
 
-/** The test project's folder and its reset, after «Вы точно уверены?»; held while something runs. */
-function TestProjectFolder({
+/**
+ * The open project as a card: its name, the mode it is open in, its folder and, on the right, how to open another. In
+ * the normal mode that is the system picker; in the test mode it is an own folder, which takes the app to the normal
+ * mode, and the test project's reset, after «Вы точно уверены?». Both hold while something runs, and the change of
+ * folder also while the settings are written or the test project is reset. `problem` is why the last pick or change of
+ * mode did not go through.
+ */
+function FolderCard({
+  test,
   root,
   running,
+  saving,
+  problem,
+  onPickFolder,
+  onOpenOwnFolder,
   onReset,
 }: {
+  test: boolean;
   root: string;
   running: string | null;
+  saving: boolean;
+  problem: string | null;
+  onPickFolder: () => void;
+  onOpenOwnFolder: () => void;
   onReset: () => Promise<void>;
 }) {
+  const nameId = useId();
   const [asking, setAsking] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -163,18 +180,47 @@ function TestProjectFolder({
     }
   }
 
+  const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+  const name = test ? "Тестовый проект" : folder || "Папка не выбрана";
+  const about = test
+    ? "Открыт встроенный тестовый проект — ничего не уходит наружу. Свои проекты открываются в обычном режиме."
+    : root === ""
+      ? "Выберите папку проекта, чтобы начать."
+      : "Проект синхронизируется с блокнотом Gemini Notebook.";
+  const pick = test ? "Открыть свою папку…" : root === "" ? "Открыть папку…" : "Открыть другую папку…";
+  const held = running !== null;
+
   return (
-    <section className="settings-section">
-      <p className="settings-project-name">Тестовый проект</p>
-      {root !== "" && <p className="settings-path">{root}</p>}
-      <p className="settings-sub">В тестовом режиме открыт только он. Свои проекты — в обычном режиме.</p>
-      <button type="button" className="button-quiet" disabled={running !== null || resetting} onClick={() => setAsking(true)}>
-        Сбросить тестовый проект
-      </button>
-      {running !== null && <p className="settings-sub">{running} — сбросить можно после неё</p>}
-      {failure && (
-        <p role="alert" className="error">
-          {failure}
+    <section aria-labelledby={nameId} className={`folder-card${test ? " folder-card--test" : ""}`}>
+      <span aria-hidden="true" className="folder-card-icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+      </span>
+      <div className="folder-card-text">
+        <p className="folder-card-title">
+          <span id={nameId} className="settings-project-name">
+            {name}
+          </span>
+          <span className="folder-card-mode">{test ? "тестовый режим" : "обычный режим"}</span>
+        </p>
+        {root !== "" && <p className="settings-path">{root}</p>}
+      </div>
+      <div className="folder-card-actions">
+        <button type="button" className="button-primary" disabled={held || saving || resetting} onClick={test ? onOpenOwnFolder : onPickFolder}>
+          {pick}
+        </button>
+        {test && (
+          <button type="button" className="button-quiet" disabled={held || resetting} onClick={() => setAsking(true)}>
+            Сбросить тестовый проект
+          </button>
+        )}
+      </div>
+      <p className="settings-sub folder-card-note">{about}</p>
+      {held && <p className="settings-sub folder-card-note">{running} — сменить папку можно после неё</p>}
+      {(failure ?? problem) && (
+        <p role="alert" className="error folder-card-note">
+          {failure ?? problem}
         </p>
       )}
       {asking && (
@@ -380,6 +426,7 @@ export function SettingsPopover({
   accounts,
   root,
   onPickFolder,
+  onOpenOwnFolder = () => {},
   pickError = null,
   onChatsChanged,
   onChatDeleted,
@@ -400,6 +447,8 @@ export function SettingsPopover({
   accounts: Accounts | null;
   root: string;
   onPickFolder: () => void;
+  /** The test mode's way to an own folder: the system picker first, the normal mode once a folder is picked. */
+  onOpenOwnFolder?: () => void;
   pickError?: string | null;
   onChatsChanged: () => void;
   onChatDeleted: (id: string) => void;
@@ -465,7 +514,6 @@ export function SettingsPopover({
     };
   }, []);
 
-  const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
   const tabId = (name: SettingsTab) => `${ids}-tab-${name}`;
   const panelId = `${ids}-panel`;
 
@@ -559,24 +607,25 @@ export function SettingsPopover({
             </section>
           )}
 
-          {tab === "folder" && settings?.mode === "test" && (
-            <TestProjectFolder root={root} running={running} onReset={onResetTestProject} />
-          )}
-
-          {tab === "folder" && settings?.mode !== "test" && (
-            <section className="settings-section">
-              <p className="settings-project-name">{folder || "Папка не выбрана"}</p>
-              {root !== "" && <p className="settings-path">{root}</p>}
-              <button type="button" className="button-quiet" onClick={onPickFolder}>
-                Открыть другую папку…
-              </button>
-              {pickError && (
-                <p role="alert" className="error">
-                  {pickError}
-                </p>
-              )}
-            </section>
-          )}
+          {tab === "folder" &&
+            (settings ? (
+              <FolderCard
+                test={settings.mode === "test"}
+                root={root}
+                running={running}
+                saving={saving}
+                problem={pickError ?? settingsError}
+                onPickFolder={onPickFolder}
+                onOpenOwnFolder={onOpenOwnFolder}
+                onReset={onResetTestProject}
+              />
+            ) : settingsError ? (
+              <p role="alert" className="error">
+                {settingsError}
+              </p>
+            ) : (
+              <p className="settings-loading">Загрузка настроек…</p>
+            ))}
 
           {tab === "layers" &&
             (root.trim() !== "" ? (

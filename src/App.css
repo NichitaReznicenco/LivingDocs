@@ -1404,7 +1404,7 @@ body {
 /* The profile's settings: a modal window, the sections' menu on the left and the chosen section on the right. */
 .modal.settings {
   flex-direction: row;
-  width: min(640px, 100%);
+  width: min(720px, 100%);
   height: min(480px, calc(100vh - 32px));
   overflow: hidden;
   border-radius: 16px;
@@ -1574,6 +1574,82 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* The open project in «Папка»: icon, name with its mode, folder and a line on it; how to change it on the right. */
+.folder-card {
+  --folder-tint: var(--ok);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 14px;
+  max-width: 760px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.folder-card--test {
+  --folder-tint: var(--warn);
+}
+
+.folder-card-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--folder-tint) 12%, transparent);
+  color: var(--folder-tint);
+}
+
+.folder-card-text {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.folder-card-text .settings-path {
+  margin: 0;
+}
+
+.folder-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+}
+
+.folder-card-mode {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--folder-tint) 12%, transparent);
+  color: var(--folder-tint);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.folder-card-actions {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.folder-card-actions button {
+  min-height: 40px;
+}
+
+.folder-card-note {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 .settings .provider-settings {
