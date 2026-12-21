@@ -1,9 +1,9 @@
-# NNN: Правки, черновик и вкладка документа как в IDE
+# 097: Правки, черновик и вкладка документа как в IDE
 
 - **Status:** done — c6701f5 на ветке `feat/ide-diff-and-decisions`
 - **Type:** AFK
 - **Spec:** ../specs/ide-style-view.md
-- **Blocked by:** NNN-ide-file-view.md
+- **Blocked by:** 096-ide-file-view.md
 - **Touches:** core/document_file, core/edits, core/discussion_draft, tauri/commands, ui/api, ui/diff-view (новый), ui/EditsModal, ui/DraftModal, ui/DocumentTab, ui/SummaryDrawer, ui/documentSections, ui/MarkdownText (удаляется)
 - **Triage:** ready-for-agent
 

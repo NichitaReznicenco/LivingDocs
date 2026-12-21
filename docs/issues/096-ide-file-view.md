@@ -1,4 +1,4 @@
-# NNN: Окно файла как в IDE
+# 096: Окно файла как в IDE
 
 - **Status:** done — 04a5f59 на ветке `feat/ide-file-view`
 - **Type:** AFK

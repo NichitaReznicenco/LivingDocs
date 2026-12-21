@@ -1,6 +1,6 @@
 # Бриф: Файлы и правки как в IDE (F-007)
 
-- **Status:** sliced — NNN-ide-file-view.md, NNN-ide-diff-and-decisions.md
+- **Status:** done — 096-ide-file-view.md, 097-ide-diff-and-decisions.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-007 — REQ-028…032, ACC-18…21
