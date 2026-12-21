@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { errorMessage, openCreated } from "./api";
 import { ActionIcon } from "./ActionTile";
-import { MarkdownText } from "./MarkdownText";
+import { MarkdownView } from "./markdown";
 
 /** What a fresh read of the feed says of a summary whose file could not be read: still listed, or gone. */
 export type SummaryVerdict = "listed" | "missing";
@@ -103,7 +103,7 @@ export function SummaryDrawer({
             {verdict === "missing" ? MISSING : shown.message}
           </p>
         )}
-        {shown.state === "shown" && <MarkdownText text={shown.text} />}
+        {shown.state === "shown" && <MarkdownView text={shown.text} />}
       </div>
       <footer className="summary-drawer-foot">
         {chat === null ? (

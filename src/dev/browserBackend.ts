@@ -17,6 +17,7 @@ import type {
   DocumentDraft,
   DocumentSource,
   DocumentView,
+  EditOutcome,
   EditProposal,
   EditsWritten,
   FeedFolder,
@@ -418,12 +419,117 @@ function demoDiff(before: string, after: string): DiffBlock[] {
   let end = 0;
   while (end < old.length - start && end < now.length - start && old[old.length - 1 - end] === now[now.length - 1 - end]) end++;
   const blocks: DiffBlock[] = [
-    { kind: "unchanged", lines: old.slice(0, start) },
-    { kind: "removed", lines: old.slice(start, old.length - end) },
-    { kind: "added", lines: now.slice(start, now.length - end) },
-    { kind: "unchanged", lines: old.slice(old.length - end) },
+    { kind: "unchanged", old_start: 1, new_start: 1, lines: old.slice(0, start) },
+    { kind: "removed", old_start: start + 1, new_start: start + 1, lines: old.slice(start, old.length - end) },
+    { kind: "added", old_start: old.length - end + 1, new_start: start + 1, lines: now.slice(start, now.length - end) },
+    { kind: "unchanged", old_start: old.length - end + 1, new_start: now.length - end + 1, lines: old.slice(old.length - end) },
   ];
   return blocks.filter((block) => block.lines.length > 0);
+}
+
+/** The edits the browser mode proposes: one of the client's brief, one of code, one overlapping the first, one stale. */
+const DEMO_PROPOSAL: EditProposal = {
+  edits: [
+    {
+      number: 1,
+      path: "docs/client/features/F-002-regular-guest-discount.md",
+      layer: "client",
+      old_text: "| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа |",
+      new_text:
+        "| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа и не суммируется с акциями |",
+      rationale: "Уточнили, что скидка не суммируется с акциями",
+      remark: 4,
+      diff: [
+        { kind: "unchanged", old_start: 18, new_start: 18, lines: ["| ID | Требование |", "|---|---|"] },
+        {
+          kind: "removed",
+          old_start: 20,
+          new_start: 20,
+          lines: ["| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа |"],
+        },
+        {
+          kind: "added",
+          old_start: 21,
+          new_start: 20,
+          lines: [
+            "| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа и не суммируется с акциями |",
+          ],
+        },
+        { kind: "unchanged", old_start: 21, new_start: 21, lines: ["| **REQ-005** | Постоянный гость получает скидку 10% на весь заказ |"] },
+      ],
+      overlaps: [3],
+      state: "fit",
+    },
+    {
+      number: 2,
+      path: "src/discount.rs",
+      layer: "code",
+      old_text: "    if orders >= REGULAR_AFTER {",
+      new_text: "    if orders >= REGULAR_AFTER && !total.has_promo() {",
+      rationale: "Скидку не даём, если в заказе уже есть акция",
+      remark: 4,
+      diff: [
+        { kind: "unchanged", old_start: 6, new_start: 6, lines: ["", "pub fn discount(orders: u32, total: Money) -> Money {"] },
+        { kind: "removed", old_start: 8, new_start: 8, lines: ["    if orders >= REGULAR_AFTER {"] },
+        { kind: "added", old_start: 9, new_start: 8, lines: ["    if orders >= REGULAR_AFTER && !total.has_promo() {"] },
+        { kind: "unchanged", old_start: 9, new_start: 9, lines: ["        total.percent(DISCOUNT_PERCENT)", "    } else {"] },
+      ],
+      overlaps: [],
+      state: "fit",
+    },
+    {
+      number: 3,
+      path: "docs/client/features/F-002-regular-guest-discount.md",
+      layer: "client",
+      old_text: "скидка действует с шестого заказа |",
+      new_text: "скидка действует с шестого заказа, кроме акций |",
+      rationale: "Другой вариант той же договорённости",
+      remark: 5,
+      diff: [
+        {
+          kind: "removed",
+          old_start: 20,
+          new_start: 20,
+          lines: ["| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа |"],
+        },
+        {
+          kind: "added",
+          old_start: 21,
+          new_start: 20,
+          lines: ["| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа, кроме акций |"],
+        },
+      ],
+      overlaps: [1],
+      state: "fit",
+    },
+    {
+      number: 4,
+      path: "README.md",
+      layer: "tech_docs",
+      old_text: "Скидка 15%.",
+      new_text: "Скидка 10%.",
+      rationale: "В заявке скидка 10%",
+      remark: 3,
+      diff: [
+        { kind: "removed", old_start: 1, new_start: 1, lines: ["Скидка 15%."] },
+        { kind: "added", old_start: 2, new_start: 1, lines: ["Скидка 10%."] },
+      ],
+      overlaps: [],
+      state: "stale",
+      reason: "прежнего фрагмента нет в файле — файл изменился или модель ошиблась",
+    },
+  ],
+  file_hashes: {},
+  warnings: [],
+};
+
+/** What became of each edit in the browser mode, where nothing is written: accepted ones count as written. */
+function demoOutcomes(proposal: EditProposal, accepted: number[], rejected: number[]): EditOutcome[] {
+  return proposal.edits.map((edit): EditOutcome => {
+    if (edit.state !== "fit") return { number: edit.number, outcome: "dropped", reason: edit.reason };
+    if (accepted.includes(edit.number)) return { number: edit.number, outcome: "written" };
+    return { number: edit.number, outcome: rejected.includes(edit.number) ? "rejected" : "undecided" };
+  });
 }
 
 /** A thing made in the project as the browser backend keeps it: `made` is its time as a number, for the order. */
@@ -774,7 +880,7 @@ export function installBrowserBackend(params: URLSearchParams) {
           path: String(path),
           text,
           base_hash: null,
-          diff: [{ kind: "added", lines: text.trimEnd().split("\n") }],
+          diff: [{ kind: "added", old_start: 1, new_start: 1, lines: text.trimEnd().split("\n") }],
           warnings: [],
         };
         finishedDrafts.set(chatKey(root, chat), draft);
@@ -788,15 +894,18 @@ export function installBrowserBackend(params: URLSearchParams) {
       made(root, { kind: "document", path, chat: String(chat), deletable: true, size: MADE_SIZE.document });
       return null;
     },
-    write_edits: ({ root, chat, proposal }): EditsWritten => {
-      const summary = "Правки не внесены: в демонстрации их нет.";
-      keep(root, chat, { kind: "edits", text: summary, citations: [], at: now() });
-      return {
-        edits: [],
-        counts: { proposed: (proposal as EditProposal).edits.length, written: 0, rejected: 0, dropped: 0 },
-        summary,
-        warnings: [],
+    write_edits: ({ root, chat, proposal, accepted, rejected }): EditsWritten => {
+      const edits = demoOutcomes(proposal as EditProposal, accepted as number[], rejected as number[]);
+      const count = (outcome: string) => edits.filter((edit) => edit.outcome === outcome).length;
+      const counts = {
+        proposed: edits.length,
+        written: count("written"),
+        rejected: count("rejected"),
+        dropped: count("dropped"),
       };
+      const summary = `Итог правок: предложено ${counts.proposed}, записано ${counts.written}, отклонено ${counts.rejected}, отпало ${counts.dropped}. В демонстрации файлы не меняются.`;
+      keep(root, chat, { kind: "edits", text: summary, citations: [], at: now() });
+      return { edits, counts, summary, warnings: [] };
     },
     latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),
@@ -804,12 +913,12 @@ export function installBrowserBackend(params: URLSearchParams) {
     discussion_step: ({ root }) => discussionSteps.get(String(root)) ?? null,
     propose_edits: async (): Promise<EditProposal> => {
       await pause(1200);
-      return { edits: [], file_hashes: {}, warnings: [] };
+      return DEMO_PROPOSAL;
     },
     propose_task_edits: async ({ root, chat, task }): Promise<EditProposal> => {
       keep(root, chat, { kind: "task", text: String(task).trim(), citations: [], at: now() });
       await pause(1200);
-      return { edits: [], file_hashes: {}, warnings: [] };
+      return DEMO_PROPOSAL;
     },
     cancel_edits: () => null,
     cancel_creation: ({ root, kind }) => {

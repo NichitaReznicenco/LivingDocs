@@ -64,7 +64,8 @@ export function creationOrder(placeholders) {
   return order;
 }
 
-const BLOCKED_BY_LINE = /^\**Blocked by:\**(.*)$/m;
+/** The line as a ticket's head writes it, plain or bold, alone or as an item of a list (`- **Blocked by:** …`). */
+const BLOCKED_BY_LINE = /^(?:[-*+][ \t]+)?\**Blocked by:\**(.*)$/m;
 
 /** Placeholders named in a ticket's `Blocked by:` line; numbered tickets there need no waiting. */
 export function blockersIn(text, width) {

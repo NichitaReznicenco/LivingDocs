@@ -9,9 +9,9 @@ import {
   projectFeed,
   saveDocument,
 } from "./api";
+import { DiffView } from "./diffView";
 import { DEEPEST_SECTION, Section, editedSections, sectionsOf } from "./documentSections";
-import { lineCount } from "./DraftModal";
-import { MarkdownText, headingsOf } from "./MarkdownText";
+import { MarkdownView, headingsOf } from "./markdown";
 
 type Loaded = { state: "loading" } | { state: "shown"; source: DocumentSource } | { state: "failed"; message: string };
 /** «edit» is the whole file in one field, «Править весь файл»; a section is edited in its place in the view. */
@@ -26,7 +26,6 @@ const MODES: [Mode, string][] = [
   ["changes", "Изменения"],
 ];
 
-const INLINE_MARKS = /\*\*|`/g;
 const MISSING = "Файл не найден";
 const INTRO = "Вступление";
 /** The line breaks a section ends with stay out of its field, so text typed at its end never runs into the next heading. */
@@ -36,7 +35,6 @@ const FIELD_MIN_ROWS = 3;
 /** The pause after typing before the changes are counted again. */
 const CHANGES_PAUSE_MS = 400;
 
-const plain = (heading: string) => heading.replace(INLINE_MARKS, "");
 const isBlank = (text: string) => text.trim() === "";
 
 /**
@@ -68,7 +66,7 @@ function SectionViews({
         const start = offset + section.start;
         const intro = section.heading === null && start === 0;
         const editable = section.heading !== null || (intro && !isBlank(section.text));
-        const title = section.heading === null ? INTRO : plain(section.heading.text);
+        const title = section.heading === null ? INTRO : section.heading.text;
         return (
           <div key={start} id={intro ? introId : undefined} className={intro ? "doc-section doc-section--intro" : "doc-section"}>
             {editable && (
@@ -81,38 +79,11 @@ function SectionViews({
                 Правка
               </button>
             )}
-            <MarkdownText text={section.text} headingId={(index) => headingId(first + index)} />
+            <MarkdownView text={section.text} headingId={(index) => headingId(first + index)} />
           </div>
         );
       })}
     </>
-  );
-}
-
-/** What changes against the file on disk: what stays folded, each line added or removed with its sign. */
-function ChangesView({ blocks }: { blocks: DiffBlock[] }) {
-  return (
-    <div className="doc-changes">
-      {blocks.map((block, index) =>
-        block.kind === "unchanged" ? (
-          <details key={index} className="doc-diff-same">
-            <summary>без изменений · {lineCount(block.lines.length)}</summary>
-            <pre>{block.lines.join("\n")}</pre>
-          </details>
-        ) : (
-          <section key={index} aria-label={block.kind === "added" ? "Добавлено" : "Удалено"} className={`doc-diff doc-diff--${block.kind}`}>
-            {block.lines.map((line, lineIndex) => (
-              <div key={lineIndex} className="doc-diff-line">
-                <span aria-hidden="true" className="doc-diff-sign">
-                  {block.kind === "added" ? "+" : "−"}
-                </span>
-                {line}
-              </div>
-            ))}
-          </section>
-        ),
-      )}
-    </div>
   );
 }
 
@@ -396,7 +367,7 @@ export function DocumentTab({
               className={`doc-outline-item doc-outline-item--${heading.level}`}
               onClick={() => goToHeading(index)}
             >
-              {plain(heading.text)}
+              {heading.text}
               {headingEdited[index] && EDITED_MARK}
             </button>
           ))}
@@ -513,7 +484,7 @@ export function DocumentTab({
             ) : changes === null || changes.text !== shownText ? (
               <p className="modal-note">Считаю разницу…</p>
             ) : (
-              <ChangesView blocks={changes.blocks} />
+              <DiffView blocks={changes.blocks} path={path} />
             )}
           </div>
         )}

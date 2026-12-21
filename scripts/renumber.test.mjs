@@ -171,6 +171,12 @@ describe("blockersIn", () => {
     assert.deepEqual(blockersIn(text, 3), ["NNN-client-docs-package.md", "NNN-ask-limited-to-sources.md"]);
   });
 
+  test("reads the line as a ticket's head lists it, a bold item of a list", () => {
+    const text = "# NNN: Правки\n\n- **Status:** todo\n- **Blocked by:** NNN-ide-file-view.md\n";
+
+    assert.deepEqual(blockersIn(text, 3), ["NNN-ide-file-view.md"]);
+  });
+
   test("a dash means nothing blocks the ticket", () => {
     assert.deepEqual(blockersIn("Status: todo\nBlocked by: —\n", 3), []);
   });

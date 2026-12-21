@@ -55,9 +55,14 @@ describe("DocumentTab", () => {
       const calls = mockWindow({
         document_source: ({ path }) => view(path as string),
         document_changes: () => [
-          { kind: "unchanged", lines: ["# Решение", "", "Берём Rust.", "", "## Контекст", "", "Нужна скорость.", "", "## Итог", ""] },
-          { kind: "removed", lines: ["Ядро на Rust."] },
-          { kind: "added", lines: ["Ядро на Go."] },
+          {
+            kind: "unchanged",
+            old_start: 1,
+            new_start: 1,
+            lines: ["# Решение", "", "Берём Rust.", "", "## Контекст", "", "Нужна скорость.", "", "## Итог", ""],
+          },
+          { kind: "removed", old_start: 11, new_start: 11, lines: ["Ядро на Rust."] },
+          { kind: "added", old_start: 12, new_start: 11, lines: ["Ядро на Go."] },
         ],
       });
       const user = userEvent.setup();
@@ -73,8 +78,13 @@ describe("DocumentTab", () => {
       await user.type(field, TEXT.replace("Ядро на Rust.", "Ядро на Go."));
       await user.click(await screen.findByRole("radio", { name: "Изменения · +1 −1" }));
 
-      expect(within(screen.getByRole("region", { name: "Удалено" })).getByText("Ядро на Rust.")).toBeInTheDocument();
-      expect(within(screen.getByRole("region", { name: "Добавлено" })).getByText("Ядро на Go.")).toBeInTheDocument();
+      const row = (name: string) =>
+        Array.from(screen.getByRole("region", { name }).querySelectorAll(".diff-row"), (line) =>
+          Array.from(line.children, (cell) => cell.textContent),
+        );
+      expect(row("Удалено")).toEqual([["11", "", "−", "Ядро на Rust."]]);
+      expect(row("Добавлено")).toEqual([["", "11", "+", "Ядро на Go."]]);
+      expect(screen.getByText("без изменений · 10 строк").closest("details")).not.toHaveAttribute("open");
       const counted = callsOf(calls, "document_changes");
       expect(counted[counted.length - 1]).toEqual({
         root: ROOT,
@@ -200,6 +210,41 @@ describe("DocumentTab", () => {
     await user.click(within(outline).getByRole("button", { name: "Итог" }));
 
     expect(scrolled).toEqual([screen.getByRole("heading", { name: "Итог" })]);
+  });
+
+  it("lays out the document as the file window does: tasks with checkboxes, nested lists, links that lead nowhere (С5)", async () => {
+    const brief = [
+      "# F-001",
+      "",
+      "Источник — [письмо заказчика](../originals/brief.md).",
+      "",
+      "- Шаги",
+      "  - Бариста вводит имя",
+      "",
+      "## Готово, когда",
+      "",
+      "- [x] ACC-01. Скидка с шестого заказа",
+      "- [ ] ACC-02. Новый гость без скидки",
+    ].join("\n");
+    mockWindow({ document_source: ({ path }) => ({ ...view(path as string), text: brief }) });
+    const user = userEvent.setup();
+    render(<DocumentTab root={ROOT} path="docs/client/F-001.md" />);
+    await screen.findByRole("navigation", { name: "Оглавление" });
+
+    const [done, open] = screen.getAllByRole("checkbox");
+    expect(done).toBeChecked();
+    expect(open).not.toBeChecked();
+    expect(screen.getByText("ACC-02. Новый гость без скидки")).toBeInTheDocument();
+    expect(screen.getByText("Бариста вводит имя").closest("ul")?.parentElement?.closest("ul")).not.toBeNull();
+    const link = screen.getByRole("link", { name: "письмо заказчика" });
+    expect(link).toHaveAttribute("title", "../originals/brief.md");
+    const clicked = new MouseEvent("click", { bubbles: true, cancelable: true });
+    link.dispatchEvent(clicked);
+    expect(clicked.defaultPrevented).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Правка раздела «Готово, когда»" }));
+    expect(screen.getByRole("textbox", { name: "Раздел «Готово, когда»" })).toHaveValue(
+      "## Готово, когда\n\n- [x] ACC-01. Скидка с шестого заказа\n- [ ] ACC-02. Новый гость без скидки",
+    );
   });
 
   it("keeps a code block line by line, its `#` lines out of the outline, and lays out a table and a quote", async () => {
