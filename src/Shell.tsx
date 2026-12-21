@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Dispatch, MutableRefObject, SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import {
@@ -240,8 +240,9 @@ function useSettings() {
     };
   }, []);
 
-  async function save(next: Settings) {
-    if (savingNow.current || settings === null) return;
+  /** True once the backend has kept `next`; a write refused or not started (one runs already) is false. */
+  async function save(next: Settings): Promise<boolean> {
+    if (savingNow.current || settings === null) return false;
     const blocks = next.mode !== settings.mode || next.notebooklm_path !== settings.notebooklm_path;
     savingNow.current = true;
     setError(null);
@@ -250,8 +251,10 @@ function useSettings() {
     try {
       await saveSettings(next);
       setSettings(next);
+      return true;
     } catch (failure) {
       setError(errorMessage(failure));
+      return false;
     } finally {
       savingNow.current = false;
       setSaving(false);
@@ -264,9 +267,10 @@ function useSettings() {
 
 /**
  * The project the mode brings: the test mode opens the test project by itself (its failure kept for «Повторить»);
- * leaving it closes the project; the normal mode starts with the folder the app runs from, as before.
+ * leaving it closes the project, or opens `nextRoot` when an own folder was picked to leave it for; the normal mode
+ * starts with the folder the app runs from, as before.
  */
-function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<string>>) {
+function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<string>>, nextRoot: MutableRefObject<string | null>) {
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const shownMode = useRef<Mode | null>(null);
@@ -287,7 +291,8 @@ function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<stri
           if (!cancelled) setFailure(errorMessage(error));
         });
     } else if (before === "test") {
-      setRoot("");
+      setRoot(nextRoot.current ?? "");
+      nextRoot.current = null;
     } else if (before === null) {
       defaultProjectRoot()
         .then((found) => {
@@ -625,7 +630,12 @@ export function Shell() {
   const { settings, error: settingsError, saving, blocking, save } = useSettings();
   const mode = settings?.mode ?? null;
   const provider = mode === null ? null : providerOf(mode);
-  const testProject = useTestProject(mode, setRoot);
+  /** The own folder picked in the test mode's «Папка», opened once the normal mode is on. */
+  const ownFolder = useRef<string | null>(null);
+  /** The settings and their writer as of the last render, for an own folder picked after a dialog and a question. */
+  const latestSettings = useRef({ settings, save });
+  latestSettings.current = { settings, save };
+  const testProject = useTestProject(mode, setRoot, ownFolder);
   const visibleTheme = useVisibleTheme(settings?.theme ?? null);
   const notebook = useConsent(root, provider, NOTEBOOK_CONSENT);
   const editModel = useConsent(root, provider, EDIT_MODEL_CONSENT);
@@ -847,6 +857,31 @@ export function Shell() {
     } catch (failure) {
       setPickError(errorMessage(failure));
     }
+  }
+
+  /**
+   * The test mode's way to an own folder: the system picker first, so closing it changes nothing; a folder picked takes
+   * the app to the normal mode, which opens it. Edits not saved are asked about first, as for any change of mode.
+   */
+  async function openOwnFolder() {
+    setPickError(null);
+    let picked: string | null;
+    try {
+      picked = await pickFolder();
+    } catch (failure) {
+      setPickError(errorMessage(failure));
+      return;
+    }
+    if (!picked) return;
+    const folder = picked;
+    leaveProject(() => {
+      const { settings: current, save: write } = latestSettings.current;
+      if (current === null || current.mode !== "test") return;
+      ownFolder.current = folder;
+      void write({ ...current, mode: "normal" }).then((kept) => {
+        if (!kept && ownFolder.current === folder) ownFolder.current = null;
+      });
+    });
   }
 
   const askEditModelConsent = useCallback(
@@ -1283,6 +1318,7 @@ export function Shell() {
           accounts={foundAccounts}
           root={root}
           onPickFolder={() => void pickProjectFolder()}
+          onOpenOwnFolder={() => void openOwnFolder()}
           pickError={pickError}
           onChatsChanged={chats.bump}
           onChatDeleted={chatDeleted}

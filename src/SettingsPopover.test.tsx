@@ -214,21 +214,82 @@ describe("SettingsPopover", () => {
       mockWindow({ chats: () => [] });
     });
 
-    it("shows the folder and opens another through the system picker", async () => {
+    it("shows the open project as a card of the normal mode and opens another through the system picker (С1)", async () => {
       const { props, user, dialog } = renderPopover({ tab: "folder" });
 
-      expect(within(dialog).getByText("D:\\LivingDocs")).toBeInTheDocument();
-      await user.click(within(dialog).getByRole("button", { name: "Открыть другую папку…" }));
+      const card = within(dialog).getByRole("region", { name: "LivingDocs" });
+      expect(within(card).getByText("обычный режим")).toBeInTheDocument();
+      expect(within(card).getByText("D:\\LivingDocs")).toBeInTheDocument();
+      await user.click(within(card).getByRole("button", { name: "Открыть другую папку…" }));
 
       expect(props.onPickFolder).toHaveBeenCalledTimes(1);
     });
 
-    it("in the test mode shows the test project, without another folder to open", () => {
-      const { dialog } = renderPopover({ tab: "folder", settings: TEST, root: "C:\\data\\test-project" });
+    it("offers to open a folder when none is open (С1б)", async () => {
+      const { props, user, dialog } = renderPopover({ tab: "folder", root: "" });
 
-      expect(within(dialog).getByText("Тестовый проект")).toBeInTheDocument();
-      expect(within(dialog).getByText("C:\\data\\test-project")).toBeInTheDocument();
-      expect(within(dialog).queryByRole("button", { name: "Открыть другую папку…" })).not.toBeInTheDocument();
+      const card = within(dialog).getByRole("region", { name: "Папка не выбрана" });
+      expect(within(card).queryByText(/^[A-Z]:\\/)).not.toBeInTheDocument();
+      await user.click(within(card).getByRole("button", { name: "Открыть папку…" }));
+
+      expect(props.onPickFolder).toHaveBeenCalledTimes(1);
+    });
+
+    it("in the test mode says the test project is open and leads to an own folder (С2)", async () => {
+      const onOpenOwnFolder = vi.fn();
+      const { props, user, dialog } = renderPopover({ tab: "folder", settings: TEST, root: "C:\\data\\test-project", onOpenOwnFolder });
+
+      const card = within(dialog).getByRole("region", { name: "Тестовый проект" });
+      expect(within(card).getByText("тестовый режим")).toBeInTheDocument();
+      expect(within(card).getByText("C:\\data\\test-project")).toBeInTheDocument();
+      expect(within(card).getByText(/ничего не уходит наружу/)).toBeInTheDocument();
+      expect(within(card).queryByRole("button", { name: "Открыть другую папку…" })).not.toBeInTheDocument();
+      await user.click(within(card).getByRole("button", { name: "Открыть свою папку…" }));
+
+      expect(onOpenOwnFolder).toHaveBeenCalledTimes(1);
+      expect(props.onPickFolder).not.toHaveBeenCalled();
+      expect(props.onSave).not.toHaveBeenCalled();
+    });
+
+    it("says on the card why the mode was not changed for an own folder", () => {
+      const { dialog } = renderPopover({ tab: "folder", settings: TEST, settingsError: "Внутренняя ошибка: настройки не сохранены" });
+
+      const card = within(dialog).getByRole("region", { name: "Тестовый проект" });
+      expect(within(card).getByRole("alert")).toHaveTextContent("Внутренняя ошибка: настройки не сохранены");
+    });
+
+    it("holds the change of folder while the settings are written", () => {
+      const { dialog } = renderPopover({ tab: "folder", settings: TEST, saving: true });
+
+      expect(within(dialog).getByRole("button", { name: "Открыть свою папку…" })).toBeDisabled();
+    });
+
+    it("holds the change of folder while the test project is reset", async () => {
+      const { user, dialog } = renderPopover({ tab: "folder", settings: TEST, onResetTestProject: () => new Promise<void>(() => {}) });
+
+      await user.click(within(dialog).getByRole("button", { name: "Сбросить тестовый проект" }));
+      await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+      expect(within(dialog).getByRole("button", { name: "Открыть свою папку…" })).toBeDisabled();
+    });
+
+    it("shows no card, so no mode and no folder to open, until the settings are read", () => {
+      const { dialog } = renderPopover({ tab: "folder", settings: null });
+
+      expect(within(dialog).queryByRole("region")).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: /папку/ })).not.toBeInTheDocument();
+      expect(within(dialog).getByText("Загрузка настроек…")).toBeInTheDocument();
+    });
+
+    it("holds the change of folder while something runs, in either mode (С2б)", () => {
+      const { dialog, rendered } = renderPopover({ tab: "folder", settings: TEST, running: "Генерируется медиа" });
+
+      expect(within(dialog).getByRole("button", { name: "Открыть свою папку…" })).toBeDisabled();
+      expect(within(dialog).getByText("Генерируется медиа — сменить папку можно после неё")).toBeInTheDocument();
+      rendered.unmount();
+
+      const normal = renderPopover({ tab: "folder", running: "Синхронизация" });
+      expect(within(normal.dialog).getByRole("button", { name: "Открыть другую папку…" })).toBeDisabled();
     });
 
     it("resets the test project only after «Вы точно уверены?»", async () => {

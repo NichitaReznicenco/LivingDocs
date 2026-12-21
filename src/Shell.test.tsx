@@ -1935,6 +1935,36 @@ describe("Shell", () => {
         expect(within(center()).queryByRole("tablist")).not.toBeInTheDocument();
       });
 
+      it("asks the same before an own folder opens from the test mode: «Отмена» keeps both, «Не сохранять» goes on (С2в)", async () => {
+        const calls = mockWindow({
+          project_feed: () => [DECISION],
+          document_source: ({ path }) => decisionView(path as string),
+          "plugin:dialog|open": () => "D:\\Other",
+        });
+        const { user } = await renderShell();
+        const question = () => within(center()).queryByRole("group", { name: "Несохранённые правки" });
+        const openOwnFolder = async () => {
+          const settings = await openSettings(user);
+          await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+          await user.click(within(settings).getByRole("button", { name: "Открыть свою папку…" }));
+        };
+        await editDecision(user, " Ещё.");
+
+        await openOwnFolder();
+        expect(await within(center()).findByRole("group", { name: "Несохранённые правки" })).toHaveTextContent(
+          "В decision.md есть несохранённые правки",
+        );
+        await user.click(within(question()!).getByRole("button", { name: "Отмена" }));
+        expect(decisionTab()).toHaveTextContent("decision.md ●");
+        expect(callsOf(calls, "save_settings")).toEqual([]);
+
+        await openOwnFolder();
+        await user.click(within(await within(center()).findByRole("group", { name: "Несохранённые правки" })).getByRole("button", { name: "Не сохранять" }));
+
+        await waitFor(() => expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, mode: "normal" } }]));
+        await waitFor(() => expect(callsOf(calls, "open_project")).toContainEqual({ root: "D:\\Other" }));
+      });
+
       it("asks the same before another folder is picked with edits, and opens it only once let go", async () => {
         const calls = mockWindow({
           get_settings: () => REAL_SETTINGS,
@@ -2294,6 +2324,36 @@ describe("Shell", () => {
       await waitFor(() => expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, mode: "normal" } }]));
       expect(await screen.findByRole("button", { name: "Открыть папку проекта…" })).toBeInTheDocument();
       expect(screen.queryByRole("dialog", { name: /Разрешить отправлять проект/ })).not.toBeInTheDocument();
+      expect(callsOf(calls, "open_project").every((call) => (call as { root: string }).root === PROJECT)).toBe(true);
+    });
+
+    it("opens an own folder from the test mode: the picker first, then the normal mode with the picked project (С2)", async () => {
+      const calls = mockWindow({ "plugin:dialog|open": () => "D:\\Other" });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Открыть свою папку…" }));
+
+      await waitFor(() => expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, mode: "normal" } }]));
+      const order = calls.map((call) => call.cmd).filter((cmd) => cmd === "plugin:dialog|open" || cmd === "save_settings");
+      expect(order).toEqual(["plugin:dialog|open", "save_settings"]);
+      await waitFor(() => expect(callsOf(calls, "open_project")).toContainEqual({ root: "D:\\Other" }));
+      expect(await within(settings).findByRole("region", { name: "Other" })).toHaveTextContent("обычный режим");
+      expect(screen.queryByRole("button", { name: "Открыть папку проекта…" })).not.toBeInTheDocument();
+    });
+
+    it("stays in the test mode with the test project when the picker is closed with nothing picked (С2а)", async () => {
+      const calls = mockWindow({ "plugin:dialog|open": () => null });
+      const { user } = await renderShell();
+      const settings = await openSettings(user);
+      await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+
+      await user.click(within(settings).getByRole("button", { name: "Открыть свою папку…" }));
+
+      await waitFor(() => expect(callsOf(calls, "plugin:dialog|open")).toHaveLength(1));
+      expect(callsOf(calls, "save_settings")).toEqual([]);
+      expect(within(settings).getByRole("region", { name: "Тестовый проект" })).toHaveTextContent("тестовый режим");
       expect(callsOf(calls, "open_project").every((call) => (call as { root: string }).root === PROJECT)).toBe(true);
     });
 
