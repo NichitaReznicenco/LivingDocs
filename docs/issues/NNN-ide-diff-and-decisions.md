@@ -1,7 +1,6 @@
 # NNN: Правки, черновик и вкладка документа как в IDE
 
-- **Status:** in progress
-- **Claimed by:** feat/ide-diff-and-decisions
+- **Status:** done — c6701f5 на ветке `feat/ide-diff-and-decisions`
 - **Type:** AFK
 - **Spec:** ../specs/ide-style-view.md
 - **Blocked by:** NNN-ide-file-view.md
