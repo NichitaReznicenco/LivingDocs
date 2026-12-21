@@ -3978,7 +3978,7 @@ mod tests {
         assert_eq!(edits[0]["remark"], 1);
         assert_eq!(
             edits[0]["diff"][0],
-            json!({ "kind": "removed", "lines": ["# Ядро на Rust"] })
+            json!({ "kind": "removed", "old_start": 1, "new_start": 1, "lines": ["# Ядро на Rust"] })
         );
         assert!(edits[0]["rationale"].is_string(), "{proposal}");
         assert_eq!(edits[1]["state"], "fit");
@@ -5968,7 +5968,7 @@ mod tests {
         );
         assert_eq!(
             shown["diff"][0],
-            json!({ "kind": "removed", "lines": ["# Решение", "Старый текст."] })
+            json!({ "kind": "removed", "old_start": 1, "new_start": 1, "lines": ["# Решение", "Старый текст."] })
         );
         assert_eq!(shown["diff"][1]["kind"], "added");
         state

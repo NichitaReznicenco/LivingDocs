@@ -1200,51 +1200,8 @@ body {
   color: var(--fg2);
 }
 
-.doc-changes {
-  max-width: 860px;
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.doc-diff-same {
-  margin: 6px 0;
-  color: var(--fg3);
-}
-
-.doc-diff-same summary {
-  cursor: pointer;
-}
-
-.doc-diff-same pre {
-  margin: 4px 0 0;
-  white-space: pre-wrap;
-}
-
-.doc-diff {
-  margin: 2px 0;
-  border-radius: 6px;
-}
-
-.doc-diff-line {
-  padding: 1px 10px;
-  white-space: pre-wrap;
-}
-
-.doc-diff--added {
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-  color: var(--ok);
-}
-
-.doc-diff--removed {
-  background: color-mix(in srgb, var(--bad) 12%, transparent);
-  color: var(--bad);
-}
-
-.doc-diff-sign {
-  display: inline-block;
-  width: 18px;
-  font-weight: 700;
+.doc-text > .diff {
+  max-width: 960px;
 }
 
 .unsaved-bar {
@@ -3462,45 +3419,99 @@ button.tree-open:hover {
 }
 
 .draft-diff {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   white-space: normal;
 }
 
-.diff-block pre {
-  margin: 0;
+/*
+ * A diff in one column, as an editor's inline diff: per line the number before, the number after, the sign and the
+ * highlighted text; removed lines red, added green, the words a line changes a shade stronger.
+ */
+.diff {
+  --diff-del: color-mix(in srgb, var(--bad) 11%, transparent);
+  --diff-del-word: color-mix(in srgb, var(--bad) 30%, transparent);
+  --diff-add: color-mix(in srgb, var(--ok) 12%, transparent);
+  --diff-add-word: color-mix(in srgb, var(--ok) 32%, transparent);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 44px 44px 22px minmax(0, 1fr);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: inherit;
 }
 
-.diff-block {
-  padding: 4px 10px;
-  border-left: 3px solid var(--border);
+.diff--plain .diff-row {
+  grid-template-columns: 22px minmax(0, 1fr);
 }
 
-.diff-unchanged summary {
-  color: var(--muted);
-  font-size: 13px;
+.diff-num,
+.diff-sign {
+  color: var(--fg3);
+  user-select: none;
+}
+
+.diff-num {
+  padding-right: 8px;
+  text-align: right;
+}
+
+.diff-sign {
+  text-align: center;
+}
+
+.diff-code {
+  padding-right: 10px;
+}
+
+.diff-row--removed {
+  background: var(--diff-del);
+}
+
+.diff-row--added {
+  background: var(--diff-add);
+}
+
+.diff-row--removed .diff-sign {
+  color: var(--bad);
+}
+
+.diff-row--added .diff-sign {
+  color: var(--ok);
+}
+
+.diff del,
+.diff ins {
+  border-radius: 3px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.diff del {
+  background: var(--diff-del-word);
+}
+
+.diff ins {
+  background: var(--diff-add-word);
+}
+
+.diff-fold > summary {
+  padding: 2px 12px;
+  background: var(--hover);
+  color: var(--fg2);
+  font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
   cursor: pointer;
 }
 
-.diff-removed {
-  border-left-color: var(--bad);
-  background: color-mix(in srgb, var(--bad) 10%, transparent);
-}
-
-.diff-added {
-  border-left-color: var(--ok);
-  background: color-mix(in srgb, var(--ok) 10%, transparent);
-}
-
-.diff-label {
-  margin: 0 0 2px;
-  color: var(--muted);
-  font-size: 11px;
-  text-transform: uppercase;
+:root[data-theme="dark"] .diff span[style] {
+  color: var(--shiki-dark) !important;
 }
 
 .chat-mark {
@@ -3550,15 +3561,27 @@ button.tree-open:hover {
   gap: 16px;
 }
 
+/* An edit: the stripe on its left tells the decision, green accepted, red rejected; a rejected one fades. */
 .edit {
-  padding-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 14px 12px;
   border-bottom: 1px solid var(--border);
+  border-left: 4px solid transparent;
+  transition: border-color 0.15s;
 }
 
-.edit .modal-text {
-  flex: none;
-  padding: 6px 0;
-  overflow: visible;
+.edit--accepted {
+  border-left-color: var(--ok);
+}
+
+.edit--rejected {
+  border-left-color: var(--bad);
+}
+
+.edit--rejected .diff {
+  opacity: 0.45;
 }
 
 .edit-head {
@@ -3579,41 +3602,108 @@ button.tree-open:hover {
 }
 
 .edit-problem {
-  margin: 4px 0 0;
+  margin: 0;
 }
 
-.edit-stale .diff-block,
-.edit-refused .diff-block,
-.edit-blocked .diff-block,
-.edit-blocked .edit-choice {
+.edit-stale .diff,
+.edit-refused .diff,
+.edit-blocked .diff {
   opacity: 0.6;
+}
+
+/* Under the diff: why the edit, and on the right its decision or, after the write, what became of it. */
+.edit-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--hover);
 }
 
 .edit-rationale {
   margin: 0;
-  color: var(--muted);
+  color: var(--fg2);
   font-size: 13px;
 }
 
-.edit-choice {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-top: 8px;
-  font-size: 13px;
+.edit-decision {
+  display: grid;
+  grid-template-columns: repeat(2, 140px);
+  gap: 8px;
 }
 
-.edit-choice label {
+.edit-decide {
+  --decide: var(--ok);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1.5px solid color-mix(in srgb, var(--decide) 55%, transparent);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--decide);
+  font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.edit-decide--rejected {
+  --decide: var(--bad);
+}
+
+.edit-decide:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--decide) 8%, var(--surface));
+}
+
+.edit-decide[aria-pressed="true"] {
+  border-color: var(--decide);
+  background: var(--decide);
+  color: var(--surface);
+}
+
+.edit-decide:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.edit-decide-sign {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--decide) 14%, var(--surface));
+  font-size: 12px;
+}
+
+.edit-decide[aria-pressed="true"] .edit-decide-sign {
+  background: color-mix(in srgb, var(--surface) 25%, transparent);
+}
+
+.edits-head {
+  align-items: center;
+}
+
+.edits-tally {
+  margin: 0;
+  color: var(--fg2);
+  font-size: 13px;
 }
 
 .edit-outcome {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .edit-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .edit-outcome-written {

@@ -8,10 +8,48 @@ import { unified } from "unified";
 export type Mark = { start: number; end: number };
 
 const parser = unified().use(remarkParse).use(remarkGfm);
+/** Trees of the texts parsed last: a document tab lays out, outlines and cuts the same text many times a keystroke. */
+const parsed = new Map<string, Root>();
+const KEPT_TREES = 64;
 
 /** The file's Markdown (CommonMark and GFM) as a tree whose nodes know where they stand in `text`. */
 export function parseMarkdown(text: string): Root {
-  return parser.parse(text);
+  const kept = parsed.get(text);
+  if (kept !== undefined) return kept;
+  const tree = parser.parse(text);
+  if (parsed.size >= KEPT_TREES) parsed.delete(parsed.keys().next().value as string);
+  parsed.set(text, tree);
+  return tree;
+}
+
+/** A heading of the file as an outline lists it: its Markdown level, its visible text, its 0-based line. */
+export type Heading = { level: number; text: string; line: number };
+
+/** The visible text of a node, its markup dropped. */
+function plainText(node: Nodes): string {
+  if ("value" in node && typeof node.value === "string" && node.type !== "html") return node.value;
+  return "children" in node ? (node.children as Nodes[]).map(plainText).join("") : "";
+}
+
+/**
+ * Whether `node` heads a part of the file in its outline: a `#` heading standing at the top of the file, not in a quote,
+ * a list or a code block, so it starts a line where a section can be cut. An underlined line is none: YAML front matter
+ * between `---` reads as one.
+ */
+function outlined(node: Nodes, text: string): node is HeadingNode {
+  const start = startOf(node);
+  return node.type === "heading" && start !== undefined && text[start] === "#";
+}
+
+type HeadingNode = Extract<Nodes, { type: "heading" }>;
+
+/** The file's headings in order, those `outlined`. */
+export function headingsOf(text: string): Heading[] {
+  return parseMarkdown(text).children.flatMap((node) =>
+    outlined(node, text)
+      ? [{ level: node.depth, text: plainText(node), line: (node.position?.start.line ?? 1) - 1 }]
+      : [],
+  );
 }
 
 /** The file's top heading sits under the window's own title. */
@@ -26,7 +64,7 @@ const ALERT_TITLES: Record<string, string> = {
   caution: "Осторожно",
 };
 
-type Context = { text: string; marks: Mark[]; hideBefore: number; tight?: boolean };
+type Context = { text: string; marks: Mark[]; hideBefore: number; tight?: boolean; ids?: Map<Nodes, string> };
 
 const startOf = (node: Nodes) => node.position?.start.offset;
 const endOf = (node: Nodes) => node.position?.end.offset;
@@ -128,7 +166,7 @@ function render(node: Nodes, context: Context): ReactNode {
     }
     case "heading": {
       const Tag = `h${Math.min(node.depth + HEADING_SHIFT, DEEPEST_HEADING)}` as "h3";
-      return <Tag>{children(node, context)}</Tag>;
+      return <Tag id={context.ids?.get(node)}>{children(node, context)}</Tag>;
     }
     case "text": {
       const to = endOf(node);
@@ -269,8 +307,24 @@ function keepWindow(event: MouseEvent) {
 /**
  * A Markdown file laid out from React elements only, so the file's text can never inject markup: its raw HTML is shown
  * as text. `marks` are ranges of `text` lit as `<mark>`, piece by piece across inline markup, so only visible text is lit.
+ * `headingId` names the n-th heading, in the order of `headingsOf`, so an outline can lead to it.
  */
-export function MarkdownView({ text, marks = [] }: { text: string; marks?: Mark[] }) {
+export function MarkdownView({
+  text,
+  marks = [],
+  headingId,
+}: {
+  text: string;
+  marks?: Mark[];
+  headingId?: (index: number) => string;
+}) {
   const sorted = [...marks].sort((a, b) => a.start - b.start);
-  return <div className="markdown md-view">{render(parseMarkdown(text), { text, marks: sorted, hideBefore: -1 })}</div>;
+  const tree = parseMarkdown(text);
+  const ids =
+    headingId === undefined
+      ? undefined
+      : new Map(
+          tree.children.filter((node) => outlined(node, text)).map((node, index) => [node as Nodes, headingId(index)]),
+        );
+  return <div className="markdown md-view">{render(tree, { text, marks: sorted, hideBefore: -1, ids })}</div>;
 }

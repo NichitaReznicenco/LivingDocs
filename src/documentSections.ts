@@ -1,4 +1,4 @@
-import { headingsOf } from "./MarkdownText";
+import { headingsOf } from "./markdown";
 
 /** A piece of a document as it lies in the file: a heading `#`–`###` and the text up to the next such heading. */
 export type Section = {

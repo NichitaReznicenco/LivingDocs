@@ -1358,6 +1358,8 @@ const DRAFT: DocumentDraft = {
   diff: [
     {
       kind: "added",
+      old_start: 1,
+      new_start: 1,
       lines: ["# Решение", "", "Обсуждение хранит приложение.", "", "## Источники", "", "- [1] `CONTEXT.md:4-4` — техническая документация"],
     },
   ],
@@ -1371,10 +1373,10 @@ const UPDATE: DocumentDraft = {
   text: "# F-002\n\nСводка и обсуждение.\nДокумент обновляется по итогам.\nДифф перед записью.\n\nКонец.\n",
   base_hash: "a".repeat(64),
   diff: [
-    { kind: "unchanged", lines: ["# F-002", "", "Сводка и обсуждение."] },
-    { kind: "removed", lines: ["Документ пишется по итогам."] },
-    { kind: "added", lines: ["Документ обновляется по итогам.", "Дифф перед записью."] },
-    { kind: "unchanged", lines: ["", "Конец."] },
+    { kind: "unchanged", old_start: 1, new_start: 1, lines: ["# F-002", "", "Сводка и обсуждение."] },
+    { kind: "removed", old_start: 4, new_start: 4, lines: ["Документ пишется по итогам."] },
+    { kind: "added", old_start: 5, new_start: 4, lines: ["Документ обновляется по итогам.", "Дифф перед записью."] },
+    { kind: "unchanged", old_start: 5, new_start: 6, lines: ["", "Конец."] },
   ],
   warnings: [TWIN_WARNING],
 };
@@ -1412,7 +1414,9 @@ describe("ChatPanel document from the discussion", () => {
     release(DRAFT);
 
     const dialog = await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
-    expect(within(dialog).getByText(/## Источники/)).toHaveTextContent("- [1] `CONTEXT.md:4-4` — техническая документация");
+    const added = within(dialog).getByRole("region", { name: "Добавлено" });
+    expect(added).toHaveTextContent("## Источники");
+    expect(added).toHaveTextContent("- [1] `CONTEXT.md:4-4` — техническая документация");
     expect(within(dialog).getByText(DRAFT.warnings[0])).toBeInTheDocument();
     expect(screen.queryByText("Блокнот пишет документ…")).not.toBeInTheDocument();
   });
@@ -1581,10 +1585,10 @@ describe("ChatPanel document from the discussion", () => {
     const dialog = await screen.findByRole("dialog", { name: `Черновик: ${UPDATE_PATH}` });
     expect(within(dialog).getByText("обновление документа")).toBeInTheDocument();
     expect(within(dialog).getByText(TWIN_WARNING)).toBeInTheDocument();
-    expect(within(dialog).getByRole("region", { name: "было" })).toHaveTextContent("Документ пишется по итогам.");
-    expect(within(dialog).getByRole("region", { name: "стало" })).toHaveTextContent(
-      "Документ обновляется по итогам. Дифф перед записью.",
-    );
+    expect(within(dialog).getByRole("region", { name: "Удалено" })).toHaveTextContent("Документ пишется по итогам.");
+    const added = within(dialog).getByRole("region", { name: "Добавлено" });
+    expect(added).toHaveTextContent("Документ обновляется по итогам.");
+    expect(added).toHaveTextContent("Дифф перед записью.");
     const folded = within(dialog).getByText("без изменений · 3 строки").closest("details");
     expect(folded).not.toHaveAttribute("open");
     expect(within(dialog).getByText("без изменений · 2 строки")).toBeInTheDocument();
@@ -2141,9 +2145,9 @@ const PROPOSAL: EditProposal = {
       rationale: "Договорились, что черновик пишется по тексту с диска",
       remark: 2,
       diff: [
-        { kind: "unchanged", lines: ["Обсуждение хранит приложение."] },
-        { kind: "removed", lines: ["Черновик пишет блокнот."] },
-        { kind: "added", lines: ["Черновик пишет блокнот по тексту с диска."] },
+        { kind: "unchanged", old_start: 3, new_start: 3, lines: ["Обсуждение хранит приложение."] },
+        { kind: "removed", old_start: 4, new_start: 4, lines: ["Черновик пишет блокнот."] },
+        { kind: "added", old_start: 5, new_start: 4, lines: ["Черновик пишет блокнот по тексту с диска."] },
       ],
       overlaps: [],
       state: "fit",
@@ -2157,8 +2161,8 @@ const PROPOSAL: EditProposal = {
       rationale: "Договорились заменить старый фрагмент",
       remark: 4,
       diff: [
-        { kind: "removed", lines: ["Фрагмент, которого в файле уже нет."] },
-        { kind: "added", lines: ["Новый текст."] },
+        { kind: "removed", old_start: 1, new_start: 1, lines: ["Фрагмент, которого в файле уже нет."] },
+        { kind: "added", old_start: 2, new_start: 1, lines: ["Новый текст."] },
       ],
       overlaps: [],
       state: "stale",
@@ -2173,8 +2177,8 @@ const PROPOSAL: EditProposal = {
       rationale: "Договорились поправить бриф",
       remark: 4,
       diff: [
-        { kind: "removed", lines: ["Исходный текст заказчика."] },
-        { kind: "added", lines: ["Исправленный текст заказчика."] },
+        { kind: "removed", old_start: 1, new_start: 1, lines: ["Исходный текст заказчика."] },
+        { kind: "added", old_start: 2, new_start: 1, lines: ["Исправленный текст заказчика."] },
       ],
       overlaps: [],
       state: "refused",
@@ -2363,8 +2367,8 @@ describe("ChatPanel edits from the discussion", () => {
     const [fit, stale, refused] = within(dialog).getAllByRole("listitem");
     expect(within(fit).getByText("docs/specs/store.md")).toBeInTheDocument();
     expect(within(fit).getByText("техническая документация")).toBeInTheDocument();
-    expect(within(fit).getByRole("region", { name: "было" })).toHaveTextContent("Черновик пишет блокнот.");
-    expect(within(fit).getByRole("region", { name: "стало" })).toHaveTextContent("Черновик пишет блокнот по тексту с диска.");
+    expect(within(fit).getByRole("region", { name: "Удалено" })).toHaveTextContent("Черновик пишет блокнот.");
+    expect(within(fit).getByRole("region", { name: "Добавлено" })).toHaveTextContent("Черновик пишет блокнот по тексту с диска.");
     expect(within(fit).getByText(/Договорились, что черновик/)).toHaveTextContent(
       "Договорились, что черновик пишется по тексту с диска · реплика 2",
     );
@@ -2477,8 +2481,8 @@ const SECOND_FIT: EditProposal["edits"][number] = {
   rationale: "Договорились писать документ после подтверждения",
   remark: 4,
   diff: [
-    { kind: "removed", lines: ["REQ-001. Документ пишется по итогам обсуждения."] },
-    { kind: "added", lines: ["REQ-001. Документ пишется после подтверждения."] },
+    { kind: "removed", old_start: 3, new_start: 3, lines: ["REQ-001. Документ пишется по итогам обсуждения."] },
+    { kind: "added", old_start: 4, new_start: 3, lines: ["REQ-001. Документ пишется после подтверждения."] },
   ],
   overlaps: [],
   state: "fit",
@@ -2493,8 +2497,8 @@ const ALTERNATIVE: EditProposal["edits"][number] = {
   rationale: "Другой вариант той же договорённости",
   remark: 2,
   diff: [
-    { kind: "removed", lines: ["Черновик пишет блокнот."] },
-    { kind: "added", lines: ["Черновик пишет ядро."] },
+    { kind: "removed", old_start: 4, new_start: 4, lines: ["Черновик пишет блокнот."] },
+    { kind: "added", old_start: 5, new_start: 4, lines: ["Черновик пишет ядро."] },
   ],
   overlaps: [1],
   state: "fit",
@@ -2516,7 +2520,9 @@ const WRITTEN: EditsWritten = {
 };
 const writeAcceptedButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Записать принятые" });
 const choiceOf = (dialog: HTMLElement, number: number) =>
-  within(dialog).getByRole("radiogroup", { name: `Решение по правке ${number}` });
+  within(dialog).getByRole("group", { name: `Решение по правке ${number}` });
+/** An edit's decision button by its label: «Принять» / «Отклонить», «Принята» / «Отклонена» once pressed. */
+const decide = (dialog: HTMLElement, number: number, name: string) => within(choiceOf(dialog, number)).getByRole("button", { name });
 
 async function openEdits(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByText("Кто выбрал Rust?");
@@ -2532,13 +2538,11 @@ describe("ChatPanel accepting and writing edits", () => {
     const dialog = await openEdits(user);
 
     for (const number of [1, 4]) {
-      const choice = choiceOf(dialog, number);
-      expect(within(choice).getByRole("radio", { name: "Не решено" })).toBeChecked();
-      expect(within(choice).getByRole("radio", { name: "Принять" })).not.toBeChecked();
-      expect(within(choice).getByRole("radio", { name: "Отклонить" })).not.toBeChecked();
+      expect(decide(dialog, number, "Принять")).toHaveAttribute("aria-pressed", "false");
+      expect(decide(dialog, number, "Отклонить")).toHaveAttribute("aria-pressed", "false");
     }
-    expect(within(dialog).queryByRole("radiogroup", { name: "Решение по правке 2" })).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("radiogroup", { name: "Решение по правке 3" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("group", { name: "Решение по правке 2" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("group", { name: "Решение по правке 3" })).not.toBeInTheDocument();
   });
 
   it("keeps «Записать принятые» off until an edit is accepted", async () => {
@@ -2547,11 +2551,11 @@ describe("ChatPanel accepting and writing edits", () => {
     const dialog = await openEdits(user);
 
     expect(writeAcceptedButton(dialog)).toBeDisabled();
-    await user.click(within(choiceOf(dialog, 4)).getByRole("radio", { name: "Отклонить" }));
+    await user.click(decide(dialog, 4, "Отклонить"));
     expect(writeAcceptedButton(dialog)).toBeDisabled();
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 1, "Принять"));
     expect(writeAcceptedButton(dialog)).toBeEnabled();
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Не решено" }));
+    await user.click(decide(dialog, 1, "Принята"));
     expect(writeAcceptedButton(dialog)).toBeDisabled();
   });
 
@@ -2559,26 +2563,26 @@ describe("ChatPanel accepting and writing edits", () => {
     const calls = mockCommands({ discussion: () => kept, propose_edits: () => WITH_OVERLAP, write_edits: () => WRITTEN });
     const user = renderPanel();
     const dialog = await openEdits(user);
-    const radios = (number: number) => within(choiceOf(dialog, number)).getAllByRole("radio");
+    const buttons = (number: number) => within(choiceOf(dialog, number)).getAllByRole("button");
     const item = (number: number) => within(dialog).getAllByRole("listitem")[number - 1];
     expect(within(dialog).queryByText(/^Пересекается с правк/)).not.toBeInTheDocument();
-    await user.click(within(choiceOf(dialog, 5)).getByRole("radio", { name: "Отклонить" }));
+    await user.click(decide(dialog, 5, "Отклонить"));
 
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 1, "Принять"));
 
-    for (const radio of radios(5)) expect(radio).toBeDisabled();
-    expect(within(choiceOf(dialog, 5)).getByRole("radio", { name: "Отклонить" })).toBeChecked();
+    for (const button of buttons(5)) expect(button).toBeDisabled();
+    expect(decide(dialog, 5, "Отклонена")).toHaveAttribute("aria-pressed", "true");
     expect(within(item(5)).getByText("Пересекается с правкой 1")).toBeInTheDocument();
-    for (const radio of [...radios(1), ...radios(4)]) expect(radio).toBeEnabled();
+    for (const button of [...buttons(1), ...buttons(4)]) expect(button).toBeEnabled();
 
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Не решено" }));
+    await user.click(decide(dialog, 1, "Принята"));
 
-    for (const radio of radios(5)) expect(radio).toBeEnabled();
+    for (const button of buttons(5)) expect(button).toBeEnabled();
     expect(within(dialog).queryByText(/^Пересекается с правк/)).not.toBeInTheDocument();
 
-    await user.click(within(choiceOf(dialog, 5)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 5, "Принять"));
 
-    for (const radio of radios(1)) expect(radio).toBeDisabled();
+    for (const button of buttons(1)) expect(button).toBeDisabled();
     expect(within(item(1)).getByText("Пересекается с правкой 5")).toBeInTheDocument();
     await user.click(writeAcceptedButton(dialog));
     expect(calls).toContainEqual({
@@ -2598,8 +2602,8 @@ describe("ChatPanel accepting and writing edits", () => {
     const user = userEvent.setup();
     render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onDocumentWritten={written} />);
     const dialog = await openEdits(user);
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
-    await user.click(within(choiceOf(dialog, 4)).getByRole("radio", { name: "Отклонить" }));
+    await user.click(decide(dialog, 1, "Принять"));
+    await user.click(decide(dialog, 4, "Отклонить"));
 
     await user.click(writeAcceptedButton(dialog));
 
@@ -2619,7 +2623,7 @@ describe("ChatPanel accepting and writing edits", () => {
     expect(within(third).getByText(/^Отпала:/)).toBeInTheDocument();
     expect(within(fourth).getByText("Отклонена")).toBeInTheDocument();
     expect(within(dialog).getByText(WRITTEN.warnings[0])).toBeInTheDocument();
-    expect(within(dialog).queryByRole("radiogroup")).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("group", { name: /^Решение по правке/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Записать принятые" })).not.toBeInTheDocument();
     expect(written).toHaveBeenCalledTimes(1);
 
@@ -2639,8 +2643,8 @@ describe("ChatPanel accepting and writing edits", () => {
       rationale: "Договорились, что ядро возвращает код",
       remark: 2,
       diff: [
-        { kind: "removed", lines: ["pub fn core() {}"] },
-        { kind: "added", lines: ["pub fn core() -> u8 { 0 }"] },
+        { kind: "removed", old_start: 1, new_start: 1, lines: ["pub fn core() {}"] },
+        { kind: "added", old_start: 2, new_start: 1, lines: ["pub fn core() -> u8 { 0 }"] },
       ],
       overlaps: [],
       state: "fit",
@@ -2664,7 +2668,7 @@ describe("ChatPanel accepting and writing edits", () => {
     expect(within(item).getByText("src/lib.rs")).toBeInTheDocument();
     expect(within(item).getByText("код")).toBeInTheDocument();
 
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 1, "Принять"));
     await user.click(writeAcceptedButton(dialog));
 
     expect(await within(dialog).findByText(summary)).toBeInTheDocument();
@@ -2678,7 +2682,7 @@ describe("ChatPanel accepting and writing edits", () => {
     });
     const user = renderPanel();
     const dialog = await openEdits(user);
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 1, "Принять"));
 
     await user.click(writeAcceptedButton(dialog));
 
@@ -2690,7 +2694,7 @@ describe("ChatPanel accepting and writing edits", () => {
     const calls = mockCommands({ discussion: () => kept, propose_edits: () => TO_DECIDE });
     const user = renderPanel();
     const dialog = await openEdits(user);
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 1, "Принять"));
 
     await user.click(within(dialog).getByRole("button", { name: "Закрыть" }));
 
@@ -2713,12 +2717,12 @@ describe("ChatPanel accepting and writing edits", () => {
     });
     const user = renderPanel();
     const dialog = await openEdits(user);
-    await user.click(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" }));
+    await user.click(decide(dialog, 1, "Принять"));
 
     await user.click(writeAcceptedButton(dialog));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(damaged.message);
-    expect(within(choiceOf(dialog, 1)).getByRole("radio", { name: "Принять" })).toBeChecked();
+    expect(decide(dialog, 1, "Принята")).toHaveAttribute("aria-pressed", "true");
     expect(writeAcceptedButton(dialog)).toBeEnabled();
   });
 

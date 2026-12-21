@@ -451,9 +451,12 @@ fn a_secret_in_the_document_does_not_reach_the_notebook_and_is_warned_of() {
     );
 }
 
-fn block(kind: DiffKind, lines: &[&str]) -> DiffBlock {
+/// A block whose first line is `old_start` of the text before and `new_start` of the one after.
+fn block(kind: DiffKind, (old_start, new_start): (usize, usize), lines: &[&str]) -> DiffBlock {
     DiffBlock {
         kind,
+        old_start,
+        new_start,
         lines: lines.iter().map(|line| line.to_string()).collect(),
     }
 }
@@ -463,11 +466,13 @@ fn store_diff() -> Vec<DiffBlock> {
     vec![
         block(
             DiffKind::Unchanged,
+            (1, 1),
             &["# Хранилище", "", "Обсуждение хранит приложение."],
         ),
-        block(DiffKind::Removed, &["Черновик пишет блокнот."]),
+        block(DiffKind::Removed, (4, 4), &["Черновик пишет блокнот."]),
         block(
             DiffKind::Added,
+            (5, 4),
             &[
                 "Черновик пишет блокнот по тексту с диска.",
                 "Дифф считает ядро.",
@@ -475,6 +480,7 @@ fn store_diff() -> Vec<DiffBlock> {
         ),
         block(
             DiffKind::Unchanged,
+            (5, 6),
             &["", "## Запись", "", "Файл пишется атомарно."],
         ),
     ]
@@ -513,6 +519,7 @@ fn the_draft_of_a_new_document_is_all_added() {
         drafted(&project, &provider).diff,
         vec![block(
             DiffKind::Added,
+            (1, 1),
             &[
                 "# Решение",
                 "",

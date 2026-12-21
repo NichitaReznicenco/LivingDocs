@@ -19,6 +19,13 @@ describe("sectionsOf", () => {
     expect(sectionsOf(text).map((section) => section.start)).toEqual([0, 27, 51, 79]);
   });
 
+  it("cuts at no front matter or underlined line: only `#` headings head a section", () => {
+    const text = "---\nstatus: draft\n---\n\n# Решение\n\nБерём Rust.\nПодзаголовок\n---\nЕщё.\n";
+
+    expect(texts(text)).toEqual(["---\nstatus: draft\n---\n\n", "# Решение\n\nБерём Rust.\nПодзаголовок\n---\nЕщё.\n"]);
+    expect(headings(text)).toEqual([null, { level: 1, text: "Решение" }]);
+  });
+
   it("keeps headings #### and deeper inside the section", () => {
     expect(texts("### Шаги\n#### Первый\nа\n##### Мелкий\nб\n## Итог\nв")).toEqual(["### Шаги\n#### Первый\nа\n##### Мелкий\nб\n", "## Итог\nв"]);
   });

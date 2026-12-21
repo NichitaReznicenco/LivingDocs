@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Edit, EditOutcome, EditProposal, EditsWritten, errorMessage } from "./api";
-import { DiffView } from "./DraftModal";
+import { DiffView } from "./diffView";
 import { LAYER_NAMES } from "./kinds";
 
 const STATE_LABELS = { stale: "Устарела", refused: "Отброшена" } as const;
 const OUTCOME_LABELS = { written: "Записана", rejected: "Отклонена", undecided: "Без решения" } as const;
 
 type Choice = "accepted" | "rejected" | "undecided";
-const CHOICES: ReadonlyArray<readonly [Choice, string]> = [
-  ["accepted", "Принять"],
-  ["rejected", "Отклонить"],
-  ["undecided", "Не решено"],
+type Decision = Exclude<Choice, "undecided">;
+/** Each decision's button: its sign, its label, and the label once pressed. */
+const DECISIONS: ReadonlyArray<readonly [Decision, string, string, string]> = [
+  ["accepted", "✓", "Принять", "Принята"],
+  ["rejected", "✕", "Отклонить", "Отклонена"],
 ];
 
 function OutcomeView({ outcome }: { outcome: EditOutcome }) {
@@ -25,9 +26,10 @@ function overlapNote(numbers: number[]): string {
 }
 
 /**
- * One edit: its file and layer, its diff, why it was proposed and on which remark. Before the write a fit one offers
- * the choice, dimmed while an edit it overlaps is accepted, and a stale or refused one says why; after it, each says
- * what became of it.
+ * One edit: its file and layer, its diff, and under it a bar with why it was proposed and on which remark. Before the
+ * write a fit one's bar holds the pair «Принять / Отклонить», a pressed one pressed again taking the decision back, both
+ * off while an edit it overlaps is accepted; a stale or refused one says why. After the write the bar says what became
+ * of the edit.
  */
 function EditView({
   edit,
@@ -45,40 +47,48 @@ function EditView({
   outcome: EditOutcome | undefined;
 }) {
   const blocked = outcome === undefined && blockedBy.length > 0;
+  const decided = outcome === undefined && choice !== "undecided" ? ` edit--${choice}` : "";
   return (
-    <li className={`edit edit-${edit.state}${blocked ? " edit-blocked" : ""}`}>
+    <li className={`edit edit-${edit.state}${blocked ? " edit-blocked" : ""}${decided}`}>
       <p className="edit-head">
         <span className="edit-number">{edit.number}.</span> <span className="modal-path">{edit.path}</span>
         {edit.layer !== null && <span className="draft-badge">{LAYER_NAMES[edit.layer]}</span>}
       </p>
-      {outcome !== undefined && <OutcomeView outcome={outcome} />}
       {outcome === undefined && edit.state !== "fit" && (
         <p className="hint edit-problem">
           {STATE_LABELS[edit.state]}: {edit.reason}
         </p>
       )}
       {blocked && <p className="hint edit-problem">{overlapNote(blockedBy)}</p>}
-      <DiffView blocks={edit.diff} />
-      <p className="edit-rationale">
-        {edit.rationale} · реплика {edit.remark}
-      </p>
-      {outcome === undefined && edit.state === "fit" && (
-        <div role="radiogroup" aria-label={`Решение по правке ${edit.number}`} className="edit-choice">
-          {CHOICES.map(([value, label]) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name={`edit-${edit.number}`}
-                value={value}
-                checked={choice === value}
-                disabled={locked || blocked}
-                onChange={() => onChoose(value)}
-              />{" "}
-              {label}
-            </label>
-          ))}
-        </div>
-      )}
+      <DiffView blocks={edit.diff} path={edit.path} numbered={edit.state === "fit"} />
+      <div className="edit-bar">
+        <p className="edit-rationale">
+          {edit.rationale} · реплика {edit.remark}
+        </p>
+        {outcome !== undefined && <OutcomeView outcome={outcome} />}
+        {outcome === undefined && edit.state === "fit" && (
+          <div role="group" aria-label={`Решение по правке ${edit.number}`} className="edit-decision">
+            {DECISIONS.map(([value, sign, label, pressedLabel]) => {
+              const pressed = choice === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={pressed}
+                  className={`edit-decide edit-decide--${value}`}
+                  disabled={locked || blocked}
+                  onClick={() => onChoose(pressed ? "undecided" : value)}
+                >
+                  <span aria-hidden="true" className="edit-decide-sign">
+                    {sign}
+                  </span>
+                  {pressed ? pressedLabel : label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </li>
   );
 }
@@ -92,9 +102,27 @@ function chosen(choices: Record<number, Choice>, wanted: Choice): number[] {
 }
 
 /**
- * The edit model's edits over the window, with the warnings above them. Each fit edit is accepted, rejected or left
- * undecided, and one overlapping an accepted edit keeps its choice dimmed until that is undone; «Записать принятые» hands the choices to `onWrite` and then shows what became of every edit. «Закрыть»,
- * Esc and the backdrop close the list, except while it is written, and focus goes back where it was.
+ * The choices once every fit edit is accepted in order of its number, except one overlapping an edit accepted already,
+ * which keeps its choice.
+ */
+function acceptedAll(edits: Edit[], choices: Record<number, Choice>): Record<number, Choice> {
+  const next = { ...choices };
+  const accepted = new Set(chosen(choices, "accepted"));
+  for (const edit of [...edits].sort((a, b) => a.number - b.number)) {
+    if (edit.state !== "fit" || accepted.has(edit.number)) continue;
+    if (edit.overlaps.some((other) => accepted.has(other))) continue;
+    next[edit.number] = "accepted";
+    accepted.add(edit.number);
+  }
+  return next;
+}
+
+/**
+ * The edit model's edits over the window, with the warnings above them and the tally of the decisions in its head. Each
+ * fit edit is accepted, rejected or left undecided, one by one or all at once («Принять все»), and one overlapping an
+ * accepted edit keeps its choice off until that is undone; «Записать принятые» hands the choices to `onWrite` and then
+ * shows what became of every edit. «Закрыть», Esc and the backdrop close the list, except while it is written, and focus
+ * goes back where it was.
  */
 export function EditsModal({
   proposal,
@@ -134,6 +162,8 @@ export function EditsModal({
   }, []);
 
   const accepted = chosen(choices, "accepted");
+  const rejected = chosen(choices, "rejected");
+  const fit = proposal.edits.filter((edit) => edit.state === "fit").length;
   const outcomes = new Map(written?.edits.map((outcome) => [outcome.number, outcome]));
 
   async function writeAccepted() {
@@ -141,7 +171,7 @@ export function EditsModal({
     setWriting(true);
     setFailure(null);
     try {
-      setWritten(await onWrite(accepted, chosen(choices, "rejected")));
+      setWritten(await onWrite(accepted, rejected));
     } catch (error) {
       setFailure(errorMessage(error));
     } finally {
@@ -153,8 +183,25 @@ export function EditsModal({
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && close()}>
       <div role="dialog" aria-modal="true" aria-label="Предложенные правки" className="modal">
-        <header className="modal-head">
-          <p className="modal-path">Предложенные правки</p>
+        <header className="modal-head edits-head">
+          <div className="edits-titles">
+            <p className="modal-path">Предложенные правки</p>
+            {fit > 0 && (
+              <p className="edits-tally">
+                Принято {accepted.length} из {fit} · отклонено {rejected.length}
+              </p>
+            )}
+          </div>
+          {written === null && fit > 0 && (
+            <button
+              type="button"
+              className="button-quiet"
+              disabled={writing}
+              onClick={() => setChoices((current) => acceptedAll(proposal.edits, current))}
+            >
+              Принять все
+            </button>
+          )}
         </header>
         {warnings.map((warning) => (
           <p key={warning} className="hint draft-warning">
@@ -189,7 +236,7 @@ export function EditsModal({
           </p>
         )}
         <div className="draft-actions">
-          {written === null && proposal.edits.some((edit) => edit.state === "fit") && (
+          {written === null && fit > 0 && (
             <button type="button" disabled={writing || accepted.length === 0} onClick={() => void writeAccepted()}>
               {writing ? "Записываю…" : "Записать принятые"}
             </button>

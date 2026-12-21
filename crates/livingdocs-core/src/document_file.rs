@@ -13,10 +13,14 @@ use crate::package::hex_sha256;
 use crate::store_file::write_new;
 use crate::sync::SyncError;
 
-/// Consecutive lines, without their endings, that a new text keeps, drops or brings.
+/// Consecutive lines, without their endings, that a new text keeps, drops or brings. `old_start`
+/// and `new_start` are the numbers, from 1, of the block's first line in the text before and
+/// after; a block one text has no lines of names the line of that text it stands before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffBlock {
     pub kind: DiffKind,
+    pub old_start: usize,
+    pub new_start: usize,
     pub lines: Vec<String>,
 }
 
@@ -34,6 +38,7 @@ pub(crate) fn line_diff(before: &str, after: &str) -> Vec<DiffBlock> {
     let before: Vec<&str> = before.lines().collect();
     let after: Vec<&str> = after.lines().collect();
     let mut blocks: Vec<DiffBlock> = Vec::new();
+    let (mut old_line, mut new_line) = (1, 1);
     for change in TextDiff::from_slices(&before, &after).iter_all_changes() {
         let kind = match change.tag() {
             ChangeTag::Equal => DiffKind::Unchanged,
@@ -45,8 +50,16 @@ pub(crate) fn line_diff(before: &str, after: &str) -> Vec<DiffBlock> {
             Some(last) if last.kind == kind => last.lines.push(line),
             _ => blocks.push(DiffBlock {
                 kind,
+                old_start: old_line,
+                new_start: new_line,
                 lines: vec![line],
             }),
+        }
+        if kind != DiffKind::Added {
+            old_line += 1;
+        }
+        if kind != DiffKind::Removed {
+            new_line += 1;
         }
     }
     blocks

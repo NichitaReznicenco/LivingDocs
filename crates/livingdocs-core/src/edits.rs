@@ -906,6 +906,8 @@ fn small_diff(text: &str, old: &str, new: &str) -> Vec<DiffBlock> {
     if let Some(first) = blocks.first_mut().filter(|b| b.kind == DiffKind::Unchanged) {
         let cut = first.lines.len().saturating_sub(CONTEXT_LINES);
         first.lines.drain(..cut);
+        first.old_start += cut;
+        first.new_start += cut;
     }
     if let Some(last) = blocks.last_mut().filter(|b| b.kind == DiffKind::Unchanged) {
         last.lines.truncate(CONTEXT_LINES);

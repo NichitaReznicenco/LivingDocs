@@ -1,10 +1,22 @@
 import { CSSProperties, ReactNode } from "react";
+import type { ThemedToken } from "shiki/core";
 
 import { languageOf, useTokens } from "./highlight";
 import { Mark } from "./markdown";
 
 /** A run of a line's text at `offset` of the file, coloured when the highlighter gave it a style. */
-type Piece = { text: string; offset: number; style?: CSSProperties };
+export type Piece = { text: string; offset: number; style?: CSSProperties };
+
+/** A line's tokens as pieces, their offsets counted from `from` (a line's own start, for offsets within the line). */
+export function piecesOf(tokens: ThemedToken[], from = 0): Piece[] {
+  return tokens.map((token) => ({
+    text: token.content,
+    offset: token.offset - from,
+    style: (token.htmlStyle ?? (token.color ? { color: token.color } : undefined)) as CSSProperties | undefined,
+  }));
+}
+
+const asMark = (run: ReactNode[], first: number) => <mark key={`m${first}`}>{run}</mark>;
 
 /** Offsets of `text` once its CRLF line breaks are LF, as the lines and the highlighter count them. */
 function withoutCarriageReturns(text: string, marks: Mark[]): { text: string; marks: Mark[] } {
@@ -16,8 +28,12 @@ function withoutCarriageReturns(text: string, marks: Mark[]): { text: string; ma
   };
 }
 
-/** The pieces cut at the marks' edges, each run of marked ones wrapped in one `<mark>`. */
-function withMarks(pieces: Piece[], marks: Mark[]): ReactNode[] {
+/** The pieces cut at the marks' edges, each run of marked ones wrapped by `wrap`, in one `<mark>` unless told. */
+export function withMarks(
+  pieces: Piece[],
+  marks: Mark[],
+  wrap: (run: ReactNode[], first: number) => ReactNode = asMark,
+): ReactNode[] {
   const cut: (Piece & { marked: boolean })[] = [];
   for (const piece of pieces) {
     const end = piece.offset + piece.text.length;
@@ -55,7 +71,7 @@ function withMarks(pieces: Piece[], marks: Mark[]): ReactNode[] {
       run.push(shown(cut[index], index));
       index++;
     }
-    nodes.push(<mark key={`m${first}`}>{run}</mark>);
+    nodes.push(wrap(run, first));
   }
   return nodes;
 }
@@ -76,13 +92,7 @@ export function SourceView({ text, path, marks = [] }: { text: string; path: str
         const start = offset;
         offset += line.length + 1;
         const coloured = tokens !== null && tokens.length === lines.length ? tokens[index] : null;
-        const pieces: Piece[] = coloured
-          ? coloured.map((token) => ({
-              text: token.content,
-              offset: token.offset,
-              style: (token.htmlStyle ?? (token.color ? { color: token.color } : undefined)) as CSSProperties | undefined,
-            }))
-          : [{ text: line, offset: start }];
+        const pieces: Piece[] = coloured ? piecesOf(coloured) : [{ text: line, offset: start }];
         return (
           <div key={index} className="src-line" data-line={index + 1}>
             {withMarks(pieces, plain.marks)}

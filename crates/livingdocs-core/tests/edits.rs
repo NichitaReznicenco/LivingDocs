@@ -570,10 +570,14 @@ fn an_edit_of_a_packaged_code_file_is_fit_with_the_code_layer() {
         [
             DiffBlock {
                 kind: DiffKind::Removed,
+                old_start: 1,
+                new_start: 1,
                 lines: vec!["pub fn core() {}".to_string()],
             },
             DiffBlock {
                 kind: DiffKind::Added,
+                old_start: 2,
+                new_start: 1,
                 lines: vec!["pub fn core() -> u8 { 0 }".to_string()],
             },
         ]
@@ -754,8 +758,10 @@ fn a_fit_edit_carries_its_layer_remark_rationale_and_a_small_diff_with_neighbour
         .unwrap();
 
     let lines = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect();
-    let block = |kind, text: &[&str]| DiffBlock {
+    let block = |kind, (old_start, new_start), text: &[&str]| DiffBlock {
         kind,
+        old_start,
+        new_start,
         lines: lines(text),
     };
     assert_eq!(
@@ -769,13 +775,18 @@ fn a_fit_edit_carries_its_layer_remark_rationale_and_a_small_diff_with_neighbour
             rationale: "Договорились в обсуждении".to_string(),
             remark: 2,
             diff: vec![
-                block(DiffKind::Unchanged, &["", "Обсуждение хранит приложение."]),
-                block(DiffKind::Removed, &["Черновик пишет блокнот."]),
+                block(
+                    DiffKind::Unchanged,
+                    (2, 2),
+                    &["", "Обсуждение хранит приложение."]
+                ),
+                block(DiffKind::Removed, (4, 4), &["Черновик пишет блокнот."]),
                 block(
                     DiffKind::Added,
+                    (5, 4),
                     &["Черновик пишет блокнот по тексту с диска."]
                 ),
-                block(DiffKind::Unchanged, &["Повтор.", "Повтор."]),
+                block(DiffKind::Unchanged, (5, 5), &["Повтор.", "Повтор."]),
             ],
             overlaps: Vec::new(),
             state: EditState::Fit,

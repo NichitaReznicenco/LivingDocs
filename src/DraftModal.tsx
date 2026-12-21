@@ -1,46 +1,14 @@
 import { useEffect, useRef } from "react";
 
-import { DiffBlock, DocumentDraft } from "./api";
+import { DocumentDraft } from "./api";
+import { DiffView } from "./diffView";
 
 /** The draft over the window: `writing` while it goes to the project, `failure` when it did not. */
 export type ShownDraft = { draft: DocumentDraft; writing: boolean; failure: string | null };
 
-/** "1 строка", "3 строки", "5 строк". */
-export function lineCount(count: number): string {
-  const tens = count % 100;
-  const ones = count % 10;
-  if (tens >= 11 && tens <= 14) return `${count} строк`;
-  if (ones === 1) return `${count} строка`;
-  if (ones >= 2 && ones <= 4) return `${count} строки`;
-  return `${count} строк`;
-}
-
-const CHANGED_LABELS = { removed: "было", added: "стало" } as const;
-
-/** The file as it was to the draft or edit: what stays is folded, what goes and what comes is shown. */
-export function DiffView({ blocks }: { blocks: DiffBlock[] }) {
-  return (
-    <div className="modal-text draft-diff">
-      {blocks.map((block, index) =>
-        block.kind === "unchanged" ? (
-          <details key={index} className="diff-block diff-unchanged">
-            <summary>без изменений · {lineCount(block.lines.length)}</summary>
-            <pre>{block.lines.join("\n")}</pre>
-          </details>
-        ) : (
-          <section key={index} aria-label={CHANGED_LABELS[block.kind]} className={`diff-block diff-${block.kind}`}>
-            <p className="diff-label">{CHANGED_LABELS[block.kind]}</p>
-            <pre>{block.lines.join("\n")}</pre>
-          </section>
-        ),
-      )}
-    </div>
-  );
-}
-
 /**
- * A document the notebook wrote, shown with its warnings before anything changes in the project: a new one whole, one
- * already there as its diff.
+ * A document the notebook wrote, shown with its warnings before anything changes in the project as its diff against the
+ * file: a new one all added.
  * «Записать» writes it; «Доработать» goes back to the discussion and «Отказаться» drops it, both without writing; Esc
  * and the backdrop drop it too. Focus goes back where it was.
  */
@@ -93,7 +61,9 @@ export function DraftModal({
             {failure}
           </p>
         )}
-        {isNew ? <pre className="modal-text">{draft.text}</pre> : <DiffView blocks={draft.diff} />}
+        <div className="modal-text draft-diff">
+          <DiffView blocks={draft.diff} path={draft.path} />
+        </div>
         <div className="draft-actions">
           <button ref={writeButton} type="button" disabled={writing} onClick={onWrite}>
             {writing ? "Записываю…" : "Записать"}

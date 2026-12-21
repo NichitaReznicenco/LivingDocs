@@ -596,8 +596,12 @@ export function discussionStep(root: string): Promise<DiscussionStep | null> {
   return invoke<DiscussionStep | null>("discussion_step", { root });
 }
 
-/** Consecutive lines, without their endings, that a draft keeps, drops or brings. */
-export type DiffBlock = { kind: "unchanged" | "removed" | "added"; lines: string[] };
+/**
+ * Consecutive lines, without their endings, that a draft keeps, drops or brings. `old_start` and `new_start` are the
+ * numbers, from 1, of the block's first line in the text before and after; a block one text has no lines of names the
+ * line of that text it stands before.
+ */
+export type DiffBlock = { kind: "unchanged" | "removed" | "added"; old_start: number; new_start: number; lines: string[] };
 
 /**
  * A document the notebook wrote from the discussion, shown before it is written: `base_hash` is the file's hash when it
