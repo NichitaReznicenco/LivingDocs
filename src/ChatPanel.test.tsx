@@ -430,7 +430,8 @@ describe("ChatPanel footnotes", () => {
         citedText: "NFR-003 Документы уходят в блокнот только с разрешения.",
       },
     });
-    expect(dialog.querySelector("mark")).toHaveTextContent("NFR-003** Документы уходят в блокнот только с разрешения");
+    const marked = Array.from(dialog.querySelectorAll("mark"), (mark) => mark.textContent).join("");
+    expect(marked).toBe("NFR-003 Документы уходят в блокнот только с разрешения");
     expect(within(dialog).getByText("документация заказчика")).toHaveClass("kind-badge--client");
   });
 

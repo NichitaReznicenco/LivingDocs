@@ -1,11 +1,12 @@
 # NNN: Окно файла как в IDE
 
-- **Status:** todo
+- **Status:** in progress
 - **Type:** AFK
 - **Spec:** ../specs/ide-style-view.md
 - **Blocked by:** —
 - **Touches:** ui/markdown (новый отрисовщик на remark), ui/source-view (новый, Shiki), ui/DocumentModal, тема окна
 - **Triage:** ready-for-agent
+- **Claimed by:** feat/ide-file-view
 
 **What to build:** файл проекта, открытый по сноске или из дерева файлов, читается как в IDE. Markdown — оформленным документом с полным разбором, рядом переключатель на исходник; исходник и код — с подсветкой синтаксиса и номерами строк. Цитата из сноски подсвечена в любом виде. Закрывает сценарии **С1, С1а, С1б, С1в, С2, С3, С3а, С3б, С6, С7, С10** spec'а (F-007: REQ-028…031, ACC-18…20).
 
@@ -21,3 +22,19 @@
 - [ ] **С7.** До готовности подсветки файл уже виден простым текстом с номерами
 - [ ] **С10.** Тёмная тема меняет подсветку и отметку цитаты вместе с окном
 - [ ] Живая приёмка в тестовом режиме (Playwright или CDP) со скриншотами, один раз — в **релизной сборке**: подсветка работает под релизным CSP
+
+
+## План
+
+- **Base:** `feat/ide-file-view` от `455f6a6`
+- **Seams:** `DocumentModal` (проп `opened`) — seam 1 spec; регрессия — `ChatPanel.test.tsx`, `ProjectFiles.test.tsx`
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Тесты оформленного `.md`: заголовок и таблица ролями, склеенный текст отметок = видимая цитата без `**` (С1, С1а); «фрагмент не найден» над оформленным файлом (С1б); клик по ссылке отменён (С1в); сырой HTML — текстом, без `script`/`img` (С6) | `src/DocumentModal.test.tsx` | `npx vitest run src/DocumentModal.test.tsx` → FAIL: нет `heading` / `table` в окне |
+| 2 | Отрисовщик Markdown: remark + GFM → React-элементы с позициями, отметки режут текстовые узлы, ссылки без перехода, `html` — текстом, заметки `[!…]` плашкой, чекбоксы | `src/markdown.tsx`, `src/DocumentModal.tsx`, `src/App.css` | тот же → PASS |
+| 3 | Тесты исходника и кода: переключатель «Оформлено / Исходник» → номера строк и отметка (С2); `.rs` — номера строк, без переключателя, одна `<mark>` на строку (С3); PDF — как раньше (С3а); `.xyz` — простой текст с номерами (С3б); текст виден сразу, до подсветки (С7); после загрузки у токенов есть цвет и `--shiki-dark` (С3, С10) | `src/DocumentModal.test.tsx` | → FAIL: нет `radiogroup` «Вид файла» / номеров строк |
+| 4 | Вид исходника: строки с номерами, отметки поверх токенов, ленивый подсветчик Shiki (JS-движок, grammars: rust, ts, tsx, js, jsx, json, toml, css, yaml, markdown, html), язык по расширению, тёмная тема через `--shiki-dark`; прокрутка к отметке при открытии и переключении | `src/sourceView.tsx`, `src/highlight.ts`, `src/DocumentModal.tsx`, `src/App.css` | тот же → PASS |
+| 5 | Регрессия: тест сноски в `.md` проверяет склеенные отметки без `**` (С1а меняет ожидание) | `src/ChatPanel.test.tsx` | `npx vitest run src/ChatPanel.test.tsx src/ProjectFiles.test.tsx` → PASS |
+
+**Ticket-гейт:** `npx vitest related src/DocumentModal.tsx src/markdown.tsx src/sourceView.tsx src/highlight.ts --run`; `npx tsc --noEmit`; `npm test` (после очереди cargo) → 0 failures. Rust не меняется — `cargo` не нужен. Живая проверка: `tauri dev` в тестовом режиме, CDP — сноска в `.md` (оформлено + исходник), файл кода из дерева, тёмная тема; скриншоты. Релизная сборка (`npm run tauri build` через очередь) — подсветка видна под релизным CSP.
