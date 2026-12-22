@@ -153,7 +153,7 @@ function withMarks(
     const over = marks.filter((mark) => mark.start < to && mark.end > from);
     const lit = {
       quoted: over.some((mark) => mark.problem === undefined),
-      problems: over.flatMap((mark) => (mark.problem === undefined ? [] : [mark.problem])),
+      problems: [...new Set(over.flatMap((mark) => (mark.problem === undefined ? [] : [mark.problem])))],
     };
     return litRun(shown, shown, lit, 0, seen);
   }

@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { RefObject, useEffect, useRef, useState } from "react";
 
 import { DocumentView } from "./api";
 import { SOURCE_NAMES } from "./kinds";
 import { MarkdownView } from "./markdown";
 import { Mark, ProblemsContext } from "./marks";
-import { FloatingCards, placeOf, ProblemCard, ProblemsPanel, useHover, useProblems } from "./problems";
+import { FloatingCards, PlaceCard, placeOf, ProblemsLine, ProblemsList, ProblemTicks, useHover, useProblems } from "./problems";
 import { PlainView, SourceView } from "./sourceView";
 
 /**
@@ -59,6 +59,7 @@ function viewTitle(view: DocumentView): string {
 export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: () => void }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  const shownText = useRef<HTMLDivElement>(null);
   const [look, setLook] = useState<Look>("laid-out");
   const view = opened.state === "shown" ? opened.view : null;
   const root = opened.state === "shown" ? opened.root : undefined;
@@ -74,9 +75,10 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     problems.toggle(ids);
     setTarget({ id: ids[ids.length - 1], card: true });
   });
-  const { open, setOpen } = problems;
+  const [listOpen, setListOpen] = useState(false);
+  const { open } = problems;
   const closing = useRef(onClose);
-  closing.current = open.size > 0 ? () => setOpen(new Set()) : onClose;
+  closing.current = listOpen ? () => setListOpen(false) : open.size > 0 ? problems.foldAll : onClose;
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
@@ -98,38 +100,42 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
   useEffect(() => {
     if (target === null) return;
     const place = placeOf(dialog.current, target.id);
-    if (target.card) dialog.current?.querySelector(`[data-card="${target.id}"]`)?.scrollIntoView?.({ block: "nearest" });
-    else place?.scrollIntoView?.({ block: "center" });
+    if (!target.card) place?.scrollIntoView?.({ block: "center" });
+    dialog.current?.querySelector(`[data-card="${target.id}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [target]);
 
   function go(id: number) {
-    hover.hide();
-    setOpen(new Set([id]));
-    setTarget({ id, card: false });
+    standAt(problems.go(id));
   }
 
-  /** Leads to the next listed problem that has a place, or the previous one, from the one open now. */
-  function step(by: 1 | -1) {
-    const placed = problems.listed.filter((id) => problems.problems[id].spot !== null);
-    if (placed.length === 0) return;
-    const at = placed.findIndex((id) => open.has(id));
-    go(placed[at < 0 ? (by > 0 ? 0 : placed.length - 1) : (at + by + placed.length) % placed.length]);
+  function goToPlace(place: number) {
+    const { ids } = problems.places[place];
+    const told = problems.current?.problem;
+    standAt(problems.go(told !== undefined && ids.includes(told) ? told : ids[0], place));
+  }
+
+  function standAt(place: number | null) {
+    hover.hide();
+    setListOpen(false);
+    setTarget(place === null ? null : { id: place, card: false });
   }
 
   const cards = (ids: number[]) =>
-    ids
-      .filter((id) => open.has(id))
-      .map((id) => (
-        <ProblemCard key={`card${id}`} id={id} problem={problems.problems[id]} onFold={() => problems.toggle([id])} />
-      ));
+    [...new Set(ids)].filter((id) => open.has(id)).map((id) => <PlaceCard key={`card${id}`} id={id} problems={problems} onFold={() => problems.toggle([id])} />);
 
   const title = opened.state === "shown" ? viewTitle(opened.view) : opened.title;
   const marks = view === null ? [] : [...marksOf(view), ...problems.marks];
-  const hasPlaces = problems.marks.length > 0;
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="modal modal--file">
+      <div
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="modal modal--file"
+        onMouseDown={(event) => !(event.target as Element).closest(".problems-list, .problems-open") && setListOpen(false)}
+      >
         <header className="modal-head">
           <div className="modal-title">
             <p className="modal-path">{title}</p>
@@ -137,15 +143,10 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
               <span className={`kind-badge kind-badge--${opened.view.kind}`}>{SOURCE_NAMES[opened.view.kind]}</span>
             )}
           </div>
-          {hasPlaces && (
-            <div className="problem-steps">
-              <button type="button" className="button-quiet" aria-label="Предыдущая проблема" onClick={() => step(-1)}>
-                ↑
-              </button>
-              <button type="button" className="button-quiet" aria-label="Следующая проблема" onClick={() => step(1)}>
-                ↓
-              </button>
-            </div>
+          {problems.problems.length > 0 && (
+            <button type="button" className="button-quiet problems-open" aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>
+              Проблемы: {problems.problems.length} <span aria-hidden="true">{listOpen ? "▴" : "▾"}</span>
+            </button>
           )}
           {opened.state === "shown" && isMarkdown(opened.view) && (
             <div role="radiogroup" aria-label="Вид файла" className="segmented modal-looks">
@@ -174,28 +175,32 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
           </p>
         )}
         {opened.state === "shown" && (
-          <ProblemsContext value={problems}>
+          <ProblemsContext value={problems.shown}>
             {opened.cited !== null && opened.view.marked === null && (
               <div className="modal-missed">
                 <p>{opened.view.kind === "report" ? MISSED_IN_REPORT : MISSED_IN_FILE} Блокнот цитировал:</p>
                 <blockquote>{opened.cited}</blockquote>
               </div>
             )}
-            {isMarkdown(opened.view) && look === "laid-out" ? (
-              <div className="modal-text modal-text--laid-out" {...hover.text}>
-                <MarkdownView text={text} marks={marks} cards={cards} />
-              </div>
-            ) : !isPdf(opened.view) ? (
-              <div className="modal-text modal-text--source" {...hover.text}>
-                <SourceView text={text} path={opened.view.path} marks={marks} cards={cards} />
-              </div>
-            ) : (
-              <pre className={`modal-text modal-text--${opened.view.kind}`} {...hover.text}>
-                <PlainView text={text} marks={marks} cards={cards} />
-              </pre>
-            )}
+            <div className="modal-body">
+              {isMarkdown(opened.view) && look === "laid-out" ? (
+                <div ref={shownText} className="modal-text modal-text--laid-out" {...hover.text}>
+                  <MarkdownView text={text} marks={marks} cards={cards} />
+                </div>
+              ) : !isPdf(opened.view) ? (
+                <div ref={shownText} className="modal-text modal-text--source" {...hover.text}>
+                  <SourceView text={text} path={opened.view.path} marks={marks} cards={cards} />
+                </div>
+              ) : (
+                <pre ref={shownText as RefObject<HTMLPreElement | null>} className={`modal-text modal-text--${opened.view.kind}`} {...hover.text}>
+                  <PlainView text={text} marks={marks} cards={cards} />
+                </pre>
+              )}
+              <ProblemTicks problems={problems} text={shownText} onGo={goToPlace} />
+            </div>
             <FloatingCards hover={hover} problems={problems} />
-            {root !== undefined && <ProblemsPanel problems={problems} onGo={go} />}
+            {listOpen && <ProblemsList problems={problems} onGo={go} />}
+            {root !== undefined && <ProblemsLine problems={problems} onGo={go} />}
           </ProblemsContext>
         )}
       </div>

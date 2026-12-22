@@ -104,7 +104,7 @@ describe("SettingsPopover", () => {
     document.body.append(outside);
     const { user, dialog } = renderPopover();
     const first = within(dialog).getByRole("tab", { name: "Профиль" });
-    const last = within(dialog).getByRole("button", { name: "Закрыть" });
+    const last = within(dialog).getByRole("radio", { name: "Как в системе" });
     expect(first).toHaveFocus();
 
     await user.tab({ shift: true });
@@ -139,12 +139,25 @@ describe("SettingsPopover", () => {
       expect(within(claude).getByText("/login")).toBeInTheDocument();
     });
 
-    it("has no theme choice: the quick switch beside the profile does that", () => {
-      const { dialog } = renderPopover();
+    it("chooses the theme in the profile: light, dark or the system's", async () => {
+      const { props, user, dialog } = renderPopover();
+      const themes = within(dialog).getByRole("radiogroup", { name: "Тема" });
+      expect(within(themes).getAllByRole("radio").map((theme) => theme.textContent)).toEqual(["Светлая", "Тёмная", "Как в системе"]);
+      expect(within(themes).getByRole("radio", { name: "Как в системе" })).toBeChecked();
 
-      expect(within(dialog).queryByRole("radiogroup", { name: "Тема" })).not.toBeInTheDocument();
-      expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
-      expect(within(dialog).queryByText("Тема")).not.toBeInTheDocument();
+      await user.click(within(themes).getByRole("radio", { name: "Тёмная" }));
+
+      expect(props.onSave).toHaveBeenCalledWith({ ...REAL, theme: "dark" });
+    });
+
+    it("holds the theme while settings are read or saved", () => {
+      const { dialog, rendered, props } = renderPopover({ saving: true });
+      expect(within(dialog).getByRole("radio", { name: "Тёмная" })).toBeDisabled();
+
+      rendered.rerender(<SettingsPopover {...props} saving={false} settings={null} settingsError="Настройки не прочитаны" />);
+
+      expect(within(dialog).queryByRole("radiogroup", { name: "Тема" })).toBeNull();
+      expect(within(dialog).getByText("Настройки не прочитаны")).toBeInTheDocument();
     });
 
     it("saves a mode switch", async () => {

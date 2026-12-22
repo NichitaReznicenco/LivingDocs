@@ -636,7 +636,7 @@ export function Shell() {
   const latestSettings = useRef({ settings, save });
   latestSettings.current = { settings, save };
   const testProject = useTestProject(mode, setRoot, ownFolder);
-  const visibleTheme = useVisibleTheme(settings?.theme ?? null);
+  useVisibleTheme(settings?.theme ?? null);
   const notebook = useConsent(root, provider, NOTEBOOK_CONSENT);
   const editModel = useConsent(root, provider, EDIT_MODEL_CONSENT);
   const notebookKnown = !notebook.needed || notebook.consent !== null;
@@ -911,8 +911,6 @@ export function Shell() {
           ? "missing"
           : "unasked";
 
-  const quickTheme = visibleTheme === "dark" ? "light" : "dark";
-  const quickLabel = quickTheme === "light" ? "Светлая тема" : "Тёмная тема";
   const asksNotebook = notebook.needed && root !== "" && notebook.consent?.answered === false;
   /** The layers need Claude Code and the person has not been asked: asked once the notebook's question is through. */
   const asksForLayers =
@@ -1038,16 +1036,6 @@ export function Shell() {
                 {PROFILE_TEXT[shownProfile]}
               </span>
             </span>
-          </button>
-          <button
-            type="button"
-            className="icon-button icon-button--large"
-            aria-label={quickLabel}
-            title={quickLabel}
-            disabled={settings === null || saving}
-            onClick={() => settings && void save({ ...settings, theme: quickTheme })}
-          >
-            <Icon name={quickTheme} />
           </button>
         </div>
         {settingsError && settingsTab === null && (

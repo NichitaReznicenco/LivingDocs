@@ -1,10 +1,10 @@
 # Проблемы в файлах (F-009), приёмка F-007…F-009
 
-**Дата:** 2026-12-22 · **Проект:** LivingDocs · feat/file-problems · Тикет 098 — done · F-007, F-008, F-009 — приняты · PR #134 — слит
+**Дата:** 2026-12-22 · **Проект:** LivingDocs · e58f1bd · Тикет 098 — done · F-007, F-008, F-009 — приняты · PR #134 — слит — be031da · PR #135 — слит — e58f1bd, приёмка F-009
 
-- **Коммиты:** 8 (с b2bfc50)
-- **Файлы:** 36
-- **Строки:** +9113 −1250
+- **Коммиты:** 13 (с b2bfc50)
+- **Файлы:** 37
+- **Строки:** +9405 −1250
 - **Тесты ядра:** 956 → 980 (cargo test --workspace)
 - **Тесты окна:** 571 → 592 (vitest)
 - **livingdocs.exe:** 19,2 → 33,8 МБ (парсеры 13 грамматик)
@@ -157,8 +157,10 @@ sequenceDiagram
 | `docs/client/features/F-007-ide-style-view.pdf` | +0 −0 | пересобран |
 | `docs/client/features/F-008-folder-settings.md` | +5 −4 | заявка принята |
 | `docs/client/features/F-008-folder-settings.pdf` | +1215 −1150 | пересобран |
-| `docs/client/features/F-009-file-problems.md` (новый) | +40 −0 | новая заявка, принята |
-| `docs/client/features/F-009-file-problems.pdf` (новый) | +4370 −0 | PDF заявки |
+| `docs/client/features/F-009-file-problems.md` (новый) | +41 −0 | новая заявка, принята |
+| `docs/client/features/F-009-file-problems.pdf` (новый) | +4390 −0 | PDF заявки |
+| `docs/issues/098-file-problems.md` (новый) | +82 −0 | тикет с «Планом», закрыт |
+| `docs/journal/2026-12-22/2026-12-22-file-problems.md` (новый) | +271 −0 | этот журнал |
 | `docs/specs/file-problems.md` (новый) | +168 −0 | бриф, spec, итоги пробы |
 | `src-tauri/src/commands.rs` | +18 −0 | команда `file_problems` |
 | `src-tauri/src/lib.rs` | +1 −0 | регистрация команды |
@@ -174,7 +176,6 @@ sequenceDiagram
 | `src/marks.tsx` (новый) | +67 −0 | отметки и подчёркнутое место |
 | `src/problems.tsx` (новый) | +369 −0 | `useProblems`, `useHover`, карточка, панель |
 | `src/sourceView.tsx` | +49 −18 | отметки проблем, карточки под строкой, `PlainView` для PDF |
-| `docs/issues/098-file-problems.md` (новый) | +82 −0 | тикет с «Планом», закрыт |
 
 ### Решения
 
@@ -228,9 +229,10 @@ sequenceDiagram
 - clippy, fmt, tsc: чисто
 - /code-review medium: 11 исправлено
 - Релизная сборка, CDP: ACC-25…27
-- GitHub Actions: не запускается
+- npm run test:scripts: 24 / 24
+- GitHub Actions: не запускается: лимит оплаты
 
-Релиз проверен вживую до трёх правок оформления и до смены цвета неуверенных ошибок; они проверены тестами, уголок карточки — в демо-окне.
+PR #134 слит по локальным прогонам на том же дереве, в PR #135 только документы. Релиз проверен вживую до трёх правок оформления и до смены цвета неуверенных ошибок; они проверены тестами, уголок карточки — в демо-окне.
 
 ### Коммиты
 
@@ -242,6 +244,11 @@ sequenceDiagram
 - `709f64b` ✨ [#file-problems] Show problems in the file window
 - `f6cbb13` 🐛 [#file-problems] Fit problem cards to real mismatch reports
 - `89bb76c` 📝 [#file-problems] Close the ticket for problems in the file window
+- `7c9333b` 🐛 [#file-problems] Show an unsure syntax error as a warning
+- `dbfe274` 📝 [#file-problems] Number the ticket and add the session journal
+- `be031da` 🔀 Merge pull request #134 from NichitaReznicenco/feat/file-problems
+- `562a6c4` 📝 [#file-problems] Accept client request F-009
+- `e58f1bd` 🔀 Merge pull request #135 from NichitaReznicenco/feat/file-problems
 
 ### Ход сессии
 
@@ -251,6 +258,7 @@ sequenceDiagram
 4. **Окно.** Отметки, карточка, панель; живая проверка нашла прыжок окна.
 5. **Ревью.** 11 находок: падение на глубоком файле, ложные ошибки, не та страница PDF.
 6. **Релиз.** Настоящая сверка нашла повтор подписи и «≠» между цитатами одного слоя.
+7. **Слияние.** PR #134 и #135 слиты, F-009 принята, влитые ветки удалены; урок о корпусе для парсеров записан в память проекта.
 
 ## Дальше
 
@@ -258,6 +266,7 @@ sequenceDiagram
 
 - **Ложные ошибки в C#, Java, Go, Vue и Svelte.** Чужого кода на диске не нашлось, проверены только образцы.
 - **Размер программы.** 33,8 МБ из-за парсеров; уменьшить можно, убрав лишние языки.
+- **Пересборка livingdocs.exe после F-009.** Последний релиз собран до смены цвета: неуверенные ошибки в нём красные.
 
 ### Закрыто
 
@@ -268,4 +277,4 @@ sequenceDiagram
 - Заявка: `docs/client/features/F-009-file-problems.md`
 - Spec: `docs/specs/file-problems.md`
 - Тикет: `docs/issues/098-file-problems.md`
-- Прототип: [claude.ai/artifact/5f5j6uQ3HcsPQA76ZXAVvN](https://claude.ai/artifact/5f5j6uQ3HcsPQA76ZXAVvN)
+- Прототип: удалён 22.12.2026 по решению заказчика

@@ -51,10 +51,9 @@ import {
   KIND_NAMES,
   LAYER_MISSING,
   LAYER_NAMES,
-  MISMATCH_KIND_NAMES,
   SOURCE_NAMES,
-  UNKNOWN_MISMATCH_KIND,
 } from "./kinds";
+import { byLayer, MismatchCard, mismatchText, mismatchTitle, MismatchSides, QuotedLine, Told } from "./mismatch";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer; warnings?: string[]; file?: string; fileDeleted?: boolean }
@@ -370,15 +369,10 @@ function AnswerView({
 
 type OpenSource = (pkg: string, cited: string) => void;
 
-/** `path:from-to`, or `path, стр. N` in a PDF. */
-function placeLabel(place: Place): string {
-  if (place.page !== undefined) return `${place.path}, стр. ${place.page}`;
-  return `${place.path}:${place.line_from}-${place.line_to}`;
-}
-
-/** `[2, 5] ` for the footnotes that led to a place; nothing for a report saved without them. */
-function footnoteMarks(place: Place): string {
-  return place.footnotes.length === 0 ? "" : `[${place.footnotes.join(", ")}] `;
+/** "3", "3–4", or "стр. 2" in a PDF. */
+function placeLines(place: Place): string {
+  if (place.page !== undefined) return `стр. ${place.page}`;
+  return place.line_from === place.line_to ? String(place.line_from) : `${place.line_from}–${place.line_to}`;
 }
 
 function pairLayers(pair: PairReport): string {
@@ -398,39 +392,32 @@ function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
         </p>
       )}
       {pair.state === "checked" && (
-        <ol className="report-items">
+        <div className="report-items">
           {pair.items.map((item) => (
-            <li key={item.number} className="report-item">
-              <p className="report-item-head">
-                <span className={`mismatch-kind mismatch-kind--${item.kind ?? "unknown"}`}>
-                  {item.kind === null ? UNKNOWN_MISMATCH_KIND : MISMATCH_KIND_NAMES[item.kind]}
-                </span>
-                <span className="report-layers">{layers}</span>
+            <MismatchCard key={item.number} title={mismatchTitle(item)}>
+              <p>
+                <Told text={mismatchText(item)} />
               </p>
-              <p className="report-text">
-                <NotebookText text={item.text} />
-              </p>
-              {item.places.length === 0 ? (
-                <p className="report-note">без точных строк</p>
-              ) : (
-                <p className="report-places">
-                  {item.places.map((place) => (
-                    <button
-                      key={`${place.path}|${place.page ?? ""}|${place.line_from}-${place.line_to}`}
-                      type="button"
-                      className={`report-place report-place--${place.layer}`}
-                      title={`${LAYER_NAMES[place.layer]} — открыть`}
-                      onClick={() => onOpen(place.package, place.cited_text)}
-                    >
-                      {footnoteMarks(place)}
-                      {placeLabel(place)}
-                    </button>
-                  ))}
-                </p>
-              )}
-            </li>
+              <MismatchSides
+                groups={item.places.length === 0 ? [] : byLayer(item.places, [pair.left, pair.right])}
+                render={(places) =>
+                  places.map((place) => (
+                    <QuotedLine
+                      key={`${place.page ?? ""}|${place.line_from}-${place.line_to}`}
+                      label={placeLines(place)}
+                      layer={place.layer}
+                      quote={place.cited_text.trim()}
+                      open={{
+                        name: `${place.path}${place.page === undefined ? ":" : ", "}${placeLines(place)} — открыть`,
+                        run: () => onOpen(place.package, place.cited_text),
+                      }}
+                    />
+                  ))
+                }
+              />
+            </MismatchCard>
           ))}
-        </ol>
+        </div>
       )}
     </section>
   );

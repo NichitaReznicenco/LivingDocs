@@ -37,6 +37,7 @@ import type {
   PlaceNow,
   Remark,
   ReportComparison,
+  SavedReport,
   SaveOutcome,
   Settings,
   SyncSummary,
@@ -128,46 +129,48 @@ function demoProblems(path: string, text: string): FileProblems {
     return { page: null, line: text.slice(0, from).split("\n").length, from, to: from + quote.length };
   };
   const orders: FileProblem["sides"] = [
-    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 13, quote: "тот, у кого уже было пять заказов" },
-    { layer: "code", path: DEMO_DISCOUNT_PATH, page: null, line: 3, quote: "const REGULAR_AFTER_ORDERS = 3" },
+    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 13, quote: "тот, у кого уже было пять заказов; скидка действует с шестого заказа", found: true },
+    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 14, quote: "Постоянный гость получает скидку 10% на весь заказ", found: true },
+    { layer: "code", path: DEMO_DISCOUNT_PATH, page: null, line: 3, quote: "const REGULAR_AFTER_ORDERS = 3;", found: true },
+    { layer: "code", path: DEMO_DISCOUNT_PATH, page: null, line: 4, quote: "const REGULAR_DISCOUNT = 0.15;", found: true },
   ];
   const share: FileProblem["sides"] = [
-    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 14, quote: "Постоянный гость получает скидку 10% на весь заказ" },
-    { layer: "code", path: DEMO_DISCOUNT_PATH, page: null, line: 4, quote: "const REGULAR_DISCOUNT = 0.15" },
+    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 14, quote: "Постоянный гость получает скидку 10% на весь заказ", found: true },
+    { layer: "tech_docs", path: "docs/architecture.md", page: null, line: 16, quote: "Постоянный гость получает скидку 5% на весь заказ.", found: true },
   ];
-  const mismatch = (quote: string, told: string, sides: FileProblem["sides"]): FileProblem => ({
+  const mismatch = (quotes: string[], told: string, sides: FileProblem["sides"]): FileProblem => ({
     source: "analysis",
     severity: "error",
     title: "Слои говорят разное",
     text: told,
-    spot: spot(quote),
+    spots: quotes.map(spot),
     sides,
     missing: null,
   });
-  const toldOrders = "Заявка даёт скидку после пяти заказов, а код — уже после трёх.";
-  const toldShare = "В заявке скидка 10%, а в коде 15%.";
+  const toldOrders = "Заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.";
+  const toldShare = "Заказчик даёт постоянному гостю скидку 10%, а в архитектуре записано 5%.";
   if (path === DEMO_REQUEST_PATH) {
     return {
       text,
       notes: [],
       problems: [
         {
-          source: "syntax",
+          source: "link",
           severity: "warning",
           title: "Ссылка ведёт в никуда",
           text: "Файла «../originals/letter.md» нет в проекте.",
-          spot: spot("[письмо заказчика](../originals/letter.md)"),
+          spots: [spot("[письмо заказчика](../originals/letter.md)")],
           sides: [],
           missing: null,
         },
-        mismatch("тот, у кого уже было **пять заказов**", toldOrders, orders),
-        mismatch("Постоянный гость получает скидку 10% на весь заказ", toldShare, share),
+        mismatch(["тот, у кого уже было **пять заказов**; скидка действует с шестого заказа", "Постоянный гость получает скидку 10% на весь заказ"], toldOrders, orders),
+        mismatch(["Постоянный гость получает скидку 10% на весь заказ"], toldShare, share),
         {
           source: "analysis",
           severity: "warning",
           title: "Место изменилось после сверки",
           text: "Было: «Скидка не суммируется с акциями». Запустите сверку заново.",
-          spot: null,
+          spots: [],
           sides: [],
           missing: null,
         },
@@ -179,14 +182,13 @@ function demoProblems(path: string, text: string): FileProblems {
       text,
       notes: [],
       problems: [
-        mismatch("const REGULAR_AFTER_ORDERS = 3", toldOrders, [...orders].reverse()),
-        mismatch("const REGULAR_DISCOUNT = 0.15", toldShare, [...share].reverse()),
+        mismatch(["const REGULAR_AFTER_ORDERS = 3;", "const REGULAR_DISCOUNT = 0.15;"], toldOrders, [...orders].reverse()),
         {
           source: "syntax",
           severity: "error",
           title: "Ожидалось «)»",
           text: "Этот символ нужен сразу после подчёркнутого.",
-          spot: spot("нуля\""),
+          spots: [spot("нуля\"")],
           sides: [],
           missing: ")",
         },
@@ -1035,6 +1037,11 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),
+    analyze: async (): Promise<SavedReport> => {
+      await pause(1200);
+      const { path, report } = demoComparison("docs/mismatches/2026-12-09-0930.md");
+      return { path, report };
+    },
     draftable_documents: () => ["README.md", "docs/architecture.md"],
     discussion_step: ({ root }) => discussionSteps.get(String(root)) ?? null,
     propose_edits: async (): Promise<EditProposal> => {
