@@ -98,13 +98,13 @@ describe("ReportDiffView", () => {
 
     const findings = within(within(view).getByRole("list", { name: "Находки" })).getAllByRole("listitem");
     expect(findings).toHaveLength(3);
-    expect(findings[0]).toHaveTextContent(`(1) ${CLIENT} ↔ (2) ${SPEC}`);
+    expect(findings[0]).toHaveTextContent(`${CLIENT} ↔ ${SPEC}`);
 
     const finding = within(view).getByRole("article", { name: "Находка 1" });
     expect(within(finding).getByText(/Язык отчёта расходится/)).toBeInTheDocument();
 
-    const client = within(finding).getByRole("region", { name: "− документация заказчика" });
-    expect(within(client).getByText(`(1) ${CLIENT}:6–6`)).toBeInTheDocument();
+    const client = within(finding).getByRole("region", { name: "документация заказчика" });
+    expect(within(client).getByText("a.md")).toHaveAttribute("title", CLIENT);
     expect(within(client).getByText(CLIENT_QUOTE, { selector: "mark" })).toBeInTheDocument();
     expect(within(client).getByText("строка 4")).toBeInTheDocument();
     expect(within(client).getByText("строка 8")).toBeInTheDocument();
@@ -115,8 +115,9 @@ describe("ReportDiffView", () => {
     expect(within(client).getByText("строка 1")).toBeInTheDocument();
     expect(within(client).getByRole("button", { name: "⋯ 4 строки без расхождений — развернуть" })).toBeInTheDocument();
 
-    const spec = within(finding).getByRole("region", { name: "+ техническая документация" });
-    expect(within(spec).getByText(`(2) ${SPEC}:2–2`)).toBeInTheDocument();
+    const spec = within(finding).getByRole("region", { name: "техническая документация" });
+    expect(within(spec).getByText("b.md")).toBeInTheDocument();
+    expect(within(finding).getByRole("group", { name: "Слои говорят разное" })).toHaveTextContent("≠");
     expect(within(spec).getByText(SPEC_QUOTE, { selector: "mark" })).toBeInTheDocument();
   });
 
@@ -160,7 +161,7 @@ describe("ReportDiffView", () => {
     await userEvent.click(unified);
     expect(unified).toHaveAttribute("aria-pressed", "true");
     const sides = within(view).getAllByRole("region");
-    expect(sides.map((side) => side.getAttribute("aria-label"))).toEqual(["− документация заказчика", "+ техническая документация"]);
+    expect(sides.map((side) => side.getAttribute("aria-label"))).toEqual(["документация заказчика", "техническая документация"]);
     unmount();
 
     renderView();
@@ -194,6 +195,29 @@ describe("ReportDiffView", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Обсудить в чате" }));
     expect(discussed[0]).toContain(": Заказчик просит русский, спека — английский, код молчит. Места:");
+  });
+
+  it("shows two places of one file as one excerpt, the lines between them folded once", async () => {
+    const quotes = ["строка 1", "строка 3", "строка 12"];
+    const [first] = ITEMS;
+    const item = { ...first, text: "**Слои говорят разное:** язык иной.", places: [...quotes.map((quote) => place("client", CLIENT, Number(quote.split(" ")[1]), quote)), first.places[1]] };
+    renderView({
+      ...COMPARISON,
+      report: { ...COMPARISON.report, pairs: [{ ...PAIRS[0], state: "checked", items: [item] } as PairReport] },
+      places_now: [[[found(FILES, 0, 1, `${quotes[0]}\n`), found(FILES, 0, 3, quotes[1]), found(FILES, 0, 12, quotes[2]), found(FILES, 1, 2, SPEC_QUOTE)]]],
+    });
+
+    const finding = await screen.findByRole("article", { name: "Находка 1" });
+    expect(within(finding).getByText("Язык иной.")).toBeInTheDocument();
+    const client = within(finding).getByRole("region", { name: "документация заказчика" });
+    expect(within(client).getAllByText("a.md")).toHaveLength(1);
+    expect(within(client).getAllByText("строка 2")).toHaveLength(1);
+    const folds = within(client).getAllByRole("button");
+    expect(folds.map((fold) => fold.textContent)).toEqual(["⋯ 4 строки без расхождений — развернуть"]);
+
+    await userEvent.click(folds[0]);
+    expect(within(client).getByText("строка 7")).toBeInTheDocument();
+    expect(within(client).queryByRole("button")).toBeNull();
   });
 
   describe("edges", () => {
@@ -255,22 +279,23 @@ describe("ReportDiffView", () => {
       renderView(EDGES);
       const finding = await screen.findByRole("article", { name: "Находка 1" });
 
-      const client = within(finding).getByRole("region", { name: "− документация заказчика" });
-      expect(within(client).getByText(`(1) ${CLIENT}:6–6`)).toBeInTheDocument();
+      const client = within(finding).getByRole("region", { name: "документация заказчика" });
+      expect(within(client).getByText("a.md")).toBeInTheDocument();
       expect(within(client).getByText("строки сдвинулись после сверки (было 4–4)")).toBeInTheDocument();
-      expect(within(client).getByText(`(2) ${BRIEF}, стр. 2`)).toBeInTheDocument();
+      expect(within(client).getByText("brief.pdf")).toHaveAttribute("title", BRIEF);
+      expect(within(client).getByText("стр. 2")).toBeInTheDocument();
       expect(within(client).getByText("русском", { selector: "mark" })).toBeInTheDocument();
 
-      const spec = within(finding).getByRole("region", { name: "+ техническая документация" });
-      expect(within(spec).getByText(`(3) ${SPEC}:2–2`)).toBeInTheDocument();
-      expect(within(spec).getByText("Фрагмент изменён после сверки. Блокнот цитировал:")).toBeInTheDocument();
+      const spec = within(finding).getByRole("region", { name: "техническая документация" });
+      expect(within(spec).getByText("b.md")).toBeInTheDocument();
+      expect(within(spec).getByText("Строка 2. Фрагмент изменён после сверки. Блокнот цитировал:")).toBeInTheDocument();
       expect(within(spec).getByText(SPEC_QUOTE, { selector: "blockquote" })).toBeInTheDocument();
 
-      const also = within(finding).getByRole("region", { name: "Также цитируется" });
-      expect(within(also).getByText(`(4) ${CODE}:3–3`)).toBeInTheDocument();
-      expect(within(also).getByText("Файл больше не в проекте. Блокнот цитировал:")).toBeInTheDocument();
-      expect(within(also).getByText("(5) src/lib.rs:1–1")).toBeInTheDocument();
-      expect(within(also).getByText("Файл в проекте, но сейчас не отправляется в блокнот. Блокнот цитировал:")).toBeInTheDocument();
+      const also = within(finding).getByRole("region", { name: "код" });
+      expect(within(also).getByText("report.rs")).toBeInTheDocument();
+      expect(within(also).getByText("Строка 3. Файл больше не в проекте. Блокнот цитировал:")).toBeInTheDocument();
+      expect(within(also).getByText("lib.rs")).toBeInTheDocument();
+      expect(within(also).getByText("Строка 1. Файл в проекте, но сейчас не отправляется в блокнот. Блокнот цитировал:")).toBeInTheDocument();
     });
 
     it("tells a finding without exact lines and a side without a place (С2а, С2б)", async () => {
@@ -284,8 +309,8 @@ describe("ReportDiffView", () => {
 
       await userEvent.keyboard("{F7}");
       const oneSided = screen.getByRole("article", { name: "Находка 3" });
-      const client = within(oneSided).getByRole("region", { name: "− документация заказчика" });
-      expect(client).toHaveTextContent("Соответствующей строки нет — в этом файле об этом ничего не сказано");
+      const client = within(oneSided).getByRole("region", { name: "документация заказчика" });
+      expect(client).toHaveTextContent("Соответствующей строки нет — в этом слое об этом ничего не сказано");
     });
 
     it("says nothing was found, with the commit, and names the pairs that were not checked (С1а)", async () => {

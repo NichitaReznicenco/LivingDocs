@@ -83,7 +83,7 @@ fn only(found: &FileProblems) -> &Problem {
 
 /// The text a problem underlines, cut out of the shown text in the units the window counts in.
 fn underlined(found: &FileProblems, problem: &Problem) -> String {
-    let spot = problem.spot.as_ref().expect("the problem has a spot");
+    let spot = problem.spots.first().expect("the problem has a spot");
     let units: Vec<u16> = found.text.encode_utf16().collect();
     String::from_utf16(&units[spot.from..spot.to]).unwrap()
 }
@@ -101,7 +101,7 @@ fn a_mismatch_is_underlined_with_both_sides_quoted_this_file_first() {
     assert_eq!(problem.title, "Слои говорят разное");
     assert_eq!(problem.text, "В заявке скидка 10%, а в коде 15%.");
     assert_eq!(underlined(&found, problem), CODE_QUOTE);
-    assert_eq!(problem.spot.as_ref().unwrap().line, 3);
+    assert_eq!(problem.spots[0].line, 3);
     assert_eq!(
         problem.sides,
         vec![
@@ -111,6 +111,7 @@ fn a_mismatch_is_underlined_with_both_sides_quoted_this_file_first() {
                 page: None,
                 line: 3,
                 quote: CODE_QUOTE.to_string(),
+                found: true,
             },
             Side {
                 layer: Layer::Client,
@@ -118,6 +119,7 @@ fn a_mismatch_is_underlined_with_both_sides_quoted_this_file_first() {
                 page: None,
                 line: 5,
                 quote: CLIENT_QUOTE.to_string(),
+                found: true,
             },
         ]
     );
@@ -178,7 +180,7 @@ fn a_moved_place_is_underlined_where_it_stands_now_on_both_sides() {
     let code = problems_of(&root, CODE);
     let client = problems_of(&root, CLIENT);
 
-    assert_eq!(only(&code).spot.as_ref().unwrap().line, 4);
+    assert_eq!(only(&code).spots[0].line, 4);
     assert_eq!(underlined(&code, only(&code)), CODE_QUOTE);
     assert_eq!(only(&client).sides[1].line, 4);
 }
@@ -199,7 +201,7 @@ fn a_rewritten_place_stays_as_a_warning_without_a_spot() {
     );
     assert_eq!(problem.severity, Severity::Warning);
     assert_eq!(problem.source, ProblemSource::Analysis);
-    assert_eq!(problem.spot, None);
+    assert!(problem.spots.is_empty());
 }
 
 #[test]
@@ -214,6 +216,64 @@ fn a_mismatch_of_one_side_has_that_side_alone() {
 
     assert_eq!(only(&found).sides.len(), 1);
     assert!(problems_of(&root, CLIENT).problems.is_empty());
+}
+
+#[test]
+fn a_mismatch_of_several_places_in_a_file_is_one_problem_with_all_of_them() {
+    let (_dir, root) = project();
+    let after = "const REGULAR_AFTER = 3";
+    write(&root, CODE, &format!("{CODE_TEXT}{after};\n"));
+    let mut places = vec![place("code", CODE_PACKAGE, CODE, 4, after)];
+    places.extend(both_sides());
+    save_report(&root, places);
+
+    let found = problems_of(&root, CODE);
+
+    let problem = only(&found);
+    let lines: Vec<usize> = problem.spots.iter().map(|spot| spot.line).collect();
+    assert_eq!(lines, [3, 4]);
+    let sides: Vec<(&str, usize)> = problem
+        .sides
+        .iter()
+        .map(|side| (side.path.as_str(), side.line))
+        .collect();
+    assert_eq!(sides, [(CODE, 4), (CODE, 3), (CLIENT, 5)]);
+}
+
+#[test]
+fn a_mismatch_with_one_of_its_places_rewritten_keeps_the_other_and_warns_of_that_one() {
+    let (_dir, root) = project();
+    let mut places = both_sides();
+    places.push(place("code", CODE_PACKAGE, CODE, 9, "const GONE = 1"));
+    save_report(&root, places);
+
+    let found = problems_of(&root, CODE);
+
+    let told: Vec<(&str, usize)> = found
+        .problems
+        .iter()
+        .map(|problem| (problem.title.as_str(), problem.spots.len()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("Слои говорят разное", 1),
+            ("Место изменилось после сверки", 0)
+        ]
+    );
+    let sides: Vec<(&str, bool)> = found.problems[0]
+        .sides
+        .iter()
+        .map(|side| (side.quote.as_str(), side.found))
+        .collect();
+    assert_eq!(
+        sides,
+        [
+            (CODE_QUOTE, true),
+            ("const GONE = 1", false),
+            (CLIENT_QUOTE, true)
+        ]
+    );
 }
 
 #[test]
@@ -235,14 +295,14 @@ fn a_place_in_a_pdf_is_underlined_on_its_page_shown_alone_and_in_the_whole_file(
     let shown = "Отчёт о несоответствиях пишется на\nрусском";
     assert_eq!(whole.text, open_file(&root, BRIEF).unwrap().before);
     assert_eq!(underlined(&whole, only(&whole)), shown);
-    assert_eq!(only(&whole).spot.as_ref().unwrap().page, Some(2));
+    assert_eq!(only(&whole).spots[0].page, Some(2));
     let view = open_citation(&root, CLIENT_PACKAGE, cited).unwrap();
     assert_eq!(
         page.text,
         view.before + view.marked.as_deref().unwrap() + &view.after
     );
     assert_eq!(underlined(&page, only(&page)), shown);
-    assert_eq!(only(&page).spot.as_ref().unwrap().line, 3);
+    assert_eq!(only(&page).spots[0].line, 3);
     assert!(other_page.problems.is_empty(), "{:?}", other_page.problems);
 }
 
@@ -255,10 +315,10 @@ fn problems_of_link(root: &Path, address: &str) -> Vec<(String, String)> {
     }];
     let found = file_problems(root, CLIENT, None, &links).unwrap();
     for problem in &found.problems {
-        assert_eq!(problem.source, ProblemSource::Syntax);
+        assert_eq!(problem.source, ProblemSource::Link);
         assert_eq!(problem.severity, Severity::Warning);
         assert_eq!(underlined(&found, problem), "Скидка");
-        assert_eq!(problem.spot.as_ref().unwrap().line, 1);
+        assert_eq!(problem.spots[0].line, 1);
     }
     let told = found.problems.into_iter();
     told.map(|problem| (problem.title, problem.text)).collect()
@@ -342,7 +402,7 @@ fn a_missing_symbol_is_underlined_and_named_in_every_language_that_tells_it() {
         assert_eq!(problem.severity, Severity::Error, "{extension}");
         assert_eq!(problem.title, format!("Ожидалось «{missing}»"));
         assert_eq!(problem.missing.as_deref(), Some(missing), "{extension}");
-        assert_eq!(problem.spot.as_ref().unwrap().line, line, "{extension}");
+        assert_eq!(problem.spots[0].line, line, "{extension}");
         assert!(!underlined(&found, problem).trim().is_empty());
     }
 }
@@ -362,7 +422,7 @@ fn other_syntax_errors_are_underlined_on_one_line_without_a_symbol() {
         assert_eq!(problem.title, "Ошибка синтаксиса", "{extension}");
         assert_eq!(problem.severity, Severity::Warning, "{extension}");
         assert_eq!(problem.missing, None, "{extension}");
-        assert_eq!(problem.spot.as_ref().unwrap().line, line, "{extension}");
+        assert_eq!(problem.spots[0].line, line, "{extension}");
         let shown = underlined(&found, problem);
         assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{shown}");
     }
@@ -458,11 +518,7 @@ fn two_statements_on_one_line_are_an_error_though_no_symbol_is_named() {
         ("go", "package a\nvar x = 1 var y = 2\n", 2),
     ] {
         let found = problems_of_code(extension, text);
-        assert_eq!(
-            only(&found).spot.as_ref().unwrap().line,
-            line,
-            "{extension}"
-        );
+        assert_eq!(only(&found).spots[0].line, line, "{extension}");
     }
 }
 
@@ -492,10 +548,10 @@ fn a_line_cut_out_as_a_secret_is_no_error_and_lines_after_it_are_counted_as_show
     let in_secret = problems_of_code("ts", &format!("{secret};\nlet a = 1;\n"));
     let after_key = problems_of_code("ts", &format!("{key}\nf(1;\n"));
 
-    assert_eq!(only(&after_secret).spot.as_ref().unwrap().line, 2);
+    assert_eq!(only(&after_secret).spots[0].line, 2);
     assert_eq!(underlined(&after_secret, only(&after_secret)), "f(1");
     assert!(in_secret.problems.is_empty(), "{:?}", in_secret.problems);
-    assert_eq!(only(&after_key).spot.as_ref().unwrap().line, 2);
+    assert_eq!(only(&after_key).spots[0].line, 2);
     assert_eq!(underlined(&after_key, only(&after_key)), "f(1");
     for found in [after_secret, in_secret, after_key] {
         let told = format!("{found:?}");
@@ -521,7 +577,7 @@ fn a_vue_file_has_only_its_script_checked_and_says_so() {
         "<template>\n  <form>\n  </form\n</template>\n\n<script setup lang=\"ts\">\nconst busy: boolean = ref(false;\n</script>\n",
     );
 
-    assert_eq!(only(&found).spot.as_ref().unwrap().line, 7);
+    assert_eq!(only(&found).spots[0].line, 7);
     assert_eq!(only(&found).missing.as_deref(), Some(")"));
     assert_eq!(found.notes, vec![Note::ScriptOnly]);
 }
@@ -531,7 +587,7 @@ fn the_script_of_a_svelte_file_is_checked_too() {
     let found = problems_of_code("svelte", "<p>Привет</p>\n<script>\n  f(1;\n</script>\n");
 
     assert_eq!(underlined(&found, only(&found)), "f(1");
-    assert_eq!(only(&found).spot.as_ref().unwrap().line, 3);
+    assert_eq!(only(&found).spots[0].line, 3);
     assert!(found.notes.is_empty(), "{:?}", found.notes);
 }
 
@@ -546,7 +602,7 @@ fn of_a_repeated_quote_the_one_nearest_to_the_saved_line_is_underlined() {
 
     let found = problems_of(&root, CODE);
 
-    assert_eq!(only(&found).spot.as_ref().unwrap().line, 5);
+    assert_eq!(only(&found).spots[0].line, 5);
 }
 
 #[test]
@@ -563,7 +619,7 @@ fn a_quote_on_several_pages_of_a_pdf_is_underlined_on_the_page_the_report_names(
     let whole = problems_of(&root, BRIEF);
     let second = file_problems(&root, BRIEF, Some(2), &[]).unwrap();
 
-    assert_eq!(only(&whole).spot.as_ref().unwrap().page, Some(2));
+    assert_eq!(only(&whole).spots[0].page, Some(2));
     assert_eq!(underlined(&second, only(&second)), "страница брифа");
 }
 

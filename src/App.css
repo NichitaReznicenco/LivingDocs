@@ -250,8 +250,7 @@ body {
   cursor: pointer;
 }
 
-.rail .icon-button,
-.icon-button--large {
+.rail .icon-button {
   width: 44px;
   height: 44px;
   border-radius: 10px;
@@ -2768,74 +2767,14 @@ body {
   font-size: 13px;
 }
 
-.report-items,
 .report-warnings {
   margin: 0;
   padding-left: 20px;
 }
 
-.report-item + .report-item {
-  margin-top: 6px;
-}
-
-.report-item-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: baseline;
-  margin: 0;
-}
-
-.mismatch-kind {
-  padding: 0 6px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-  color: var(--fg);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.mismatch-kind--unknown {
-  background: color-mix(in srgb, var(--muted) 18%, transparent);
-}
-
-.report-layers {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.report-text {
-  margin: 2px 0;
-}
-
-.report-places {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 2px 0 0;
-}
-
-.report-place {
-  padding: 0 6px;
-  border: 1px solid currentColor;
-  border-radius: 6px;
-  background: transparent;
-  font: inherit;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.report-place--client {
-  color: var(--client);
-}
-
-.report-place--tech_docs {
-  color: var(--docs);
-}
-
-.report-place--code {
-  color: var(--code);
+.report-items {
+  display: grid;
+  gap: 10px;
 }
 
 .modal-backdrop {
@@ -3053,7 +2992,8 @@ body {
 
 /*
  * Problems of the shown file: a wavy line under each place, a card under its line (in the text once opened, floating over
- * it on hover) and the panel that lists them. `--tone` is the colour of an error or a warning.
+ * it on hover), marks beside the scroll bar, one problem told under the file and the list of all from the header. The card
+ * is the same in the chat's report and on its page. `--tone` is the colour of an error or a warning.
  */
 .modal--file {
   position: relative;
@@ -3079,12 +3019,27 @@ body {
   --tone: var(--warn);
 }
 
-.problem--open {
-  background: color-mix(in srgb, var(--tone) 16%, transparent);
+.problem:hover,
+.problem--kin {
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
 }
 
-.modal-text mark .problem--open {
-  background: none;
+/* Where the window stands, lit as its line on the card is: apart from the other places of the same problem. */
+.problem--at,
+.problem--at:hover {
+  padding: 2px 0;
+  border-radius: 0;
+  background: #fff1a8;
+  color: #1f2328;
+}
+
+:root[data-theme="dark"] .problem--at {
+  background: #5c4a0e;
+  color: #f6f0d8;
+}
+
+.src-line:has(.problem--at) {
+  background: color-mix(in srgb, #e3b341 14%, transparent);
 }
 
 .problem-card {
@@ -3139,6 +3094,28 @@ body {
   display: none;
 }
 
+:root[data-theme="dark"] .report-diff-code mark {
+  background: #5c4a0e;
+  color: #f6f0d8;
+}
+
+.settings-theme .segmented {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* In a report the card stands on its own, under no line. */
+.report-items > .problem-card,
+.report-diff-finding > .problem-card {
+  margin: 0;
+  box-shadow: none;
+  animation: none;
+}
+
+.report-items > .problem-card::before,
+.report-diff-finding > .problem-card::before {
+  display: none;
+}
+
 @keyframes problem-unfold {
   from {
     opacity: 0;
@@ -3188,14 +3165,14 @@ body {
   line-height: 1;
 }
 
-.problem-source {
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
+.problem-aside {
+  margin-left: auto;
   color: var(--fg2);
-  font-size: 12px;
-  white-space: nowrap;
+  font-size: 13px;
+}
+
+.problem-aside + .problem-fold {
+  margin-left: 0;
 }
 
 .problem-fold {
@@ -3217,6 +3194,7 @@ body {
 }
 
 .problem-card > p {
+  white-space: pre-wrap;
   margin: 0;
   padding: 9px 14px 11px;
 }
@@ -3229,8 +3207,18 @@ body {
   padding: 0 14px 14px;
 }
 
+.problem-head + .problem-sides {
+  padding-top: 12px;
+}
+
 .problem-sides--one {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.problem-others {
+  display: grid;
+  gap: 6px;
+  align-self: stretch;
 }
 
 .problem-side {
@@ -3238,6 +3226,7 @@ body {
   flex-direction: column;
   gap: 3px;
   align-self: stretch;
+  min-width: 0;
   padding: 8px 12px;
   border-radius: 9px;
   background: var(--hover);
@@ -3257,10 +3246,54 @@ body {
   color: var(--code);
 }
 
+.problem-line {
+  display: grid;
+  grid-template-columns: minmax(28px, max-content) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.problem-line {
+  cursor: pointer;
+}
+
+.problem-line:hover {
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+
+.problem-line[aria-current="true"] {
+  background: #fff1a8;
+  color: #1f2328;
+}
+
+:root[data-theme="dark"] .problem-line[aria-current="true"] {
+  background: #5c4a0e;
+  color: #f6f0d8;
+}
+
+.problem-number {
+  color: var(--fg2);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.problem-line[aria-current="true"] .problem-number {
+  color: inherit;
+}
+
 .problem-quote {
   display: -webkit-box;
   overflow: hidden;
   font-weight: 500;
+  overflow-wrap: anywhere;
   quotes: none;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
@@ -3271,9 +3304,19 @@ body {
 }
 
 .problem-at {
-  margin-top: auto;
   color: var(--fg2);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.problem-absent {
+  margin: 0;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.problem-card > .problem-absent {
+  padding: 0 14px 12px;
 }
 
 .problem-differs {
@@ -3283,12 +3326,46 @@ body {
   text-align: center;
 }
 
-.problem-card > .problem-rest {
-  display: grid;
-  gap: 6px;
+.problem-list {
   margin: 0;
-  padding: 0 14px 14px;
+  padding: 0 8px 8px;
   list-style: none;
+}
+
+.problem-against {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 6px;
+  border-radius: 9px;
+}
+
+.problem-against > div {
+  grid-column: 2;
+}
+
+.problem-against + .problem-against {
+  margin-top: 4px;
+}
+
+.problem-against[aria-current="true"] {
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+
+.problem-against .problem-side {
+  padding: 0;
+  background: none;
+}
+
+.problem-against p {
+  white-space: pre-wrap;
+  margin: 3px 6px 0;
+  color: var(--fg2);
+}
+
+.problem-foot {
+  padding: 0 14px 14px;
 }
 
 .problem-card > .problem-missing {
@@ -3305,51 +3382,92 @@ body {
   font: 500 14px/1.5 "JetBrains Mono", Consolas, monospace;
 }
 
-.problem-steps {
-  display: flex;
+.problems {
   flex: none;
-  gap: 4px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 10px 10px;
+  background: var(--hover);
+  font-size: 13px;
+}
+
+.problems p {
+  margin: 0;
+  padding: 9px 16px;
+  color: var(--fg2);
+}
+
+.problems-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 12px;
+}
+
+.problems-step {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+}
+
+.problems-told {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.problems-where {
+  flex: none;
+  color: var(--fg2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.problems-open {
+  flex: none;
   margin-left: auto;
 }
 
-.modal-head .problem-steps + .modal-looks {
+.modal-head .problems-open + .modal-looks {
   margin-left: 0;
 }
 
-.problem-steps button {
-  min-width: 32px;
-  padding: 4px 8px;
-}
-
-.problems {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  max-height: min(210px, 34vh);
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 10px 10px;
-  overflow: hidden;
+.problems-list {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  z-index: 3;
+  width: min(460px, calc(100% - 32px));
+  max-height: min(420px, calc(100% - 120px));
+  overflow: auto;
+  padding: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 24%);
   font-size: 13px;
 }
 
-.problems-head {
+.problems-filter {
   display: flex;
-  flex: none;
-  align-items: center;
   gap: 4px;
-  min-height: 38px;
-  padding: 0 12px 0 16px;
-  background: var(--hover);
+  padding: 4px 10px;
 }
 
-.problems-head h2 {
-  margin: 0 auto 0 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.problems-head button {
-  padding: 3px 9px;
+.problems-filter button {
+  padding: 4px 9px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -3357,23 +3475,21 @@ body {
   font-size: 13px;
 }
 
-.problems-head button[aria-pressed="true"] {
-  background: var(--card);
+.problems-filter button[aria-pressed="true"] {
+  background: var(--hover);
   color: var(--fg);
   font-weight: 600;
 }
 
-.problems-body {
-  overflow: auto;
-}
-
-.problems-body p {
+.problems-list h3 {
   margin: 0;
-  padding: 9px 16px;
+  padding: 8px 14px 2px;
   color: var(--fg2);
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.problems-body ul {
+.problems-list ul {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -3381,14 +3497,12 @@ body {
 
 .problems-row {
   display: grid;
-  grid-template-columns: 12px minmax(0, 1fr) auto;
+  grid-template-columns: 8px minmax(0, 1fr) max-content;
   gap: 10px;
   align-items: baseline;
   width: 100%;
-  box-sizing: border-box;
-  padding: 7px 16px;
+  padding: 8px 14px;
   border: 0;
-  border-bottom: 1px solid var(--border);
   border-radius: 0;
   background: none;
   color: var(--fg);
@@ -3396,9 +3510,61 @@ body {
   text-align: left;
 }
 
-button.problems-row:hover,
-.problems-row--open {
+.problems-row:hover {
   background: var(--hover);
+}
+
+.problems-row[aria-current="true"] {
+  background: color-mix(in srgb, var(--bad) 9%, transparent);
+}
+
+.modal-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-body > .modal-text {
+  min-width: 0;
+}
+
+.problem-ticks {
+  position: relative;
+  flex: none;
+  width: 16px;
+  border-left: 1px solid var(--border);
+  background: var(--hover);
+}
+
+.problem-tick {
+  --tone: var(--bad);
+  position: absolute;
+  left: 2px;
+  width: 11px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--tone);
+}
+
+.problem-tick--warning {
+  --tone: var(--warn);
+}
+
+/* The mark is thin; the pointer has more to hit. */
+.problem-tick::after {
+  content: "";
+  position: absolute;
+  inset: -4px -2px;
+}
+
+.problem-tick:hover {
+  filter: brightness(1.25);
+}
+
+.problem-tick[aria-current="true"] {
+  outline: 2px solid var(--fg);
 }
 
 .problem-dot {
@@ -5531,18 +5697,6 @@ button.tree-open:hover {
   list-style: none;
 }
 
-.report-diff-place--client {
-  --layer: var(--client);
-}
-
-.report-diff-place--tech_docs {
-  --layer: var(--docs);
-}
-
-.report-diff-place--code {
-  --layer: var(--code);
-}
-
 .report-diff-list-item {
   display: flex;
   flex-direction: column;
@@ -5589,77 +5743,14 @@ button.tree-open:hover {
   overflow-y: auto;
 }
 
-.report-diff-finding-head {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin: 0 0 6px;
-}
-
-.report-diff-text {
-  margin: 0 0 14px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-}
-
-.report-diff-sides {
-  display: grid;
-  gap: 14px;
-}
-
-.report-diff-sides--split {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.report-diff-sides--unified {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.report-diff-side {
-  --layer: var(--docs);
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-top: 3px solid var(--layer);
-  border-radius: 8px;
-  background: var(--surface);
-}
-
-.report-diff-side--client {
-  --layer: var(--client);
-}
-
-.report-diff-side--code {
-  --layer: var(--code);
-}
-
-.report-diff-side-title {
-  margin: 0;
-  padding: 8px 12px;
-  font-size: 13px;
-  color: var(--layer);
-}
-
-.report-diff-place + .report-diff-place {
-  border-top: 1px dashed var(--border);
-}
-
-.report-diff-place-title {
-  margin: 0;
-  padding: 6px 12px;
-  overflow-wrap: anywhere;
-  font-family: "JetBrains Mono", Consolas, monospace;
+.report-diff-note {
+  margin: 2px 0;
   font-size: 12px;
   color: var(--fg2);
 }
 
-.report-diff-note {
-  margin: 0 12px 6px;
-  font-size: 12px;
-  color: var(--fg3);
-}
-
 .report-diff-band {
-  margin: 8px 12px 12px;
+  margin: 6px 0;
   padding: 10px 12px;
   border: 1px dashed var(--border);
   border-radius: 6px;
@@ -5670,7 +5761,7 @@ button.tree-open:hover {
 .report-diff-band blockquote {
   margin: 6px 0 0;
   padding-left: 10px;
-  border-left: 3px solid var(--layer);
+  border-left: 3px solid var(--border);
   color: var(--fg);
 }
 
@@ -5684,23 +5775,17 @@ button.tree-open:hover {
 
 .report-diff-line {
   display: grid;
-  grid-template-columns: 4ch 2ch 1fr;
+  grid-template-columns: 5ch minmax(0, 1fr);
 }
 
 .report-diff-line--lit {
-  background: color-mix(in srgb, var(--layer) 13%, transparent);
+  background: color-mix(in srgb, #ffd83d 22%, transparent);
 }
 
 .report-diff-number {
   padding-right: 8px;
   color: var(--fg3);
   text-align: right;
-  user-select: none;
-}
-
-.report-diff-sign {
-  color: var(--layer);
-  font-weight: 700;
   user-select: none;
 }
 
@@ -5712,8 +5797,8 @@ button.tree-open:hover {
 
 .report-diff-code mark {
   border-radius: 3px;
-  background: color-mix(in srgb, var(--layer) 38%, transparent);
-  color: inherit;
+  background: #fff1a8;
+  color: #1f2328;
 }
 
 .report-diff-fold {
@@ -5730,10 +5815,6 @@ button.tree-open:hover {
 
 .report-diff-fold:hover {
   color: var(--fg);
-}
-
-.report-diff-also {
-  margin-top: 14px;
 }
 
 .report-diff-empty {

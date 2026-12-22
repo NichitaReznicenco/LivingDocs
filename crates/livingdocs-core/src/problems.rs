@@ -34,15 +34,16 @@ pub struct FileProblems {
     pub notes: Vec<Note>,
 }
 
-/// `spot` is `None` when the text a mismatch quoted is no longer in the file. `sides` are the
-/// places of a mismatch, this file's own first; `missing` is the symbol the parser expected.
+/// `spots` are all its places in the file, from top to bottom; none when the text a mismatch quoted
+/// is no longer there. `sides` are the places of a mismatch, this file's own first; `missing` is the
+/// symbol the parser expected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Problem {
     pub source: ProblemSource,
     pub severity: Severity,
     pub title: String,
     pub text: String,
-    pub spot: Option<Spot>,
+    pub spots: Vec<Spot>,
     pub sides: Vec<Side>,
     pub missing: Option<String>,
 }
@@ -52,6 +53,7 @@ pub struct Problem {
 pub enum ProblemSource {
     Analysis,
     Syntax,
+    Link,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,7 +74,7 @@ pub struct Spot {
 }
 
 /// One side of a mismatch, with its line as the file reads now, or as the report saved it when
-/// the quote is found there no longer.
+/// the quote is found there no longer and `found` is false.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Side {
     pub layer: Layer,
@@ -80,6 +82,7 @@ pub struct Side {
     pub page: Option<u32>,
     pub line: usize,
     pub quote: String,
+    pub found: bool,
 }
 
 /// Why the problems shown may not be all of them.
@@ -125,7 +128,7 @@ pub fn file_problems(
         problems.extend(syntax_errors(root, path, &shown.text, &mut notes));
     }
     problems.sort_by_key(|problem| {
-        let spot = problem.spot.as_ref();
+        let spot = problem.spots.first();
         (spot.is_none(), spot.map(|spot| (spot.from, spot.to)))
     });
     Ok(FileProblems {
@@ -135,8 +138,9 @@ pub fn file_problems(
     })
 }
 
-/// One problem for each place of the report in the file at `path`; on a page shown alone, for the
-/// places of that page.
+/// One problem for each mismatch of the report with places in the file at `path`, holding them all,
+/// and one more for each of its places rewritten since; on a page shown alone, for the places of
+/// that page.
 fn mismatches(
     catalog: &Catalog,
     shown: &Shown,
@@ -150,55 +154,57 @@ fn mismatches(
             continue;
         };
         for item in items {
-            for (at, place) in item.places.iter().enumerate() {
-                if place.path == path {
-                    problems.extend(mismatch(catalog, shown, page, item, at));
+            let mut spots = Vec::new();
+            for place in item.places.iter().filter(|place| place.path == path) {
+                match found_now(catalog, place) {
+                    Some(found) => spots.extend(spot_in(shown, &found)),
+                    None if page.is_none() || place.page == page => problems.push(changed(place)),
+                    None => {}
                 }
+            }
+            if !spots.is_empty() {
+                problems.push(mismatch(catalog, path, item, spots));
             }
         }
     }
     problems
 }
 
-/// The mismatch `item` at its place number `at`, or `None` when that place is on another page than
-/// the one shown.
-fn mismatch(
-    catalog: &Catalog,
-    shown: &Shown,
-    page: Option<u32>,
-    item: &Item,
-    at: usize,
-) -> Option<Problem> {
-    let place = &item.places[at];
-    let Some(found) = found_now(catalog, place) else {
-        let here = page.is_none() || place.page == page;
-        return here.then(|| changed(place));
-    };
-    let range = shown.range_of(&found)?;
-    let others = item.places.iter().enumerate().filter(|(n, _)| *n != at);
-    let mut sides = vec![side(catalog, place)];
-    sides.extend(others.map(|(_, other)| side(catalog, other)));
-    Some(Problem {
+/// Where `found` is in the shown text, or `None` when it is on another page than the one shown.
+fn spot_in(shown: &Shown, found: &Found) -> Option<Spot> {
+    let range = shown.range_of(found)?;
+    Some(Spot {
+        page: found.page,
+        line: found.lines().0,
+        from: utf16(&shown.text, range.start),
+        to: utf16(&shown.text, range.end),
+    })
+}
+
+/// The mismatch `item` with its places `spots` in the file at `path`.
+fn mismatch(catalog: &Catalog, path: &str, item: &Item, mut spots: Vec<Spot>) -> Problem {
+    spots.sort_by_key(|spot| (spot.from, spot.to));
+    spots.dedup();
+    let (own, others): (Vec<_>, Vec<_>) = item.places.iter().partition(|place| place.path == path);
+    let text = without_footnotes(&item.text);
+    Problem {
         source: ProblemSource::Analysis,
         severity: Severity::Error,
         title: item
             .kind
             .map_or(UNKNOWN_KIND, MismatchKind::label)
             .to_string(),
-        text: {
-            let text = without_footnotes(&item.text);
-            item.kind
-                .map_or(text.clone(), |kind| kind.without_label(&text))
-        },
-        spot: Some(Spot {
-            page: found.page,
-            line: found.lines().0,
-            from: utf16(&shown.text, range.start),
-            to: utf16(&shown.text, range.end),
-        }),
-        sides,
+        text: item
+            .kind
+            .map_or_else(|| text.clone(), |kind| kind.without_label(&text)),
+        spots,
+        sides: own
+            .into_iter()
+            .chain(others)
+            .map(|place| side(catalog, place))
+            .collect(),
         missing: None,
-    })
+    }
 }
 
 /// Where the place stands now, in whatever package sends its file; `None` when it cannot be told.
@@ -216,14 +222,15 @@ fn changed(place: &Place) -> Problem {
             "Было: «{}». Запустите сверку заново.",
             place.cited_text.trim()
         ),
-        spot: None,
+        spots: Vec::new(),
         sides: Vec::new(),
         missing: None,
     }
 }
 
 fn side(catalog: &Catalog, place: &Place) -> Side {
-    let (page, line) = match found_now(catalog, place) {
+    let found = found_now(catalog, place);
+    let (page, line) = match &found {
         Some(found) => (found.page, found.lines().0),
         None => (place.page, place.line_from),
     };
@@ -233,6 +240,7 @@ fn side(catalog: &Catalog, place: &Place) -> Side {
         page,
         line,
         quote: place.cited_text.trim().to_string(),
+        found: found.is_some(),
     }
 }
 
@@ -285,7 +293,7 @@ fn syntax_error(shown: &str, range: Range<usize>, error: SyntaxError) -> Problem
         severity,
         title,
         text,
-        spot: Some(spot_of(shown, range)),
+        spots: vec![spot_of(shown, range)],
         sides: Vec::new(),
         missing: error.missing,
     }
@@ -301,11 +309,11 @@ fn dead_links(root: &Path, path: &str, shown: &str, links: &[FileLink]) -> Vec<P
             return None;
         }
         Some(Problem {
-            source: ProblemSource::Syntax,
+            source: ProblemSource::Link,
             severity: Severity::Warning,
             title: DEAD_LINK.to_string(),
             text: format!("Файла «{}» нет в проекте.", without_anchor(&link.address)),
-            spot: Some(spot_of(shown, from..to)),
+            spots: vec![spot_of(shown, from..to)],
             sides: Vec::new(),
             missing: None,
         })

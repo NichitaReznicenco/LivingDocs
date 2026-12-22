@@ -1,29 +1,32 @@
 import { createContext, ReactNode, useContext } from "react";
 
-import type { FileProblem } from "./api";
-
-/** A range of the file's text to mark, in string offsets: a footnote's quote, or the place of the problem so numbered. */
+/** A range of the file's text to mark, in string offsets: a footnote's quote, or the place of problems so numbered. */
 export type Mark = { start: number; end: number; problem?: number };
 
-/** What the marks over one letter come to: whether it is quoted, and the problems it is a place of. */
+/** What the marks over one letter come to: whether it is quoted, and the places of problems it is in. */
 export type Lit = { quoted: boolean; problems: number[] };
 
 export function litAt(marks: Mark[], at: number): Lit {
   const over = marks.filter((mark) => mark.start <= at && mark.end > at);
   return {
     quoted: over.some((mark) => mark.problem === undefined),
-    problems: over.flatMap((mark) => (mark.problem === undefined ? [] : [mark.problem])),
+    problems: [...new Set(over.flatMap((mark) => (mark.problem === undefined ? [] : [mark.problem])))],
   };
 }
 
 export const sameLit = (one: Lit, other: Lit) =>
   one.quoted === other.quoted && one.problems.join() === other.problems.join();
 
-/** The problems the marks are numbered by, and which of them have their cards open. */
-export const ProblemsContext = createContext<{ problems: FileProblem[]; open: ReadonlySet<number> }>({
-  problems: [],
-  open: new Set(),
-});
+/** How a place of problems is shown: what it is called and how bad it is. */
+export type PlaceLook = { title: string; error: boolean };
+
+/**
+ * The places the marks are numbered by, which of them have their cards open, the one the window stands at and the other
+ * places of the problem it tells there.
+ */
+export type PlacesShown = { looks: PlaceLook[]; open: ReadonlySet<number>; at: number | null; kin: ReadonlySet<number> };
+
+export const ProblemsContext = createContext<PlacesShown>({ looks: [], open: new Set(), at: null, kin: new Set() });
 
 /**
  * A run of text under the same marks. A problem's place is cut into runs by lines and inline markup: only its first one,
@@ -42,10 +45,11 @@ export function litRun(run: ReactNode, text: string, lit: Lit, key: number, seen
 }
 
 function ProblemPlace({ ids, name, children }: { ids: number[]; name: string | null; children: ReactNode }) {
-  const { problems, open } = useContext(ProblemsContext);
-  const here = ids.map((id) => problems[id]).filter(Boolean);
-  const error = here.some((problem) => problem.severity === "error");
+  const { looks, open, at, kin } = useContext(ProblemsContext);
+  const here = ids.map((id) => looks[id]).filter(Boolean);
   const isOpen = ids.some((id) => open.has(id));
+  const isAt = at !== null && ids.includes(at);
+  const state = isAt ? " problem--at" : ids.some((id) => kin.has(id)) ? " problem--kin" : "";
   const button =
     name === null
       ? {}
@@ -53,11 +57,12 @@ function ProblemPlace({ ids, name, children }: { ids: number[]; name: string | n
           role: "button",
           tabIndex: 0,
           "aria-expanded": isOpen,
-          "aria-label": `${here.map((problem) => problem.title).join(", ")}: «${name}»`,
+          "aria-current": isAt ? ("true" as const) : undefined,
+          "aria-label": `${here.map((place) => place.title).join(", ")}: «${name}»`,
         };
   return (
     <span
-      className={`problem problem--${error ? "error" : "warning"}${isOpen ? " problem--open" : ""}`}
+      className={`problem problem--${here.some((place) => place.error) ? "error" : "warning"}${state}`}
       data-problems={ids.join(" ")}
       {...button}
     >

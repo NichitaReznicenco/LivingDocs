@@ -49,31 +49,19 @@ describe("theme", () => {
     expect(shownTheme()).toBe("dark");
   });
 
-  it("takes the saved theme on start, and the quick switch saves the other one", async () => {
+  it("takes the saved theme on start and changes it in the profile, without a switch beside it", async () => {
     mockColorScheme(false);
     const calls = mockWindow({ get_settings: () => ({ ...FAKE_SETTINGS, theme: "dark" }) });
     const user = userEvent.setup();
     render(<Shell />);
-
     await waitFor(() => expect(shownTheme()).toBe("dark"));
-    await user.click(screen.getByRole("button", { name: "Светлая тема" }));
+    expect(screen.queryByRole("button", { name: /тема$/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Профиль и настройки" }));
+    await user.click(screen.getByRole("radio", { name: "Светлая" }));
 
     await waitFor(() => expect(shownTheme()).toBe("light"));
     expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, theme: "light" } }]);
-    expect(screen.getByRole("button", { name: "Тёмная тема" })).toBeInTheDocument();
-  });
-
-  it("switches from what the system shows when the theme is «system»", async () => {
-    mockColorScheme(true);
-    const calls = mockWindow();
-    const user = userEvent.setup();
-    render(<Shell />);
-    await waitFor(() => expect(callsOf(calls, "get_settings")).toHaveLength(1));
-
-    await user.click(await screen.findByRole("button", { name: "Светлая тема" }));
-
-    await waitFor(() =>
-      expect(callsOf(calls, "save_settings")).toEqual([{ settings: { ...FAKE_SETTINGS, theme: "light" } }]),
-    );
+    expect(screen.getByRole("radio", { name: "Светлая" })).toBeChecked();
   });
 });

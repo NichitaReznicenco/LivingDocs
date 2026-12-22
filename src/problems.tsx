@@ -1,18 +1,19 @@
-import { KeyboardEvent, MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { KeyboardEvent, MouseEvent, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { errorMessage, FileProblem, fileProblems, FileProblems, ProblemNote, ProblemSide } from "./api";
-import { LAYER_NAMES } from "./kinds";
-import type { Mark } from "./marks";
+import { errorMessage, FileProblem, fileProblems, FileProblems, ProblemNote, ProblemSide, ProblemSpot } from "./api";
+import type { Mark, PlacesShown } from "./marks";
 import { linksOf } from "./markdown";
+import { byLayer, counted, MismatchAgainst, MismatchCard, MismatchSides, QuotedLine, Told } from "./mismatch";
 
-const SOURCE_LABELS: Record<FileProblem["source"], string> = { analysis: "сверка", syntax: "синтаксис" };
-
-type Filter = "all" | FileProblem["source"];
-const FILTERS: [Filter, string][] = [
-  ["all", "Все"],
+type Source = FileProblem["source"];
+const SOURCES: [Source, string][] = [
   ["analysis", "Сверка"],
   ["syntax", "Синтаксис"],
+  ["link", "Ссылки"],
 ];
+const SEVERAL_KINDS = "Несоответствия";
+
+type Filter = "all" | Source;
 
 /** The pointer crosses a gap between a place and its card: the card waits for it this long. */
 const LEAVE_MS = 160;
@@ -30,22 +31,56 @@ export type Subject = { root: string; path: string; page: number | null; text: s
 
 const NONE: FileProblem[] = [];
 
+/** A place of the file with the numbers of the problems it is a place of: mismatches of one line share it. */
+type Place = { ids: number[]; spots: ProblemSpot[] };
+
+/** Where the window stands: at a problem, and at one of its places unless it has none. */
+type Current = { problem: number; place: number | null };
+
 function lookedUp(answer: FileProblems, text: string): Looked {
   if (answer.text !== text) return { state: "stale" };
   return { state: "found", problems: answer.problems, notes: answer.notes };
 }
 
-/** The problems of the shown file, looked for once it is shown, and which of them are listed and have their cards open. */
+/** The places of the listed problems, from top to bottom. */
+function placesOf(problems: FileProblem[], listed: number[]): Place[] {
+  const places: Place[] = [];
+  const shared = new Map<string, Place>();
+  for (const id of listed) {
+    for (const spot of problems[id].spots) {
+      const line = problems[id].source === "analysis" ? `${spot.page}:${spot.line}` : null;
+      const known = line === null ? undefined : shared.get(line);
+      if (known) {
+        if (!known.ids.includes(id)) known.ids.push(id);
+        if (!known.spots.some(({ from, to }) => from === spot.from && to === spot.to)) known.spots.push(spot);
+        continue;
+      }
+      const place = { ids: [id], spots: [spot] };
+      places.push(place);
+      if (line !== null) shared.set(line, place);
+    }
+  }
+  return places.sort((one, other) => one.spots[0].from - other.spots[0].from);
+}
+
+/** What the card of a place is called: the kind of its problems, when they are of one. */
+function titleOf(problems: FileProblem[]): string {
+  return problems.every(({ title }) => title === problems[0].title) ? problems[0].title : SEVERAL_KINDS;
+}
+
+/** The problems of the shown file, looked for once it is shown, which of them are listed and which one the window is at. */
 export function useProblems(subject: Subject | null) {
   const [looked, setLooked] = useState<Looked>({ state: "looking" });
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const [current, setCurrent] = useState<Current | null>(null);
   const { root, path, page, text, markdown } = subject ?? { root: null, path: "", page: null, text: "", markdown: false };
 
   useEffect(() => {
     setLooked({ state: "looking" });
     setFilter("all");
     setOpen(new Set());
+    setCurrent(null);
     if (root === null) return;
     let live = true;
     fileProblems(root, path, page, markdown ? linksOf(text) : [])
@@ -57,43 +92,74 @@ export function useProblems(subject: Subject | null) {
   }, [root, path, page, text, markdown]);
 
   const problems = looked.state === "found" ? looked.problems : NONE;
+  /** In the order of the list: source by source, each from top to bottom. */
   const listed = useMemo(
-    () => problems.map((_, id) => id).filter((id) => filter === "all" || problems[id].source === filter),
+    () =>
+      SOURCES.filter(([source]) => filter === "all" || filter === source).flatMap(([source]) =>
+        problems.flatMap((problem, id) => (problem.source === source ? [id] : [])),
+      ),
     [problems, filter],
   );
+  const places = useMemo(() => placesOf(problems, listed), [problems, listed]);
   const marks = useMemo<Mark[]>(
-    () =>
-      listed.flatMap((id) => {
-        const spot = problems[id].spot;
-        return spot === null ? [] : [{ start: spot.from, end: spot.to, problem: id }];
-      }),
-    [problems, listed],
+    () => places.flatMap(({ spots }, place) => spots.map(({ from, to }) => ({ start: from, end: to, problem: place }))),
+    [places],
   );
+  const shown = useMemo<PlacesShown>(() => {
+    const told = current?.problem;
+    return {
+      looks: places.map(({ ids }) => ({
+        title: titleOf(ids.map((id) => problems[id])),
+        error: ids.some((id) => problems[id].severity === "error"),
+      })),
+      open,
+      at: current?.place ?? null,
+      kin: new Set(places.flatMap(({ ids }, place) => (told !== undefined && ids.includes(told) ? [place] : []))),
+    };
+  }, [places, problems, open, current]);
+
+  /** Stands at the problem, at `place` or its first one, the card there the only one open; gives that place. */
+  function go(problem: number, place = places.findIndex(({ ids }) => ids.includes(problem))): number | null {
+    const at = place < 0 ? null : place;
+    setCurrent({ problem, place: at });
+    setOpen(new Set(at === null ? [] : [at]));
+    return at;
+  }
+
   return {
     looked,
     problems,
     listed,
+    places,
     marks,
+    shown,
     filter,
     open,
-    setOpen,
+    current,
+    foldAll: () => setOpen(new Set()),
     narrow: (next: Filter) => {
       setFilter(next);
       setOpen(new Set());
+      setCurrent(null);
     },
-    toggle: (ids: number[]) =>
-      setOpen((now) => {
-        const folding = ids.some((id) => now.has(id));
-        const next = new Set(now);
-        ids.forEach((id) => (folding ? next.delete(id) : next.add(id)));
-        return next;
-      }),
+    go,
+    /** Opens the cards of the places, or folds them when one is open; the window then stands at the last one. */
+    toggle: (ids: number[]) => {
+      const folding = ids.some((id) => open.has(id));
+      const next = new Set(open);
+      ids.forEach((id) => (folding ? next.delete(id) : next.add(id)));
+      setOpen(next);
+      const place = ids[ids.length - 1];
+      const here = places[place]?.ids;
+      if (folding || here === undefined) return;
+      setCurrent({ problem: current !== null && here.includes(current.problem) ? current.problem : here[0], place });
+    },
   };
 }
 
 export type Problems = ReturnType<typeof useProblems>;
 
-/** The numbers of the problems whose place `target` is in, or null outside any. */
+/** The numbers of the places `target` is in, or null outside any. */
 export function idsAt(target: EventTarget): number[] | null {
   const place = target instanceof Element ? target.closest<HTMLElement>("[data-problems]") : null;
   return place === null ? null : (place.dataset.problems ?? "").split(" ").map(Number);
@@ -102,22 +168,10 @@ export function idsAt(target: EventTarget): number[] | null {
 export const placeOf = (within: Element | null, id: number) =>
   within?.querySelector<HTMLElement>(`[data-problems~="${id}"]`) ?? null;
 
-function placeName(side: ProblemSide): string {
-  const file = side.path.split("/").pop();
-  return side.page === null ? `${file}:${side.line}` : `${file}, стр. ${side.page}`;
-}
+const lineLabel = (side: ProblemSide) => (side.page === null ? String(side.line) : `стр. ${side.page}`);
 
-function Quote({ side }: { side: ProblemSide }) {
-  return (
-    <div className="problem-side">
-      <span className={`problem-layer problem-layer--${side.layer}`}>{LAYER_NAMES[side.layer]}</span>
-      <q className={side.layer === "code" ? "problem-quote problem-quote--code" : "problem-quote"}>{side.quote}</q>
-      <span className="problem-at" title={side.path}>
-        {placeName(side)}
-      </span>
-    </div>
-  );
-}
+/** From top to bottom, as the lines of one file read. */
+const inOrder = (sides: ProblemSide[]) => [...sides].sort((one, other) => (one.page ?? 0) - (other.page ?? 0) || one.line - other.line);
 
 /** Points the card's corner at the place it tells of. */
 function pointCorner(card: HTMLElement | null) {
@@ -128,65 +182,66 @@ function pointCorner(card: HTMLElement | null) {
   card.style.setProperty("--corner", `${Math.max(14, Math.min(at, box.width - 28))}px`);
 }
 
-/** Why a place is underlined: the same card in the text under its line and floating over it. */
-export function ProblemCard({ id, problem, onFold }: { id: number; problem: FileProblem; onFold: () => void }) {
+/**
+ * Why a place is underlined: the same card in the text under its line and floating over it. Several mismatches of the
+ * place are told on one card, their places in its layer quoted once above them; `current` is the one the window stands at.
+ */
+export function PlaceCard({ id, problems, onFold }: { id: number; problems: Problems; onFold: () => void }) {
   const card = useRef<HTMLDivElement>(null);
-  const [here, ...others] = problem.sides;
-  /** What the place is set against is a place of another layer: two of one layer agree. */
-  const there = others.find((side) => side.layer !== here.layer);
-  const rest = others.filter((side) => side !== there);
-
-  /** The card floating over the text opens in it by a click anywhere else on it. */
-  function fold(event: MouseEvent) {
-    event.stopPropagation();
-    onFold();
-  }
+  const place = problems.places[id];
+  const told = place.ids.map((problem) => problems.problems[problem]);
 
   useLayoutEffect(() => pointCorner(card.current));
 
-  return (
-    <div ref={card} role="group" aria-label={problem.title} data-card={id} className={`problem-card problem-card--${problem.severity}`}>
-      <div className="problem-head">
-        <span aria-hidden="true" className="problem-sign">
-          !
-        </span>
-        <b>{problem.title}</b>
-        <span className="problem-source">{SOURCE_LABELS[problem.source]}</span>
-        <button type="button" className="problem-fold" aria-label="Свернуть пояснение" onClick={fold}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M4 10l4-4 4 4" />
-          </svg>
-        </button>
-      </div>
-      <p>{problem.text}</p>
-      {here && (
-        <div className={there ? "problem-sides" : "problem-sides problem-sides--one"}>
-          <Quote side={here} />
-          {there && (
-            <>
-              <span className="problem-differs" role="img" aria-label="расходится с">
-                ≠
-              </span>
-              <Quote side={there} />
-            </>
-          )}
-        </div>
-      )}
-      {rest.length > 0 && (
-        <ul aria-label="Другие места" className="problem-rest">
-          {rest.map((side, index) => (
-            <li key={index}>
-              <Quote side={side} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {problem.missing !== null && (
-        <p className="problem-missing">
-          Не хватает <kbd>{problem.missing}</kbd>
+  const isHere = (side: ProblemSide) =>
+    side.found &&
+    side.path === told[0].sides[0]?.path && place.spots.some((spot) => spot.page === side.page && spot.line === side.line);
+  const lines = (sides: ProblemSide[]) =>
+    inOrder(sides).map((side, index) => (
+      <QuotedLine key={index} label={lineLabel(side)} layer={side.layer} quote={side.quote} now={isHere(side)} />
+    ));
+  const frame = { cardRef: card, id, onFold, title: titleOf(told) };
+
+  if (told.length === 1) {
+    const [problem] = told;
+    return (
+      <MismatchCard {...frame} tone={problem.severity}>
+        <p>
+          <Told text={problem.text} />
         </p>
-      )}
-    </div>
+        {problem.sides.length > 0 && <MismatchSides groups={byLayer(problem.sides)} render={lines} />}
+        {problem.missing !== null && (
+          <p className="problem-missing">
+            Не хватает <kbd>{problem.missing}</kbd>
+          </p>
+        )}
+      </MismatchCard>
+    );
+  }
+
+  /** The places of this layer in all the mismatches, each once: named on every one of them, they would repeat. */
+  const layer = told[0].sides[0].layer;
+  const own = told.flatMap(({ sides }) => sides.filter((side) => side.layer === layer));
+  const same = (one: ProblemSide, other: ProblemSide) =>
+    one.path === other.path && one.page === other.page && one.line === other.line && one.quote === other.quote;
+  const quoted = own.filter((side, index) => own.findIndex((other) => same(side, other)) === index);
+  const oneKind = told.every(({ title }) => title === told[0].title);
+  return (
+    <MismatchCard {...frame} aside={counted(told.length, ["расхождение", "расхождения", "расхождений"])}>
+      <MismatchSides groups={byLayer(quoted)} render={lines} />
+      <ul className="problem-list">
+        {told.map((problem, index) => (
+          <MismatchAgainst
+            key={place.ids[index]}
+            title={oneKind ? null : problem.title}
+            text={problem.text}
+            groups={byLayer(problem.sides.filter((side) => side.layer !== layer))}
+            render={lines}
+            current={problems.current?.problem === place.ids[index]}
+          />
+        ))}
+      </ul>
+    </MismatchCard>
   );
 }
 
@@ -249,7 +304,7 @@ export type Hover = ReturnType<typeof useHover>;
 export function FloatingCards({ hover, problems }: { hover: Hover; problems: Problems }) {
   const float = useRef<HTMLDivElement>(null);
   const { hovered } = hover;
-  const ids = hovered === null ? [] : hovered.ids.filter((id) => !problems.open.has(id) && problems.problems[id]);
+  const ids = hovered === null ? [] : hovered.ids.filter((id) => !problems.open.has(id) && problems.places[id]);
 
   useLayoutEffect(() => {
     const own = float.current;
@@ -288,7 +343,7 @@ export function FloatingCards({ hover, problems }: { hover: Hover; problems: Pro
       }}
     >
       {ids.map((id) => (
-        <ProblemCard key={id} id={id} problem={problems.problems[id]} onFold={hover.hide} />
+        <PlaceCard key={id} id={id} problems={problems} onFold={hover.hide} />
       ))}
     </div>
   );
@@ -305,65 +360,145 @@ function noteText(note: ProblemNote): string {
   }
 }
 
-function lineName(spot: FileProblem["spot"]): string {
-  if (spot === null) return "без строки";
-  return spot.page === null ? `строка ${spot.line}` : `стр. ${spot.page}`;
+/** "строка 21", "строки 20, 21", "стр. 2", or "без строки". */
+function lineNames({ spots }: FileProblem): string {
+  if (spots.length === 0) return "без строки";
+  if (spots[0].page !== null) return `стр. ${[...new Set(spots.map(({ page }) => page))].join(", ")}`;
+  const lines = [...new Set(spots.map(({ line }) => line))];
+  return `${lines.length === 1 ? "строка" : "строки"} ${lines.join(", ")}`;
 }
 
-/** Every problem of the file under its text, narrowed by source; a click leads to its place. */
-export function ProblemsPanel({ problems, onGo }: { problems: Problems; onGo: (id: number) => void }) {
-  const { looked, listed, filter, open } = problems;
-  const count = (of: Filter) => problems.problems.filter((problem) => of === "all" || problem.source === of).length;
+/** A problem in one line: a mismatch by what it says, any other with its title, which its text leans on. */
+function toldInLine({ source, spots, title, text }: FileProblem): string {
+  return source === "analysis" && spots.length > 0 ? text : `${title}. ${text}`;
+}
+
+/** Every problem of the file, source by source, narrowed to one when there are several; a click leads to its place. */
+export function ProblemsList({ problems, onGo }: { problems: Problems; onGo: (id: number) => void }) {
+  const { filter, listed, current } = problems;
+  const count = (source: Source) => problems.problems.filter((problem) => problem.source === source).length;
+  const present = SOURCES.filter(([source]) => count(source) > 0);
   return (
-    <section aria-label="Проблемы" className="problems">
-      <div className="problems-head">
-        <h2>Проблемы</h2>
-        {looked.state === "found" &&
-          FILTERS.map(([name, label]) => (
+    <div role="group" aria-label="Список проблем" className="problems-list">
+      {present.length > 1 && (
+        <div className="problems-filter">
+          {[["all", "Все"] as const, ...present].map(([name, label]) => (
             <button key={name} type="button" aria-pressed={filter === name} onClick={() => problems.narrow(name)}>
-              {label} {count(name)}
+              {label} {name === "all" ? problems.problems.length : count(name)}
             </button>
           ))}
-      </div>
-      <div className="problems-body">
-        {looked.state === "looking" && <p role="status">Ищу проблемы…</p>}
-        {looked.state === "stale" && <p role="status">Файл изменился — откройте его заново.</p>}
-        {looked.state === "failed" && <p role="alert">Проблемы не проверены: {looked.message}</p>}
-        {looked.state === "found" && listed.length === 0 && <p role="status">Проблем не найдено</p>}
-        {listed.length > 0 && (
-          <ul>
-            {listed.map((id) => {
-              const problem = problems.problems[id];
-              const line = lineName(problem.spot);
-              const row = (
-                <>
-                  <span aria-hidden="true" className={`problem-dot problem-dot--${problem.severity}`} />
-                  <span>
-                    <b>{problem.title}:</b> {problem.text} <span className="problem-source">{SOURCE_LABELS[problem.source]}</span>
-                  </span>
-                  <span className="problem-at">{line}</span>
-                </>
-              );
-              return (
-                <li key={id}>
-                  {problem.spot === null ? (
-                    <div className="problems-row">{row}</div>
-                  ) : (
-                    <button
-                      type="button"
-                      className={open.has(id) ? "problems-row problems-row--open" : "problems-row"}
-                      onClick={() => onGo(id)}
-                    >
-                      {row}
+        </div>
+      )}
+      {present
+        .filter(([source]) => filter === "all" || filter === source)
+        .map(([source, label]) => (
+          <section key={source} aria-label={label}>
+            <h3>{label}</h3>
+            <ul>
+              {listed
+                .filter((id) => problems.problems[id].source === source)
+                .map((id) => (
+                  <li key={id}>
+                    <button type="button" className="problems-row" aria-current={current?.problem === id ? "true" : undefined} onClick={() => onGo(id)}>
+                      <span aria-hidden="true" className={`problem-dot problem-dot--${problems.problems[id].severity}`} />
+                      <span>
+                        <Told text={toldInLine(problems.problems[id])} />
+                      </span>
+                      <span className="problems-where">{lineNames(problems.problems[id])}</span>
                     </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {looked.state === "found" && looked.notes.map((note) => <p key={note.kind}>{noteText(note)}</p>)}
-      </div>
+                  </li>
+                ))}
+            </ul>
+          </section>
+        ))}
+    </div>
+  );
+}
+
+/** Under the file: the problem the window stands at, the first until one is chosen, and the way to the others. */
+export function ProblemsLine({ problems, onGo }: { problems: Problems; onGo: (id: number) => void }) {
+  const { looked, listed, current } = problems;
+  const at = current === null ? 0 : listed.indexOf(current.problem);
+  const shown = problems.problems[listed[at]];
+  const step = (by: 1 | -1) => onGo(listed[current === null ? (by > 0 ? 0 : listed.length - 1) : (at + by + listed.length) % listed.length]);
+  return (
+    <section aria-label="Проблемы" className="problems">
+      {looked.state === "looking" && <p role="status">Ищу проблемы…</p>}
+      {looked.state === "stale" && <p role="status">Файл изменился — откройте его заново.</p>}
+      {looked.state === "failed" && <p role="alert">Проблемы не проверены: {looked.message}</p>}
+      {looked.state === "found" && looked.notes.map((note) => <p key={note.kind}>{noteText(note)}</p>)}
+      {looked.state === "found" && shown === undefined && <p role="status">Проблем не найдено</p>}
+      {shown !== undefined && (
+        <div className="problems-line">
+          <button type="button" className="problems-step" aria-label="Предыдущая проблема" onClick={() => step(-1)}>
+            ↑
+          </button>
+          <button type="button" className="problems-step" aria-label="Следующая проблема" onClick={() => step(1)}>
+            ↓
+          </button>
+          <span aria-hidden="true" className={`problem-dot problem-dot--${shown.severity}`} />
+          <button type="button" className="problems-told" title={toldInLine(shown)} onClick={() => onGo(listed[at])}>
+            <Told text={toldInLine(shown)} />
+          </button>
+          <span className="problems-where">
+            {lineNames(shown)} · {at + 1} из {listed.length}
+          </span>
+        </div>
+      )}
     </section>
+  );
+}
+
+/** Where in the file the problems are: a mark beside the scroll bar for each place, as far down as its text is. */
+export function ProblemTicks({
+  problems,
+  text,
+  onGo,
+}: {
+  problems: Problems;
+  text: RefObject<HTMLElement | null>;
+  onGo: (place: number) => void;
+}) {
+  const own = useRef<HTMLElement>(null);
+  const { places, current } = problems;
+
+  /* An opened card moves the text under it and the highlighter redraws it, so the marks are placed by the text itself. */
+  useLayoutEffect(() => {
+    const box = text.current;
+    if (!box) return;
+    const put = () => {
+      const top = box.getBoundingClientRect().top - box.scrollTop;
+      own.current?.querySelectorAll<HTMLElement>("[data-tick]").forEach((tick) => {
+        const place = placeOf(box, Number(tick.dataset.tick))?.getClientRects()[0];
+        if (place && box.scrollHeight > 0) tick.style.top = `${((place.top - top) / box.scrollHeight) * 100}%`;
+      });
+    };
+    put();
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(put);
+    sizes.observe(box);
+    if (box.firstElementChild) sizes.observe(box.firstElementChild);
+    return () => sizes.disconnect();
+  });
+
+  if (places.length === 0) return null;
+  return (
+    <nav ref={own} aria-label="Места проблем" className="problem-ticks">
+      {places.map(({ spots: [spot] }, id) => {
+        const name = spot.page === null ? `Строка ${spot.line}` : `Стр. ${spot.page}`;
+        return (
+          <button
+            key={id}
+            type="button"
+            data-tick={id}
+            className={`problem-tick problem-tick--${problems.shown.looks[id].error ? "error" : "warning"}`}
+            aria-label={name}
+            title={name}
+            aria-current={current?.place === id ? "true" : undefined}
+            onClick={() => onGo(id)}
+          />
+        );
+      })}
+    </nav>
   );
 }

@@ -7,6 +7,7 @@ import {
   KnowledgeStatus,
   Mode,
   Settings,
+  Theme,
   archiveChat,
   deleteChat,
   errorMessage,
@@ -408,9 +409,15 @@ const LABELS =Object.fromEntries(SECTIONS.flatMap((section) => section.items.map
   string
 >;
 
+const THEMES: [Theme, string][] = [
+  ["light", "Светлая"],
+  ["dark", "Тёмная"],
+  ["system", "Как в системе"],
+];
+
 /**
- * The profile's settings as a modal window: a menu of the app's sections (profile with read-only accounts, the
- * mode) and the open project's (its folder — picked through the system dialog, or the test project with its reset in
+ * The profile's settings as a modal window: a menu of the app's sections (profile with read-only accounts and
+ * the theme, the mode) and the open project's (its folder — picked through the system dialog, or the test project with its reset in
  * the test mode —, the layers of its files, both upload consents and the archive of its chats) beside the chosen one. Consents are null in the
  * test mode, which sends nothing anywhere. `running` names what runs now, holding the mode and the reset. Escape,
  * «Закрыть» and a click beside the window close it.
@@ -591,6 +598,33 @@ export function SettingsPopover({
                       <ClaudeAccount account={accounts.claude_code} />
                     </li>
                   </ul>
+                )}
+              </section>
+              <section className="settings-section settings-theme" aria-labelledby={`${ids}-theme`}>
+                <h3 id={`${ids}-theme`} className="settings-caption">
+                  Тема
+                </h3>
+                {settings && (
+                  <div role="radiogroup" aria-labelledby={`${ids}-theme`} className="segmented">
+                    {THEMES.map(([theme, label]) => (
+                      <button
+                        key={theme}
+                        type="button"
+                        role="radio"
+                        aria-checked={settings.theme === theme}
+                        className="segmented-item"
+                        disabled={saving}
+                        onClick={() => onSave({ ...settings, theme })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {settingsError && (
+                  <p role="alert" className="error">
+                    {settingsError}
+                  </p>
                 )}
               </section>
             </>

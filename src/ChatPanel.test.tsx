@@ -597,11 +597,17 @@ describe("ChatPanel mismatch analysis", () => {
     expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
     expect(screen.queryByText("Анализ…")).not.toBeInTheDocument();
     const clientDocs = within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" });
-    const [first, second] = within(clientDocs).getAllByRole("listitem");
-    expect(within(first).getByText("Требование без реализации", { selector: ".mismatch-kind" })).toBeInTheDocument();
-    expect(first).toHaveTextContent("Требование без реализации: отчёт должен сохраняться в проекте [1].");
-    expect(within(first).getByRole("button", { name: "[1] docs/client/F-001.md:3-4" })).toBeInTheDocument();
-    expect(within(second).getByText("не определён", { selector: ".mismatch-kind" })).toBeInTheDocument();
+    const first = within(clientDocs).getByRole("group", { name: "Требование без реализации" });
+    expect(first.textContent!.split("Требование без реализации")).toHaveLength(2);
+    expect(first).toHaveTextContent("Отчёт должен сохраняться в проекте.");
+    const side = within(first).getByRole("region", { name: "документация заказчика" });
+    expect(side).toHaveTextContent("F-001.md");
+    expect(within(side).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" })).toHaveTextContent(
+      "REQ-001. Отчёт сохраняется в docs/mismatches.",
+    );
+    expect(within(first).getByRole("region", { name: "техническая документация" })).toHaveTextContent("Соответствующей строки нет");
+    const second = within(clientDocs).getByRole("group", { name: "Несоответствие" });
+    expect(second).toHaveTextContent("Странность без сносок.");
     expect(second).toHaveTextContent("без точных строк");
     expect(within(shown).getByRole("region", { name: "документация заказчика ↔ код" })).toHaveTextContent(
       "несоответствий нет",
@@ -627,7 +633,7 @@ describe("ChatPanel mismatch analysis", () => {
     const user = renderPanel();
     await user.click(analyzeButton());
 
-    await user.click(within(await card()).getByRole("button", { name: "[1] docs/client/F-001.md:3-4" }));
+    await user.click(within(await card()).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" }));
 
     const dialog = await screen.findByRole("dialog", { name: "docs/client/F-001.md" });
     expect(calls).toContainEqual({
@@ -680,7 +686,7 @@ describe("ChatPanel mismatch analysis", () => {
     await user.click(analyzeButton());
 
     expect(
-      within(await card()).getByRole("button", { name: "[1] docs/client/originals/2026-11-11-brief.pdf, стр. 2" }),
+      within(await card()).getByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2 — открыть" }),
     ).toBeInTheDocument();
   });
 
@@ -723,14 +729,17 @@ describe("ChatPanel mismatch analysis", () => {
     await user.click(analyzeButton());
 
     const shown = await card();
-    expect(within(shown).getByRole("button", { name: "[1] docs/client/originals/2026-11-11-brief.pdf, стр. 2" })).toBeInTheDocument();
-    expect(within(shown).getByRole("button", { name: "[3] docs/client/originals/2026-11-11-brief.pdf, стр. 2" })).toBeInTheDocument();
+    const places = within(shown).getAllByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2 — открыть" });
+    expect(places.map((one) => one.textContent)).toEqual([
+      expect.stringContaining("Отчёт о несоответствиях пишется на русском"),
+      expect.stringContaining("Язык — русский"),
+    ]);
     const logged = errors.mock.calls.flat().map(String);
     errors.mockRestore();
     expect(logged.filter((line) => line.includes("same key"))).toEqual([]);
   });
 
-  it("labels a place with every footnote that led to it, and a place saved without them by its lines alone", async () => {
+  it("leaves the notebook's footnotes out of the card: the places are quoted beside it", async () => {
     const cited: Place = {
       layer: "client",
       package: "Документация заказчика",
@@ -770,8 +779,10 @@ describe("ChatPanel mismatch analysis", () => {
     await user.click(analyzeButton());
 
     const shown = await card();
-    expect(within(shown).getByRole("button", { name: "[2, 5] docs/client/F-001.md:3-4" })).toBeInTheDocument();
-    expect(within(shown).getByRole("button", { name: "CONTEXT.md:4-4" })).toBeInTheDocument();
+    expect(shown).toHaveTextContent("Отчёт должен сохраняться, а держится в окне и только там.");
+    expect(shown).not.toHaveTextContent(/\[\d/);
+    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" })).toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "CONTEXT.md:4 — открыть" })).toBeInTheDocument();
   });
 
   it("shows the step the analysis stopped at and why, and no card", async () => {
@@ -884,7 +895,7 @@ describe("ChatPanel mismatch analysis", () => {
     const shown = await card();
 
     expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
-    expect(within(shown).getByRole("button", { name: "[1] docs/client/F-001.md:3-4" })).toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" })).toBeInTheDocument();
     expect(calls).toContainEqual({ cmd: "latest_report", args: { root: "D:\\LivingDocs" } });
     expect(calls.filter((call) => call.cmd === "analyze")).toEqual([]);
     expect(analyzeButton()).toBeEnabled();

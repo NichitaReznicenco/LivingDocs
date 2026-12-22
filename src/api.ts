@@ -293,20 +293,26 @@ export function compareReport(root: string, path: string): Promise<ReportCompari
   return invoke<ReportComparison>("compare_report", { root, path });
 }
 
-/** One side of a mismatch: `line` as its file reads now, within `page` in a PDF. */
-export type ProblemSide = { layer: Layer; path: string; page: number | null; line: number; quote: string };
+/**
+ * One side of a mismatch: `line` as its file reads now, within `page` in a PDF, or as the report saved it when the quote
+ * is no longer there (`found` is false).
+ */
+export type ProblemSide = { layer: Layer; path: string; page: number | null; line: number; quote: string; found: boolean };
+
+/** A place in the shown text, `text.slice(from, to)`; `line` is counted within `page` in a PDF. */
+export type ProblemSpot = { page: number | null; line: number; from: number; to: number };
 
 /**
- * Something wrong at a place of an opened file. `spot` is that place in the shown text (`text.slice(from, to)`), null
- * when the text a mismatch quoted is no longer there. `sides` are a mismatch's places, this file's first; `missing` is
- * the symbol a parser expected.
+ * Something wrong in an opened file. `spots` are all its places there, from top to bottom; none when the text a mismatch
+ * quoted is no longer there. `sides` are a mismatch's places, this file's first; `missing` is the symbol a parser
+ * expected.
  */
 export type FileProblem = {
-  source: "analysis" | "syntax";
+  source: "analysis" | "syntax" | "link";
   severity: "error" | "warning";
   title: string;
   text: string;
-  spot: { page: number | null; line: number; from: number; to: number } | null;
+  spots: ProblemSpot[];
   sides: ProblemSide[];
   missing: string | null;
 };

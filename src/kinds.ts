@@ -30,5 +30,3 @@ export const MISMATCH_KIND_NAMES: Record<MismatchKind, string> = {
   unrequested: "Реализация без требования",
   out_of_scope: "Сделано вне рамок",
 };
-
-export const UNKNOWN_MISMATCH_KIND = "не определён";
