@@ -84,6 +84,25 @@ impl MismatchKind {
             .find(|kind| start.starts_with(&letters(kind.label())))
     }
 
+    /// `text`, an item of this kind, without the label it starts with and the marks around it, for
+    /// where the label is shown apart; as it is when it starts with anything else.
+    pub(crate) fn without_label(self, text: &str) -> String {
+        let label = letters(self.label());
+        let last = text
+            .char_indices()
+            .filter(|(_, ch)| ch.is_alphabetic())
+            .nth(label.chars().count() - 1);
+        let Some((at, ch)) = last.filter(|_| letters(text).starts_with(&label)) else {
+            return text.to_string();
+        };
+        let told = text[at + ch.len_utf8()..]
+            .trim_start_matches(|ch: char| ch.is_whitespace() || "*_:.—–-".contains(ch));
+        let mut rest = told.chars();
+        rest.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(rest).collect()
+        })
+    }
+
     /// The label an item of the answer starts with, worded as the glossary names the kind.
     pub fn label(self) -> &'static str {
         match self {

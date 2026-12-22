@@ -3052,6 +3052,382 @@ body {
 }
 
 /*
+ * Problems of the shown file: a wavy line under each place, a card under its line (in the text once opened, floating over
+ * it on hover) and the panel that lists them. `--tone` is the colour of an error or a warning.
+ */
+.modal--file {
+  position: relative;
+}
+
+/* Its height is its own, not the text's: a card opened in the text must not move the window under the pointer. */
+.modal--file:has(.problems) {
+  height: min(760px, calc(100vh - 32px));
+}
+
+.problem {
+  --tone: var(--bad);
+  border-radius: 3px;
+  text-decoration: underline wavy var(--tone) 1.5px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.problem--warning,
+.problem-card--warning,
+.problem-dot--warning {
+  --tone: var(--warn);
+}
+
+.problem--open {
+  background: color-mix(in srgb, var(--tone) 16%, transparent);
+}
+
+.modal-text mark .problem--open {
+  background: none;
+}
+
+.problem-card {
+  --tone: var(--bad);
+  --edge: color-mix(in srgb, var(--tone) 38%, var(--border));
+  --tint: color-mix(in srgb, var(--tone) 7%, var(--card));
+  position: relative;
+  /* A table keeps its columns when a card opens in a cell. */
+  contain: inline-size;
+  margin: 8px 0 12px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 10%);
+  color: var(--fg);
+  font: 14px/1.5 "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  animation: problem-unfold 0.18s ease-out;
+}
+
+.problem-card--warning {
+  --tone: var(--warn);
+}
+
+.src > .problem-card {
+  margin-right: 16px;
+  margin-left: 60px;
+}
+
+.problem-card::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: var(--corner, 20px);
+  width: 12px;
+  height: 12px;
+  border: solid var(--edge);
+  border-width: 1px 0 0 1px;
+  border-radius: 3px 0 0;
+  background: var(--tint);
+  transform: rotate(45deg);
+}
+
+/* Of several cards of one place, the nearest to it alone points at it. */
+.problem-card + .problem-card::before {
+  display: none;
+}
+
+.problem-float--above > .problem-card::before {
+  display: none;
+}
+
+@keyframes problem-unfold {
+  from {
+    opacity: 0;
+  }
+}
+
+.problem-float {
+  position: absolute;
+  z-index: 2;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.problem-float > .problem-card {
+  box-shadow: 0 12px 32px rgb(0 0 0 / 24%);
+}
+
+.problem-float--above > .problem-card:last-child::before {
+  display: block;
+  top: auto;
+  bottom: -7px;
+  background: var(--card);
+  transform: rotate(225deg);
+}
+
+.problem-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 11px 11px 0 0;
+  background: var(--tint);
+}
+
+.problem-sign {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--tone);
+  color: var(--card);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.problem-source {
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--fg2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.problem-fold {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg2);
+}
+
+.problem-fold:hover {
+  background: var(--hover);
+}
+
+.problem-card > p {
+  margin: 0;
+  padding: 9px 14px 11px;
+}
+
+.problem-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  padding: 0 14px 14px;
+}
+
+.problem-sides--one {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.problem-side {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-self: stretch;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--hover);
+}
+
+.problem-layer {
+  color: var(--docs);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.problem-layer--client {
+  color: var(--client);
+}
+
+.problem-layer--code {
+  color: var(--code);
+}
+
+.problem-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  font-weight: 500;
+  quotes: none;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.problem-quote--code {
+  font: 500 13px/1.6 "JetBrains Mono", Consolas, monospace;
+}
+
+.problem-at {
+  margin-top: auto;
+  color: var(--fg2);
+  font-size: 12px;
+}
+
+.problem-differs {
+  color: var(--tone);
+  font-size: 20px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.problem-card > .problem-rest {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0 14px 14px;
+  list-style: none;
+}
+
+.problem-card > .problem-missing {
+  padding-top: 0;
+  color: var(--fg2);
+}
+
+.problem-missing kbd {
+  margin-left: 4px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+  font: 500 14px/1.5 "JetBrains Mono", Consolas, monospace;
+}
+
+.problem-steps {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.modal-head .problem-steps + .modal-looks {
+  margin-left: 0;
+}
+
+.problem-steps button {
+  min-width: 32px;
+  padding: 4px 8px;
+}
+
+.problems {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: min(210px, 34vh);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 10px 10px;
+  overflow: hidden;
+  font-size: 13px;
+}
+
+.problems-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 0 12px 0 16px;
+  background: var(--hover);
+}
+
+.problems-head h2 {
+  margin: 0 auto 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.problems-head button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.problems-head button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.problems-body {
+  overflow: auto;
+}
+
+.problems-body p {
+  margin: 0;
+  padding: 9px 16px;
+  color: var(--fg2);
+}
+
+.problems-body ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.problems-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+}
+
+button.problems-row:hover,
+.problems-row--open {
+  background: var(--hover);
+}
+
+.problem-dot {
+  --tone: var(--bad);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.problem-dot--warning {
+  --tone: var(--warn);
+  border-radius: 2px;
+  transform: rotate(45deg) scale(0.85);
+}
+
+@media (max-width: 640px) {
+  .problem-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .problem-card {
+    animation: none;
+  }
+}
+
+/*
  * The file tree. Every row is 28px; a level is indented 14px. Each node draws its own guide: `::before` is the vertical
  * line (down to the row's middle for the last child, so it turns into a corner), `::after` the horizontal stub to the
  * row. `--guide` is the faint line, `--lit` the accent one that leads to the answer's files.

@@ -4,6 +4,7 @@
 //! partial match never leaves the rest of a token behind. Private key blocks collapse into one
 //! marker; an unterminated block hides everything after it.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -41,10 +42,38 @@ static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----").expect("valid pattern")
 });
 
+/// A redacted text and the lines it kept, in order: each one's byte range in the original, its line
+/// break included, and where it starts in the redacted text.
+pub(crate) struct Redacted {
+    pub text: String,
+    kept: Vec<(Range<usize>, usize)>,
+}
+
+impl Redacted {
+    /// Where `range` of the original, which lies within one line, stands in the redacted text;
+    /// `None` when its line was cut out.
+    pub(crate) fn place_of(&self, range: &Range<usize>) -> Option<Range<usize>> {
+        let after = self
+            .kept
+            .partition_point(|(line, _)| line.start <= range.start);
+        let (line, start) = self.kept.get(after.checked_sub(1)?)?;
+        let inside = range.start < line.end && range.end <= line.end;
+        inside.then(|| start + range.start - line.start..start + range.end - line.start)
+    }
+}
+
 pub fn redact(text: &str) -> String {
+    redact_keeping_lines(text).text
+}
+
+pub(crate) fn redact_keeping_lines(text: &str) -> Redacted {
     let mut redacted = String::with_capacity(text.len());
+    let mut kept = Vec::new();
     let mut inside_private_key = false;
+    let mut at = 0;
     for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
         let (content, ending) = split_line_ending(line);
         if inside_private_key {
             inside_private_key = !PRIVATE_KEY_END.is_match(content);
@@ -53,13 +82,17 @@ pub fn redact(text: &str) -> String {
         if PRIVATE_KEY_BEGIN.is_match(content) {
             inside_private_key = !PRIVATE_KEY_END.is_match(content);
         } else if !SECRET.is_match(content) {
+            kept.push((start..at, redacted.len()));
             redacted.push_str(line);
             continue;
         }
         redacted.push_str(REDACTED_LINE);
         redacted.push_str(ending);
     }
-    redacted
+    Redacted {
+        text: redacted,
+        kept,
+    }
 }
 
 fn split_line_ending(line: &str) -> (&str, &str) {

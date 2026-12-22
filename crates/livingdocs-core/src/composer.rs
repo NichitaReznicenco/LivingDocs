@@ -861,6 +861,11 @@ pub(crate) fn read_pdf(
 
 /// Reads a UTF-8 document without its byte order mark, with secret-looking lines cut out.
 pub(crate) fn read_document(root: &Path, relative: &str) -> Result<String, DocumentProblem> {
+    read_source(root, relative).map(|text| redact(&text))
+}
+
+/// As `read_document`, secrets included: the text must reach neither the window nor a log.
+pub(crate) fn read_source(root: &Path, relative: &str) -> Result<String, DocumentProblem> {
     if !stays_inside(root, relative) {
         return Err(DocumentProblem::Linked);
     }
@@ -869,6 +874,8 @@ pub(crate) fn read_document(root: &Path, relative: &str) -> Result<String, Docum
         _ => DocumentProblem::Unreadable(error),
     })?;
     let text = String::from_utf8(bytes).map_err(|_| DocumentProblem::NotUtf8)?;
-    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&text);
-    Ok(redact(text))
+    Ok(match text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(unmarked) => unmarked.to_string(),
+        None => text,
+    })
 }

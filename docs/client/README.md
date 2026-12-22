@@ -13,8 +13,9 @@
 | **F-004** | Новый интерфейс | обязательно | ✅ готова | [MD](features/F-004-new-interface.md) / [PDF](features/F-004-new-interface.pdf) |
 | **F-005** | Тестовый и обычный режим | обязательно | ✅ готова | [MD](features/F-005-test-mode.md) / [PDF](features/F-005-test-mode.pdf) |
 | **F-006** | Слои проекта определяет агент | обязательно | ✅ готова | [MD](features/F-006-agent-layers.md) / [PDF](features/F-006-agent-layers.pdf) |
-| **F-007** | Файлы и правки как в IDE | обязательно | 🆕 новая | [MD](features/F-007-ide-style-view.md) / [PDF](features/F-007-ide-style-view.pdf) |
-| **F-008** | Раздел «Папка» в настройках | обязательно | 🆕 новая | [MD](features/F-008-folder-settings.md) / [PDF](features/F-008-folder-settings.pdf) |
+| **F-007** | Файлы и правки как в IDE | обязательно | ✅ готова | [MD](features/F-007-ide-style-view.md) / [PDF](features/F-007-ide-style-view.pdf) |
+| **F-008** | Раздел «Папка» в настройках | обязательно | ✅ готова | [MD](features/F-008-folder-settings.md) / [PDF](features/F-008-folder-settings.pdf) |
+| **F-009** | Проблемы в файлах | обязательно | 🆕 новая | [MD](features/F-009-file-problems.md) / [PDF](features/F-009-file-problems.pdf) |
 
 **Общие требования** — платформа, язык, конфиденциальность, что вне рамок, термины — действуют для всех заявок: [MD](project.md) / [PDF](project.pdf).
 

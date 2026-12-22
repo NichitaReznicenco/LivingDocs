@@ -1612,13 +1612,16 @@ export function ChatPanel({
     });
   }
 
-  /** Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. */
-  async function openView(title: string, cited: string | null, open: () => Promise<DocumentView>) {
+  /**
+   * Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. `root` is given
+   * for a file of the project, whose problems are then shown too.
+   */
+  async function openView(title: string, cited: string | null, open: () => Promise<DocumentView>, root?: string) {
     const id = ++lastOpen.current;
     setOpened({ state: "loading", title, cited });
     try {
       const view = await open();
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited });
+      if (id === lastOpen.current) setOpened({ state: "shown", view, cited, root });
     } catch (failure) {
       if (id === lastOpen.current) setOpened({ state: "failed", title, message: errorMessage(failure) });
     }
@@ -1629,7 +1632,7 @@ export function ChatPanel({
   }
 
   function openSource(pkg: string, cited: string) {
-    void openView(pkg, cited, () => openCitation(project, pkg, cited));
+    void openView(pkg, cited, () => openCitation(project, pkg, cited), project);
   }
 
   function openCited(citation: Citation) {

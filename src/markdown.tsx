@@ -4,8 +4,8 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-/** A range of the file's text to mark, in string offsets: a quote of a footnote. */
-export type Mark = { start: number; end: number };
+import type { FileLink } from "./api";
+import { Lit, litAt, litRun, Mark, sameLit } from "./marks";
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 /** Trees of the texts parsed last: a document tab lays out, outlines and cuts the same text many times a keystroke. */
@@ -52,6 +52,31 @@ export function headingsOf(text: string): Heading[] {
   );
 }
 
+/** The file's links and images by their own address or by a definition's, with where they stand; none of a code block. */
+export function linksOf(text: string): FileLink[] {
+  const defined = new Map<string, string>();
+  const links: FileLink[] = [];
+  const visit = (node: Nodes, take: (node: Nodes) => void) => {
+    take(node);
+    if ("children" in node) (node.children as Nodes[]).forEach((child) => visit(child, take));
+  };
+  const tree = parseMarkdown(text);
+  visit(tree, (node) => {
+    if (node.type === "definition") defined.set(node.identifier, node.url);
+  });
+  visit(tree, (node) => {
+    const address =
+      node.type === "link" || node.type === "image"
+        ? node.url
+        : node.type === "linkReference" || node.type === "imageReference"
+          ? defined.get(node.identifier)
+          : undefined;
+    const [from, to] = [startOf(node), endOf(node)];
+    if (address !== undefined && from !== undefined && to !== undefined) links.push({ address, from, to });
+  });
+  return links;
+}
+
 /** The file's top heading sits under the window's own title. */
 const HEADING_SHIFT = 2;
 const DEEPEST_HEADING = 6;
@@ -64,7 +89,29 @@ const ALERT_TITLES: Record<string, string> = {
   caution: "Осторожно",
 };
 
-type Context = { text: string; marks: Mark[]; hideBefore: number; tight?: boolean; ids?: Map<Nodes, string> };
+type Context = {
+  text: string;
+  marks: Mark[];
+  hideBefore: number;
+  tight?: boolean;
+  ids?: Map<Nodes, string>;
+  /** The problems whose place has begun, and those whose cards have been given their block. */
+  seen: Set<number>;
+  placed: Set<number>;
+  cards?: (ids: number[]) => ReactNode;
+};
+
+/** The open cards of the problems that begin in `node`, for right after its text; each goes to the innermost block. */
+function cardsOf(node: Nodes, context: Context): ReactNode {
+  const { cards, marks, placed } = context;
+  const [from, to] = [startOf(node), endOf(node)];
+  if (cards === undefined || from === undefined || to === undefined) return null;
+  const ids = marks.flatMap(({ problem, start }) =>
+    problem !== undefined && !placed.has(problem) && start >= from && start < to ? [problem] : [],
+  );
+  ids.forEach((id) => placed.add(id));
+  return ids.length === 0 ? null : cards(ids);
+}
 
 const startOf = (node: Nodes) => node.position?.start.offset;
 const endOf = (node: Nodes) => node.position?.end.offset;
@@ -88,7 +135,7 @@ function positionsOf(value: string, from: number, to: number, text: string): num
 }
 
 /**
- * `value`, which stands at `from`–`to` of the file, with the letters under a mark wrapped in `<mark>`, one per run, and
+ * `value`, which stands at `from`–`to` of the file, with the letters under the same marks wrapped together, and
  * the letters before `hideBefore` (a note's `[!IMPORTANT]` marker) left out. A value whose letters cannot be found in
  * the file is marked whole when a mark touches it.
  */
@@ -98,27 +145,32 @@ function withMarks(
   to: number | undefined,
   context: Context,
 ): ReactNode {
-  const { marks, hideBefore, text } = context;
+  const { marks, hideBefore, text, seen } = context;
   if (from === undefined || to === undefined) return value;
   const positions = positionsOf(value, from, to, text);
   if (positions === null) {
     const shown = from < hideBefore ? value.replace(ALERT, "") : value;
-    return marks.some((mark) => mark.start < to && mark.end > from) ? <mark>{shown}</mark> : shown;
+    const over = marks.filter((mark) => mark.start < to && mark.end > from);
+    const lit = {
+      quoted: over.some((mark) => mark.problem === undefined),
+      problems: over.flatMap((mark) => (mark.problem === undefined ? [] : [mark.problem])),
+    };
+    return litRun(shown, shown, lit, 0, seen);
   }
   const pieces: ReactNode[] = [];
   let run = "";
-  let runMarked = false;
+  let runLit: Lit = { quoted: false, problems: [] };
   const flush = () => {
-    if (run !== "") pieces.push(runMarked ? <mark key={pieces.length}>{run}</mark> : run);
+    if (run !== "") pieces.push(litRun(run, run, runLit, pieces.length, seen));
     run = "";
   };
   for (let index = 0; index < value.length; index++) {
     const at = positions[index];
     if (at < hideBefore) continue;
-    const marked = marks.some((mark) => mark.start <= at && mark.end > at);
-    if (marked !== runMarked) {
+    const lit = litAt(marks, at);
+    if (!sameLit(lit, runLit)) {
       flush();
-      runMarked = marked;
+      runLit = lit;
     }
     run += value[index];
   }
@@ -158,11 +210,21 @@ function render(node: Nodes, context: Context): ReactNode {
   const { text } = context;
   switch (node.type) {
     case "root":
-      return children(node, context);
+      return node.children.map((child, index) => (
+        <Fragment key={index}>
+          {render(child, context)}
+          {cardsOf(child, context)}
+        </Fragment>
+      ));
     case "paragraph": {
       const end = endOf(node);
       if (end !== undefined && end <= context.hideBefore) return null;
-      return <p>{children(node, context)}</p>;
+      return (
+        <>
+          <p>{children(node, context)}</p>
+          {cardsOf(node, context)}
+        </>
+      );
     }
     case "heading": {
       const Tag = `h${Math.min(node.depth + HEADING_SHIFT, DEEPEST_HEADING)}` as "h3";
@@ -206,8 +268,12 @@ function render(node: Nodes, context: Context): ReactNode {
     case "linkReference":
       return children(node, context);
     case "image":
-    case "imageReference":
-      return node.alt ? <span className="md-image">[{node.alt}]</span> : null;
+    case "imageReference": {
+      const lit = litAt(context.marks, startOf(node) ?? -1);
+      const caption = `[${node.alt || "картинка"}]`;
+      if (!node.alt && lit.problems.length === 0) return null;
+      return <span className="md-image">{litRun(caption, caption, lit, 0, context.seen)}</span>;
+    }
     case "footnoteReference":
       return <sup>[{node.label ?? node.identifier}]</sup>;
     case "footnoteDefinition":
@@ -244,6 +310,7 @@ function render(node: Nodes, context: Context): ReactNode {
             {node.children.map((child, index) => (
               <Fragment key={index}>
                 {child.type === "paragraph" ? inline(child, context) : render(child as Nodes, context)}
+                {cardsOf(child as Nodes, context)}
               </Fragment>
             ))}
           </li>
@@ -256,6 +323,7 @@ function render(node: Nodes, context: Context): ReactNode {
             <input type="checkbox" checked={node.checked} disabled readOnly />{" "}
             {first?.type === "paragraph" ? inline(first, context) : render(first as Nodes, context)}
           </label>
+          {first && cardsOf(first as Nodes, context)}
           {rest.map((child, index) => (
             <Fragment key={index}>{render(child as Nodes, context)}</Fragment>
           ))}
@@ -274,6 +342,7 @@ function render(node: Nodes, context: Context): ReactNode {
                   {head.children.map((cell, index) => (
                     <th key={index} style={{ textAlign: align(index) }}>
                       {inline(cell, context)}
+                      {cardsOf(cell, context)}
                     </th>
                   ))}
                 </tr>
@@ -285,6 +354,7 @@ function render(node: Nodes, context: Context): ReactNode {
                   {row.children.map((cell, index) => (
                     <td key={index} style={{ textAlign: align(index) }}>
                       {inline(cell, context)}
+                      {cardsOf(cell, context)}
                     </td>
                   ))}
                 </tr>
@@ -306,16 +376,19 @@ function keepWindow(event: MouseEvent) {
 
 /**
  * A Markdown file laid out from React elements only, so the file's text can never inject markup: its raw HTML is shown
- * as text. `marks` are ranges of `text` lit as `<mark>`, piece by piece across inline markup, so only visible text is lit.
+ * as text. `marks` are ranges of `text` lit piece by piece across inline markup, so only visible text is lit; `cards`
+ * gives the open cards of the problems so numbered, put under the block each one begins in.
  * `headingId` names the n-th heading, in the order of `headingsOf`, so an outline can lead to it.
  */
 export function MarkdownView({
   text,
   marks = [],
+  cards,
   headingId,
 }: {
   text: string;
   marks?: Mark[];
+  cards?: (ids: number[]) => ReactNode;
   headingId?: (index: number) => string;
 }) {
   const sorted = [...marks].sort((a, b) => a.start - b.start);
@@ -326,5 +399,6 @@ export function MarkdownView({
       : new Map(
           tree.children.filter((node) => outlined(node, text)).map((node, index) => [node as Nodes, headingId(index)]),
         );
-  return <div className="markdown md-view">{render(tree, { text, marks: sorted, hideBefore: -1, ids })}</div>;
+  const context = { text, marks: sorted, hideBefore: -1, ids, seen: new Set<number>(), placed: new Set<number>(), cards };
+  return <div className="markdown md-view">{render(tree, context)}</div>;
 }

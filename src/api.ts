@@ -293,6 +293,38 @@ export function compareReport(root: string, path: string): Promise<ReportCompari
   return invoke<ReportComparison>("compare_report", { root, path });
 }
 
+/** One side of a mismatch: `line` as its file reads now, within `page` in a PDF. */
+export type ProblemSide = { layer: Layer; path: string; page: number | null; line: number; quote: string };
+
+/**
+ * Something wrong at a place of an opened file. `spot` is that place in the shown text (`text.slice(from, to)`), null
+ * when the text a mismatch quoted is no longer there. `sides` are a mismatch's places, this file's first; `missing` is
+ * the symbol a parser expected.
+ */
+export type FileProblem = {
+  source: "analysis" | "syntax";
+  severity: "error" | "warning";
+  title: string;
+  text: string;
+  spot: { page: number | null; line: number; from: number; to: number } | null;
+  sides: ProblemSide[];
+  missing: string | null;
+};
+
+/** Why the problems told may not be all of them. */
+export type ProblemNote = { kind: "too_large" } | { kind: "script_only" } | { kind: "report_unreadable"; reason: string };
+
+/** `text` is what the spots are counted in: they fit no other text. */
+export type FileProblems = { text: string; problems: FileProblem[]; notes: ProblemNote[] };
+
+/** A link of a Markdown file: its address and its span in the file's text. */
+export type FileLink = { address: string; from: number; to: number };
+
+/** The problems of a project file, or of the page of a PDF shown alone. */
+export function fileProblems(root: string, path: string, page: number | null, links: FileLink[]): Promise<FileProblems> {
+  return invoke<FileProblems>("file_problems", { root, path, page, links });
+}
+
 /** Opens the mismatch report a summary's footnote leads to, with the quote marked when it still holds it. */
 export function openReportCitation(root: string, path: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_report_citation", { root, path, citedText });
