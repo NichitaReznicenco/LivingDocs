@@ -37,6 +37,7 @@ use livingdocs_core::notebook_login::{
     RESTORE_LIMIT, Restore, login_runner,
 };
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
+use livingdocs_core::problems::{self, FileLink, FileProblems};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
@@ -3225,6 +3226,23 @@ pub async fn open_report_citation(
 ) -> Result<DocumentView, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         report_files::open_report_citation(Path::new(&root), &path, &cited_text)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
+/// The problems of an opened file, asked for once the window shows it, so opening never waits for
+/// them; `links` are the file's own as the window parsed them.
+#[tauri::command]
+pub async fn file_problems(
+    root: String,
+    path: String,
+    page: Option<u32>,
+    links: Vec<FileLink>,
+) -> Result<FileProblems, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        problems::file_problems(Path::new(&root), &path, page, &links)
     })
     .await
     .map_err(CommandError::internal)?

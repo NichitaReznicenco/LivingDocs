@@ -2,7 +2,7 @@ import { ReactNode } from "react";
 
 import { DiffBlock } from "./api";
 import { languageOf, useTokens } from "./highlight";
-import { Mark } from "./markdown";
+import { Mark } from "./marks";
 import { Piece, piecesOf, withMarks } from "./sourceView";
 
 /** "1 строка", "3 строки", "5 строк". */

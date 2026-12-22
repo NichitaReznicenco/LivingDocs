@@ -23,6 +23,8 @@ import type {
   FeedFolder,
   FeedItem,
   FeedKind,
+  FileProblem,
+  FileProblems,
   FileLayer,
   FileMark,
   InfographicImage,
@@ -80,6 +82,119 @@ const DEMO_CODE = [
   "}",
   "",
 ].join("\n");
+
+const DEMO_REQUEST_PATH = "docs/client/features/F-002-regular-guest-discount.md";
+const DEMO_REQUEST = [
+  "# F-002. Скидка постоянным гостям",
+  "",
+  "> [!IMPORTANT]",
+  "> **Зачем мне это:** постоянные гости — основа кофейни, я хочу их благодарить.",
+  "",
+  "- **Статус:** в работе",
+  "- **Источник:** [письмо заказчика](../originals/letter.md), [созвон](../meetings/kickoff.md)",
+  "",
+  "## Требования",
+  "",
+  "| ID | Требование |",
+  "|---|---|",
+  "| **REQ-004** | Постоянный гость — тот, у кого уже было **пять заказов**; скидка действует с шестого заказа |",
+  "| **REQ-005** | Постоянный гость получает скидку 10% на весь заказ |",
+  "",
+  "## Как я пойму, что готово",
+  "",
+  "- [ ] **ACC-03.** Пятый заказ гостя — без скидки, шестой — дешевле на 10%.",
+  "- [ ] **ACC-04.** Новый гость скидку не получает.",
+  "",
+].join("\n");
+const DEMO_DISCOUNT_PATH = "src/discount.ts";
+const DEMO_DISCOUNT = [
+  "// Discount for regular guests.",
+  "",
+  "const REGULAR_AFTER_ORDERS = 3;",
+  "const REGULAR_DISCOUNT = 0.15;",
+  "",
+  "export function discountFor(previousOrders: number, sum: number): number {",
+  "  if (previousOrders < REGULAR_AFTER_ORDERS) return 0;",
+  "  if (sum < 0) throw new Error(\"Сумма меньше нуля\";",
+  "  return Math.round(sum * REGULAR_DISCOUNT);",
+  "}",
+  "",
+].join("\n");
+
+/** The problems of the demo's request and code, one of every kind; none in any other file. */
+function demoProblems(path: string, text: string): FileProblems {
+  const spot = (quote: string) => {
+    const from = text.indexOf(quote);
+    return { page: null, line: text.slice(0, from).split("\n").length, from, to: from + quote.length };
+  };
+  const orders: FileProblem["sides"] = [
+    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 13, quote: "тот, у кого уже было пять заказов" },
+    { layer: "code", path: DEMO_DISCOUNT_PATH, page: null, line: 3, quote: "const REGULAR_AFTER_ORDERS = 3" },
+  ];
+  const share: FileProblem["sides"] = [
+    { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 14, quote: "Постоянный гость получает скидку 10% на весь заказ" },
+    { layer: "code", path: DEMO_DISCOUNT_PATH, page: null, line: 4, quote: "const REGULAR_DISCOUNT = 0.15" },
+  ];
+  const mismatch = (quote: string, told: string, sides: FileProblem["sides"]): FileProblem => ({
+    source: "analysis",
+    severity: "error",
+    title: "Слои говорят разное",
+    text: told,
+    spot: spot(quote),
+    sides,
+    missing: null,
+  });
+  const toldOrders = "Заявка даёт скидку после пяти заказов, а код — уже после трёх.";
+  const toldShare = "В заявке скидка 10%, а в коде 15%.";
+  if (path === DEMO_REQUEST_PATH) {
+    return {
+      text,
+      notes: [],
+      problems: [
+        {
+          source: "syntax",
+          severity: "warning",
+          title: "Ссылка ведёт в никуда",
+          text: "Файла «../originals/letter.md» нет в проекте.",
+          spot: spot("[письмо заказчика](../originals/letter.md)"),
+          sides: [],
+          missing: null,
+        },
+        mismatch("тот, у кого уже было **пять заказов**", toldOrders, orders),
+        mismatch("Постоянный гость получает скидку 10% на весь заказ", toldShare, share),
+        {
+          source: "analysis",
+          severity: "warning",
+          title: "Место изменилось после сверки",
+          text: "Было: «Скидка не суммируется с акциями». Запустите сверку заново.",
+          spot: null,
+          sides: [],
+          missing: null,
+        },
+      ],
+    };
+  }
+  if (path === DEMO_DISCOUNT_PATH) {
+    return {
+      text,
+      notes: [],
+      problems: [
+        mismatch("const REGULAR_AFTER_ORDERS = 3", toldOrders, [...orders].reverse()),
+        mismatch("const REGULAR_DISCOUNT = 0.15", toldShare, [...share].reverse()),
+        {
+          source: "syntax",
+          severity: "error",
+          title: "Ожидалось «)»",
+          text: "Этот символ нужен сразу после подчёркнутого.",
+          spot: spot("нуля\""),
+          sides: [],
+          missing: ")",
+        },
+      ],
+    };
+  }
+  return { text, problems: [], notes: [] };
+}
 
 /** A comparison of three findings over a client file, a spec and a code file, for checking the view by eye. */
 function demoComparison(path: string): ReportComparison {
@@ -176,7 +291,7 @@ const FILES: PackageFiles[] = [
     name: "Документация заказчика",
     kind: "client",
     state: "in_notebook",
-    files: ["docs/client/project.md", "docs/client/features/F-004-new-interface.md"],
+    files: ["docs/client/project.md", DEMO_REQUEST_PATH, "docs/client/features/F-004-new-interface.md"],
     left_out: ["docs/client/originals/scan.pdf"],
   },
   {
@@ -185,7 +300,7 @@ const FILES: PackageFiles[] = [
     state: "in_notebook",
     files: ["crates/livingdocs-core/src/sync.rs", "crates/livingdocs-core/src/composer.rs"],
   },
-  { name: "Код: src", kind: "code", state: "in_notebook", files: ["src/Shell.tsx", "src/ChatPanel.tsx"] },
+  { name: "Код: src", kind: "code", state: "in_notebook", files: ["src/Shell.tsx", "src/ChatPanel.tsx", DEMO_DISCOUNT_PATH] },
 ];
 
 function consentFrom(value: string | null, fallback: ConsentState): ConsentState {
@@ -402,6 +517,13 @@ const DECISION_DEMO = [
   "| Вариант | Скорость | Риск |\n|---|---|---|\n| Rust | высокая | `unsafe` |\n| Node | средняя | память |",
   "> Решение принято голосованием команды.",
 ].join("\n\n");
+
+/** The files the browser mode has a real text for. */
+const DEMO_TEXTS: Record<string, string> = {
+  "docs/decision.md": DECISION_DEMO,
+  [DEMO_REQUEST_PATH]: DEMO_REQUEST,
+  [DEMO_DISCOUNT_PATH]: DEMO_DISCOUNT,
+};
 
 /** A stand-in for the file's SHA-256: the browser mode only needs it to change with the text. */
 function demoHash(text: string): string {
@@ -735,9 +857,9 @@ export function installBrowserBackend(params: URLSearchParams) {
   function openFile(path: string): DocumentView {
     return {
       path,
-      kind: "docs",
+      kind: path.startsWith("docs/client/") ? "client" : /^(src|crates)\//.test(path) ? "code" : "docs",
       page: null,
-      before: path === "docs/decision.md" ? DECISION_DEMO : `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
+      before: DEMO_TEXTS[path] ?? `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
       marked: null,
       after: "",
     };
@@ -808,6 +930,10 @@ export function installBrowserBackend(params: URLSearchParams) {
     log_in_notebook: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
+    file_problems: async ({ path }): Promise<FileProblems> => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return demoProblems(path as string, openFile(path as string).before);
+    },
     document_source: ({ path }) => documentSource(path as string),
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),

@@ -15,6 +15,7 @@ use chrono::DateTime;
 use regex::Regex;
 use serde::Serialize;
 
+use crate::analysis::Place;
 use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome,
     SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_markdown, is_pdf,
@@ -62,6 +63,7 @@ impl From<PackageKind> for ViewKind {
 }
 
 /// A catalog file with the package it goes to the notebook in.
+#[derive(Clone)]
 struct CatalogFile {
     package: String,
     path: String,
@@ -170,6 +172,69 @@ impl<'a> Catalog<'a> {
             .map(|file| file.package.as_str())
     }
 
+    /// Where the place of a mismatch report stands now, in the file of `package` it names: on its own
+    /// page of a PDF if the quote is still there, and of several occurrences the one nearest to its
+    /// saved line. `None` when the file holds the quote no longer.
+    pub(crate) fn find_place(
+        &self,
+        package: &str,
+        place: &Place,
+    ) -> Result<Option<Found>, SyncError> {
+        let Some(file) = self.files_of(package).find(|file| file.path == place.path) else {
+            return Ok(None);
+        };
+        let mut pieces = self.read(file)?;
+        pieces.sort_by_key(|piece| piece.page != place.page);
+        for piece in pieces {
+            let spans = occurrences(&piece.text, piece.markdown, &place.cited_text);
+            let nearest = spans.into_iter().min_by_key(|&(start, end)| {
+                line_span(&piece.text, start, end)
+                    .0
+                    .abs_diff(place.line_from)
+            });
+            if let Some((start, end)) = nearest {
+                return Ok(Some(Found {
+                    path: file.path.clone(),
+                    page: piece.page,
+                    file_text: piece.text,
+                    start,
+                    end,
+                }));
+            }
+        }
+        self.find_in_file(package, &place.path, &place.cited_text)
+    }
+
+    /// The file at `path` as the window shows it, whole or its PDF page `page` alone.
+    pub(crate) fn shown(&self, path: &str, page: Option<u32>) -> Result<Shown, SyncError> {
+        let mut pieces = self.read(&self.file(path)?)?;
+        if page.is_none() {
+            return Ok(joined(pieces));
+        }
+        pieces.retain(|piece| piece.page == page);
+        let piece = pieces
+            .pop()
+            .ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
+        Ok(Shown {
+            pieces: vec![(piece.page, 0..piece.text.len())],
+            text: piece.text,
+        })
+    }
+
+    /// The file at `path` that a package sends, or a Markdown document that waits for its layer.
+    fn file(&self, path: &str) -> Result<CatalogFile, SyncError> {
+        if let Some(file) = self.files.iter().find(|file| file.path == path) {
+            return Ok(file.clone());
+        }
+        if is_markdown(path) && layers::waits_for_mark(self.root, path) {
+            return Ok(CatalogFile {
+                package: TECH_DOCS_PACKAGE_NAME.to_string(),
+                path: path.to_string(),
+            });
+        }
+        Err(SyncError::NotInNotebook(path.to_string()))
+    }
+
     fn find_within(
         &self,
         package: &str,
@@ -262,6 +327,24 @@ impl<'a> Catalog<'a> {
     }
 }
 
+/// A file's text as the window shows it, and the byte range of each piece in it: the whole of a
+/// text file, or each shown page of a PDF by its number.
+pub(crate) struct Shown {
+    pub text: String,
+    pieces: Vec<(Option<u32>, Range<usize>)>,
+}
+
+impl Shown {
+    /// Byte range of the found fragment in the shown text; `None` when it stands on a page not
+    /// shown, or the file has changed since it was read for `text`.
+    pub(crate) fn range_of(&self, found: &Found) -> Option<Range<usize>> {
+        let (_, piece) = self.pieces.iter().find(|(page, piece)| {
+            *page == found.page && self.text[piece.clone()] == found.file_text
+        })?;
+        Some(piece.start + found.start..piece.start + found.end)
+    }
+}
+
 /// Text searched for a citation as one unit: a whole text file, or one page of a PDF.
 struct Piece {
     page: Option<u32>,
@@ -351,18 +434,7 @@ fn quoted_parts(cited_text: &str) -> Vec<QuotedPart<'_>> {
 /// drafted: it goes to no package yet, but it is the project's.
 pub fn open_file(root: &Path, path: &str) -> Result<DocumentView, SyncError> {
     let catalog = Catalog::load(root)?;
-    let waiting = || {
-        let waits = is_markdown(path) && layers::waits_for_mark(root, path);
-        waits.then(|| CatalogFile {
-            package: TECH_DOCS_PACKAGE_NAME.to_string(),
-            path: path.to_string(),
-        })
-    };
-    let packaged = catalog.files.iter().find(|file| file.path == path);
-    if let Some(file) = packaged {
-        return Ok(unmarked(file, catalog.read(file)?));
-    }
-    let file = waiting().ok_or_else(|| SyncError::NotInNotebook(path.to_string()))?;
+    let file = catalog.file(path)?;
     Ok(unmarked(&file, catalog.read(&file)?))
 }
 
@@ -412,24 +484,57 @@ pub(crate) fn report_view(path: &str, text: String, cited: &str) -> DocumentView
     }
 }
 
-/// The whole file; a PDF page by page, each page under its number.
+/// The pieces of a file as one text; a PDF page by page, each page under its number.
+fn joined(pieces: Vec<Piece>) -> Shown {
+    let mut text = String::new();
+    let mut ranges = Vec::new();
+    for piece in pieces {
+        if !ranges.is_empty() {
+            text.push('\n');
+        }
+        if let Some(number) = piece.page {
+            text.push_str(&format!("=== стр. {number} ===\n\n"));
+        }
+        let start = text.len();
+        text.push_str(&piece.text);
+        ranges.push((piece.page, start..text.len()));
+        if piece.page.is_some() {
+            text.push('\n');
+        }
+    }
+    Shown {
+        text,
+        pieces: ranges,
+    }
+}
+
+/// The whole file, nothing marked.
 fn unmarked(file: &CatalogFile, pieces: Vec<Piece>) -> DocumentView {
-    let text = pieces
-        .into_iter()
-        .map(|piece| match piece.page {
-            None => piece.text,
-            Some(number) => format!("=== стр. {number} ===\n\n{}\n", piece.text),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     DocumentView {
         kind: PackageKind::of(&file.package).into(),
         page: None,
         path: file.path.clone(),
-        before: text,
+        before: joined(pieces).text,
         marked: None,
         after: String::new(),
     }
+}
+
+/// A phrase that repeats more often is no quote worth telling apart.
+const MOST_OCCURRENCES: usize = 100;
+
+/// Every fragment of `text` that `locate` finds, from the first on, none overlapping another.
+fn occurrences(text: &str, markdown: bool, cited: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some((start, end)) = locate(&text[from..], markdown, cited) {
+        found.push((from + start, from + end));
+        from += end;
+        if found.len() == MOST_OCCURRENCES {
+            break;
+        }
+    }
+    found
 }
 
 /// Byte range in `text` of the fragment whose letters and digits are those of `cited`.

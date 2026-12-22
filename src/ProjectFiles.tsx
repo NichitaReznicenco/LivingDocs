@@ -386,7 +386,7 @@ export function ProjectFiles({
     setOpened({ state: "loading", title: path, cited: null });
     try {
       const view = await openFile(requestedRoot, path);
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited: null });
+      if (id === lastOpen.current) setOpened({ state: "shown", view, cited: null, root: requestedRoot });
     } catch (failure) {
       if (id === lastOpen.current) setOpened({ state: "failed", title: path, message: errorMessage(failure) });
     }

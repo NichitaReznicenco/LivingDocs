@@ -90,7 +90,7 @@ fn place_now(
     let Some(package) = catalog.package_of(&place.path) else {
         return absent(root, &place.path);
     };
-    let found = match catalog.find_in_file(package, &place.path, &place.cited_text) {
+    let found = match catalog.find_place(package, place) {
         Ok(Some(found)) => found,
         Ok(None) => return PlaceNow::Changed,
         Err(_) => return absent(root, &place.path),
