@@ -1,6 +1,7 @@
 # NNN: Проблемы в файлах
 
-- **Status:** todo
+- **Status:** in progress
+- **Claimed by:** feat/file-problems
 - **Type:** AFK
 - **Spec:** ../specs/file-problems.md
 - **Blocked by:** —
@@ -13,7 +14,7 @@
 
 **Проба парсеров**
 
-- [ ] Грамматики прогнаны по исходникам LivingDocs и по образцам остальных типов; ложные ошибки и прирост размера программы записаны в «Примечания» spec. Тип с ложными ошибками на правильном коде → вопрос заказчику, остальная работа не ждёт
+- [x] Грамматики прогнаны по исходникам LivingDocs и по образцам остальных типов; ложные ошибки и прирост размера программы записаны в «Примечания» spec. Тип с ложными ошибками на правильном коде → вопрос заказчику, остальная работа не ждёт
 
 **Несоответствия и карточка**
 
@@ -52,3 +53,25 @@
 - [ ] Термин «проблема в файле» добавлен в `CONTEXT.md`
 - [ ] Полный прогон `cargo test --workspace` и `npm test` зелёный (меняются команды Tauri и типы IPC)
 - [ ] ACC-25…27 доказаны в живом окне в светлой и тёмной теме, один раз в релизной сборке
+
+## План
+
+- **Base:** `feat/file-problems` от `57f2a88`
+- **Seams:** ядро — `file_problems` в новом `tests/file_problems.rs` (seam 1); окно — `DocumentModal` с `Opened` в `src/DocumentModal.test.tsx` (seam 2); регрессия — `open_document.rs`, `report_comparison.rs`, `secrets.rs`, `ChatPanel.test.tsx`, `ProjectFiles.test.tsx`, `EditsModal.test.tsx`
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| 1 | Проба парсеров, итоги в «Примечаниях» spec | `docs/specs/file-problems.md` | прогон пробы → 0 ошибок на правильном коде |
+| 2 | Тесты несоответствий: две стороны, отчёта нет, сдвиг, переписано, одна сторона, PDF страницей и целиком, нечитаемый отчёт | `tests/file_problems.rs`, заглушка `src/problems.rs` | `cargo test -p livingdocs-core --test file_problems` → FAIL: `left: []` |
+| 3 | `file_problems`: текст показанного вида, места через `Catalog::find_in_file`, стороны, пометки | `src/problems.rs`, `src/document.rs`, `src/lib.rs` | те же → PASS |
+| 4 | Тесты ссылок: нет файла, есть файл и папка, сайт, якорь, путь наружу, `%20` | `tests/file_problems.rs` | → FAIL: ссылка не найдена среди проблем |
+| 5 | Проверка ссылок по адресам из окна | `src/problems.rs` | → PASS |
+| 6 | Тесты синтаксиса: ошибка и правильный файл каждого типа, секрет и блок ключа, большой файл, `.vue`, `.svelte` | `tests/file_problems.rs` | → FAIL: `left: []` |
+| 7 | Парсеры, перенос мест через вырезанные строки | `src/syntax.rs`, `src/secrets.rs`, `src/composer.rs`, `Cargo.toml` | → PASS |
+| 8 | Команда `file_problems` и типы IPC | `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `src/api.ts` | `cargo check --workspace --tests`, `npx tsc --noEmit` → OK |
+| 9 | Тесты окна: подчёркивание и карточка, наведение, нажатие, Esc в два шага, клавиатура, пересечение с цитатой, одна сторона | `src/DocumentModal.test.tsx` | `npx vitest run src/DocumentModal.test.tsx` → FAIL: нет кнопки проблемы |
+| 10 | Отметки с видом в обоих отрисовщиках, карточка в потоке и поверх | `src/markdown.tsx`, `src/sourceView.tsx`, `src/problems.tsx`, `src/DocumentModal.tsx`, `src/App.css` | → PASS |
+| 11 | Тесты панели: список, фильтр, счётчики, переход, стрелки, «Ищу проблемы…», «Проблем не найдено», изменившийся текст, причины | `src/DocumentModal.test.tsx` | → FAIL: нет области «Проблемы» |
+| 12 | Панель и стрелки; `root` в `Opened` из чата и дерева; примеры в демо-бэкенде; термин | `src/problems.tsx`, `src/DocumentModal.tsx`, `src/ChatPanel.tsx`, `src/ProjectFiles.tsx`, `src/dev/browserBackend.ts`, `CONTEXT.md` | → PASS |
+
+**Ticket-гейт (меняются команды и типы IPC → integration):** `cargo test --workspace` и `npm test` через очередь; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `npx tsc --noEmit` → 0 failures. Живая проверка: демо-режим и Playwright, светлая и тёмная тема; релизная сборка по CDP — настоящий файл с ошибкой синтаксиса и несоответствиями.
