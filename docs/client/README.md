@@ -16,7 +16,7 @@
 | **F-007** | Файлы и правки как в IDE | обязательно | ✅ готова | [MD](features/F-007-ide-style-view.md) / [PDF](features/F-007-ide-style-view.pdf) |
 | **F-008** | Раздел «Папка» в настройках | обязательно | ✅ готова | [MD](features/F-008-folder-settings.md) / [PDF](features/F-008-folder-settings.pdf) |
 | **F-009** | Проблемы в файлах | обязательно | ✅ готова | [MD](features/F-009-file-problems.md) / [PDF](features/F-009-file-problems.pdf) |
-| **F-010** | Проблемы и сверка без повторов | обязательно | 🔧 в работе | [MD](features/F-010-problems-without-repeats.md) / [PDF](features/F-010-problems-without-repeats.pdf) |
+| **F-010** | Проблемы и сверка без повторов | обязательно | ✅ готова | [MD](features/F-010-problems-without-repeats.md) / [PDF](features/F-010-problems-without-repeats.pdf) |
 
 **Общие требования** — платформа, язык, конфиденциальность, что вне рамок, термины — действуют для всех заявок: [MD](project.md) / [PDF](project.pdf).
 
