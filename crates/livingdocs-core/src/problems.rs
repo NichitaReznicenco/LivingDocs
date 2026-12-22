@@ -265,13 +265,16 @@ fn syntax_errors(root: &Path, path: &str, shown: &str, notes: &mut Vec<Note>) ->
         .collect()
 }
 
+/// An error only when the parser named what is missing: otherwise it may as well not know the code.
 fn syntax_error(shown: &str, range: Range<usize>, error: SyntaxError) -> Problem {
-    let (title, text) = match &error.missing {
+    let (severity, title, text) = match &error.missing {
         Some(symbol) => (
+            Severity::Error,
             format!("Ожидалось «{symbol}»"),
             "Этот символ нужен сразу после подчёркнутого.".to_string(),
         ),
         None => (
+            Severity::Warning,
             SYNTAX_ERROR.to_string(),
             "Эту часть не удалось разобрать: здесь ошибка или запись, которой проверка не знает."
                 .to_string(),
@@ -279,7 +282,7 @@ fn syntax_error(shown: &str, range: Range<usize>, error: SyntaxError) -> Problem
     };
     Problem {
         source: ProblemSource::Syntax,
-        severity: Severity::Error,
+        severity,
         title,
         text,
         spot: Some(spot_of(shown, range)),

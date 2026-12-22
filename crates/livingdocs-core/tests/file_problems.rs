@@ -360,6 +360,7 @@ fn other_syntax_errors_are_underlined_on_one_line_without_a_symbol() {
 
         let problem = only(&found);
         assert_eq!(problem.title, "Ошибка синтаксиса", "{extension}");
+        assert_eq!(problem.severity, Severity::Warning, "{extension}");
         assert_eq!(problem.missing, None, "{extension}");
         assert_eq!(problem.spot.as_ref().unwrap().line, line, "{extension}");
         let shown = underlined(&found, problem);
