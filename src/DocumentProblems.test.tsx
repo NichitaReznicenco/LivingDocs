@@ -209,6 +209,35 @@ describe("DocumentModal — problems in the file", () => {
     expect(single).not.toHaveTextContent("≠");
   });
 
+  it("sets a place of another layer against this one, though the report names one of the same layer first", async () => {
+    const quote = "const DISCOUNT = 0.15";
+    const [code, client] = mismatch(CODE_TEXT, quote).sides;
+    const sibling = { ...code, line: 3, quote: "const REGULAR_AFTER = 3" };
+    const { dialog } = open(viewOf(CODE, CODE_TEXT), () =>
+      found(CODE_TEXT, [mismatch(CODE_TEXT, quote, { sides: [code, sibling, client] })]),
+    );
+
+    fireEvent.click(await place(dialog, /const DISCOUNT/));
+
+    const shown = card(dialog, "Слои говорят разное")!;
+    expect(shown).toHaveTextContent(/0\.15.*≠.*Скидка 10% на весь заказ/);
+    expect(within(shown).getByRole("list", { name: "Другие места" })).toHaveTextContent("const REGULAR_AFTER = 3");
+  });
+
+  it("sets nothing against a place when every other one is of its layer", async () => {
+    const quote = "const DISCOUNT = 0.15";
+    const [code] = mismatch(CODE_TEXT, quote).sides;
+    const { dialog } = open(viewOf(CODE, CODE_TEXT), () =>
+      found(CODE_TEXT, [mismatch(CODE_TEXT, quote, { sides: [code, { ...code, line: 3, quote: "const REGULAR_AFTER = 3" }] })]),
+    );
+
+    fireEvent.click(await place(dialog, /const DISCOUNT/));
+
+    const shown = card(dialog, "Слои говорят разное")!;
+    expect(shown).not.toHaveTextContent("≠");
+    expect(shown).toHaveTextContent("const REGULAR_AFTER = 3");
+  });
+
   it("lists the sides past the second", async () => {
     const quote = "const DISCOUNT = 0.15";
     const base = mismatch(CODE_TEXT, quote);

@@ -3130,6 +3130,15 @@ body {
   transform: rotate(45deg);
 }
 
+/* Of several cards of one place, the nearest to it alone points at it. */
+.problem-card + .problem-card::before {
+  display: none;
+}
+
+.problem-float--above > .problem-card::before {
+  display: none;
+}
+
 @keyframes problem-unfold {
   from {
     opacity: 0;
@@ -3148,6 +3157,7 @@ body {
 }
 
 .problem-float--above > .problem-card:last-child::before {
+  display: block;
   top: auto;
   bottom: -7px;
   background: var(--card);

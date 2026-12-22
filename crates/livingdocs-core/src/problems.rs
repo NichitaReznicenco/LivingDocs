@@ -185,7 +185,11 @@ fn mismatch(
             .kind
             .map_or(UNKNOWN_KIND, MismatchKind::label)
             .to_string(),
-        text: without_footnotes(&item.text),
+        text: {
+            let text = without_footnotes(&item.text);
+            item.kind
+                .map_or(text.clone(), |kind| kind.without_label(&text))
+        },
         spot: Some(Spot {
             page: found.page,
             line: found.lines().0,

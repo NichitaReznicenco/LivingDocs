@@ -119,10 +119,22 @@ function Quote({ side }: { side: ProblemSide }) {
   );
 }
 
+/** Points the card's corner at the place it tells of. */
+function pointCorner(card: HTMLElement | null) {
+  const place = placeOf(card?.closest(".modal") ?? null, Number(card?.dataset.card))?.getClientRects()[0];
+  if (!card || !place) return;
+  const box = card.getBoundingClientRect();
+  const at = place.left + Math.min(place.width / 2, 60) - box.left - 7;
+  card.style.setProperty("--corner", `${Math.max(14, Math.min(at, box.width - 28))}px`);
+}
+
 /** Why a place is underlined: the same card in the text under its line and floating over it. */
 export function ProblemCard({ id, problem, onFold }: { id: number; problem: FileProblem; onFold: () => void }) {
   const card = useRef<HTMLDivElement>(null);
-  const [here, there, ...rest] = problem.sides;
+  const [here, ...others] = problem.sides;
+  /** What the place is set against is a place of another layer: two of one layer agree. */
+  const there = others.find((side) => side.layer !== here.layer);
+  const rest = others.filter((side) => side !== there);
 
   /** The card floating over the text opens in it by a click anywhere else on it. */
   function fold(event: MouseEvent) {
@@ -130,15 +142,7 @@ export function ProblemCard({ id, problem, onFold }: { id: number; problem: File
     onFold();
   }
 
-  /** Points the card's corner at the place it tells of. */
-  useLayoutEffect(() => {
-    const own = card.current;
-    const place = placeOf(own?.closest(".modal") ?? null, id)?.getClientRects()[0];
-    if (!own || !place) return;
-    const box = own.getBoundingClientRect();
-    const at = place.left + Math.min(place.width / 2, 60) - box.left - 7;
-    own.style.setProperty("--corner", `${Math.max(14, Math.min(at, box.width - 28))}px`);
-  });
+  useLayoutEffect(() => pointCorner(card.current));
 
   return (
     <div ref={card} role="group" aria-label={problem.title} data-card={id} className={`problem-card problem-card--${problem.severity}`}>
@@ -267,6 +271,8 @@ export function FloatingCards({ hover, problems }: { hover: Hover; problems: Pro
     const fits = under + own.offsetHeight <= window.height - CARD_GAP;
     own.classList.toggle("problem-float--above", !fits);
     own.style.top = `${fits ? under : Math.max(0, line.top - window.top - modal.clientTop - own.offsetHeight)}px`;
+    /* The cards pointed their corners before they were moved here. */
+    own.querySelectorAll<HTMLElement>("[data-card]").forEach(pointCorner);
   });
 
   if (ids.length === 0) return null;

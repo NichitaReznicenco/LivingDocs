@@ -59,7 +59,7 @@ fn save_report(root: &Path, places: Vec<Value>) {
             "items": [{
                 "number": 1,
                 "kind": "contradiction",
-                "text": "В заявке скидка 10% [1], а в коде 15% [2].",
+                "text": "**Слои говорят разное:** в заявке скидка 10% [1], а в коде 15% [2].",
                 "places": places,
             }],
         }],
@@ -138,6 +138,25 @@ fn the_spot_is_counted_as_the_window_counts_past_letters_of_two_units() {
     let found = problems_of(&root, CODE);
 
     assert_eq!(underlined(&found, only(&found)), CODE_QUOTE);
+}
+
+#[test]
+fn a_mismatch_is_told_without_its_kind_and_loses_nothing_else() {
+    let (_dir, root) = project();
+    save_report(&root, both_sides());
+    let saved = root.join("docs/mismatches/2026-12-12-1200.json");
+    let report = std::fs::read_to_string(&saved).unwrap();
+    for (item, told) in [
+        ("Слои говорят разное: 10% вместо 15%.", "10% вместо 15%."),
+        ("Слои говорят разное — «скидка» иная.", "«скидка» иная."),
+        ("Скидка в коде иная.", "Скидка в коде иная."),
+    ] {
+        let text = "**Слои говорят разное:** в заявке скидка 10% [1], а в коде 15% [2].";
+        assert!(report.contains(text));
+        std::fs::write(&saved, report.replace(text, item)).unwrap();
+
+        assert_eq!(only(&problems_of(&root, CODE)).text, told);
+    }
 }
 
 #[test]
