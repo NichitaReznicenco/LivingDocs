@@ -1,6 +1,6 @@
-# Проблемы в файлах (F-009), приёмка F-007 и F-008
+# Проблемы в файлах (F-009), приёмка F-007…F-009
 
-**Дата:** 2026-12-22 · **Проект:** LivingDocs · feat/file-problems · Тикет 098 — done · F-007, F-008 — приняты · F-009 — сделана, статус заявки не менялся
+**Дата:** 2026-12-22 · **Проект:** LivingDocs · feat/file-problems · Тикет 098 — done · F-007, F-008, F-009 — приняты · PR #134 — слит
 
 - **Коммиты:** 8 (с b2bfc50)
 - **Файлы:** 36
@@ -152,12 +152,12 @@ sequenceDiagram
 | `crates/livingdocs-core/src/secrets.rs` | +34 −1 | карта строк, оставленных после вырезания |
 | `crates/livingdocs-core/src/syntax.rs` (новый) | +257 −0 | разбор `tree-sitter`, маски, скрипты `.vue` и `.svelte` |
 | `crates/livingdocs-core/tests/file_problems.rs` (новый) | +584 −0 | 24 теста нового входа ядра |
-| `docs/client/README.md` | +3 −2 | статусы F-007 и F-008, строка F-009 |
+| `docs/client/README.md` | +3 −2 | статусы F-007…F-009 |
 | `docs/client/features/F-007-ide-style-view.md` | +6 −5 | заявка принята |
 | `docs/client/features/F-007-ide-style-view.pdf` | +0 −0 | пересобран |
 | `docs/client/features/F-008-folder-settings.md` | +5 −4 | заявка принята |
 | `docs/client/features/F-008-folder-settings.pdf` | +1215 −1150 | пересобран |
-| `docs/client/features/F-009-file-problems.md` (новый) | +40 −0 | новая заявка |
+| `docs/client/features/F-009-file-problems.md` (новый) | +40 −0 | новая заявка, принята |
 | `docs/client/features/F-009-file-problems.pdf` (новый) | +4370 −0 | PDF заявки |
 | `docs/specs/file-problems.md` (новый) | +168 −0 | бриф, spec, итоги пробы |
 | `src-tauri/src/commands.rs` | +18 −0 | команда `file_problems` |
@@ -256,7 +256,6 @@ sequenceDiagram
 
 ### Открытые вопросы
 
-- **Статус заявки F-009.** Сделана и слита, но в реестре «новая»: заказчик её ещё не принял.
 - **Ложные ошибки в C#, Java, Go, Vue и Svelte.** Чужого кода на диске не нашлось, проверены только образцы.
 - **Размер программы.** 33,8 МБ из-за парсеров; уменьшить можно, убрав лишние языки.
 
