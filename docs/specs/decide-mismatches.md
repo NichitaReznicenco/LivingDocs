@@ -1,6 +1,6 @@
 # Бриф: Решаем, кто прав (F-011)
 
-- **Status:** approved
+- **Status:** sliced — NNN-decide-mismatches.md, NNN-decide-mismatches-live-check.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-011 — REQ-047…054, ACC-33…39
