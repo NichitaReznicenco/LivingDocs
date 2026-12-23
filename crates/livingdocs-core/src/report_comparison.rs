@@ -8,19 +8,32 @@ use serde::Serialize;
 
 use crate::analysis::{MismatchReport, PairState, Place};
 use crate::composer::stays_inside;
+use crate::discussion::{ChatStore, read_discussion};
 use crate::document::{Catalog, Found};
+use crate::mismatches::{Mismatch, Verdict, mismatches_of};
 use crate::sync::SyncError;
 use crate::{draft_path, report_files};
 
 /// The report at `path` with `files`, the text of every file (a PDF: every page) its places stand
 /// in, each once, and `places_now`, where each place stands now: by pair, item and place, in the
-/// report's order; a pair with no items has none.
+/// report's order; a pair with no items has none. `mismatches` are its items gathered, the same
+/// thing told of several pairs once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReportComparison {
     pub path: String,
     pub report: MismatchReport,
     pub files: Vec<ComparedFile>,
     pub places_now: Vec<Vec<Vec<PlaceNow>>>,
+    pub mismatches: Vec<ComparedMismatch>,
+}
+
+/// A mismatch, where each of its own places stands now, in their order, and the word standing on it
+/// in the chat the report is opened from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComparedMismatch {
+    pub mismatch: Mismatch,
+    pub places_now: Vec<PlaceNow>,
+    pub verdict: Option<Verdict>,
 }
 
 /// A file as the notebook gets it; for a PDF, `text` is the text of `page` alone.
@@ -71,12 +84,41 @@ pub fn compare_report(root: &Path, path: &str) -> Result<ReportComparison, SyncE
         }
         places_now.push(items_now);
     }
+    let mismatches = mismatches_of(&report)
+        .into_iter()
+        .map(|mismatch| ComparedMismatch {
+            places_now: mismatch
+                .places
+                .iter()
+                .map(|place| place_now(root, &catalog, place, &mut files))
+                .collect(),
+            mismatch,
+            verdict: None,
+        })
+        .collect();
     Ok(ReportComparison {
         path: path.to_string(),
         report,
         files,
         places_now,
+        mismatches,
     })
+}
+
+/// As `compare_report`, with what the chat has decided on each mismatch. A chat that cannot be read
+/// leaves them undecided: it tells of its damage itself.
+pub fn compare_report_in_chat(
+    root: &Path,
+    path: &str,
+    chat: &ChatStore<'_>,
+) -> Result<ReportComparison, SyncError> {
+    let mut comparison = compare_report(root, path)?;
+    if let Ok(discussion) = read_discussion(root, chat) {
+        for compared in &mut comparison.mismatches {
+            compared.verdict = discussion.verdict_on(&compared.mismatch).cloned();
+        }
+    }
+    Ok(comparison)
 }
 
 /// Looked for in the file at the place's path, in whatever package sends it now; a file that

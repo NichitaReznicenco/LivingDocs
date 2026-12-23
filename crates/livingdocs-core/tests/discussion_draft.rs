@@ -1420,6 +1420,10 @@ fn writing_a_draft_creates_the_file_with_its_folders_and_marks_the_discussion() 
             sources: Vec::new(),
             file: None,
             file_deleted: false,
+            mismatches: Vec::new(),
+            attached: Vec::new(),
+            decision: None,
+            replaced: false,
         }
     );
 

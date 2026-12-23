@@ -29,6 +29,7 @@ pub mod manifest;
 mod materials;
 pub mod media;
 mod mirror;
+pub mod mismatches;
 pub mod notebook_login;
 pub mod notebooklm_provider;
 pub mod package;

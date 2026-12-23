@@ -8,18 +8,21 @@ use serde::{Deserialize, Serialize};
 use crate::citing;
 use crate::document::{self, Catalog};
 use crate::manifest::{FileManifestStore, Manifest};
+use crate::mismatches::{CitedLines, Decided, standing_on};
 use crate::package::{PackageKind, may_hold_pdfs};
 use crate::provider::{NotebookProvider, Reference, SourceId};
 use crate::report_files;
 use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
 /// `sources` are the answer's footnotes grouped by the file they lead to, numbered as the
-/// footnotes of `answer` and of `citations` now are; empty for a summary.
+/// footnotes of `answer` and of `citations` now are; `mismatches` are those of the latest report
+/// with a place among the lines the answer stands on; both empty for a summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChatAnswer {
     pub answer: String,
     pub citations: Vec<Citation>,
     pub sources: Vec<AnswerSource>,
+    pub mismatches: Vec<Decided>,
 }
 
 /// One file an answer stands on, numbered 1…n in order of first appearance: `path` and `lines`
@@ -132,6 +135,7 @@ pub(crate) fn ask_project_with(
         answer: answer.text,
         citations: with_pdf_pages(root, citations),
         sources: Vec::new(),
+        mismatches: Vec::new(),
     })
 }
 
@@ -139,7 +143,8 @@ pub(crate) fn ask_project_with(
 /// with its package): the files numbered 1…n in order of their first footnote in the text, then of
 /// the citations the text does not mark; the text's footnotes and the citations renumbered so. A
 /// footnote whose quote leads to no file joins the others of its package, or stands alone for a
-/// source outside the project. Footnotes are found once, as the answer comes, and never again.
+/// source outside the project. Footnotes are found once, as the answer comes, and never again, and
+/// so are the mismatches on the lines they lead to.
 pub(crate) fn with_sources(root: &Path, mut answer: ChatAnswer) -> ChatAnswer {
     if answer.citations.is_empty() {
         return answer;
@@ -164,6 +169,7 @@ pub(crate) fn with_sources(root: &Path, mut answer: ChatAnswer) -> ChatAnswer {
     }
     let mut sources: Vec<AnswerSource> = Vec::new();
     let mut renumber: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut cited: Vec<CitedLines> = Vec::new();
     for footnote in order {
         let Some(citation) = answer.citations.iter().find(|c| c.number == footnote) else {
             continue;
@@ -205,6 +211,12 @@ pub(crate) fn with_sources(root: &Path, mut answer: ChatAnswer) -> ChatAnswer {
             if !source.lines.contains(&span) {
                 source.lines.push(span);
             }
+            cited.push(CitedLines {
+                path: found.path,
+                page: found.page,
+                from,
+                to,
+            });
         }
         renumber.insert(footnote, source.number);
     }
@@ -215,6 +227,9 @@ pub(crate) fn with_sources(root: &Path, mut answer: ChatAnswer) -> ChatAnswer {
         citation.number = renumber[&citation.number];
     }
     answer.sources = sources;
+    if let Some(catalog) = catalog.filter(|_| !cited.is_empty()) {
+        answer.mismatches = standing_on(root, &catalog, &cited);
+    }
     answer
 }
 

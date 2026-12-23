@@ -1,25 +1,20 @@
-import { FormEvent, Fragment, KeyboardEvent, ReactNode, Ref, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AnswerSource,
+  Attachment,
   ChatAnswer,
   Citation,
-  CitedReport,
-  CommandError,
   CreationStage,
   Discussion,
   PackageKind,
-  PairReport,
-  Place,
-  SavedReport,
   Provider,
-  analysisState,
-  analyzeProject,
   askInDiscussion,
   cancelCreation,
   cancelEdits,
-  CreationKind,
   creationsRunning,
+  Decided,
+  Decision,
   discussionStep,
   DiscussionStep,
   DocumentView,
@@ -30,94 +25,81 @@ import {
   finishedDraft,
   forgetDraft,
   isCommandError,
-  latestReport,
+  keepDecisions,
+  Mismatch,
   openCitation,
-  openCreated,
-  openReportCitation,
+  openPlace,
+  Place,
   proposeEdits,
   proposeTaskEdits,
   readDiscussion,
-  SourceKind,
-  summarizeProject,
   writeDraft,
   writeEdits,
+  Verdict,
 } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
-import { DraftModal, ShownDraft } from "./DraftModal";
+import { DocStep, DocWindow, Draftable, ShownDraft } from "./DocWindow";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
 import { ActionSet, CANCELLED_TEXT, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
-import {
-  KIND_NAMES,
-  LAYER_MISSING,
-  LAYER_NAMES,
-  SOURCE_NAMES,
-} from "./kinds";
-import { byLayer, MismatchCard, mismatchText, mismatchTitle, MismatchSides, QuotedLine, Told } from "./mismatch";
+import { KIND_NAMES } from "./kinds";
+import { kindTitle } from "./mismatch";
+import { DecisionCard } from "./MismatchDecision";
+import { dayAndTime } from "./moments";
 
 type Outcome =
-  | { state: "answered"; answer: ChatAnswer; warnings?: string[]; file?: string; fileDeleted?: boolean }
-  | { state: "reported"; saved: SavedReport }
+  | { state: "answered"; answer: ChatAnswer }
   | { state: "written" }
   | { state: "failed"; message: string; notSynced: boolean };
 
-/**
- * `wait` is what the reply says while it is pending; `project` is the folder it was asked of. A document turn is the
- * mark of a document written from the discussion, its path in `question`; an edits turn is the outcome of writing
- * edits, its line in `question`; a summary turn asks «Сводка».
- */
 /**
  * The edit model's consent as the window knows it: `unknown` while it is read or could not be, which holds
  * «Внести договорённости в проект» without claiming a refusal; `unasked` lets the button ask for it first.
  * The fake model needs none, so it is `given`.
  */
-/** A request to bring a summary's reply to view; `id` tells a repeated request for the same file from the one shown. */
-export type HighlightRequest = { file: string; id: number };
-
-/** Text to put into the question, unsent, as the comparison's «Обсудить в чате» asks; `id` tells a repeated request. */
-export type PrefillRequest = { text: string; id: number };
+/** Something to attach to the question, unsent, as «Обсудить» asks; `id` tells a repeated request. */
+export type AttachRequest = { attachment: Attachment; id: number };
 
 export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
+/** A summary an earlier version kept in the chat: its words, its moment, and its file while there is one. */
+type KeptSummary = { text: string; at: string; file: string | null; fileDeleted: boolean };
+
+/**
+ * `project` is the folder it was asked of. A document turn is the mark of a document written from the discussion, its
+ * path in `question`; an edits turn is the outcome of writing edits, its line in `question`; a summary turn is one an
+ * earlier version kept; a decision turn says who is right in a mismatch, in a sentence in `question`.
+ */
 type Turn = {
   id: number;
-  kind: "question" | "summary" | "analysis" | "document" | "edits" | "task";
+  kind: "question" | "summary" | "document" | "edits" | "task" | "decision";
   project: string;
   question: string;
   askedOf: string;
-  wait: string;
-} & (
-  | { state: "pending"; startedAt: number; stage: CreationStage }
-  | Outcome
-);
-
-type PendingTurn = Turn & { state: "pending" };
+  summary?: KeptSummary;
+  attached?: Attachment[];
+  decision?: Decision & { replaced: boolean };
+} & ({ state: "pending" } | Outcome);
 
 const PROVIDER_NAMES: Record<Provider, string> = {
   fake: "Фейковый",
   notebooklm: "Gemini Notebook",
 };
 
-const ANALYSIS_LABEL = "Найти несоответствия";
 const UNBOUND_SOURCE = "Сноска не привязана к файлу";
 const NO_SOURCES: AnswerSource[] = [];
+const NO_ATTACHED: Attachment[] = [];
+/** Mismatches shown under an answer before the rest is asked for. */
+const SHOWN_MISMATCHES = 2;
 const STALE_KNOWLEDGE = "Знания могли устареть: последняя синхронизация проекта не удалась.";
 const QUESTION_WAIT = "Блокнот думает…";
-const SUMMARY_LABEL = "Сводка";
-const SUMMARY_WAIT = "Блокнот составляет сводку…";
+const NOTEBOOK_BUSY = "Блокнот занят: идёт сводка или сверка";
 const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
-const SUMMARY_NO_CONSENT_ID = "summary-no-consent";
-const ANALYSIS_COST_ID = "analysis-cost";
-const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
 const DRAFT_NO_CONSENT_ID = "draft-no-consent";
 const DRAFT_EMPTY_ID = "draft-empty";
-const ANALYSIS_SLOT_LABEL = "Сверка";
 const DRAFT_SLOT_LABEL = "Документ";
 const DRAFT_CAPTION = "Док";
-const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
-const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
-const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
 const DRAFT_NO_CONSENT_TEXT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
 const DRAFT_EMPTY_TEXT = "Оформлять не из чего: чат пуст.";
 const DRAFT_WAIT = "Блокнот пишет документ…";
@@ -145,12 +127,6 @@ const EDITS_COST = "Расходует лимит подписки Claude";
 const EDITS_NO_CONSENT_ID = "edits-no-consent";
 const EDITS_NO_CONSENT = "Правки недоступны: отправка в Claude Code запрещена в настройках проекта.";
 const STEP_POLL_MS = 1000;
-const SHORT_SHA_CHARS = 7;
-/** Worded as the commit label of a package built from uncommitted edits. */
-const UNCOMMITTED_MARK = " + незакоммиченные правки";
-/** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
-const MINUTE_PRECISION_CHARS = 16;
-
 /** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
 function askedOf(root: string, provider: Provider | null): string {
   const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
@@ -182,19 +158,14 @@ function footnoteNumbers(reference: string, last: number): number[] {
 
 type OpenCitation = (citation: Citation) => void;
 
-/** Whose word a citation is: a package's kind, the mismatch report, or null for a source outside the project. */
-function citedKind(citation: Citation): SourceKind | null {
-  return citation.report ? "report" : citation.kind;
-}
-
 function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitation }) {
-  const kind = citedKind(citation);
+  const { kind } = citation;
   if (kind === null) return <span className="footnote footnote--outside">[{citation.number}]</span>;
   return (
     <button
       type="button"
       className={`footnote footnote--${kind}`}
-      aria-label={`Сноска ${citation.number}: ${SOURCE_NAMES[kind]}`}
+      aria-label={`Сноска ${citation.number}: ${KIND_NAMES[kind]}`}
       title={`${citedSource(citation)} — открыть`}
       onClick={() => onOpen(citation)}
     >
@@ -231,31 +202,15 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
   );
 }
 
-/** "docs/mismatches/2026-11-08-0346.md:9-10", or the report's path alone when it no longer holds the quote. */
-function reportPlace(report: CitedReport): string {
-  return report.lines === null ? report.path : `${report.path}:${report.lines.from}-${report.lines.to}`;
-}
-
-/**
- * The package a citation comes from, "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF, or the place in the
- * mismatch report.
- */
+/** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
 function citedSource(citation: Citation): string | null {
-  if (citation.report) return reportPlace(citation.report);
   if (citation.page === null) return citation.package;
   const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
   return `${fileName}, стр. ${citation.page.page}`;
 }
 
-/**
- * "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00", or "[2] docs/mismatches/….md:9-10" for the
- * mismatch report, which has no build.
- */
+/** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
 function citationLabel(citation: Citation): string {
-  if (citation.report) {
-    const exact = citation.report.lines === null ? " — без точных строк" : "";
-    return `[${citation.number}] ${reportPlace(citation.report)}${exact}`;
-  }
   if (citation.package === null) return `[${citation.number}] источник вне проекта`;
   return [
     `[${citation.number}] ${citedSource(citation)}`,
@@ -287,10 +242,10 @@ function sourceLines(source: AnswerSource): string {
 }
 
 /**
- * One chip per file an answer stands on, numbered as its footnotes are in the text: «1 sync.rs». A click shows the
- * file in the tree; a source without a file has an idle chip.
+ * One chip per file an answer stands on, numbered as its footnotes are in the text: «1 sync.rs». A click opens the file
+ * at the first of its lines; a source without a file has an idle chip.
  */
-function SourceChips({ sources, onShowFile }: { sources: AnswerSource[]; onShowFile?: (path: string) => void }) {
+function SourceChips({ sources, onOpen }: { sources: AnswerSource[]; onOpen: (source: AnswerSource) => void }) {
   if (sources.length === 0) return null;
   return (
     <ul className="source-chips" aria-label="Источники ответа">
@@ -307,7 +262,7 @@ function SourceChips({ sources, onShowFile }: { sources: AnswerSource[]; onShowF
                 type="button"
                 className={`source-chip source-chip--${source.kind ?? "outside"}`}
                 title={`${path}${sourceLines(source)}`}
-                onClick={() => onShowFile?.(path)}
+                onClick={() => onOpen(source)}
               >
                 {`${source.number} ${fileName(path)}`}
               </button>
@@ -319,15 +274,92 @@ function SourceChips({ sources, onShowFile }: { sources: AnswerSource[]; onShowF
   );
 }
 
-function AnswerView({
-  answer,
-  onOpen,
-  onShowFile,
-}: {
-  answer: ChatAnswer;
-  onOpen: OpenCitation;
-  onShowFile?: (path: string) => void;
-}) {
+/** What the cards of mismatches in the chat do: open a quoted place, keep who is right, attach to the question. */
+type MismatchActions = {
+  held: boolean;
+  onOpen: (place: Place) => void;
+  onDecide: (decision: Decision) => Promise<void>;
+  onDiscuss: (attachment: Attachment) => void;
+};
+
+const KIND_LAYERS: Record<PackageKind, Place["layer"]> = { client: "client", docs: "tech_docs", code: "code" };
+
+/** The first lines of a file an answer stands on, by the first footnote that leads there. */
+function placeOfSource({ number, path, package: pkg, kind, lines }: AnswerSource, citations: Citation[]): Place | null {
+  const first = citations.find((citation) => citation.number === number);
+  if (path === null || first === undefined) return null;
+  return {
+    layer: KIND_LAYERS[kind ?? "docs"],
+    package: pkg ?? "",
+    path,
+    line_from: lines[0]?.from ?? 1,
+    line_to: lines[0]?.to ?? 1,
+    ...(first.page === null ? {} : { page: first.page.page }),
+    cited_text: first.cited_text,
+    footnotes: [],
+  };
+}
+
+/** The mismatches on an answer's lines: the first two, the rest behind «ещё N». */
+function AnswerMismatches({ mismatches, actions }: { mismatches: Decided[]; actions: MismatchActions }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? mismatches : mismatches.slice(0, SHOWN_MISMATCHES);
+  return (
+    <div className="chat-mismatches">
+      {shown.map((decided, index) => (
+        <ChatMismatch key={index} decided={decided} actions={actions} />
+      ))}
+      {shown.length < mismatches.length && (
+        <button type="button" className="chat-prepared-button" onClick={() => setAll(true)}>
+          ещё {mismatches.length - shown.length}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ChatMismatch({ decided, actions }: { decided: Decided; actions: MismatchActions }) {
+  const { mismatch } = decided;
+  return (
+    <DecisionCard
+      decided={decided}
+      held={actions.held}
+      onOpen={actions.onOpen}
+      onDecide={(verdict: Verdict) => actions.onDecide({ mismatch, verdict })}
+      onDiscuss={() => actions.onDiscuss({ kind: "mismatch", mismatch })}
+    />
+  );
+}
+
+/** «Слои говорят разное: Заказчик просил…» or «Шаг: Согласовать скидку». */
+function attachmentLabel(attachment: Attachment): string {
+  if (attachment.kind === "mismatch") return `${kindTitle(attachment.mismatch.kind)}: ${attachment.mismatch.text}`;
+  return `Шаг сводки: ${attachment.title ?? attachment.text}`;
+}
+
+/** What is attached to a question; with `onRemove`, each can be taken off before it is asked. */
+function Attached({ attached, onRemove }: { attached: Attachment[]; onRemove?: (index: number) => void }) {
+  if (attached.length === 0) return null;
+  return (
+    <ul aria-label="Прикреплено к вопросу" className="chat-attached">
+      {attached.map((attachment, index) => {
+        const label = attachmentLabel(attachment);
+        return (
+          <li key={index} className="chat-attachment">
+            <span title={label}>{label}</span>
+            {onRemove !== undefined && (
+              <button type="button" aria-label={`Открепить: ${label}`} title="Открепить" onClick={() => onRemove(index)}>
+                ×
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: OpenCitation; actions: MismatchActions }) {
   const comparison = comparisonLine(answer.citations);
   return (
     <>
@@ -340,14 +372,21 @@ function AnswerView({
       <p className="chat-answer">
         <NotebookText text={answer.answer} citations={answer.citations} onOpen={onOpen} />
       </p>
-      <SourceChips sources={answer.sources ?? NO_SOURCES} onShowFile={onShowFile} />
+      <SourceChips
+        sources={answer.sources ?? NO_SOURCES}
+        onOpen={(source) => {
+          const place = placeOfSource(source, answer.citations);
+          if (place !== null) actions.onOpen(place);
+        }}
+      />
+      {answer.mismatches !== undefined && answer.mismatches.length > 0 && <AnswerMismatches mismatches={answer.mismatches} actions={actions} />}
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
-            const kind = citedKind(citation);
+            const { kind } = citation;
             return (
               <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
-                {kind && <span className={`kind-badge kind-badge--${kind}`}>{SOURCE_NAMES[kind]}</span>}
+                {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
                 {kind ? (
                   <button type="button" className="citation-label citation-open" onClick={() => onOpen(citation)}>
                     {citationLabel(citation)}
@@ -367,92 +406,26 @@ function AnswerView({
   );
 }
 
-type OpenSource = (pkg: string, cited: string) => void;
-
-/** "3", "3–4", or "стр. 2" in a PDF. */
-function placeLines(place: Place): string {
-  if (place.page !== undefined) return `стр. ${place.page}`;
-  return place.line_from === place.line_to ? String(place.line_from) : `${place.line_from}–${place.line_to}`;
-}
-
-function pairLayers(pair: PairReport): string {
-  return `${LAYER_NAMES[pair.left]} ↔ ${LAYER_NAMES[pair.right]}`;
-}
-
-function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
-  const layers = pairLayers(pair);
+/** A summary an earlier version kept in the chat, as a line leading to its panel; its own words when the file is gone. */
+function SummaryLine({ summary, onOpen }: { summary: KeptSummary; onOpen?: (file: string, at: string) => void }) {
+  const { file, at } = summary;
+  const name = `Сводка ${dayAndTime(at)}`;
+  if (file !== null && !summary.fileDeleted) {
+    return (
+      <button type="button" className="chat-summary" onClick={() => onOpen?.(file, at)}>
+        {name}
+      </button>
+    );
+  }
   return (
-    <section aria-label={layers} className="report-pair">
-      <h3>{layers}</h3>
-      {pair.state === "no_mismatches" && <p className="report-note">несоответствий нет</p>}
-      {pair.state === "not_checked" && <p className="report-note">не проверена: {LAYER_MISSING[pair.missing]}</p>}
-      {pair.state === "package_failed" && (
-        <p className="report-note">
-          не проверена: пакет «{pair.package}» не собран — {pair.reason}
-        </p>
-      )}
-      {pair.state === "checked" && (
-        <div className="report-items">
-          {pair.items.map((item) => (
-            <MismatchCard key={item.number} title={mismatchTitle(item)}>
-              <p>
-                <Told text={mismatchText(item)} />
-              </p>
-              <MismatchSides
-                groups={item.places.length === 0 ? [] : byLayer(item.places, [pair.left, pair.right])}
-                render={(places) =>
-                  places.map((place) => (
-                    <QuotedLine
-                      key={`${place.page ?? ""}|${place.line_from}-${place.line_to}`}
-                      label={placeLines(place)}
-                      layer={place.layer}
-                      quote={place.cited_text.trim()}
-                      open={{
-                        name: `${place.path}${place.page === undefined ? ":" : ", "}${placeLines(place)} — открыть`,
-                        run: () => onOpen(place.package, place.cited_text),
-                      }}
-                    />
-                  ))
-                }
-              />
-            </MismatchCard>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/**
- * The mismatch report as a card of the chat: when and on which commit it ran, the file it is saved in, then every
- * pair of layers.
- */
-function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource }) {
-  const report = saved.report;
-  const edits = report.uncommitted ? UNCOMMITTED_MARK : "";
-  const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}${edits}`;
-  const started = report.started_at.slice(0, MINUTE_PRECISION_CHARS).replace("T", " ");
-  return (
-    <section aria-label="Отчёт о несоответствиях" className="report">
-      <p className="report-head">
-        Отчёт о несоответствиях · {started} · {commit} · <code>{saved.path}</code>
-      </p>
-      {report.warnings && report.warnings.length > 0 && (
-        <section aria-label="Предупреждения синхронизации" className="report-pair">
-          <h3>Предупреждения синхронизации</h3>
-          <ul className="report-warnings">
-            {report.warnings.map((warning) => (
-              <li key={`${warning.package}: ${warning.text}`} className="report-note">
-                «{warning.package}»: {warning.text}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {report.pairs.map((pair) => (
-        <PairView key={pairLayers(pair)} pair={pair} onOpen={onOpen} />
-      ))}
-    </section>
+    <details className="chat-summary-gone">
+      <summary>
+        {name} · {file === null ? "файл не сохранён" : "файл удалён"}
+      </summary>
+      <div>
+        <NotebookText text={summary.text} />
+      </div>
+    </details>
   );
 }
 
@@ -465,21 +438,15 @@ function TurnView({
   selected,
   onSelect,
   onOpen,
-  onOpenSource,
-  onShowFile,
+  actions,
   onOpenSummary,
-  highlighted = false,
-  highlightRef,
 }: {
   turn: Turn;
   selected: boolean;
   onSelect: () => void;
   onOpen: OpenCitation;
-  onOpenSource: OpenSource;
-  onShowFile?: (path: string) => void;
-  onOpenSummary?: (file: string) => void;
-  highlighted?: boolean;
-  highlightRef?: Ref<HTMLLIElement>;
+  actions: MismatchActions;
+  onOpenSummary?: (file: string, at: string) => void;
 }) {
   if (turn.kind === "document") {
     return (
@@ -487,6 +454,29 @@ function TurnView({
         <p>
           Оформлен документ <code>{turn.question}</code>
         </p>
+      </li>
+    );
+  }
+  if (turn.summary !== undefined) {
+    return (
+      <li className="chat-turn chat-mark">
+        <SummaryLine summary={turn.summary} onOpen={onOpenSummary} />
+      </li>
+    );
+  }
+  if (turn.decision !== undefined) {
+    const { mismatch, verdict, replaced } = turn.decision;
+    return (
+      <li className={`chat-turn${replaced ? " chat-turn--replaced" : ""}`}>
+        <div className="chat-mine">
+          <p className="chat-question">{turn.question}</p>
+          {replaced && <p className="chat-asked-of">заменено</p>}
+        </div>
+        {!replaced && (
+          <div className="chat-reply">
+            <ChatMismatch decided={{ mismatch, verdict }} actions={actions} />
+          </div>
+        )}
       </li>
     );
   }
@@ -508,9 +498,10 @@ function TurnView({
     );
   }
   return (
-    <li className={`chat-turn${highlighted ? " chat-turn--highlighted" : ""}`} ref={highlighted ? highlightRef : undefined}>
+    <li className="chat-turn">
       <div className="chat-mine">
         <p className="chat-asked-of">{turn.askedOf}</p>
+        <Attached attached={turn.attached ?? NO_ATTACHED} />
         <p className="chat-question">{turn.question}</p>
       </div>
       <div
@@ -533,28 +524,10 @@ function TurnView({
       >
         {turn.state === "pending" && (
           <p role="status" className="chat-wait">
-            {turn.wait}
+            {QUESTION_WAIT}
           </p>
         )}
-        {turn.state === "answered" &&
-          turn.warnings?.map((warning) => (
-            <p key={warning} role="status" className="stale">
-              {warning}
-            </p>
-          ))}
-        {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} onShowFile={onShowFile} />}
-        {turn.kind === "summary" && turn.state === "answered" && turn.fileDeleted === true && (
-          <p className="chat-hint">файл удалён</p>
-        )}
-        {turn.kind === "summary" && turn.state === "answered" && turn.file !== undefined && turn.fileDeleted !== true && (
-          <p className="chat-saved">
-            Сохранено:{" "}
-            <button type="button" className="citation-open" onClick={() => onOpenSummary?.(turn.file!)}>
-              {turn.file}
-            </button>
-          </p>
-        )}
-        {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
+        {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} actions={actions} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
             <p role="status" className="chat-hint">
@@ -571,8 +544,9 @@ function TurnView({
 }
 
 type Kept =
-  | { kind: "question"; question: string; answer: ChatAnswer }
-  | { kind: "summary"; answer: ChatAnswer; file?: string; fileDeleted?: boolean }
+  | { kind: "question"; question: string; attached: Attachment[]; answer: ChatAnswer }
+  | { kind: "decision"; text: string; decision: Decision; replaced: boolean }
+  | { kind: "summary"; summary: KeptSummary }
   | { kind: "document"; path: string }
   | { kind: "edits"; summary: string }
   | { kind: "task"; text: string };
@@ -587,13 +561,15 @@ function keptRemarks(discussion: Discussion): Kept[] {
     if (remark.kind === "document") return [{ kind: "document", path: remark.text }];
     if (remark.kind === "edits") return [{ kind: "edits", summary: remark.text }];
     if (remark.kind === "task") return [{ kind: "task", text: remark.text }];
+    if (remark.kind === "decision") {
+      const { decision, text, replaced = false } = remark;
+      return decision === undefined ? [] : [{ kind: "decision", text, decision, replaced }];
+    }
     if (remark.kind === "summary") {
       return [
         {
           kind: "summary",
-          answer: { answer: remark.text, citations: remark.citations },
-          file: remark.file,
-          fileDeleted: remark.file_deleted === true,
+          summary: { text: remark.text, at: remark.at, file: remark.file ?? null, fileDeleted: remark.file_deleted === true },
         },
       ];
     }
@@ -603,158 +579,148 @@ function keptRemarks(discussion: Discussion): Kept[] {
       {
         kind: "question",
         question: remark.text,
-        answer: { answer: next.text, citations: next.citations, sources: next.sources },
+        attached: remark.attached ?? NO_ATTACHED,
+        answer: { answer: next.text, citations: next.citations, sources: next.sources, mismatches: next.mismatches },
       },
     ];
   });
 }
 
-/** An answered question: the answers whose sources the tree can show; a summary stands on none. */
+/** An answered question: the answers whose sources the tree can show. */
 function isSelectable(turn: Turn): turn is Turn & { kind: "question"; state: "answered" } {
   return turn.kind === "question" && turn.state === "answered";
 }
 
-/** A question or a summary: what the notebook answers into the discussion. */
-function asksNotebook(turn: Turn): boolean {
-  return turn.kind === "question" || turn.kind === "summary";
-}
-
 /** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
 function isKept(turn: Turn): boolean {
-  return (
-    turn.kind === "document" ||
-    turn.kind === "edits" ||
-    turn.kind === "task" ||
-    (asksNotebook(turn) && turn.state === "answered")
-  );
+  return turn.kind !== "question" || turn.state === "answered";
 }
 
 /**
- * A folder's turns with its kept ones replaced by `kept`, which come first; its analyses and the questions still
- * waiting or left unanswered stay: the discussion holds none of them.
+ * A folder's turns with its kept ones replaced by `kept`, which come first; the questions still waiting or left
+ * unanswered stay: the discussion holds none of them. A turn read again in its place keeps its id, so what stands open
+ * in it stays, and so does the answer selected.
  */
 function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
+  const before = turns.filter((turn) => turn.project === folder && isKept(turn));
   const stays = turns.filter((turn) => turn.project !== folder || !isKept(turn));
-  return [...kept, ...stays];
+  const same = (turn: Turn, index: number) => before[index]?.kind === turn.kind && before[index].question === turn.question;
+  return [...kept.map((turn, index) => (same(turn, index) ? { ...turn, id: before[index].id } : turn)), ...stays];
 }
 
 function documentTurn(id: number, project: string, path: string, caption: string): Turn {
-  return { id, kind: "document", project, question: path, askedOf: caption, wait: "", state: "written" };
+  return { id, kind: "document", project, question: path, askedOf: caption, state: "written" };
 }
 
 function editsTurn(id: number, project: string, summary: string, caption: string): Turn {
-  return { id, kind: "edits", project, question: summary, askedOf: caption, wait: "", state: "written" };
+  return { id, kind: "edits", project, question: summary, askedOf: caption, state: "written" };
 }
 
 function taskTurn(id: number, project: string, task: string): Turn {
-  return { id, kind: "task", project, question: task, askedOf: TASK_CAPTION, wait: "", state: "written" };
+  return { id, kind: "task", project, question: task, askedOf: TASK_CAPTION, state: "written" };
 }
 
-/** The path being typed or picked for a document, and why the last try was refused. */
-type DraftForm = { path: string; failure: string | null };
-
-/** The project's documents a draft may rewrite, offered in the form beside a new path. */
-type Draftable = { state: "loading" } | { state: "listed"; paths: string[] } | { state: "failed"; message: string };
-
-type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
-
-/**
- * A running analysis: its step as the app words it, null until the first poll answers, its stage, whether it was
- * found running rather than started here, and when it was started here (null when found running).
- */
-type RunningAnalysis = { step: string | null; stage: CreationStage; resumed: boolean; startedAt: number | null };
-/** A summary or draft the app is making for the project that this panel did not ask for: another chat or window did. */
-type PickedUp = { kind: "summary" | "draft"; stage: CreationStage };
-const ACTION_OF = { summary: "sum", draft: "doc" } as const;
-
-/** Running analyses by the folder they run for, so a refused try in one folder leaves another's alone. */
-type RunningByFolder = Record<string, RunningAnalysis>;
-
-function without(running: RunningByFolder, folder: string): RunningByFolder {
-  if (!(folder in running)) return running;
-  const rest = { ...running };
-  delete rest[folder];
-  return rest;
+function summaryTurn(id: number, project: string, summary: KeptSummary, caption: string): Turn {
+  return { id, kind: "summary", project, question: "", askedOf: caption, summary, state: "written" };
 }
 
+function decisionTurn(id: number, project: string, text: string, decision: Turn["decision"], caption: string): Turn {
+  return { id, kind: "decision", project, question: text, askedOf: caption, decision, state: "written" };
+}
+
+/** «Док» open at the choice of a document: the path it starts from and why the last try was refused. */
+type Choosing = { path: string; failure: string | null };
+
+/** The documents the chat's turns speak of, in the order they come up: quoted, decided on, attached or written. */
+function mentionedIn(turns: Turn[]): string[] {
+  const placed = (mismatches: Mismatch[]) => mismatches.flatMap((mismatch) => mismatch.places.map((place) => place.path));
+  const paths = turns.flatMap((turn): (string | null)[] => {
+    if (turn.kind === "document") return [turn.question];
+    if (turn.decision !== undefined) return placed([turn.decision.mismatch]);
+    const attached = (turn.attached ?? NO_ATTACHED).flatMap((one) => (one.kind === "mismatch" ? [one.mismatch] : []));
+    if (turn.state !== "answered") return placed(attached);
+    const { sources = NO_SOURCES, mismatches = [] } = turn.answer;
+    return [...placed(attached), ...sources.map((source) => source.path), ...placed(mismatches.map(({ mismatch }) => mismatch))];
+  });
+  return [...new Set(paths.filter((path): path is string => path !== null))];
+}
+
+/** A draft the app is writing for the project that this panel did not ask for: another chat or window did. */
+type PickedUp = { stage: CreationStage };
+
 /**
- * One chat of the project's discussion with its notebook, and the mismatch analysis. The window opens it anew for
- * each chat (its `key`), so `chat` never changes under a mounted panel. The chat, the latest saved report and
- * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
- * analysis card started here lives as long as the panel. The selected answer — the last one until a click picks
- * another — reports its sources through `onSourcesChange` (null while there is no answer); a click on a source's chip
- * asks `onShowFile` to show its file; `onChatChanged` hears, with the chat's id and whether this panel is still open, of every remark kept in it, which
- * may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such as when an
- * answer came for it while another panel was open.
- * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
- * the analysis, which syncs the project first. `consentMissing` holds the summary too, which sends the latest report,
- * and drafting a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every
- * document written into the project. `syncing` is the knowledge being updated: a question still goes, the app waits
- * for the sync itself. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
+ * One chat of the project's discussion with its notebook. The window opens it anew for each chat (its `key`), so `chat`
+ * never changes under a mounted panel. The selected answer — the last one until a click picks another — reports its
+ * sources through `onSourcesChange` (null while there is no answer); `onChatChanged` hears, with the chat's id and whether this panel is still open, of every remark kept
+ * in it, which may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such
+ * as when an answer came for it while another panel was open.
+ * `blocked` holds asking while the provider choice is still being saved, `notebookBusy` holds it, drafting and edits
+ * while the project's summary or analysis runs; `onAsking` hears whether a question waits, which holds those in turn. `consentMissing` holds drafting
+ * a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every document written
+ * into the project. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
  * `onAskEditModelConsent` and runs only on a yes.
- * With `onActions`, the summary, the analysis (named «Сверка») and the document («Документ») are not drawn here: the
- * window hears them as actions of the feed's row, with what the chat is creating now, and starts them through their
- * `run`. `onCreated` hears of every summary, analysis and document that was made.
+ * With `onActions` the document («Документ») is not drawn here: the window hears it as an action of the feed's row,
+ * with the draft being written now, and starts it through its `run`. `onCreated` hears of every document written.
+ * `onOpenSummary` shows a summary an earlier version kept here in the feed's panel.
  */
 export function ChatPanel({
   root,
   chat,
   provider,
   blocked = false,
-  syncing = false,
+  notebookBusy = false,
   consentMissing = false,
   editModelConsent = "given",
   onAskEditModelConsent,
   onDocumentWritten,
   onSourcesChange,
-  onShowFile,
   onChatChanged,
   reread = 0,
   onActions,
   onCreated,
+  onAsking,
+  onOpenSummary,
   onLoginRequired,
   loginRestored = 0,
-  highlight,
-  prefill,
+  attach,
 }: {
   root: string;
   chat: string;
   provider: Provider | null;
   blocked?: boolean;
-  syncing?: boolean;
+  notebookBusy?: boolean;
   consentMissing?: boolean;
   editModelConsent?: EditModelConsent;
   onAskEditModelConsent?: () => Promise<boolean>;
   onDocumentWritten?: () => void;
   onSourcesChange?: (sources: AnswerSource[] | null) => void;
-  onShowFile?: (path: string) => void;
   onChatChanged?: (chat: string, panelOpen: boolean) => void;
   reread?: number;
   onActions?: (set: ActionSet) => void;
   onCreated?: () => void;
+  onAsking?: (asking: boolean) => void;
+  onOpenSummary?: (file: string, at: string) => void;
   /** A question met an expired login the app could not repair: the window asks the person to log in. */
   onLoginRequired?: () => void;
   /** Grows with each login made over the window; a question waiting for it then goes again. */
   loginRestored?: number;
-  /**
-   * A summary to bring to the middle of the chat and light, by its file, as the feed's «Открыть чат» asks; `id` tells
-   * a repeated request from the one already shown.
-   */
-  highlight?: HighlightRequest;
-  prefill?: PrefillRequest;
+  attach?: AttachRequest;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
-  const prefillId = prefill?.id;
-  const prefillText = useRef(prefill?.text);
-  prefillText.current = prefill?.text;
-  useEffect(() => {
-    if (prefillId === undefined || prefillText.current === undefined) return;
-    setQuestion(prefillText.current);
+  const [attached, setAttached] = useState<Attachment[]>(NO_ATTACHED);
+  const attachId = attach?.id;
+  const attachNow = useRef((_attachment: Attachment) => {});
+  /** The same thing is attached once, however many times «Обсудить» is pressed. */
+  attachNow.current = (attachment) => {
+    setAttached((now) => (now.some((one) => JSON.stringify(one) === JSON.stringify(attachment)) ? now : [...now, attachment]));
     document.getElementById("chat-question")?.focus();
-  }, [prefillId]);
+  };
+  useEffect(() => {
+    if (attach !== undefined) attachNow.current(attach.attachment);
+  }, [attachId]);
   /** The question refused for the login and the `loginRestored` it met: sent again once a later login is made. */
-  const waitingForLogin = useRef<{ asked: string; since: number } | null>(null);
+  const waitingForLogin = useRef<{ asked: string; attached: Attachment[]; since: number } | null>(null);
   const loginRestoredNow = useRef(loginRestored);
   loginRestoredNow.current = loginRestored;
   /** The task typed on the chip of an empty chat; null while its field is folded. */
@@ -771,12 +737,12 @@ export function ChatPanel({
   useEffect(() => setTask(null), [root, chat]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const [latest, setLatest] = useState<Latest>({ state: "none" });
-  const [running, setRunning] = useState<RunningByFolder>({});
-  const [stopped, setStopped] = useState<CommandError | null>(null);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
+  const [choosing, setChoosing] = useState<Choosing | null>(null);
+  /** The path the notebook drafts now, and whether «Док» was closed meanwhile: the work goes on without it. */
+  const [draftedPath, setDraftedPath] = useState("");
+  const [draftHidden, setDraftHidden] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [draftWait, setDraftWait] = useState(DRAFT_WAIT);
   const [draftStage, setDraftStage] = useState<CreationStage>("sending");
@@ -787,10 +753,10 @@ export function ChatPanel({
   const [proposingFor, setProposingFor] = useState<string | null>(null);
   const [shownEdits, setShownEdits] = useState<EditProposal | null>(null);
   const [editsFailure, setEditsFailure] = useState<string | null>(null);
-  /** The summary, draft or analysis the person stopped; the window tells it for `NOTICE_MS`. */
+  /** The draft the person stopped; the window tells it for `NOTICE_MS`. */
   const [notice, setNotice] = useState<StopNotice | null>(null);
   const [pickedUp, setPickedUp] = useState<PickedUp | null>(null);
-  const pickedUpKind = pickedUp?.kind ?? null;
+  const followsDraft = pickedUp !== null;
   useEffect(() => {
     if (notice === null) return;
     const shown = setTimeout(() => setNotice(null), NOTICE_MS);
@@ -799,14 +765,16 @@ export function ChatPanel({
   /** The folder whose run «Отменить» was pressed for: the refusal that run ends with is the person's own doing. */
   const cancelledFor = useRef<string | null>(null);
   const lastListing = useRef(0);
-  /** The path of a draft sent back for rework, offered again by the next «Оформить документ». */
-  const reworkPath = useRef("");
+  const draftHiddenNow = useRef(false);
+  /** The path «Док» starts from next: of a draft sent back for rework, or of one stopped. */
+  const nextPath = useRef("");
   const lastId = useRef(0);
   const lastOpen = useRef(0);
-  const analysisStarts = useRef(0);
-  /** Summaries and drafts this panel started, so the app's answer of what runs is not taken for another's. */
-  const discussionStarts = useRef(0);
+  /** Drafts this panel started, so the app's answer of what runs is not taken for another's. */
+  const draftStarts = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
+  /** The next change of the turns leaves the chat scrolled where it is: the person is at a card in the middle of it. */
+  const staysPut = useRef(false);
   const [rereads, setRereads] = useState(0);
   /** Questions answered in each folder, so a read that overlapped one is known to be stale. */
   const answeredIn = useRef<Record<string, number>>({});
@@ -836,113 +804,65 @@ export function ChatPanel({
   }, []);
   const reportSources = useRef(onSourcesChange);
   reportSources.current = onSourcesChange;
-  /** A picked-up summary holds what the panel's own waiting summary holds; a picked-up draft what its own draft holds. */
-  const waiting = shownTurns.some((turn) => turn.state === "pending") || pickedUp?.kind === "summary";
-  const draftingAnywhere = drafting || pickedUp?.kind === "draft";
-  /** What the panel itself is making now, so the app's answer of what runs is not picked up as another's. */
-  const ownDiscussion = useRef({ summary: false, draft: false });
-  ownDiscussion.current = { summary: shownTurns.some((turn) => turn.kind === "summary" && turn.state === "pending"), draft: drafting };
-  const asking = shownTurns.some((turn) => turn.state === "pending" && asksNotebook(turn));
-  const shownRunning = running[project] ?? null;
-  const analyzing = shownRunning !== null;
-  const stopShownInHistory =
-    stopped !== null &&
-    turns.some(
-      (turn) =>
-        turn.kind === "analysis" && turn.project === project && turn.state === "failed" && turn.message === stopped.message,
-    );
-  const shownStop = stopShownInHistory ? null : stopped;
-  const resumed = shownRunning?.resumed ?? false;
-  const canAsk = !waiting && !blocked && project !== "";
-  const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
-  const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
+  const waiting = shownTurns.some((turn) => turn.state === "pending");
+  const draftingAnywhere = drafting || pickedUp !== null;
+  /** What the panel itself is drafting now, so the app's answer of what runs is not picked up as another's. */
+  const draftingNow = useRef(drafting);
+  draftingNow.current = drafting;
+  const canAsk = !waiting && !blocked && !notebookBusy && project !== "";
   const proposing = proposingFor === project;
   const editing = proposing || shownEdits !== null;
   const discussed = shownTurns.some(isKept);
   const canDraft =
     !waiting &&
+    !notebookBusy &&
     !blocked &&
     project !== "" &&
     !consentMissing &&
     !draftingAnywhere &&
-    draftForm === null &&
+    choosing === null &&
     shownDraft === null &&
     !editing &&
     discussed;
   const draftDescription =
     [consentMissing && DRAFT_NO_CONSENT_ID, project !== "" && !discussed && DRAFT_EMPTY_ID].filter(Boolean).join(" ") ||
     undefined;
-  const pendingSummary = shownTurns.find(
-    (turn): turn is PendingTurn => turn.kind === "summary" && turn.state === "pending",
-  );
-  /** Stops what the chat is creating for the project shown now; writing a draft to disk is not stopped. */
-  const stopNow = useRef((_kind: CreationKind) => {});
-  stopNow.current = (kind) => void cancelCreation(project, kind).catch(() => {});
+  /** Stops the draft written here for the project shown now; writing it to disk is not stopped. */
+  const stopNow = useRef(() => {});
+  stopNow.current = () => void cancelCreation(project, "draft").catch(() => {});
   /**
-   * Stops the summary or draft this panel picked up. Its command ran elsewhere, so no refusal comes back here to tell
-   * of it: once the app took the stop, the panel lets it go at once, so «Запустить снова» is not held while the app
-   * unwinds it, and tells it itself.
+   * Stops the draft this panel picked up. Its command ran elsewhere, so no refusal comes back here to tell of it: once
+   * the app took the stop, the panel lets it go at once, so «Запустить снова» is not held while the app unwinds it, and
+   * tells it itself.
    */
   const stopPickedUp = useRef(() => {});
   stopPickedUp.current = () => {
-    if (pickedUp === null) return;
-    const { kind } = pickedUp;
-    cancelCreation(project, kind)
+    cancelCreation(project, "draft")
       .then(() => {
-        setPickedUp((current) => (current?.kind === kind ? null : current));
-        setNotice(stoppedNotice(ACTION_OF[kind], CANCELLED_TEXT));
+        setPickedUp(null);
+        setNotice(stoppedNotice(CANCELLED_TEXT));
       })
       .catch(() => {});
   };
-  const creatingNow: Creating | null =
-    shownRunning !== null
-      ? { kind: "report", stage: shownRunning.stage, startedAt: shownRunning.startedAt, stop: () => stopNow.current("analysis") }
-      : pendingSummary !== undefined
-        ? { kind: "sum", stage: pendingSummary.stage, startedAt: pendingSummary.startedAt, stop: () => stopNow.current("summary") }
-        : drafting
-          ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt, stop: () => stopNow.current("draft") }
-          : shownDraft?.writing
-            ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
-            : pickedUp !== null
-              ? { kind: ACTION_OF[pickedUp.kind], stage: pickedUp.stage, startedAt: null, stop: () => stopPickedUp.current() }
-              : null;
-  /** Kept while its fields stay, so the analysis's poll each second does not tell the window again. */
+  const creatingNow: Creating | null = drafting
+    ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt, stop: () => stopNow.current() }
+    : shownDraft?.writing
+      ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
+      : pickedUp !== null
+        ? { kind: "doc", stage: pickedUp.stage, startedAt: null, stop: () => stopPickedUp.current() }
+        : null;
+  /** Kept while its fields stay, so a poll that changed nothing does not tell the window again. */
   const creating = useMemo(
-    () => creatingNow,
-    [creatingNow?.kind, creatingNow?.stage, creatingNow?.startedAt, creatingNow?.stop === undefined],
+    () => (creatingNow === null ? [] : [creatingNow]),
+    [creatingNow?.stage, creatingNow?.startedAt, creatingNow?.stop === undefined],
   );
   const chatEmpty = project !== "" && !discussed;
-  /** The row's actions start through these, so a `run` the window keeps always reaches the panel as it is now. */
-  const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {}, again: { sum: () => {}, report: () => {}, doc: () => {} } });
-  runs.current = {
-    sum: () => void summarize(),
-    report: () => void analyze(),
-    doc: openDraftForm,
-    again: {
-      sum: () => void summarize(),
-      report: () => void analyze(),
-      doc: () => (draftForm !== null ? void draftAt(draftForm) : openDraftForm()),
-    },
-  };
+  /** The row's action starts through these, so a `run` the window keeps always reaches the panel as it is now. */
+  const runs = useRef({ doc: () => {}, again: () => {} });
+  runs.current = { doc: openDoc, again: () => (nextPath.current !== "" ? void draftAt(nextPath.current) : openDoc()) };
   const actionSet = useMemo(
     (): ActionSet => ({
       actions: [
-        {
-          kind: "sum",
-          caption: SUMMARY_LABEL,
-          label: SUMMARY_LABEL,
-          hints: consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : [],
-          disabled: !canSummarize,
-          run: () => runs.current.sum(),
-        },
-        {
-          kind: "report",
-          caption: ANALYSIS_SLOT_LABEL,
-          label: ANALYSIS_SLOT_LABEL,
-          hints: [ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])],
-          disabled: !canAnalyze,
-          run: () => runs.current.report(),
-        },
         {
           kind: "doc",
           caption: DRAFT_CAPTION,
@@ -955,7 +875,7 @@ export function ChatPanel({
       creating,
       notice,
     }),
-    [canSummarize, canAnalyze, canDraft, consentMissing, chatEmpty, creating, notice],
+    [canDraft, consentMissing, chatEmpty, creating, notice],
   );
   const inRow = onActions !== undefined;
   const reportActions = useRef(onActions);
@@ -977,69 +897,42 @@ export function ChatPanel({
       .join(" ") || undefined;
   const canProposeEdits =
     !waiting &&
+    !notebookBusy &&
     !blocked &&
     project !== "" &&
     discussed &&
     (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
     !draftingAnywhere &&
-    draftForm === null &&
+    choosing === null &&
     shownDraft === null;
   /** An empty chat starts from chips; once anything is in it, «Внести договорённости в проект» takes their place. */
   const read = readFor === `${project}\n${chat}`;
   const starting = project !== "" && read && !discussed;
   const canProposeTask =
     !waiting &&
+    !notebookBusy &&
     !blocked &&
     starting &&
     (editModelConsent === "given" || editModelConsent === "unasked") &&
     !editing &&
     !draftingAnywhere &&
-    draftForm === null &&
+    choosing === null &&
     shownDraft === null;
 
-  function showLatest(requested: string) {
-    latestReport(requested)
-      .then((saved) => {
-        if (shownProject.current === requested) setLatest(saved === null ? { state: "none" } : { state: "shown", saved });
-      })
-      .catch((failure) => {
-        if (shownProject.current === requested) setLatest({ state: "failed", message: errorMessage(failure) });
-      });
-  }
-
   useEffect(() => {
-    setLatest({ state: "none" });
-    setStopped(null);
-    setDraftForm(null);
+    setChoosing(null);
     setShownDraft(null);
     setShownEdits(null);
     setEditsFailure(null);
-    reworkPath.current = "";
+    nextPath.current = "";
     if (project === "") return;
     let cancelled = false;
-    const startsAtOpen = analysisStarts.current;
-    showLatest(project);
-    analysisState(project)
-      .then((found) => {
-        if (cancelled || analysisStarts.current !== startsAtOpen) return;
-        if (found.state === "running") {
-          setRunning((current) =>
-            project in current
-              ? current
-              : { ...current, [project]: { step: found.step, stage: found.stage, resumed: true, startedAt: null } },
-          );
-        } else if (found.state === "failed") {
-          setStopped(found);
-        }
-      })
-      .catch(() => {});
-    const ownAtOpen = discussionStarts.current;
+    const startsAtOpen = draftStarts.current;
     creationsRunning(project)
       .then((kinds) => {
-        if (cancelled || discussionStarts.current !== ownAtOpen) return;
-        const next = nextPickedUp(kinds);
-        if (next !== null) setPickedUp(next);
+        if (cancelled || draftStarts.current !== startsAtOpen || draftingNow.current) return;
+        if (kinds.includes("draft")) setPickedUp({ stage: "sending" });
       })
       .catch(() => {});
     return () => {
@@ -1047,16 +940,6 @@ export function ChatPanel({
       setPickedUp(null);
     };
   }, [project]);
-
-  /**
-   * Of the creations the app tells running, the summary or else the draft to pick up — none the panel runs itself, so
-   * its own is never shown twice. A summary and a draft may run together; the other is picked up once this one ends.
-   */
-  function nextPickedUp(kinds: CreationKind[]): PickedUp | null {
-    const own = ownDiscussion.current;
-    const kind = kinds.includes("summary") && !own.summary ? "summary" : kinds.includes("draft") && !own.draft ? "draft" : null;
-    return kind === null ? null : { kind, stage: "sending" };
-  }
 
   /** The draft the app kept for this chat, finished while no panel of the chat waited for it. */
   function showKeptDraft(folder: string, kept: string) {
@@ -1072,30 +955,22 @@ export function ChatPanel({
     if (project !== "") showKeptDraft(project, chat);
   }, [project, chat]);
 
-  /**
-   * Follows the summary or draft picked up, each second: its stage from the discussion's step, and its end. A summary
-   * the app kept by itself, so the feed and the chat are read again; a draft it keeps for its chat.
-   */
+  /** Follows the draft picked up, each second: its stage from the discussion's step, and its end: kept for its chat. */
   useEffect(() => {
-    if (pickedUpKind === null || project === "") return;
+    if (!followsDraft || project === "") return;
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     function look() {
       Promise.all([creationsRunning(project), discussionStep(project)])
         .then(([kinds, step]) => {
-          if (stopped || pickedUpKind === null) return;
-          if (kinds.includes(pickedUpKind)) {
-            setPickedUp((current) => current && { ...current, stage: discussionStage(step, current.stage) });
-            poll = setTimeout(look, STEP_POLL_MS);
+          if (stopped) return;
+          if (!kinds.includes("draft")) {
+            setPickedUp(null);
+            showKeptDraft(project, chat);
             return;
           }
-          setPickedUp(nextPickedUp(kinds));
-          if (pickedUpKind === "summary") {
-            reportCreated.current?.();
-            setRereads((count) => count + 1);
-          } else {
-            showKeptDraft(project, chat);
-          }
+          setPickedUp((current) => current && { stage: discussionStage(step, current.stage) });
+          poll = setTimeout(look, STEP_POLL_MS);
         })
         .catch(() => {
           if (!stopped) poll = setTimeout(look, STEP_POLL_MS);
@@ -1106,54 +981,14 @@ export function ChatPanel({
       stopped = true;
       clearTimeout(poll);
     };
-  }, [pickedUpKind, project]);
+  }, [followsDraft, project]);
 
+  const reportAsking = useRef(onAsking);
+  reportAsking.current = onAsking;
   useEffect(() => {
-    if (reread === 0 || project === "") return;
-    const requested = project;
-    latestReport(requested)
-      .then((saved) => {
-        if (shownProject.current !== requested) return;
-        setLatest((current) =>
-          current.state !== "shown" ? current : saved === null ? { state: "none" } : { state: "shown", saved },
-        );
-      })
-      .catch(() => {});
-  }, [reread]);
-
-  useEffect(() => {
-    if (!analyzing || project === "") return;
-    let cancelled = false;
-    let poll: ReturnType<typeof setTimeout> | undefined;
-    function pollStep() {
-      analysisState(project)
-        .then((found) => {
-          if (cancelled) return;
-          if (found.state === "running") {
-            setRunning((current) =>
-              project in current
-                ? { ...current, [project]: { ...current[project], step: found.step, stage: found.stage } }
-                : current,
-            );
-          } else if (resumed) {
-            setRunning((current) => without(current, project));
-            if (found.state === "failed") setStopped(found);
-            else reportCreated.current?.();
-            showLatest(project);
-            return;
-          }
-          poll = setTimeout(pollStep, STEP_POLL_MS);
-        })
-        .catch(() => {
-          if (!cancelled) poll = setTimeout(pollStep, STEP_POLL_MS);
-        });
-    }
-    pollStep();
-    return () => {
-      cancelled = true;
-      clearTimeout(poll);
-    };
-  }, [analyzing, resumed, project]);
+    reportAsking.current?.(waiting);
+  }, [waiting]);
+  useEffect(() => () => reportAsking.current?.(false), []);
 
   useEffect(() => {
     reportSources.current?.(selectedSources);
@@ -1174,7 +1009,7 @@ export function ChatPanel({
         }
         const waitsHere =
           taskRuns.current.has(project) ||
-          turnsNow.current.some((turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending");
+          turnsNow.current.some((turn) => turn.project === project && turn.state === "pending");
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
@@ -1183,17 +1018,20 @@ export function ChatPanel({
           if (remark.kind === "document") return documentTurn(++lastId.current, project, remark.path, caption);
           if (remark.kind === "edits") return editsTurn(++lastId.current, project, remark.summary, caption);
           if (remark.kind === "task") return taskTurn(++lastId.current, project, remark.text);
-          const summary = remark.kind === "summary";
+          if (remark.kind === "decision") {
+            const { text, decision, replaced } = remark;
+            return decisionTurn(++lastId.current, project, text, { ...decision, replaced }, caption);
+          }
+          if (remark.kind === "summary") return summaryTurn(++lastId.current, project, remark.summary, caption);
           return {
             id: ++lastId.current,
-            kind: remark.kind,
+            kind: "question",
             project,
-            question: summary ? SUMMARY_LABEL : remark.question,
+            question: remark.question,
+            attached: remark.attached,
             askedOf: caption,
-            wait: summary ? SUMMARY_WAIT : QUESTION_WAIT,
             state: "answered",
             answer: remark.answer,
-            ...(remark.kind === "summary" ? { file: remark.file, fileDeleted: remark.fileDeleted } : {}),
           };
         });
         setTurns((current) => withKept(current, project, kept));
@@ -1212,58 +1050,30 @@ export function ChatPanel({
 
   useEffect(() => {
     const history = scroller.current;
-    if (history) history.scrollTop = history.scrollHeight;
+    if (history && !staysPut.current) history.scrollTop = history.scrollHeight;
+    staysPut.current = false;
   }, [turns]);
-
-  const highlightedId =
-    highlight === undefined
-      ? undefined
-      : shownTurns.find((turn) => turn.kind === "summary" && turn.state === "answered" && turn.file === highlight.file)?.id;
-  const highlightedTurn = useRef<HTMLLIElement>(null);
-  /** Runs after the scroll to the end above, so the summary asked for is what stays in view. */
-  const highlightRequest = highlight?.id;
-  useEffect(() => {
-    if (highlightedId !== undefined) highlightedTurn.current?.scrollIntoView?.({ block: "center" });
-  }, [highlightedId, highlightRequest]);
 
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
 
   /**
-   * Adds a pending turn and settles it with what `run`, told the turn's id, brings. A question refused for the login
-   * leaves no turn: it waits in the box for the login over the window and goes again as a new one.
+   * Adds the question as a pending turn and settles it with what `run` brings. One refused for the login leaves no turn:
+   * it waits in the box for the login over the window and goes again as a new one.
    */
-  async function start(kind: Turn["kind"], shown: string, wait: string, run: (id: number) => Promise<Outcome>) {
+  async function start(shown: string, attached: Attachment[], run: () => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
-    if (kind === "summary" || kind === "analysis") setNotice(null);
-    if (kind === "summary") discussionStarts.current += 1;
     setTurns((current) => [
       ...current,
-      {
-        id,
-        kind,
-        project,
-        question: shown,
-        askedOf: askedOf(project, provider),
-        wait,
-        state: "pending",
-        startedAt: Date.now(),
-        stage: "sending",
-      },
+      { id, kind: "question", project, question: shown, attached, askedOf: askedOf(project, provider), state: "pending" },
     ]);
     try {
-      settle(id, await run(id));
+      settle(id, await run());
     } catch (failure) {
-      if (kind === "question" && isCommandError(failure, "login_required")) {
+      if (isCommandError(failure, "login_required") || isCommandError(failure, "cancelled")) {
         setTurns((current) => current.filter((turn) => turn.id !== id));
-        return;
-      }
-      if (isCommandError(failure, "cancelled")) {
-        setTurns((current) => current.filter((turn) => turn.id !== id));
-        if (kind === "summary") setNotice(stoppedNotice("sum", errorMessage(failure)));
-        if (kind === "analysis") setNotice(stoppedNotice("report", errorMessage(failure)));
         return;
       }
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
@@ -1276,16 +1086,23 @@ export function ChatPanel({
     if (asked === "" || !canAsk) return;
     if (waitingForLogin.current?.asked === asked) waitingForLogin.current = null;
     setQuestion("");
-    await askQuestion(asked);
+    setAttached(NO_ATTACHED);
+    await askQuestion(asked, attached);
   }
 
-  /** Asks the notebook `asked`, typed in the field or offered on a chip of an empty chat. */
-  async function askQuestion(asked: string) {
+  /** Gives a refused question back to the field with what was attached, unless another is there already. */
+  function giveBack(asked: string, attachedTo: Attachment[]) {
+    setQuestion((typed) => (typed === "" ? asked : typed));
+    setAttached((now) => (now.length === 0 ? attachedTo : now));
+  }
+
+  /** Asks the notebook `asked`, typed in the field with `attachedTo` or offered on a chip of an empty chat. */
+  async function askQuestion(asked: string, attachedTo: Attachment[] = NO_ATTACHED) {
     if (!canAsk) return;
     const askedFor = project;
-    await start("question", asked, QUESTION_WAIT, async () => {
+    await start(asked, attachedTo, async () => {
       try {
-        const answer = await askInDiscussion(askedFor, chat, asked);
+        const answer = await askInDiscussion(askedFor, chat, asked, attachedTo);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
         setSelectedId(null);
         onChatChanged?.(chat, alive.current);
@@ -1293,10 +1110,10 @@ export function ChatPanel({
       } catch (failure) {
         const loginRequired = isCommandError(failure, "login_required");
         if ((loginRequired || isCommandError(failure, "refused")) && shownProject.current === askedFor) {
-          setQuestion((typed) => (typed === "" ? asked : typed));
+          giveBack(asked, attachedTo);
         }
         if (loginRequired) {
-          waitingForLogin.current = { asked, since: loginRestoredNow.current };
+          waitingForLogin.current = { asked, attached: attachedTo, since: loginRestoredNow.current };
           onLoginRequired?.();
         }
         throw failure;
@@ -1310,36 +1127,18 @@ export function ChatPanel({
     const refused = waitingForLogin.current;
     if (refused === null || loginRestored <= refused.since) return;
     if (!canAsk) {
-      setQuestion((typed) => (typed === "" ? refused.asked : typed));
+      giveBack(refused.asked, refused.attached);
       return;
     }
     waitingForLogin.current = null;
-    setQuestion((typed) => (typed === refused.asked ? "" : typed));
-    void askQuestion(refused.asked);
+    /* The question still in the field goes as it stands there now; one replaced goes as it was, and takes its own. */
+    const inField = question === refused.asked;
+    if (inField) setQuestion("");
+    if (inField || attached === refused.attached) setAttached(NO_ATTACHED);
+    void askQuestion(refused.asked, inField ? attached : refused.attached);
   }, [loginRestored, canAsk]);
 
-  /** Kept in the discussion as a question's answer is, so it shares the guard against reads that overlap it. */
-  async function summarize() {
-    if (!canSummarize) return;
-    const askedFor = project;
-    await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async (id) => {
-      const stopWatching = watchDiscussionStep(askedFor, (step) =>
-        setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT, step),
-      );
-      try {
-        const summary = await summarizeProject(askedFor, chat);
-        answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
-        onChatChanged?.(chat, alive.current);
-        reportCreated.current?.();
-        return { state: "answered", answer: summary.answer, warnings: summary.warnings, file: summary.path ?? undefined };
-      } finally {
-        stopWatching();
-      }
-    });
-    rereadIfDeferred(askedFor);
-  }
-
-  /** Tells `onStep`, until stopped, the step of the folder's summary or draft now, null while none is told. */
+  /** Tells `onStep`, until stopped, the step of the folder's draft now, null while none is told. */
   function watchDiscussionStep(folder: string, onStep: (step: DiscussionStep | null) => void): () => void {
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
@@ -1360,50 +1159,19 @@ export function ChatPanel({
     };
   }
 
-  /** Words the pending turn's wait and moves its stage on by the step told; no step leaves the stage where it was. */
-  function setWait(id: number, wait: string, step: DiscussionStep | null) {
-    setTurns((current) =>
-      current.map((turn) => {
-        if (turn.id !== id || turn.state !== "pending") return turn;
-        const stage = discussionStage(step, turn.stage);
-        return turn.wait !== wait || turn.stage !== stage ? { ...turn, wait, stage } : turn;
-      }),
-    );
-  }
-
   function rereadIfDeferred(folder: string) {
     if (deferredReads.current.delete(folder) && shownProject.current === folder) setRereads((count) => count + 1);
   }
 
-  /**
-   * The report it brings replaces the latest one only if its folder is still the one shown; a reply to opening the
-   * folder that comes after it starts is stale, since the app forgets the failure it may tell of.
-   */
-  async function analyze() {
-    if (!canAnalyze) return;
-    const startedFor = project;
-    analysisStarts.current++;
-    setStopped(null);
-    setRunning((current) => ({
-      ...current,
-      [startedFor]: { step: null, stage: "sending", resumed: false, startedAt: Date.now() },
-    }));
-    try {
-      await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
-        const saved = await analyzeProject(startedFor);
-        if (shownProject.current === startedFor) setLatest({ state: "none" });
-        reportCreated.current?.();
-        return { state: "reported", saved };
-      });
-    } finally {
-      setRunning((current) => without(current, startedFor));
-    }
+  /** Opens «Док» at the choice of a document. */
+  function openDoc() {
+    if (!canDraft) return;
+    setChoosing({ path: nextPath.current, failure: null });
+    listDraftable();
   }
 
-  /** The documents to rewrite are read anew each time the form opens, so a file written since is offered too. */
-  function openDraftForm() {
-    if (!canDraft) return;
-    setDraftForm({ path: reworkPath.current, failure: null });
+  /** Read anew each time «Док» opens, so a file written since is offered too. */
+  function listDraftable() {
     const listing = ++lastListing.current;
     const listedFor = project;
     setDraftable({ state: "loading" });
@@ -1418,57 +1186,80 @@ export function ChatPanel({
       });
   }
 
-  /** What the window tells of a stopped creation; starting again clears it and runs that kind as it is now. */
-  function stoppedNotice(kind: "sum" | "report" | "doc", told: string): StopNotice {
+  /** What the window tells of a stopped draft; starting again clears it and drafts the same document. */
+  function stoppedNotice(told: string): StopNotice {
     return {
-      kind,
+      kind: "doc",
       told,
       at: Date.now(),
       again: () => {
         setNotice(null);
-        runs.current.again[kind]();
+        runs.current.again();
       },
     };
   }
 
-  function submitDraft(event: FormEvent) {
-    event.preventDefault();
-    void draftAt(draftForm);
-  }
-
-  /** A refusal keeps the form open with the path as typed; a draft that comes for a folder no longer shown is dropped. */
-  async function draftAt(form: DraftForm | null) {
-    if (form === null || drafting) return;
-    const path = form.path.trim();
-    if (path === "") return;
+  /**
+   * Drafts the document at `path`, chosen in «Док» or tried before. A refusal brings «Док» back to the choice with the
+   * reason, even when it was closed meanwhile; a stop only when it is open. A draft that comes for a folder no longer
+   * shown is dropped.
+   */
+  async function draftAt(path: string) {
+    if (drafting) return;
     const draftedFor = project;
-    discussionStarts.current += 1;
+    draftStarts.current += 1;
+    nextPath.current = path;
     setNotice(null);
+    setChoosing(null);
     setDrafting(true);
+    setDraftedPath(path);
+    setDraftHidden(false);
+    draftHiddenNow.current = false;
     setDraftStartedAt(Date.now());
     setDraftWait(DRAFT_WAIT);
     setDraftStage("sending");
-    setDraftForm({ path: form.path, failure: null });
     const stopWatching = watchDiscussionStep(draftedFor, (step) => {
       setDraftWait(draftWaitAt(step));
       setDraftStage((current) => discussionStage(step, current));
     });
+    const chooseAgain = (failure: string | null) => {
+      setChoosing({ path, failure });
+      listDraftable();
+    };
     try {
       const draft = await draftDocument(draftedFor, chat, path);
-      if (shownProject.current !== draftedFor) return;
-      setDraftForm(null);
-      setShownDraft({ draft, writing: false, failure: null });
+      if (shownProject.current === draftedFor) setShownDraft({ draft, writing: false, failure: null });
     } catch (failure) {
       if (isCommandError(failure, "cancelled")) {
-        setNotice(stoppedNotice("doc", errorMessage(failure)));
+        setNotice(stoppedNotice(errorMessage(failure)));
+        if (!draftHiddenNow.current && shownProject.current === draftedFor) chooseAgain(null);
       } else if (shownProject.current === draftedFor) {
-        setDraftForm((form) => form && { ...form, failure: errorMessage(failure) });
+        chooseAgain(errorMessage(failure));
       }
     } finally {
       stopWatching();
       setDrafting(false);
     }
   }
+
+  function closeDoc() {
+    if (shownDraft !== null) closeDraft(false);
+    else if (drafting) {
+      draftHiddenNow.current = true;
+      setDraftHidden(true);
+    } else setChoosing(null);
+  }
+
+  const docStep: DocStep | null =
+    shownDraft !== null
+      ? { state: "draft", ...shownDraft, onWrite: () => void writeShownDraft(), onRework: () => closeDraft(true) }
+      : drafting
+        ? draftHidden
+          ? null
+          : { state: "drafting", path: draftedPath, wait: draftWait, onStop: () => stopNow.current() }
+        : choosing !== null
+          ? { state: "choosing", ...choosing }
+          : null;
 
   /** Counts as an answer for a read of the discussion that overlaps it, so that read does not drop the mark. */
   async function writeShownDraft() {
@@ -1480,7 +1271,7 @@ export function ChatPanel({
       await writeDraft(writtenFor, chat, draft);
       answeredIn.current[writtenFor] = (answeredIn.current[writtenFor] ?? 0) + 1;
       onChatChanged?.(chat, alive.current);
-      reworkPath.current = "";
+      nextPath.current = "";
       setTurns((current) => [
         ...current,
         documentTurn(++lastId.current, writtenFor, draft.path, askedOf(writtenFor, provider)),
@@ -1496,7 +1287,7 @@ export function ChatPanel({
   /** Closed without writing: the app forgets the draft it kept for the chat. */
   function closeDraft(rework: boolean) {
     if (shownDraft === null || shownDraft.writing) return;
-    reworkPath.current = rework ? shownDraft.draft.path : "";
+    nextPath.current = rework ? shownDraft.draft.path : "";
     setShownDraft(null);
     void forgetDraft(project, chat).catch(() => {});
   }
@@ -1614,78 +1405,44 @@ export function ChatPanel({
     }
   }
 
-  function openSummaryFile(file: string) {
-    void openView(file, null, () => openCreated(project, "summary", file));
+  function openCited({ package: pkg, cited_text: cited }: Citation) {
+    if (pkg !== null) void openView(pkg, cited, () => openCitation(project, pkg, cited), project);
   }
 
-  function openSource(pkg: string, cited: string) {
-    void openView(pkg, cited, () => openCitation(project, pkg, cited), project);
+  function openQuoted(place: Place) {
+    void openView(place.path, place.cited_text, () => openPlace(project, place), project);
   }
 
-  function openCited(citation: Citation) {
-    const { report, package: pkg, cited_text: cited } = citation;
-    if (report) void openView(report.path, cited, () => openReportCitation(project, report.path, cited));
-    else if (pkg !== null) openSource(pkg, cited);
+  /** Kept in the chat, it is read again: the word shows as a remark and on every card of the same mismatch. */
+  async function decide(decision: Decision) {
+    const decidedIn = project;
+    await keepDecisions(decidedIn, chat, [decision]);
+    answeredIn.current[decidedIn] = (answeredIn.current[decidedIn] ?? 0) + 1;
+    onChatChanged?.(chat, alive.current);
+    staysPut.current = true;
+    setRereads((count) => count + 1);
   }
+
+  const mismatchActions: MismatchActions = {
+    held: waiting,
+    onOpen: openQuoted,
+    onDecide: decide,
+    onDiscuss: (attachment) => attachNow.current(attachment),
+  };
 
   function closeDocument() {
     lastOpen.current++;
     setOpened(null);
   }
 
-  const analysis = (
-    <Fragment key="analysis">
-      {shownRunning ? (
-        <p role="status" className="analysis-step">
-          {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
-        </p>
-      ) : (
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canAnalyze}
-          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-          onClick={() => void analyze()}
-        >
-          {ANALYSIS_LABEL}
-        </button>
-      )}
-      <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
-        {ANALYSIS_COST_TEXT}
-      </p>
-      {consentMissing && (
-        <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
-          {ANALYSIS_NO_CONSENT_TEXT}
-        </p>
-      )}
-    </Fragment>
-  );
-  const summary = (
-    <Fragment key="summary">
-      <button
-        type="button"
-        className="chat-prepared-button"
-        disabled={!canSummarize}
-        aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-        onClick={() => void summarize()}
-      >
-        {SUMMARY_LABEL}
-      </button>
-      {consentMissing && (
-        <p id={SUMMARY_NO_CONSENT_ID} className="hint">
-          {SUMMARY_NO_CONSENT_TEXT}
-        </p>
-      )}
-    </Fragment>
-  );
   const draft = (
-    <Fragment key="draft">
+    <>
       <button
         type="button"
         className="chat-prepared-button"
         disabled={!canDraft}
         aria-describedby={draftDescription}
-        onClick={openDraftForm}
+        onClick={openDoc}
       >
         {DRAFT_LABEL}
       </button>
@@ -1699,48 +1456,24 @@ export function ChatPanel({
           {DRAFT_EMPTY_TEXT}
         </p>
       )}
-    </Fragment>
+    </>
   );
-  /** Drawn here only when no window takes them into the feed's row. */
-  const actions = inRow ? null : [analysis, summary, draft];
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">
       <h2>Чат с блокнотом</h2>
       <div className="chat-scroll" ref={scroller}>
-        {shownStop !== null &&
-          (shownStop.kind === "not_synced" ? (
-            <p role="status" className="chat-hint">
-              {shownStop.message}
-            </p>
-          ) : (
-            <p role="alert" className="error">
-              {shownStop.message}
-            </p>
-          ))}
         {discussionError !== null && (
           <p role="alert" className="error">
             {discussionError}
           </p>
         )}
-        {latest.state === "failed" && (
-          <p role="alert" className="error">
-            {latest.message}
-          </p>
-        )}
-        {latest.state === "shown" && (
-          <div className="chat-latest">
-            <p className="chat-asked-of">Последний отчёт</p>
-            <ReportCard saved={latest.saved} onOpen={(pkg, cited) => void openSource(pkg, cited)} />
-          </div>
-        )}
         {shownTurns.length === 0 ? (
-          latest.state === "none" &&
           discussionError === null && (
-          <div className="chat-empty">
-            <p className="chat-empty-title">Спросите о проекте</p>
-            <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
-          </div>
+            <div className="chat-empty">
+              <p className="chat-empty-title">Спросите о проекте</p>
+              <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
+            </div>
           )
         ) : (
           <ol className="chat-history">
@@ -1751,18 +1484,15 @@ export function ChatPanel({
                 selected={turn.id === selectedTurn?.id}
                 onSelect={() => setSelectedId(turn.id)}
                 onOpen={openCited}
-                onOpenSource={(pkg, cited) => void openSource(pkg, cited)}
-                onShowFile={onShowFile}
-                onOpenSummary={openSummaryFile}
-                highlighted={turn.id === highlightedId}
-                highlightRef={highlightedTurn}
+                actions={mismatchActions}
+                onOpenSummary={onOpenSummary}
               />
             ))}
           </ol>
         )}
       </div>
       <div className="chat-prepared">
-        {actions}
+        {!inRow && draft}
         {starting ? (
           <div role="group" aria-label="С чего начать" className="chat-starters">
             <button
@@ -1855,69 +1585,8 @@ export function ChatPanel({
           </p>
         )}
       </div>
-      {draftForm !== null && (
-        <form className="draft-form" onSubmit={submitDraft}>
-          {draftable.state === "listed" && draftable.paths.length > 0 && (
-            <>
-              <label htmlFor="draft-existing">Существующий документ</label>
-              <select
-                id="draft-existing"
-                value={draftable.paths.includes(draftForm.path.trim()) ? draftForm.path.trim() : ""}
-                disabled={drafting}
-                onChange={(event) => setDraftForm({ path: event.currentTarget.value, failure: null })}
-              >
-                <option value="">— новый документ —</option>
-                {draftable.paths.map((path) => (
-                  <option key={path} value={path}>
-                    {path}
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-          {draftable.state === "loading" && (
-            <p role="status" className="chat-prepared-note">
-              Ищу документы проекта…
-            </p>
-          )}
-          {draftable.state === "failed" && (
-            <p role="alert" className="error">
-              Список документов не получен: {draftable.message}
-            </p>
-          )}
-          <label htmlFor="draft-path">Путь документа</label>
-          <div className="row">
-            <input
-              id="draft-path"
-              value={draftForm.path}
-              disabled={drafting}
-              placeholder="docs/decision.md"
-              onChange={(event) => setDraftForm({ path: event.currentTarget.value, failure: null })}
-            />
-            <button type="submit" disabled={drafting || draftForm.path.trim() === ""}>
-              Оформить
-            </button>
-            <button type="button" disabled={drafting} onClick={() => setDraftForm(null)}>
-              Отмена
-            </button>
-          </div>
-          <p className="chat-prepared-note">
-            Существующий .md из списка блокнот перепишет целиком, дифф покажется до записи; новый — в docs/, docs/adr,
-            docs/specs, docs/issues или docs/client. Один вопрос блокноту.
-          </p>
-          {drafting && (
-            <p role="status" className="chat-wait">
-              {draftWait}
-            </p>
-          )}
-          {draftForm.failure !== null && (
-            <p role="alert" className="error">
-              {draftForm.failure}
-            </p>
-          )}
-        </form>
-      )}
       <form className="chat-form" onSubmit={handleSubmit}>
+        <Attached attached={attached} onRemove={(index) => setAttached((now) => now.filter((_, at) => at !== index))} />
         <label htmlFor="chat-question" className="visually-hidden">
           Вопрос
         </label>
@@ -1928,19 +1597,14 @@ export function ChatPanel({
             onChange={(event) => setQuestion(event.currentTarget.value)}
             placeholder="Почему ядро на Rust?"
           />
-          <button type="submit" disabled={!canAsk || question.trim() === ""}>
+          <button type="submit" disabled={!canAsk || question.trim() === ""} title={notebookBusy ? NOTEBOOK_BUSY : undefined}>
             Спросить
           </button>
         </div>
       </form>
       {opened && <DocumentModal opened={opened} onClose={closeDocument} />}
-      {shownDraft && (
-        <DraftModal
-          shown={shownDraft}
-          onWrite={() => void writeShownDraft()}
-          onRework={() => closeDraft(true)}
-          onDiscard={() => closeDraft(false)}
-        />
+      {docStep && (
+        <DocWindow step={docStep} draftable={draftable} mentioned={mentionedIn(shownTurns)} onDraft={(path) => void draftAt(path)} onClose={closeDoc} />
       )}
       {shownEdits && (
         <EditsModal

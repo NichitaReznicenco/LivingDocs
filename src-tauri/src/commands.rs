@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, SavedReport};
+use livingdocs_core::analysis::{self, AnalysisError, AnalysisStep, Place, SavedReport};
 use livingdocs_core::bounded_process::Cancel;
 use livingdocs_core::chat::ChatAnswer;
 use livingdocs_core::claude_code::CLAUDE_ON_PATH;
@@ -16,8 +16,8 @@ use livingdocs_core::claude_code_edit_model::{ClaudeCodeEditModel, claude_runner
 use livingdocs_core::claude_code_layer_model::{ClaudeCodeLayerModel, layers_runner};
 use livingdocs_core::consent;
 use livingdocs_core::discussion::{
-    self, ChatEntry, ChatQuery, DiffBlock, Discussion, DiscussionStep, DocumentDraft,
-    FileDiscussionStore, ProjectSummary,
+    self, Asked, Attachment, ChatEntry, ChatQuery, DiffBlock, Discussion, DiscussionStep,
+    DocumentDraft, FileDiscussionStore, ProjectSummary,
 };
 use livingdocs_core::document::{self, DocumentView};
 use livingdocs_core::document_edit::{self, DocumentSource, SaveOutcome};
@@ -32,6 +32,7 @@ use livingdocs_core::layer_marking::{self, LayerModel};
 use livingdocs_core::layers::{self, FileLayer, FileMark, LayerCounts};
 use livingdocs_core::manifest::FileManifestStore;
 use livingdocs_core::media::{self, KeptMedia, Leftover, MediaStore};
+use livingdocs_core::mismatches::Decision as MismatchDecision;
 use livingdocs_core::notebook_login::{
     CHECK_LIMIT, KEEPALIVE_LIMIT, KeepAlive, LOG_IN_LIMIT, LogIn, LoginCheck, NotebookLogin,
     RESTORE_LIMIT, Restore, login_runner,
@@ -42,7 +43,6 @@ use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 use livingdocs_core::report_comparison::{self, ReportComparison};
-use livingdocs_core::report_files;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
 };
@@ -1430,10 +1430,6 @@ impl AppState {
         }
     }
 
-    fn latest_report(&self, root: &Path) -> Result<Option<SavedReport>, CommandError> {
-        report_files::latest_report(root).map_err(CommandError::from)
-    }
-
     fn discussion(&self, root: &Path, chat: &str) -> Result<Discussion, CommandError> {
         let discussions = self.discussions_for(self.settings().provider());
         discussion::read_discussion(root, &discussions.chat(chat)).map_err(CommandError::from)
@@ -1494,11 +1490,11 @@ impl AppState {
     /// on the latest files, but holds no lock while the notebook answers. An analysis of this
     /// window also holds the lock, for minutes, and is not waited for: its sync is done by the
     /// time it asks the notebook. A failed sync does not hold the question: its answer is marked.
-    fn ask_in_discussion(
+    fn ask_in_discussion<'q>(
         &self,
         root: &Path,
         chat: &str,
-        question: &str,
+        asked: impl Into<Asked<'q>>,
     ) -> Result<AskedAnswer, CommandError> {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
@@ -1515,7 +1511,7 @@ impl AppState {
                 let discussions = self.discussions_for(choice);
                 discussion::ask_in_discussion(
                     root,
-                    question,
+                    asked,
                     provider,
                     manifests,
                     &discussions.chat(chat),
@@ -1527,6 +1523,38 @@ impl AppState {
             answer,
             knowledge_may_be_stale,
         })
+    }
+
+    /// Writes the chat only and sends nothing, so it needs no consent.
+    fn keep_decisions(
+        &self,
+        root: &Path,
+        chat: &str,
+        decisions: Vec<MismatchDecision>,
+    ) -> Result<(), CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        let at = chrono::Local::now().fixed_offset();
+        let discussions = self.discussions_for(self.settings().provider());
+        discussion::keep_decisions(root, decisions, &discussions.chat(chat), at)
+            .map_err(CommandError::from)
+    }
+
+    /// `chat` is the one open in the window, whose decisions are shown with the report.
+    fn compare_report(
+        &self,
+        root: &Path,
+        path: &str,
+        chat: Option<&str>,
+    ) -> Result<ReportComparison, CommandError> {
+        let discussions = self.discussions_for(self.settings().provider());
+        match chat {
+            Some(chat) => {
+                report_comparison::compare_report_in_chat(root, path, &discussions.chat(chat))
+            }
+            None => report_comparison::compare_report(root, path),
+        }
+        .map_err(CommandError::from)
     }
 
     /// Sends the discussion and the document's text, so it passes the consent gate before the
@@ -1567,7 +1595,7 @@ impl AppState {
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
     /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
     /// until it ends.
-    fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
+    fn summarize_project(&self, root: &Path) -> Result<ProjectSummary, CommandError> {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
@@ -1577,16 +1605,10 @@ impl AppState {
             &creation.cancel,
             |provider, manifests, choice| {
                 self.require_consent(root, choice)?;
-                let discussions = self.discussions_for(choice);
                 let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-                discussion::summarize_project(
-                    root,
-                    provider,
-                    manifests,
-                    &discussions.chat(chat),
-                    at,
-                    &mut |step| mark.step(step),
-                )
+                discussion::summarize_project(root, provider, manifests, at, &mut |step| {
+                    mark.step(step)
+                })
                 .map_err(CommandError::from)
             },
         )
@@ -2381,6 +2403,7 @@ impl From<SyncError> for CommandError {
             | SyncError::MediaStore(_)
             | SyncError::NotInNotebook(_)
             | SyncError::ReportNotSaved(_)
+            | SyncError::SummaryNotSaved(_)
             | SyncError::ReportUnreadable { .. }
             | SyncError::MirrorNotBuilt(_) => ErrorKind::Internal,
         };
@@ -2508,18 +2531,6 @@ pub async fn analysis_state(
         .map_err(CommandError::internal)
 }
 
-/// The newest report saved in the project, for the window to show on opening it.
-#[tauri::command]
-pub async fn latest_report(
-    root: String,
-    state: State<'_, Arc<AppState>>,
-) -> Result<Option<SavedReport>, CommandError> {
-    let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.latest_report(Path::new(&root)))
-        .await
-        .map_err(CommandError::internal)?
-}
-
 /// One chat of the project on the current provider, for the window to show on opening it.
 #[tauri::command]
 pub async fn discussion(
@@ -2618,11 +2629,16 @@ pub async fn ask_in_discussion(
     root: String,
     chat: String,
     question: String,
+    attached: Vec<Attachment>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<AskedAnswer, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.ask_in_discussion(Path::new(&root), &chat, &question)
+        let asked = Asked {
+            question: &question,
+            attached,
+        };
+        state.ask_in_discussion(Path::new(&root), &chat, asked)
     })
     .await
     .map_err(CommandError::internal)?
@@ -2641,15 +2657,14 @@ pub async fn discussion_step(
         .map_err(CommandError::internal)
 }
 
-/// The notebook's summary of the project, kept in the chat.
+/// The notebook's summary of the project, saved as its file.
 #[tauri::command]
 pub async fn summarize_project(
     root: String,
-    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProjectSummary, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root), &chat))
+    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -3216,20 +3231,13 @@ pub async fn open_citation(
     .map_err(CommandError::from)
 }
 
-/// The mismatch report a summary's footnote leads to; `path` is checked again in the core, since
-/// it comes from the window.
+/// The file a place of a mismatch or of an answer names, with its quote marked when it still holds it.
 #[tauri::command]
-pub async fn open_report_citation(
-    root: String,
-    path: String,
-    cited_text: String,
-) -> Result<DocumentView, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        report_files::open_report_citation(Path::new(&root), &path, &cited_text)
-    })
-    .await
-    .map_err(CommandError::internal)?
-    .map_err(CommandError::from)
+pub async fn open_place(root: String, place: Place) -> Result<DocumentView, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || document::open_place(Path::new(&root), &place))
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(CommandError::from)
 }
 
 /// The problems of an opened file, asked for once the window shows it, so opening never waits for
@@ -3252,13 +3260,34 @@ pub async fn file_problems(
 /// The report of the feed at `path` with the files its places quote, as they read now; `path` is
 /// checked again in the core, since it comes from the window.
 #[tauri::command]
-pub async fn compare_report(root: String, path: String) -> Result<ReportComparison, CommandError> {
+pub async fn compare_report(
+    root: String,
+    path: String,
+    chat: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ReportComparison, CommandError> {
+    let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        report_comparison::compare_report(Path::new(&root), &path)
+        state.compare_report(Path::new(&root), &path, chat.as_deref())
     })
     .await
     .map_err(CommandError::internal)?
-    .map_err(CommandError::from)
+}
+
+/// Keeps who is right in each mismatch, as the person decided, as the chat's next remarks.
+#[tauri::command]
+pub async fn keep_decisions(
+    root: String,
+    chat: String,
+    decisions: Vec<MismatchDecision>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.keep_decisions(Path::new(&root), &chat, decisions)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 #[tauri::command]
@@ -3655,7 +3684,7 @@ mod tests {
                 );
             });
             let others = [
-                state.summarize_project(root, chat).map(|_| ()),
+                state.summarize_project(root).map(|_| ()),
                 state
                     .draft_document(root, chat, "docs/notes.md")
                     .map(|_| ()),
@@ -4989,11 +5018,6 @@ mod tests {
         .unwrap();
         let state = AppState::new(data.path()).with_any_folder();
 
-        assert_eq!(
-            serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
-            json!(null)
-        );
-
         let saved = serde_json::to_value(state.analyze(&root).unwrap()).unwrap();
 
         let path = saved["path"].as_str().unwrap();
@@ -5003,11 +5027,9 @@ mod tests {
         );
         assert!(root.join(path).is_file(), "{path} is not in the project");
         assert!(root.join(path.replace(".md", ".json")).is_file());
-        assert_eq!(
-            serde_json::to_value(state.latest_report(&root).unwrap()).unwrap(),
-            saved,
-            "the window would not see the same report on opening the project"
-        );
+        let shown = serde_json::to_value(state.compare_report(&root, path, None).unwrap()).unwrap();
+        assert_eq!(shown["report"], saved["report"]);
+        assert_eq!(shown["mismatches"].as_array().unwrap().len(), 1, "{shown}");
         let mut report = saved["report"].clone();
         let started_at = report["started_at"].take();
         assert!(started_at.is_string(), "{started_at}");
@@ -5185,14 +5207,18 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_latest_report_reaches_the_window_naming_its_file() {
+    fn a_corrupt_report_reaches_the_window_naming_its_file() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         fs::create_dir_all(root.join("docs/mismatches")).unwrap();
         fs::write(root.join("docs/mismatches/2026-11-16-1200.json"), "{ обрыв").unwrap();
         let state = AppState::new(data.path()).with_any_folder();
 
-        let error = state.latest_report(&root).unwrap_err();
+        fs::write(root.join("docs/mismatches/2026-11-16-1200.md"), "# Отчёт\n").unwrap();
+
+        let error = state
+            .compare_report(&root, "docs/mismatches/2026-11-16-1200.md", None)
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Internal);
         assert!(
@@ -5202,6 +5228,44 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// The shape the window reads and sends: `src/api.ts` words it in TypeScript.
+    #[test]
+    fn who_is_right_goes_from_the_window_into_the_chat_and_back_onto_the_report() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let report = state.analyze(&root).unwrap().path;
+        let chat = first_chat(&state, &root);
+        let shown = |chat: Option<&str>| {
+            serde_json::to_value(state.compare_report(&root, &report, chat).unwrap()).unwrap()
+                ["mismatches"][0]
+                .clone()
+        };
+        let open = shown(Some(&chat));
+        assert_eq!(open["mismatch"]["kind"], json!("contradiction"));
+        assert_eq!(open["mismatch"]["silent"], json!([]));
+        assert_eq!(open["verdict"], json!(null));
+        let verdict = json!({ "by": "layer", "layer": "client" });
+        let decisions =
+            serde_json::from_value(json!([{ "mismatch": open["mismatch"], "verdict": verdict }]))
+                .unwrap();
+
+        state.keep_decisions(&root, &chat, decisions).unwrap();
+
+        assert_eq!(shown(Some(&chat))["verdict"], verdict);
+        assert_eq!(shown(None)["verdict"], json!(null));
+        let remark = discussion_json(&state, &root)["remarks"][0].clone();
+        assert_eq!(remark["kind"], json!("decision"));
+        assert_eq!(remark["decision"]["verdict"], verdict);
+        assert_eq!(remark.get("replaced"), None, "{remark}");
+        let blank = serde_json::from_value(
+            json!([{ "mismatch": open["mismatch"], "verdict": { "by": "own", "text": " " } }]),
+        )
+        .unwrap();
+        let error = state.keep_decisions(&root, &chat, blank).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Refused);
     }
 
     #[test]
@@ -6165,34 +6229,28 @@ mod tests {
         let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let error = state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap_err();
+        let error = state.summarize_project(&root).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
     }
 
     #[test]
-    fn a_summary_with_the_fake_provider_needs_no_consent_and_is_kept_as_a_summary() {
+    fn a_summary_with_the_fake_provider_needs_no_consent_and_leaves_the_chat_alone() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
-        let summary = state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap();
+        let summary = state.summarize_project(&root).unwrap();
 
         let shown = serde_json::to_value(&summary).unwrap();
         assert_eq!(shown["warnings"], json!([]));
         let answer = shown["answer"]["answer"].as_str().unwrap();
         assert!(!answer.is_empty(), "{shown}");
         assert!(shown["answer"]["citations"].is_array(), "{shown}");
-        let remarks = discussion_json(&state, &root)["remarks"].clone();
-        assert_eq!(remarks.as_array().unwrap().len(), 1, "{remarks}");
-        assert_eq!(remarks[0]["kind"], json!("summary"));
-        assert_eq!(remarks[0]["text"], json!(answer));
+        assert!(root.join(shown["path"].as_str().unwrap()).is_file());
+        assert_eq!(discussion_json(&state, &root)["remarks"], json!([]));
     }
 
     #[test]
@@ -6235,9 +6293,7 @@ mod tests {
         )
         .unwrap();
 
-        state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap();
+        state.summarize_project(&root).unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state
@@ -6289,9 +6345,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
 
-        let error = state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap_err();
+        let error = state.summarize_project(&root).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
     }
@@ -7705,32 +7759,24 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_deleted_from_the_feed_leaves_its_remark_marked() {
+    fn a_summary_in_the_feed_is_of_no_chat_and_is_deleted_with_its_file() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
-        let chat = first_chat(&state, &root);
-        let summary = state.summarize_project(&root, &chat).unwrap();
-        let path = summary
-            .path
-            .clone()
-            .expect("the summary is saved in a file");
+        let path = state.summarize_project(&root).unwrap().path;
 
         let feed = serde_json::to_value(state.project_feed(&root).unwrap()).unwrap();
         let size = fs::metadata(root.join(&path)).unwrap().len();
         assert_eq!(
             feed[0],
-            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": chat, "deletable": true, "size": size })
+            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": null, "deletable": true, "size": size })
         );
         state
             .delete_feed_item(&root, FeedKind::Summary, &path)
             .unwrap();
 
         assert!(!root.join(&path).exists());
-        let remarks = discussion_json(&state, &root)["remarks"].clone();
-        assert_eq!(remarks[0]["file"], json!(path));
-        assert_eq!(remarks[0]["file_deleted"], json!(true));
         assert!(
             state
                 .project_feed(&root)
@@ -7791,12 +7837,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
-        let chat = first_chat(&state, &root);
-        let path = state
-            .summarize_project(&root, &chat)
-            .unwrap()
-            .path
-            .expect("the summary is saved in a file");
+        let path = state.summarize_project(&root).unwrap().path;
 
         let folder = state.feed_folder(&root, FeedKind::Summary, &path).unwrap();
 

@@ -1254,6 +1254,10 @@ fn the_discussion_keeps_the_outcome_with_its_numbers_and_rejected_edits_and_a_cl
             sources: Vec::new(),
             file: None,
             file_deleted: false,
+            mismatches: Vec::new(),
+            attached: Vec::new(),
+            decision: None,
+            replaced: false,
         }
     );
 }

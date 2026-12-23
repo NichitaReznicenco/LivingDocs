@@ -137,6 +137,8 @@ pub enum SyncError {
     NotInNotebook(String),
     #[error("Отчёт не сохранён: {0}")]
     ReportNotSaved(std::io::Error),
+    #[error("Сводка не сохранена: {0}")]
+    SummaryNotSaved(std::io::Error),
     #[error("Отчёт {path} не прочитан: {reason}")]
     ReportUnreadable { path: String, reason: String },
     /// A document the discussion is not let to draft or write, and why.

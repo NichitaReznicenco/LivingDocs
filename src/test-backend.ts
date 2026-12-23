@@ -65,7 +65,6 @@ export const WINDOW: Handlers = {
   start_chats_over: () => "D:\\LivingDocs\\chats.damaged.json",
   changed_files: () => [],
   discussion: () => ({ remarks: [] }),
-  latest_report: () => null,
   analysis_state: () => ({ state: "idle" }),
   draftable_documents: () => [],
   discussion_step: () => null,

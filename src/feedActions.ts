@@ -31,10 +31,17 @@ export function latestNotice(a: StopNotice | null | undefined, b: StopNotice | n
 }
 
 /**
- * A panel's actions in the row's order, what it is creating now, and the creation the person stopped, for the window
- * to tell over the chat.
+ * A panel's actions, everything it is creating now, and the creation the person stopped, for the window to tell over
+ * the chat.
  */
-export type ActionSet = { actions: FeedAction[]; creating: Creating | null; notice?: StopNotice | null };
+export type ActionSet = { actions: FeedAction[]; creating: Creating[]; notice?: StopNotice | null };
+
+const ROW: readonly ActionKind[] = ["sum", "report", "doc", "info", "pod", "vid"];
+
+/** The actions of both panels in the order the row and the rail show them. */
+export function inRowOrder(actions: FeedAction[]): FeedAction[] {
+  return [...actions].sort((a, b) => ROW.indexOf(a.kind) - ROW.indexOf(b.kind));
+}
 
 /** How long the window tells that a creation was stopped. */
 export const NOTICE_MS = 8000;
@@ -46,12 +53,12 @@ export const CANCELLED_TEXT = "Создание отменено";
  * «Подкаст: создание отменено, блокнот остановлен», or the app's own words after the kind when it says more — what a
  * stopped media left in the notebook.
  */
-export function stopNoticeText({ kind, told }: StopNotice): string {
+export function stopNoticeText({ kind, told }: Pick<StopNotice, "kind" | "told">): string {
   const said = told === CANCELLED_TEXT ? `${CANCELLED_TEXT}, блокнот остановлен` : told;
   return `${CREATING_NAMES[kind]}: ${said.charAt(0).toLowerCase()}${said.slice(1)}`;
 }
 
-export const NO_ACTIONS: ActionSet = { actions: [], creating: null };
+export const NO_ACTIONS: ActionSet = { actions: [], creating: [] };
 
 export const STAGES: readonly CreationStage[] = ["sending", "generating", "saving"];
 

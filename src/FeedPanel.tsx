@@ -1,7 +1,9 @@
 import { KeyboardEvent, MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
+  Attachment,
   CreationStage,
+  Decision,
   cancelCreation,
   FeedFolder,
   FeedItem,
@@ -15,6 +17,7 @@ import {
   generatePodcast,
   generateVideo,
   isCommandError,
+  keepDecisions,
   mediaGenerating,
   mediaSupported,
   projectFeed,
@@ -25,12 +28,25 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { CardMenu, FolderPeek, Spot } from "./FeedCardMenu";
 import { CreatingCard } from "./CreatingCard";
 import { formatSize } from "./fileSize";
-import { ActionSet, CANCELLED_TEXT, Creating, FeedAction, NO_ACTIONS, NOTICE_MS, StopNotice } from "./feedActions";
+import {
+  ActionSet,
+  CANCELLED_TEXT,
+  CREATING_NAMES,
+  Creating,
+  FeedAction,
+  NO_ACTIONS,
+  NOTICE_MS,
+  StopNotice,
+  inRowOrder,
+  stopNoticeText,
+} from "./feedActions";
 import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
+import { momentOf, whenOf } from "./moments";
 import { RenameDialog } from "./RenameDialog";
-import { ReportDiffView, ReportVerdict } from "./ReportDiffView";
+import { Picks, ReportDiffView, ReportVerdict } from "./ReportDiffView";
 import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
+import { RunEnd, useProjectRun } from "./useProjectRun";
 import { VideoPlayer } from "./VideoPlayer";
 
 /**
@@ -51,9 +67,11 @@ type KindInfo = {
 };
 
 const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
+const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
+const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
 const RESUMED_POLL_MS = 3000;
 const STAGE_POLL_MS = 1000;
-const RFC3339_MOMENT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
 const MEDIA: Record<MediaKind, KindInfo> = {
   infographic: {
@@ -106,26 +124,12 @@ const KIND_TO_RENAME: Record<FeedKind, string> = {
 
 const NO_ITEMS: FeedItem[] = [];
 const NO_PATHS: string[] = [];
+const NO_PICKS: Picks = {};
 
 const isMedia = (kind: FeedKind): kind is MediaKind => kind === "infographic" || kind === "podcast" || kind === "video";
 
 function lastSegment(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
-
-/** The card's moment read off the backend's local time as written: whether it is today, and how it is shown. */
-function momentOf(at: string, now: Date): { today: boolean; label: string } {
-  const parts = RFC3339_MOMENT.exec(at);
-  if (parts === null) return { today: false, label: at };
-  const [, year, month, day, hour, minute] = parts;
-  const today = Number(year) === now.getFullYear() && Number(month) === now.getMonth() + 1 && Number(day) === now.getDate();
-  return { today, label: today ? `${hour}:${minute}` : `${day}.${month} ${hour}:${minute}` };
-}
-
-/** «сегодня 10:41» or «08.12 10:41»: the moment a viewer names in its title. */
-function whenOf(at: string, now: Date): string {
-  const moment = momentOf(at, now);
-  return moment.today ? `сегодня ${moment.label}` : moment.label;
 }
 
 /** Asked again on every provider switch; unknown counts as unsupported, so the media buttons stay hidden. */
@@ -177,8 +181,40 @@ function RowAction({ action }: { action: FeedAction }) {
   );
 }
 
+/** How a summary or an analysis ended, atop the feed: why it failed or that it was stopped, with a way to run it again. */
+function RunNotice({ kind, end, held, onAgain }: { kind: "sum" | "report"; end: RunEnd; held: boolean; onAgain: () => void }) {
+  const name = CREATING_NAMES[kind];
+  return (
+    <div role="group" aria-label={`Итог запуска: ${name}`} className="feed-notice">
+      {end.state === "warned" &&
+        end.warnings.map((warning) => (
+          <p key={warning} role="status" className="stale">
+            {warning}
+          </p>
+        ))}
+      {end.state === "stopped" && (
+        <p role="status" className="chat-hint">
+          {stopNoticeText({ kind, told: end.told })}
+        </p>
+      )}
+      {end.state === "failed" && (
+        <p role={end.notSynced ? "status" : "alert"} className={end.notSynced ? "chat-hint" : "error"}>
+          {`${name}. ${end.message}`}
+        </p>
+      )}
+      {end.state !== "warned" && (
+        <button type="button" className="button-quiet" disabled={held} onClick={onAgain}>
+          Запустить снова
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** A card's popup: which card, the card's open button to give the focus back to, and where the popup lies. */
 type CardPopup = { item: FeedItem; card: HTMLElement; spot: Spot };
+
+export type SummaryRequest = { path: string; at: string; id: number };
 
 /** A folder shown by its card; `shown` is null until it is read. */
 type FolderPopup = CardPopup & { shown: FeedFolder | null };
@@ -205,20 +241,27 @@ const opensMenu = (event: KeyboardEvent) => (event.key === "F10" && event.shiftK
 
 /**
  * The right column: the actions that make something, and below them everything made in the project by day, read
- * from disk on every show. `chatActions` are the chat's actions, drawn first in the row, and what the chat is creating
- * now, shown first with the media run; `refresh` counts the window's requests to read the feed again.
- * One media run goes at a time whatever its kind; `blocked` holds it while the provider choice is still being saved.
- * `onMediaActions` hears the media actions with the media run, so the window can start them with the feed folded;
- * they are told even when the provider makes no media, held then, though the row does not draw them.
+ * from disk on every show. The summary, the analysis and media run here and tell here how they ended; `chatActions` is
+ * the document of the open chat with what the chat is creating now. `refresh` counts the window's requests to read the
+ * feed again. One media run goes at a time whatever its kind; `blocked` holds every run while the provider choice is
+ * still being saved, `asking` (a question of the chat), `syncing` and `consentMissing` hold the summary and the analysis.
+ * `onActions` hears the feed's own actions with what runs, so the window can start them with the feed folded; media
+ * are told even when the provider makes none, held then, though the row does not draw them.
  */
 export function FeedPanel({
   root,
   provider,
   blocked = false,
   refresh = 0,
+  asking = false,
+  syncing = false,
+  consentMissing = false,
   chatActions = NO_ACTIONS,
-  onMediaActions,
-  onOpenChat,
+  onActions,
+  onRunTold,
+  summaryRequest,
+  chat = null,
+  onDecided,
   onDiscuss,
   onShowFile,
   onDeleted,
@@ -232,12 +275,21 @@ export function FeedPanel({
   provider: Provider | null;
   blocked?: boolean;
   refresh?: number;
+  asking?: boolean;
+  syncing?: boolean;
+  consentMissing?: boolean;
   chatActions?: ActionSet;
-  onMediaActions?: (set: ActionSet) => void;
-  /** Opens a summary's chat with that summary's reply brought to view; `summary` is the summary's file. */
-  onOpenChat: (chat: string, summary: string) => void;
-  /** Puts a finding of the comparison, quoted, into the open chat's question, unsent. */
-  onDiscuss?: (text: string) => void;
+  onActions?: (set: ActionSet) => void;
+  /** A summary or an analysis ended with something to read here, a failure or a warning: the feed may be folded then. */
+  onRunTold?: () => void;
+  /** A summary the window asks to show in its panel, by its file; `id` tells a repeated request. */
+  summaryRequest?: SummaryRequest;
+  /** The chat open beside, which decisions on mismatches go to; null while none is. */
+  chat?: string | null;
+  /** Hears of decisions kept in the open chat, so it is shown and read again. */
+  onDecided?: () => void;
+  /** Attaches a mismatch or a step of a summary to the open chat's question, unsent. */
+  onDiscuss?: (attachment: Attachment) => void;
   onShowFile?: (path: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
@@ -274,6 +326,8 @@ export function FeedPanel({
   /** Like `failedAt`, for the summary whose file the panel could not read. */
   const [readingFailedAt, setReadingFailedAt] = useState<number | null>(null);
   const [comparing, setComparing] = useState<FeedItem | null>(null);
+  /** Who is right in each report, by its project and file, picked and not sent: kept as long as the window lives. */
+  const [picks, setPicks] = useState<Record<string, Picks>>({});
   /** Like `failedAt`, for the report the comparison could not read. */
   const [comparingFailedAt, setComparingFailedAt] = useState<number | null>(null);
   /**
@@ -287,6 +341,11 @@ export function FeedPanel({
   const busy = run.state === "generating" || run.state === "resumed";
   const ownRun = run.state === "generating" ? run.startedAt : null;
   const reread = () => setRereads((count) => count + 1);
+  const hearRun = { onMade: reread, onTold: () => onRunTold?.() };
+  const summary = useProjectRun("summary", requestedRoot, provider, hearRun);
+  const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun);
+  const runsHeld =
+    asking || blocked || syncing || consentMissing || provider === null || requestedRoot === "" || summary.run !== null || analysis.run !== null;
 
   useEffect(() => {
     setItems(NO_ITEMS);
@@ -303,6 +362,13 @@ export function FeedPanel({
     setComparing(null);
     setComparingFailedAt(null);
   }, [requestedRoot, provider]);
+
+  const summaryRequestId = summaryRequest?.id;
+  useEffect(() => {
+    if (summaryRequest === undefined) return;
+    setReadingFailedAt(null);
+    setReading({ kind: "summary", path: summaryRequest.path, at: summaryRequest.at, chat: null, deletable: false });
+  }, [summaryRequestId]);
 
   useEffect(() => {
     if (requestedRoot === "") return;
@@ -520,6 +586,17 @@ export function FeedPanel({
     }
   }
 
+  const picksKey = (path: string) => `${requestedRoot}\u0000${path}`;
+
+  /** Refused, the picks stay for another try; kept, they are the chat's and the window steps aside for it. */
+  async function sendDecisions(path: string, decisions: Decision[]) {
+    if (chat === null) return;
+    await keepDecisions(requestedRoot, chat, decisions);
+    setPicks(({ [picksKey(path)]: _, ...rest }) => rest);
+    setComparing(null);
+    onDecided?.();
+  }
+
   function startRenaming(item: FeedItem) {
     setRenameFailure(null);
     setRenaming(item);
@@ -539,6 +616,7 @@ export function FeedPanel({
       setReading(follow);
       setComparing(follow);
       setPlaying(follow);
+      setPicks(({ [picksKey(item.path)]: moved, ...rest }) => (moved === undefined ? rest : { ...rest, [picksKey(path)]: moved }));
       setRenaming(null);
       onRenamed?.(item, path);
       reread();
@@ -567,9 +645,40 @@ export function FeedPanel({
   const startMedia = useRef(generate);
   startMedia.current = generate;
   const mediaHeld = !supported || busy || blocked || requestedRoot === "";
-  const mediaSet = useMemo(
-    (): ActionSet => ({
-      actions: (Object.keys(MEDIA) as MediaKind[]).map((kind) => ({
+  const runNow = useRef({ summary, analysis });
+  runNow.current = { summary, analysis };
+  const runActions = useMemo(
+    (): FeedAction[] => [
+      {
+        kind: "sum",
+        caption: CREATING_NAMES.sum,
+        label: CREATING_NAMES.sum,
+        hints: consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : [],
+        disabled: runsHeld,
+        run: () => void runNow.current.summary.start(),
+      },
+      {
+        kind: "report",
+        caption: CREATING_NAMES.report,
+        label: CREATING_NAMES.report,
+        hints: [ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])],
+        disabled: runsHeld,
+        run: () => void runNow.current.analysis.start(),
+      },
+    ],
+    [consentMissing, runsHeld],
+  );
+  const runsCreating = useMemo((): Creating[] => {
+    const of = (kind: "sum" | "report", run: typeof summary.run, stop: () => void): Creating[] =>
+      run === null ? [] : [{ kind, stage: run.stage, startedAt: run.startedAt, stop }];
+    return [
+      ...of("sum", summary.run, () => runNow.current.summary.stop()),
+      ...of("report", analysis.run, () => runNow.current.analysis.stop()),
+    ];
+  }, [summary.run, analysis.run]);
+  const mediaActions = useMemo(
+    (): FeedAction[] =>
+      (Object.keys(MEDIA) as MediaKind[]).map((kind) => ({
         kind: MEDIA[kind].action,
         caption: MEDIA[kind].short,
         label: MEDIA[kind].full,
@@ -577,18 +686,23 @@ export function FeedPanel({
         disabled: mediaHeld,
         run: () => void startMedia.current(kind),
       })),
-      creating: mediaCreating,
+    [supported, mediaHeld],
+  );
+  const ownSet = useMemo(
+    (): ActionSet => ({
+      actions: [...runActions, ...mediaActions],
+      creating: mediaCreating === null ? runsCreating : [...runsCreating, mediaCreating],
       notice,
     }),
-    [supported, mediaHeld, mediaCreating, notice],
+    [runActions, mediaActions, runsCreating, mediaCreating, notice],
   );
-  const reportMedia = useRef(onMediaActions);
-  reportMedia.current = onMediaActions;
+  const reportActions = useRef(onActions);
+  reportActions.current = onActions;
   useEffect(() => {
-    reportMedia.current?.(mediaSet);
-  }, [mediaSet]);
-  useEffect(() => () => reportMedia.current?.(NO_ACTIONS), []);
-  const creatings = [chatActions.creating, mediaCreating].filter((creating): creating is Creating => creating !== null);
+    reportActions.current?.(ownSet);
+  }, [ownSet]);
+  useEffect(() => () => reportActions.current?.(NO_ACTIONS), []);
+  const creatings = [...chatActions.creating, ...ownSet.creating];
   const now = new Date();
   const moments = items.map((item) => momentOf(item.at, now));
   const groups = [
@@ -608,12 +722,11 @@ export function FeedPanel({
     playing === null || failedAt === null || feedReads <= failedAt
       ? undefined
       : feedVerdict(items, playing.kind, playing.path);
-  /** The summary read as the feed lists it now, so its chat follows a deletion; the copy clicked once it is gone. */
-  const readingNow = reading === null ? null : (items.find((item) => item.kind === "summary" && item.path === reading.path) ?? null);
+  const readingListed = reading !== null && items.some((item) => item.kind === "summary" && item.path === reading.path);
   const readingVerdict: SummaryVerdict | undefined =
     reading === null || readingFailedAt === null || feedReads <= readingFailedAt
       ? undefined
-      : readingNow !== null
+      : readingListed
         ? "listed"
         : "missing";
   const comparingVerdict: ReportVerdict | undefined =
@@ -623,16 +736,17 @@ export function FeedPanel({
         ? "listed"
         : "missing";
   const quiet = items.length === 0 && loadFailure === null && creatings.length === 0;
-  const mediaActions: FeedAction[] = supported ? mediaSet.actions : [];
 
   return (
     <section aria-label="Лента" className="feed">
       <div className="feed-actions">
-        {[...chatActions.actions, ...mediaActions].map((action) => (
+        {inRowOrder([...runActions, ...chatActions.actions, ...(supported ? mediaActions : [])]).map((action) => (
           <RowAction key={action.kind} action={action} />
         ))}
       </div>
       <div className="feed-body">
+        {summary.end !== null && <RunNotice kind="sum" end={summary.end} held={runsHeld} onAgain={() => void summary.start()} />}
+        {analysis.end !== null && <RunNotice kind="report" end={analysis.end} held={runsHeld} onAgain={() => void analysis.start()} />}
         {run.state === "failed" &&
           (run.notSynced ? (
             <p role="status" className="chat-hint">
@@ -775,11 +889,10 @@ export function FeedPanel({
           root={requestedRoot}
           path={reading.path}
           when={whenOf(reading.at, now)}
-          chat={(readingNow ?? reading).chat}
           onClose={() => setReading(null)}
-          onOpenChat={(chat) => {
+          onDiscuss={(step) => {
             setReading(null);
-            onOpenChat(chat, reading.path);
+            onDiscuss?.(step);
           }}
           onShowFile={() => onShowFile?.(reading.path)}
           onFailed={() => {
@@ -794,10 +907,16 @@ export function FeedPanel({
           root={requestedRoot}
           path={comparing.path}
           when={whenOf(comparing.at, now)}
+          chat={chat}
+          picks={picks[picksKey(comparing.path)] ?? NO_PICKS}
+          onPick={(index, verdict) =>
+            setPicks((all) => ({ ...all, [picksKey(comparing.path)]: { ...all[picksKey(comparing.path)], [index]: verdict } }))
+          }
+          onSend={(decisions) => sendDecisions(comparing.path, decisions)}
           onClose={() => setComparing(null)}
-          onDiscuss={(text) => {
+          onDiscuss={(mismatch) => {
             setComparing(null);
-            onDiscuss?.(text);
+            onDiscuss?.(mismatch);
           }}
           onFailed={() => {
             setComparingFailedAt(feedReads);

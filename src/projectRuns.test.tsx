@@ -1,0 +1,388 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AnalysisState, CommandError, CreationKind, DiscussionStep, FeedItem, ProjectSummary, SavedReport } from "./api";
+import { FeedPanel } from "./FeedPanel";
+import { callsOf, Handlers, mockWindow } from "./test-backend";
+
+const ROOT = "D:\\LivingDocs";
+const OTHER = "D:\\Other";
+const CANCELLED: CommandError = { kind: "cancelled", message: "Создание отменено" };
+const BUSY: CommandError = { kind: "busy", message: "Синхронизация или анализ уже идут — дождитесь итога" };
+const SUMMARY: ProjectSummary = {
+  answer: { answer: "Сводка", citations: [] },
+  warnings: [],
+  path: "docs/summaries/2026-12-09-1500.md",
+};
+const REPORT: SavedReport = {
+  path: "docs/mismatches/2026-12-09-1500.md",
+  report: { started_at: "2026-12-09T15:00:00+02:00", commit: null, pairs: [] },
+};
+const made = (kind: "summary" | "report", path: string): FeedItem => ({
+  kind,
+  path,
+  at: "2026-12-09T15:00:00+02:00",
+  chat: null,
+  deletable: true,
+});
+
+type Props = Partial<Parameters<typeof FeedPanel>[0]>;
+type Name = "Сводка" | "Сверка";
+
+/** A command left hanging until the test ends it. */
+function hanging<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: CommandError) => void = () => {};
+  const run = () =>
+    new Promise<T>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+  return { run, end: (value: T) => act(async () => resolve(value)), refuse: (error: CommandError) => reject(error) };
+}
+
+async function settle() {
+  await act(async () => {});
+  await act(async () => {});
+}
+
+async function openFeed(handlers: Handlers, props: Props = {}) {
+  const calls = mockWindow(handlers);
+  const view = render(<FeedPanel root={ROOT} provider="fake" {...props} />);
+  await settle();
+  return { calls, show: (next: Props) => view.rerender(<FeedPanel root={ROOT} provider="fake" {...props} {...next} />) };
+}
+
+async function poll() {
+  await act(async () => {
+    vi.advanceTimersByTime(1_000);
+  });
+  await settle();
+}
+
+const button = (name: Name) => screen.getByRole("button", { name });
+const notice = (name: Name) => screen.getByRole("group", { name: `Итог запуска: ${name}` });
+const expectNoNotice = (name: Name) =>
+  expect(screen.queryByRole("group", { name: `Итог запуска: ${name}` })).not.toBeInTheDocument();
+const creating = () => screen.queryByRole("progressbar", { name: "Этап создания" })?.closest(".feed-creating") ?? null;
+
+async function press(name: Name) {
+  fireEvent.click(button(name));
+  await settle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  vi.setSystemTime(new Date("2026-12-09T15:00:00+02:00"));
+  mockConvertFileSrc("windows");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("a summary or an analysis run from the feed (С1)", () => {
+  it("asks for the summary of the project alone, shows its stages and puts its card into the feed", async () => {
+    const summary = hanging<ProjectSummary>();
+    let step: DiscussionStep | null = null;
+    let running: CreationKind[] = [];
+    let items: FeedItem[] = [];
+    const { calls } = await openFeed({
+      summarize_project: summary.run,
+      creations_running: () => running,
+      discussion_step: () => step,
+      project_feed: () => items,
+    });
+
+    await press("Сводка");
+    running = ["summary"];
+
+    expect(callsOf(calls, "summarize_project")).toEqual([{ root: ROOT }]);
+    expect(creating()).toHaveTextContent("Сводка: шаг 1 из 3 · отправка");
+    step = "asking";
+    await poll();
+    expect(creating()).toHaveTextContent("шаг 2 из 3 · генерация");
+    step = "saving";
+    await poll();
+    expect(creating()).toHaveTextContent("шаг 3 из 3 · сохранение");
+
+    items = [made("summary", SUMMARY.path)];
+    await summary.end(SUMMARY);
+    await settle();
+    expect(creating()).toBeNull();
+    expect(screen.getByRole("button", { name: "Открыть: Сводка 2026-12-09-1500.md" })).toBeInTheDocument();
+    expectNoNotice("Сводка");
+  });
+
+  it("runs the analysis at the stage the app tells and puts its card into the feed", async () => {
+    const analysis = hanging<SavedReport>();
+    let state: AnalysisState = { state: "idle" };
+    let items: FeedItem[] = [];
+    const { calls } = await openFeed({ analyze: analysis.run, analysis_state: () => state, project_feed: () => items });
+
+    await press("Сверка");
+
+    expect(callsOf(calls, "analyze")).toEqual([{ root: ROOT }]);
+    state = { state: "running", step: "вопрос 2 из 3: документация заказчика ↔ код", stage: "generating" };
+    await poll();
+    expect(creating()).toHaveTextContent("Сверка: шаг 2 из 3 · генерация");
+
+    state = { state: "idle" };
+    await poll();
+    expect(creating(), "the command, not the poll, tells the end of a run started here").not.toBeNull();
+    items = [made("report", REPORT.path)];
+    await analysis.end(REPORT);
+    await settle();
+    expect(creating()).toBeNull();
+    expect(screen.getByRole("button", { name: "Открыть: Сверка 2026-12-09-1500.md" })).toBeInTheDocument();
+  });
+
+  it("holds both while either runs, and a question of the chat holds both too", async () => {
+    const summary = hanging<ProjectSummary>();
+    const { show } = await openFeed({ summarize_project: summary.run });
+
+    await press("Сводка");
+    expect(button("Сводка")).toBeDisabled();
+    expect(button("Сверка")).toBeDisabled();
+    await summary.end(SUMMARY);
+    expect(button("Сверка")).toBeEnabled();
+
+    show({ asking: true });
+    expect(button("Сводка")).toBeDisabled();
+    expect(button("Сверка")).toBeDisabled();
+  });
+
+  it("holds both without consent and says why, and while a sync runs", async () => {
+    const { show } = await openFeed({}, { consentMissing: true });
+
+    expect(button("Сводка")).toBeDisabled();
+    expect(button("Сводка")).toHaveAccessibleDescription(
+      "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.",
+    );
+    expect(button("Сверка")).toBeDisabled();
+    expect(button("Сверка")).toHaveAccessibleDescription(
+      "3 вопроса блокноту Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.",
+    );
+
+    show({ consentMissing: false, syncing: true });
+    expect(button("Сводка")).toBeDisabled();
+    expect(button("Сверка")).toBeDisabled();
+  });
+
+  it("shows how far the notebook is behind the project once the summary is made", async () => {
+    const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях";
+    const onRunTold = vi.fn();
+    await openFeed({ summarize_project: () => ({ ...SUMMARY, warnings: [behind] }) }, { onRunTold });
+
+    await press("Сводка");
+
+    expect(onRunTold).toHaveBeenCalledTimes(1);
+
+    expect(notice("Сводка")).toHaveTextContent(behind);
+    expect(within(notice("Сводка")).queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("a run that failed or was stopped (С1а)", () => {
+  it("tells why the summary failed and runs it again from there", async () => {
+    let tries = 0;
+    const onRunTold = vi.fn();
+    const { calls } = await openFeed(
+      {
+        summarize_project: () => {
+          tries += 1;
+          if (tries === 1) throw { kind: "provider", message: "Блокнот недоступен" } satisfies CommandError;
+          return SUMMARY;
+        },
+      },
+      { onRunTold },
+    );
+
+    await press("Сводка");
+    expect(within(notice("Сводка")).getByRole("alert")).toHaveTextContent("Блокнот недоступен");
+    expect(onRunTold).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(notice("Сводка")).getByRole("button", { name: "Запустить снова" }));
+    await settle();
+    expect(callsOf(calls, "summarize_project")).toHaveLength(2);
+    expectNoNotice("Сводка");
+  });
+
+  it("hints to sync first when the project was never synced", async () => {
+    const message = "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата";
+    await openFeed({
+      summarize_project: () => {
+        throw { kind: "not_synced", message } satisfies CommandError;
+      },
+    });
+
+    await press("Сводка");
+
+    expect(within(notice("Сводка")).getByRole("status")).toHaveTextContent(message);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["Сводка", "summary", "summarize_project"],
+    ["Сверка", "analysis", "analyze"],
+  ] as const)("tells «%s» was stopped for 8 seconds, with a way to run it again", async (name, kind, command) => {
+    const run = hanging<never>();
+    const { calls } = await openFeed({
+      [command]: run.run,
+      cancel_creation: () => {
+        run.refuse(CANCELLED);
+        return null;
+      },
+    });
+    await press(name);
+
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^Остановить создание: ${name}`) }));
+    await settle();
+
+    expect(callsOf(calls, "cancel_creation")).toEqual([{ root: ROOT, kind }]);
+    expect(notice(name)).toHaveTextContent(`${name}: создание отменено, блокнот остановлен`);
+    expect(within(notice(name)).getByRole("button", { name: "Запустить снова" })).toBeEnabled();
+    await act(async () => {
+      vi.advanceTimersByTime(8_100);
+    });
+    expectNoNotice(name);
+  });
+});
+
+describe("a run found going when the window opens (С11)", () => {
+  it("shows a summary still running without a time, and its card once it ends", async () => {
+    let running: CreationKind[] = ["summary"];
+    let items: FeedItem[] = [];
+    await openFeed({ creations_running: () => running, discussion_step: () => "asking", project_feed: () => items });
+
+    expect(creating()).toHaveTextContent("Сводка: шаг 2 из 3 · генерация");
+    expect(screen.getByRole("button", { name: "Остановить создание: Сводка" })).toBeInTheDocument();
+    expect(button("Сводка")).toBeDisabled();
+
+    running = [];
+    items = [made("summary", SUMMARY.path)];
+    await poll();
+    expect(creating()).toBeNull();
+    expect(screen.getByRole("button", { name: /^Открыть: Сводка/ })).toBeInTheDocument();
+    expect(button("Сводка")).toBeEnabled();
+  });
+
+  it("shows an analysis still running at its stage, and its card once it ends", async () => {
+    let state: AnalysisState = { state: "running", step: "точные строки", stage: "saving" };
+    let items: FeedItem[] = [];
+    await openFeed({ analysis_state: () => state, project_feed: () => items });
+
+    expect(creating()).toHaveTextContent("Сверка: шаг 3 из 3 · сохранение");
+
+    state = { state: "idle" };
+    items = [made("report", REPORT.path)];
+    await poll();
+    expect(creating()).toBeNull();
+    expect(screen.getByRole("button", { name: /^Открыть: Сверка/ })).toBeInTheDocument();
+  });
+
+  it("does not take a draft of a chat for a summary", async () => {
+    await openFeed({ creations_running: () => ["draft"], discussion_step: () => "planning" });
+
+    expect(creating()).toBeNull();
+    expect(button("Сводка")).toBeEnabled();
+  });
+
+  it("tells why an analysis failed before the window opened, in its folder only", async () => {
+    const failed: AnalysisState = { state: "failed", kind: "provider", message: "Анализ остановился на шаге «точные строки»: сбой" };
+    const onRunTold = vi.fn();
+    const { show } = await openFeed(
+      { analysis_state: ({ root }) => (root === ROOT ? failed : { state: "idle" }) },
+      { onRunTold },
+    );
+    expect(within(notice("Сверка")).getByRole("alert")).toHaveTextContent("сбой");
+    expect(onRunTold, "an old failure does not unfold the feed").not.toHaveBeenCalled();
+
+    show({ root: OTHER });
+    await settle();
+    expectNoNotice("Сверка");
+  });
+
+  it("starts the summary again at once after stopping the one it found, before the app has unwound it", async () => {
+    const { calls } = await openFeed({
+      creations_running: () => ["summary"],
+      cancel_creation: () => null,
+      summarize_project: () => new Promise(() => {}),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить создание: Сводка" }));
+    await settle();
+    fireEvent.click(within(notice("Сводка")).getByRole("button", { name: "Запустить снова" }));
+    await settle();
+
+    expect(callsOf(calls, "summarize_project")).toHaveLength(1);
+  });
+
+  it("tells an analysis it found was stopped once the app has unwound it", async () => {
+    let state: AnalysisState = { state: "running", step: "синхронизация", stage: "sending" };
+    await openFeed({ analysis_state: () => state, cancel_creation: () => null });
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить создание: Сверка" }));
+    await settle();
+    expect(creating()).not.toBeNull();
+    state = { state: "idle" };
+    await poll();
+
+    expect(notice("Сверка")).toHaveTextContent("Сверка: создание отменено");
+  });
+
+  it("does not bring back a failure that an analysis started since has cleared", async () => {
+    const answers: Array<(found: AnalysisState) => void> = [];
+    await openFeed({
+      analysis_state: () => new Promise<AnalysisState>((resolve) => answers.push(resolve)),
+      analyze: () => new Promise<SavedReport>(() => {}),
+    });
+
+    await press("Сверка");
+    await act(async () => answers[0]({ state: "failed", kind: "provider", message: "Прежний сбой анализа" }));
+
+    expect(screen.queryByText("Прежний сбой анализа")).not.toBeInTheDocument();
+  });
+});
+
+describe("runs of two project folders", () => {
+  it("keeps a run in its own folder: another one is free, refuses on its own, and the run is there on the way back", async () => {
+    const analysis = hanging<SavedReport>();
+    const { show } = await openFeed({
+      analyze: ({ root }) => {
+        if (root === OTHER) throw BUSY;
+        return analysis.run();
+      },
+    });
+    await press("Сверка");
+
+    show({ root: OTHER });
+    await settle();
+    expect(creating()).toBeNull();
+    await press("Сверка");
+    expect(within(notice("Сверка")).getByRole("alert")).toHaveTextContent(BUSY.message);
+
+    show({ root: ROOT });
+    await settle();
+    expectNoNotice("Сверка");
+    expect(creating()).toHaveTextContent("Сверка");
+    await analysis.end(REPORT);
+    expect(creating()).toBeNull();
+  });
+
+  it("tells on the way back why a summary failed while another folder was open", async () => {
+    const summary = hanging<ProjectSummary>();
+    const { show } = await openFeed({ summarize_project: summary.run });
+    await press("Сводка");
+
+    show({ root: OTHER });
+    await settle();
+    await act(async () => summary.refuse({ kind: "provider", message: "Блокнот недоступен" }));
+    expectNoNotice("Сводка");
+    show({ root: ROOT });
+    await settle();
+
+    expect(within(notice("Сводка")).getByRole("alert")).toHaveTextContent("Блокнот недоступен");
+  });
+});

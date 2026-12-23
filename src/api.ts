@@ -90,13 +90,15 @@ export type AnswerSource = {
 };
 
 /**
- * `sources` group the footnotes by file, empty for a summary and an answer without footnotes;
+ * `sources` group the footnotes by file, empty for a summary and an answer without footnotes; `mismatches` are those of
+ * the latest report on the lines the answer stands on, absent when there are none;
  * `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out.
  */
 export type ChatAnswer = {
   answer: string;
   citations: Citation[];
   sources?: AnswerSource[];
+  mismatches?: Decided[];
   knowledge_may_be_stale?: boolean;
 };
 
@@ -104,10 +106,11 @@ export type ChatAnswer = {
  * A remark of a chat; `citations` are empty for a question, a document and edits, `at` is RFC 3339; `sources` are an
  * answer's files as found when it came, absent when there are none. The text of a document is the path it was written
  * to, that of edits the outcome of writing them as the app worded it; a summary is kept without the prepared question
- * it answers; a task is what the edit model was asked to change from a chip of an empty chat.
+ * it answers; a task is what the edit model was asked to change from a chip of an empty chat; a decision is who is right
+ * in a mismatch, its text the decision in a sentence.
  */
 export type Remark = {
-  kind: "question" | "answer" | "summary" | "document" | "edits" | "task";
+  kind: "question" | "answer" | "summary" | "document" | "edits" | "task" | "decision";
   text: string;
   citations: Citation[];
   at: string;
@@ -116,6 +119,13 @@ export type Remark = {
   file?: string;
   /** Present and true when `file` is no longer in the project: found anew on every read. */
   file_deleted?: boolean;
+  /** What a question was asked with; absent when nothing was attached. */
+  attached?: Attachment[];
+  /** The mismatches under an answer, as found when it came, each with the word that stands on it now. */
+  mismatches?: Decided[];
+  decision?: Decision;
+  /** Present and true when a later decision on the same mismatch stands in for this one. */
+  replaced?: boolean;
 };
 
 /** One chat of the project as the app keeps it, so it outlives the window. */
@@ -248,13 +258,13 @@ export function analysisState(root: string): Promise<AnalysisState> {
   return invoke<AnalysisState>("analysis_state", { root });
 }
 
-/** The newest report saved in the project, if any. */
-export function latestReport(root: string): Promise<SavedReport | null> {
-  return invoke<SavedReport | null>("latest_report", { root });
-}
-
 export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
+}
+
+/** Opens the file a place names with its quote marked, or unmarked when it holds the quote no longer. */
+export function openPlace(root: string, place: Place): Promise<DocumentView> {
+  return invoke<DocumentView>("open_place", { root, place });
 }
 
 /** A file a place stands in, as the notebook gets it; for a PDF, `text` is the text of `page` alone. */
@@ -280,17 +290,46 @@ export type PlaceNow =
   | { state: "not_sent" }
   | { state: "gone" };
 
-/** A saved report with every file its places quote, each once, and `places_now[pair][item][place]` in its order. */
+/**
+ * One mismatch gathered from the items of a report about the same thing: `text` is the notebook's words without the kind
+ * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it.
+ */
+export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[] };
+
+/** A person's word on a mismatch: the layer that is right, or how it is to be in words of their own. */
+export type Verdict = { by: "layer"; layer: Layer } | { by: "own"; text: string };
+
+export type Decision = { mismatch: Mismatch; verdict: Verdict };
+
+/** A mismatch with the word that stands on it in the open chat, absent while there is none. */
+export type Decided = { mismatch: Mismatch; verdict?: Verdict };
+
+/** What a question is asked with: a mismatch, or a step of a summary, `title` null for a summary without steps. */
+export type Attachment = { kind: "mismatch"; mismatch: Mismatch } | { kind: "step"; title: string | null; text: string };
+
+/**
+ * A saved report with every file its places quote, each once, and `places_now[pair][item][place]` in its order;
+ * `mismatches` are its items gathered, each with where its own places stand now and the word on it in the open chat.
+ */
 export type ReportComparison = {
   path: string;
   report: MismatchReport;
   files: ComparedFile[];
   places_now: PlaceNow[][][];
+  mismatches: { mismatch: Mismatch; places_now: PlaceNow[]; verdict: Verdict | null }[];
 };
 
-/** The report of the feed at `path` (its Markdown file) with the files its places quote, as they read now. */
-export function compareReport(root: string, path: string): Promise<ReportComparison> {
-  return invoke<ReportComparison>("compare_report", { root, path });
+/**
+ * The report of the feed at `path` (its Markdown file) with the files its places quote, as they read now, and what is
+ * decided in `chat`, the one open.
+ */
+export function compareReport(root: string, path: string, chat: string | null): Promise<ReportComparison> {
+  return invoke<ReportComparison>("compare_report", { root, path, chat });
+}
+
+/** Keeps who is right in each mismatch as the chat's next remarks, all of them or none. */
+export function keepDecisions(root: string, chat: string, decisions: Decision[]): Promise<void> {
+  return invoke<void>("keep_decisions", { root, chat, decisions });
 }
 
 /**
@@ -329,11 +368,6 @@ export type FileLink = { address: string; from: number; to: number };
 /** The problems of a project file, or of the page of a PDF shown alone. */
 export function fileProblems(root: string, path: string, page: number | null, links: FileLink[]): Promise<FileProblems> {
   return invoke<FileProblems>("file_problems", { root, path, page, links });
-}
-
-/** Opens the mismatch report a summary's footnote leads to, with the quote marked when it still holds it. */
-export function openReportCitation(root: string, path: string, citedText: string): Promise<DocumentView> {
-  return invoke<DocumentView>("open_report_citation", { root, path, citedText });
 }
 
 export function openFile(root: string, path: string): Promise<DocumentView> {
@@ -598,22 +632,25 @@ export function readDiscussion(root: string, chat: string): Promise<Discussion> 
 }
 
 /**
- * Asks the notebook with the last pairs of this chat as context and keeps the question and its answer in the chat; an
- * archived chat comes back among the active.
+ * Asks the notebook with what is attached, the decisions of this chat and its last pairs as context, and keeps the
+ * question and its answer in the chat; an archived chat comes back among the active.
  */
-export function askInDiscussion(root: string, chat: string, question: string): Promise<ChatAnswer> {
-  return invoke<ChatAnswer>("ask_in_discussion", { root, chat, question });
+export function askInDiscussion(root: string, chat: string, question: string, attached: Attachment[]): Promise<ChatAnswer> {
+  return invoke<ChatAnswer>("ask_in_discussion", { root, chat, question, attached });
 }
 
-/** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
-export type ProjectSummary = { answer: ChatAnswer; warnings: string[]; path: string | null };
+/**
+ * The notebook's summary of the project, the file it was saved in, relative to the project, and what to show beside
+ * it, such as a notebook behind the project.
+ */
+export type ProjectSummary = { answer: ChatAnswer; warnings: string[]; path: string };
 
 /**
  * Asks the notebook for the summary of the project, the latest mismatch report put into the discussion materials
- * first, and keeps the answer.
+ * first, and saves it as a file of the project; no chat hears of it.
  */
-export function summarizeProject(root: string, chat: string): Promise<ProjectSummary> {
-  return invoke<ProjectSummary>("summarize_project", { root, chat });
+export function summarizeProject(root: string): Promise<ProjectSummary> {
+  return invoke<ProjectSummary>("summarize_project", { root });
 }
 
 /**

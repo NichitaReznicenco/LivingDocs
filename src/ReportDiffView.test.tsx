@@ -1,346 +1,332 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { useState } from "react";
+import { describe, expect, it, vi } from "vitest";
 
-import type { ComparedFile, MismatchItem, PairReport, Place, PlaceNow, ReportComparison } from "./api";
-import { ReportDiffView } from "./ReportDiffView";
-import { mockWindow } from "./test-backend";
+import type { Decision, DocumentView, Mismatch, PairReport, Place, PlaceNow, ReportComparison, Verdict } from "./api";
+import { Picks, ReportDiffView } from "./ReportDiffView";
+import { callsOf, Handlers, mockWindow } from "./test-backend";
 
 const ROOT = "D:\\LivingDocs";
-const REPORT = "docs/mismatches/2026-12-12-1200.md";
-const CLIENT = "docs/client/a.md";
-const SPEC = "docs/specs/b.md";
-const CODE = "src/report.rs";
+const REPORT = "docs/mismatches/2026-12-23-0837.md";
+const CLIENT = "docs/client/features/F-002-regular-guest-discount.md";
+const DOCS = "docs/architecture.md";
+const CODE = "src/discount.ts";
 
-const CLIENT_QUOTE = "Отчёт пишется на русском";
-const SPEC_QUOTE = "Отчёт пишется на английском";
-const CODE_QUOTE = "fn write_report";
+const PACKAGES: Record<Place["layer"], string> = {
+  client: "Документация заказчика",
+  tech_docs: "Обзор проекта",
+  code: "Код: src",
+};
 
-/** Twelve lines, the sixth holding the client's requirement. */
-const CLIENT_TEXT = Array.from({ length: 12 }, (_, at) => (at === 5 ? `- **REQ-001** ${CLIENT_QUOTE}.` : `строка ${at + 1}`)).join("\n");
-const SPEC_TEXT = `# Отчёт\n${SPEC_QUOTE}.\nКонец.`;
-const CODE_TEXT = `use std::fs;\n\n${CODE_QUOTE}() {}\n`;
-
-const place = (layer: Place["layer"], path: string, line: number, cited: string): Place => ({
+const place = (layer: Place["layer"], path: string, line: number, cited_text: string): Place => ({
   layer,
-  package: layer === "client" ? "Документация заказчика" : layer === "code" ? "Код: src" : "Спеки и тикеты",
+  package: PACKAGES[layer],
   path,
   line_from: line,
   line_to: line,
-  cited_text: cited,
+  cited_text,
   footnotes: [1],
 });
 
-function found(files: ComparedFile[], file: number, line: number, cited: string): Extract<PlaceNow, { state: "found" }> {
-  const from = files[file].text.indexOf(cited);
-  return { state: "found", file, line_from: line, line_to: line, mark_from: from, mark_to: from + cited.length, moved_from: null };
-}
+const at = (line: number): PlaceNow => ({
+  state: "found",
+  file: 0,
+  line_from: line,
+  line_to: line,
+  mark_from: 0,
+  mark_to: 1,
+  moved_from: null,
+});
 
-const FILES: ComparedFile[] = [
-  { path: CLIENT, page: null, text: CLIENT_TEXT },
-  { path: SPEC, page: null, text: SPEC_TEXT },
-  { path: CODE, page: null, text: CODE_TEXT },
-];
-
-const ITEMS: MismatchItem[] = [
-  {
-    number: 1,
-    kind: "contradiction",
-    text: "Язык отчёта расходится: заказчик просит русский, спека — английский.",
-    places: [place("client", CLIENT, 6, CLIENT_QUOTE), place("tech_docs", SPEC, 2, SPEC_QUOTE)],
-  },
-  {
-    number: 2,
-    kind: "unrequested",
-    text: "Спека описывает английский отчёт, которого заказчик не просил.",
-    places: [place("tech_docs", SPEC, 2, SPEC_QUOTE)],
-  },
-];
+const DISCOUNT: Mismatch = {
+  kind: "contradiction",
+  text: "Заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.",
+  places: [
+    place("client", CLIENT, 21, "Постоянный гость получает скидку 10% на весь заказ"),
+    place("client", CLIENT, 20, "Постоянный гость — тот, у кого уже было пять заказов"),
+    place("code", CODE, 3, "const REGULAR_AFTER_ORDERS = 3;"),
+    place("code", CODE, 4, "const REGULAR_DISCOUNT = 0.15;"),
+    place("tech_docs", DOCS, 16, "Постоянный гость получает скидку 5% на весь заказ."),
+  ],
+  silent: [],
+};
+const TIPS: Mismatch = {
+  kind: "unrequested",
+  text: "В коде есть чаевые бариста, о которых заказчик не просил.",
+  places: [place("code", "src/tips.ts", 3, "export function withTip(")],
+  silent: ["client"],
+};
 
 const PAIRS: PairReport[] = [
-  { left: "client", right: "tech_docs", state: "checked", items: ITEMS },
-  {
-    left: "tech_docs",
-    right: "code",
-    state: "checked",
-    items: [{ number: 1, kind: "unimplemented", text: "Код пишет отчёт без языка.", places: [place("code", CODE, 3, CODE_QUOTE)] }],
-  },
+  { left: "client", right: "tech_docs", state: "no_mismatches" },
+  { left: "client", right: "code", state: "checked", items: [] },
 ];
 
 const COMPARISON: ReportComparison = {
   path: REPORT,
-  report: { started_at: "2026-12-12T12:00:00+02:00", commit: "abc1234def5678", pairs: PAIRS },
-  files: FILES,
-  places_now: [
-    [[found(FILES, 0, 6, CLIENT_QUOTE), found(FILES, 1, 2, SPEC_QUOTE)], [found(FILES, 1, 2, SPEC_QUOTE)]],
-    [[found(FILES, 2, 3, CODE_QUOTE)]],
+  report: { started_at: "2026-12-23T08:37:00+02:00", commit: "abc1234def5678", pairs: PAIRS },
+  files: [],
+  places_now: [],
+  mismatches: [
+    { mismatch: DISCOUNT, places_now: [at(21), at(20), at(3), at(4), at(16)], verdict: null },
+    { mismatch: TIPS, places_now: [at(3)], verdict: null },
   ],
 };
 
-function renderView(comparison: ReportComparison = COMPARISON, props: Partial<Parameters<typeof ReportDiffView>[0]> = {}) {
-  mockWindow({ compare_report: () => comparison });
-  return render(
-    <ReportDiffView root={ROOT} path={REPORT} when="сегодня 12:00" onClose={() => {}} onDiscuss={() => {}} onFailed={() => {}} {...props} />,
+type Props = Partial<Parameters<typeof ReportDiffView>[0]>;
+
+async function openWindow(comparison: ReportComparison = COMPARISON, props: Props = {}, handlers: Handlers = {}) {
+  const calls = mockWindow({ compare_report: () => comparison, ...handlers });
+  const user = userEvent.setup();
+  render(
+    <ReportDiffView
+      root={ROOT}
+      path={REPORT}
+      when="сегодня 08:37"
+      chat="1"
+      picks={{}}
+      onPick={() => {}}
+      onSend={() => Promise.resolve()}
+      onClose={() => {}}
+      onDiscuss={() => {}}
+      onFailed={() => {}}
+      {...props}
+    />,
   );
+  const view = await screen.findByRole("dialog", { name: "Сверка" });
+  await waitFor(() => expect(within(view).queryByText("Открываю…")).not.toBeInTheDocument());
+  return { user, view, calls };
 }
 
-beforeEach(() => {
-  localStorage.clear();
-});
+const mismatchOf = (view: HTMLElement, { text }: Mismatch) => within(view).getByRole("article", { name: text });
+const layers = (article: HTMLElement) => within(article).getAllByRole("region").map((side) => side.getAttribute("aria-label"));
 
-describe("ReportDiffView", () => {
-  it("shows the report whole-window with its findings listed and the first compared side by side (С1, С2)", async () => {
-    renderView();
+describe("«Сверка»", () => {
+  it("is a modal window with each mismatch once and its layers side by side, the client's word first (С2)", async () => {
+    const { view } = await openWindow();
 
-    const view = await screen.findByRole("dialog", { name: "Сверка" });
-    expect(within(view).getByText("Сверка · сегодня 12:00 · коммит abc1234 · 3 находки")).toBeInTheDocument();
-    expect(within(view).getByText("Находка 1 из 3")).toBeInTheDocument();
-
-    const findings = within(within(view).getByRole("list", { name: "Находки" })).getAllByRole("listitem");
-    expect(findings).toHaveLength(3);
-    expect(findings[0]).toHaveTextContent(`${CLIENT} ↔ ${SPEC}`);
-
-    const finding = within(view).getByRole("article", { name: "Находка 1" });
-    expect(within(finding).getByText(/Язык отчёта расходится/)).toBeInTheDocument();
-
-    const client = within(finding).getByRole("region", { name: "документация заказчика" });
-    expect(within(client).getByText("a.md")).toHaveAttribute("title", CLIENT);
-    expect(within(client).getByText(CLIENT_QUOTE, { selector: "mark" })).toBeInTheDocument();
-    expect(within(client).getByText("строка 4")).toBeInTheDocument();
-    expect(within(client).getByText("строка 8")).toBeInTheDocument();
-    expect(within(client).queryByText("строка 3")).not.toBeInTheDocument();
-    expect(within(client).queryByText("строка 9")).not.toBeInTheDocument();
-
-    await userEvent.click(within(client).getByRole("button", { name: "⋯ 3 строки без расхождений — развернуть" }));
-    expect(within(client).getByText("строка 1")).toBeInTheDocument();
-    expect(within(client).getByRole("button", { name: "⋯ 4 строки без расхождений — развернуть" })).toBeInTheDocument();
-
-    const spec = within(finding).getByRole("region", { name: "техническая документация" });
-    expect(within(spec).getByText("b.md")).toBeInTheDocument();
-    expect(within(finding).getByRole("group", { name: "Слои говорят разное" })).toHaveTextContent("≠");
-    expect(within(spec).getByText(SPEC_QUOTE, { selector: "mark" })).toBeInTheDocument();
+    expect(view).toHaveAttribute("aria-modal", "true");
+    expect(within(view).getByText("сегодня 08:37, 2 несоответствия")).toHaveAttribute("title", "коммит abc1234");
+    expect(within(view).getAllByRole("article")).toHaveLength(2);
+    const discount = mismatchOf(view, DISCOUNT);
+    expect(within(discount).getByText("Слои говорят разное. Кто прав?")).toBeInTheDocument();
+    expect(layers(discount)).toEqual(["документация заказчика", "техническая документация", "код"]);
+    const code = within(discount).getByRole("region", { name: "код" });
+    expect(within(code).getAllByText("discount.ts")).toHaveLength(1);
+    expect(within(code).getByRole("button", { name: `${CODE}:4 — открыть` })).toHaveTextContent("const REGULAR_DISCOUNT = 0.15;");
   });
 
-  it("steps between findings by ↑/↓, F7/Shift+F7 and the list, and stops at both ends (С3, С3а)", async () => {
-    renderView();
-    const view = await screen.findByRole("dialog", { name: "Сверка" });
-    const next = within(view).getByRole("button", { name: "Следующая находка (F7)" });
-    const previous = within(view).getByRole("button", { name: "Предыдущая находка (Shift+F7)" });
-    expect(previous).toBeDisabled();
+  it("quotes a file's lines from top to bottom, whatever order the analysis found them in", async () => {
+    const { view } = await openWindow();
 
-    await userEvent.keyboard("{F7}");
-    expect(within(view).getByText("Находка 2 из 3")).toBeInTheDocument();
-    expect(within(view).getByRole("article", { name: "Находка 2" })).toHaveTextContent("Спека описывает английский отчёт");
-
-    await userEvent.click(next);
-    expect(within(view).getByText("Находка 3 из 3")).toBeInTheDocument();
-    expect(next).toBeDisabled();
-    await userEvent.keyboard("{F7}");
-    expect(within(view).getByText("Находка 3 из 3")).toBeInTheDocument();
-
-    await userEvent.keyboard("{Shift>}{F7}{/Shift}");
-    expect(within(view).getByText("Находка 2 из 3")).toBeInTheDocument();
-    await userEvent.click(previous);
-    expect(within(view).getByText("Находка 1 из 3")).toBeInTheDocument();
-
-    const findings = within(within(view).getByRole("list", { name: "Находки" })).getAllByRole("button");
-    await userEvent.click(findings[2]);
-    expect(within(view).getByText("Находка 3 из 3")).toBeInTheDocument();
-    expect(findings[2]).toHaveAttribute("aria-current", "true");
-    expect(findings[0]).not.toHaveAttribute("aria-current");
+    const client = within(mismatchOf(view, DISCOUNT)).getByRole("region", { name: "документация заказчика" });
+    const lines = within(client).getAllByRole("button", { name: /— открыть$/ });
+    expect(lines.map((line) => line.querySelector(".problem-number")!.textContent)).toEqual(["20", "21"]);
   });
 
-  it("switches between «Рядом» and «Одной колонкой», left side first, and keeps the choice for the next opening (С3)", async () => {
-    const { unmount } = renderView();
-    const view = await screen.findByRole("dialog", { name: "Сверка" });
-    const split = within(view).getByRole("button", { name: "Рядом" });
-    const unified = within(view).getByRole("button", { name: "Одной колонкой" });
-    expect(split).toHaveAttribute("aria-pressed", "true");
-    expect(unified).toHaveAttribute("aria-pressed", "false");
+  it("says a layer that keeps silent says nothing of it (С8)", async () => {
+    const { view } = await openWindow();
 
-    await userEvent.click(unified);
-    expect(unified).toHaveAttribute("aria-pressed", "true");
-    const sides = within(view).getAllByRole("region");
-    expect(sides.map((side) => side.getAttribute("aria-label"))).toEqual(["документация заказчика", "техническая документация"]);
-    unmount();
-
-    renderView();
-    const again = await screen.findByRole("dialog", { name: "Сверка" });
-    expect(within(again).getByRole("button", { name: "Одной колонкой" })).toHaveAttribute("aria-pressed", "true");
+    const tips = mismatchOf(view, TIPS);
+    expect(layers(tips)).toEqual(["документация заказчика", "код"]);
+    expect(within(tips).getByRole("region", { name: "документация заказчика" })).toHaveTextContent("Об этом ничего не сказано");
   });
 
-  it("leaves the notebook's footnotes out of the finding's text, in the view and in the chat's question", async () => {
-    const discussed: string[] = [];
-    const [first, ...rest] = ITEMS;
-    renderView(
-      {
-        ...COMPARISON,
-        report: {
-          ...COMPARISON.report,
-          pairs: [
-            {
-              ...PAIRS[0],
-              state: "checked",
-              items: [{ ...first, text: "Заказчик просит русский [1], спека — английский [2, 5], код молчит [3-4]." }, ...rest],
-            } as PairReport,
-            PAIRS[1],
-          ],
-        },
-      },
-      { onDiscuss: (text) => discussed.push(text) },
-    );
+  it("opens a file over itself at the quote by its name or a line, and Esc closes the two one by one (С2в)", async () => {
+    const onClose = vi.fn();
+    const file: DocumentView = { path: CODE, kind: "code", page: null, before: "", marked: "const REGULAR_AFTER_ORDERS = 3;", after: "\n" };
+    const { user, view, calls } = await openWindow(COMPARISON, { onClose }, {
+      open_place: () => file,
+      file_problems: () => ({ text: "", problems: [], notes: [] }),
+    });
+    const code = within(mismatchOf(view, DISCOUNT)).getByRole("region", { name: "код" });
 
-    const finding = await screen.findByRole("article", { name: "Находка 1" });
-    expect(within(finding).getByText("Заказчик просит русский, спека — английский, код молчит.")).toBeInTheDocument();
+    await user.click(within(code).getByRole("button", { name: "discount.ts" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Обсудить в чате" }));
-    expect(discussed[0]).toContain(": Заказчик просит русский, спека — английский, код молчит. Места:");
+    const opened = await screen.findByRole("dialog", { name: CODE });
+    await waitFor(() => expect(opened.querySelector("mark")).toHaveTextContent("const REGULAR_AFTER_ORDERS = 3;"));
+    expect(callsOf(calls, "open_place")).toEqual([{ root: ROOT, place: DISCOUNT.places[2] }]);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: CODE })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await user.click(within(code).getByRole("button", { name: `${CODE}:4 — открыть` }));
+    await screen.findByRole("dialog", { name: CODE });
+    expect(callsOf(calls, "open_place")[1]).toEqual({ root: ROOT, place: DISCOUNT.places[3] });
   });
 
-  it("shows two places of one file as one excerpt, the lines between them folded once", async () => {
-    const quotes = ["строка 1", "строка 3", "строка 12"];
-    const [first] = ITEMS;
-    const item = { ...first, text: "**Слои говорят разное:** язык иной.", places: [...quotes.map((quote) => place("client", CLIENT, Number(quote.split(" ")[1]), quote)), first.places[1]] };
-    renderView({
+  it("numbers a line as its file reads now, a PDF by its page, and says why a quote is not there any more", async () => {
+    const pdf: Place = { ...place("client", "docs/client/brief.pdf", 3, "Отчёт пишется на русском"), page: 2 };
+    const moved = place("tech_docs", DOCS, 4, "Отчёт пишется на английском");
+    const gone = place("code", "src/old.ts", 1, "mod report");
+    const hidden = place("code", "src/lib.ts", 7, "export {}");
+    const changed = place("code", CODE, 9, "let x = 1;");
+    const { view } = await openWindow({
       ...COMPARISON,
-      report: { ...COMPARISON.report, pairs: [{ ...PAIRS[0], state: "checked", items: [item] } as PairReport] },
-      places_now: [[[found(FILES, 0, 1, `${quotes[0]}\n`), found(FILES, 0, 3, quotes[1]), found(FILES, 0, 12, quotes[2]), found(FILES, 1, 2, SPEC_QUOTE)]]],
+      mismatches: [
+        {
+          mismatch: { kind: null, text: "Язык отчёта разный.", places: [pdf, moved, gone, hidden, changed], silent: [] },
+          places_now: [at(3), at(11), { state: "gone" }, { state: "not_sent" }, { state: "changed" }],
+          verdict: null,
+        },
+      ],
     });
 
-    const finding = await screen.findByRole("article", { name: "Находка 1" });
-    expect(within(finding).getByText("Язык иной.")).toBeInTheDocument();
-    const client = within(finding).getByRole("region", { name: "документация заказчика" });
-    expect(within(client).getAllByText("a.md")).toHaveLength(1);
-    expect(within(client).getAllByText("строка 2")).toHaveLength(1);
-    const folds = within(client).getAllByRole("button");
-    expect(folds.map((fold) => fold.textContent)).toEqual(["⋯ 4 строки без расхождений — развернуть"]);
-
-    await userEvent.click(folds[0]);
-    expect(within(client).getByText("строка 7")).toBeInTheDocument();
-    expect(within(client).queryByRole("button")).toBeNull();
+    expect(within(view).getByText("Несоответствие. Кто прав?")).toBeInTheDocument();
+    expect(within(view).getByRole("button", { name: "docs/client/brief.pdf, стр. 2 — открыть" })).toBeInTheDocument();
+    expect(within(view).getByRole("button", { name: `${DOCS}:11 — открыть` })).toBeInTheDocument();
+    const code = within(view).getByRole("region", { name: "код" });
+    expect(code).toHaveTextContent("Файла больше нет в проекте");
+    expect(code).toHaveTextContent("Файл в проекте, но сейчас не отправляется в блокнот");
+    expect(code).toHaveTextContent("Место изменилось после сверки");
   });
 
-  describe("edges", () => {
-    const BRIEF = "docs/client/brief.pdf";
-    const PDF_QUOTE = "Отчёт о несоответствиях пишется на\nрусском";
-    const EDGE_FILES: ComparedFile[] = [
-      { path: CLIENT, page: null, text: CLIENT_TEXT },
-      { path: BRIEF, page: 2, text: `Вторая страница брифа.\n\n${PDF_QUOTE}.` },
-      { path: SPEC, page: null, text: SPEC_TEXT },
-    ];
-    const pdfPlace: Place = { ...place("client", BRIEF, 3, PDF_QUOTE), line_to: 4, page: 2 };
-    const pdfNow: PlaceNow = { ...found(EDGE_FILES, 1, 3, PDF_QUOTE), line_to: 4 };
-    const EDGES: ReportComparison = {
-      path: REPORT,
+  it("tells a mismatch without exact lines", async () => {
+    const { view } = await openWindow({
+      ...COMPARISON,
+      mismatches: [{ mismatch: { kind: null, text: "Где-то расходится.", places: [], silent: [] }, places_now: [], verdict: null }],
+    });
+
+    expect(mismatchOf(view, { kind: null, text: "Где-то расходится.", places: [], silent: [] })).toHaveTextContent("без точных строк");
+  });
+
+  it("says nothing was found, then names the pairs not checked and the files left out (С9)", async () => {
+    const { view } = await openWindow({
+      ...COMPARISON,
       report: {
-        started_at: "2026-12-12T12:00:00+02:00",
-        commit: "abc1234def5678",
+        ...COMPARISON.report,
         pairs: [
-          {
-            left: "client",
-            right: "tech_docs",
-            state: "checked",
-            items: [
-              {
-                number: 1,
-                kind: "contradiction",
-                text: "Язык отчёта расходится.",
-                places: [
-                  place("client", CLIENT, 4, CLIENT_QUOTE),
-                  pdfPlace,
-                  place("tech_docs", SPEC, 2, SPEC_QUOTE),
-                  place("code", CODE, 3, CODE_QUOTE),
-                  place("code", "src/lib.rs", 1, "mod report"),
-                ],
-              },
-              { number: 2, kind: null, text: "Где-то есть расхождение.", places: [] },
-              { number: 3, kind: "unrequested", text: "Спека описывает лишнее.", places: [place("tech_docs", SPEC, 2, SPEC_QUOTE)] },
-            ],
-          },
+          { left: "client", right: "tech_docs", state: "no_mismatches" },
+          { left: "tech_docs", right: "code", state: "not_checked", missing: "code" },
+          { left: "client", right: "code", state: "package_failed", layer: "client", package: "Документация заказчика", reason: "PDF не прочитан" },
         ],
+        warnings: [{ package: "Документация заказчика", text: "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен" }],
       },
-      files: EDGE_FILES,
-      places_now: [
-        [
-          [
-            { ...found(EDGE_FILES, 0, 6, CLIENT_QUOTE), moved_from: [4, 4] },
-            pdfNow,
-            { state: "changed" },
-            { state: "gone" },
-            { state: "not_sent" },
-          ],
-          [],
-          [found(EDGE_FILES, 2, 2, SPEC_QUOTE)],
-        ],
-      ],
-    };
-
-    it("numbers several places of a side, tells moved lines, a PDF page, a changed quote and a place of another layer (С2в–С2е)", async () => {
-      renderView(EDGES);
-      const finding = await screen.findByRole("article", { name: "Находка 1" });
-
-      const client = within(finding).getByRole("region", { name: "документация заказчика" });
-      expect(within(client).getByText("a.md")).toBeInTheDocument();
-      expect(within(client).getByText("строки сдвинулись после сверки (было 4–4)")).toBeInTheDocument();
-      expect(within(client).getByText("brief.pdf")).toHaveAttribute("title", BRIEF);
-      expect(within(client).getByText("стр. 2")).toBeInTheDocument();
-      expect(within(client).getByText("русском", { selector: "mark" })).toBeInTheDocument();
-
-      const spec = within(finding).getByRole("region", { name: "техническая документация" });
-      expect(within(spec).getByText("b.md")).toBeInTheDocument();
-      expect(within(spec).getByText("Строка 2. Фрагмент изменён после сверки. Блокнот цитировал:")).toBeInTheDocument();
-      expect(within(spec).getByText(SPEC_QUOTE, { selector: "blockquote" })).toBeInTheDocument();
-
-      const also = within(finding).getByRole("region", { name: "код" });
-      expect(within(also).getByText("report.rs")).toBeInTheDocument();
-      expect(within(also).getByText("Строка 3. Файл больше не в проекте. Блокнот цитировал:")).toBeInTheDocument();
-      expect(within(also).getByText("lib.rs")).toBeInTheDocument();
-      expect(within(also).getByText("Строка 1. Файл в проекте, но сейчас не отправляется в блокнот. Блокнот цитировал:")).toBeInTheDocument();
+      mismatches: [],
     });
 
-    it("tells a finding without exact lines and a side without a place (С2а, С2б)", async () => {
-      renderView(EDGES);
-      await screen.findByRole("article", { name: "Находка 1" });
+    expect(within(view).getByText("Несоответствий не найдено")).toBeInTheDocument();
+    expect(within(view).getByText("сегодня 08:37")).toBeInTheDocument();
+    expect(within(view).getByText("техническая документация ↔ код: не проверена — нет кода")).toBeInTheDocument();
+    expect(
+      within(view).getByText("документация заказчика ↔ код: не проверена — пакет «Документация заказчика» не собран: PDF не прочитан"),
+    ).toBeInTheDocument();
+    expect(
+      within(view).getByText("«Документация заказчика»: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен"),
+    ).toBeInTheDocument();
+  });
 
-      await userEvent.keyboard("{F7}");
-      const bare = screen.getByRole("article", { name: "Находка 2" });
-      expect(within(bare).getByText("без точных строк")).toBeInTheDocument();
-      expect(within(bare).queryByRole("region")).not.toBeInTheDocument();
+  describe("«Кто прав?»", () => {
+    const CLIENT_RIGHT: Verdict = { by: "layer", layer: "client" };
+    const right = (article: HTMLElement, layer: string) => within(article).getByRole("radio", { name: `Верно: ${layer}` });
 
-      await userEvent.keyboard("{F7}");
-      const oneSided = screen.getByRole("article", { name: "Находка 3" });
-      const client = within(oneSided).getByRole("region", { name: "документация заказчика" });
-      expect(client).toHaveTextContent("Соответствующей строки нет — в этом слое об этом ничего не сказано");
+    /** The window with its picks kept as the feed keeps them. */
+    function Kept({ onSend, start = {}, chat = "1" }: { onSend: (decisions: Decision[]) => Promise<void>; start?: Picks; chat?: string | null }) {
+      const [picks, setPicks] = useState<Picks>(start);
+      return (
+        <ReportDiffView
+          root={ROOT}
+          path={REPORT}
+          when="сегодня 08:37"
+          chat={chat}
+          picks={picks}
+          onPick={(index, verdict) => setPicks((now) => ({ ...now, [index]: verdict }))}
+          onSend={onSend}
+          onClose={() => {}}
+          onDiscuss={() => {}}
+          onFailed={() => {}}
+        />
+      );
+    }
+
+    async function openKept(props: Partial<Parameters<typeof Kept>[0]> = {}, comparison = COMPARISON) {
+      const calls = mockWindow({ compare_report: () => comparison });
+      const onSend = props.onSend ?? vi.fn(() => Promise.resolve());
+      const user = userEvent.setup();
+      render(<Kept onSend={onSend} {...props} />);
+      const view = await screen.findByRole("dialog", { name: "Сверка" });
+      await within(view).findAllByRole("article");
+      const send = within(view).getByRole("button", { name: "Отправить решение в чат" });
+      return { user, view, send, onSend, calls };
+    }
+
+    it("sends each pick with its mismatch, the rest left for later (С3, С7)", async () => {
+      const { user, view, send, onSend, calls } = await openKept();
+      expect(callsOf(calls, "compare_report")).toEqual([{ root: ROOT, path: REPORT, chat: "1" }]);
+      expect(view).toHaveTextContent("Решено 0 из 2. Остальные можно оставить на потом.");
+      expect(send).toBeDisabled();
+
+      await user.click(right(mismatchOf(view, DISCOUNT), "документация заказчика"));
+
+      expect(right(mismatchOf(view, DISCOUNT), "документация заказчика")).toBeChecked();
+      expect(mismatchOf(view, DISCOUNT)).toHaveTextContent("Не отправлено: верно у заказчика");
+      expect(view).toHaveTextContent("Решено 1 из 2.");
+      expect(onSend).not.toHaveBeenCalled();
+      await user.click(send);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: CLIENT_RIGHT }]);
     });
 
-    it("says nothing was found, with the commit, and names the pairs that were not checked (С1а)", async () => {
-      renderView({
-        ...EDGES,
-        report: {
-          ...EDGES.report,
-          pairs: [
-            { left: "client", right: "tech_docs", state: "no_mismatches" },
-            { left: "tech_docs", right: "code", state: "not_checked", missing: "code" },
-            {
-              left: "client",
-              right: "code",
-              state: "package_failed",
-              layer: "client",
-              package: "Документация заказчика",
-              reason: "PDF не прочитан",
-            },
-          ],
-        },
-        places_now: [[], [], []],
+    it("lets the layer that keeps silent be right (С8)", async () => {
+      const { user, view, send, onSend } = await openKept();
+
+      await user.click(right(mismatchOf(view, TIPS), "документация заказчика"));
+      await user.click(send);
+
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: TIPS, verdict: CLIENT_RIGHT }]);
+    });
+
+    it("takes words of one's own on «Иначе…», and Esc folds their field, not the window (С3а)", async () => {
+      const { user, view, send, onSend } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+
+      await user.click(within(discount).getByRole("button", { name: "Иначе…" }));
+      await user.type(within(discount).getByRole("textbox", { name: "Как должно быть?" }), "Скидка{Escape}");
+      expect(within(discount).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Сверка" })).toBeInTheDocument();
+
+      await user.click(within(discount).getByRole("button", { name: "Иначе…" }));
+      await user.type(within(discount).getByRole("textbox", { name: "Как должно быть?" }), " Скидка 12% {Enter}");
+      expect(discount).toHaveTextContent("Не отправлено: Скидка 12%");
+      await user.click(send);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "own", text: "Скидка 12%" } }]);
+    });
+
+    it("shows what the chat has decided already, and lets it be decided anew (С3б, С3в, С12)", async () => {
+      const [first, ...rest] = COMPARISON.mismatches;
+      const { user, view, send, onSend } = await openKept({}, { ...COMPARISON, mismatches: [{ ...first, verdict: CLIENT_RIGHT }, ...rest] });
+      const discount = mismatchOf(view, DISCOUNT);
+
+      expect(right(discount, "документация заказчика")).toBeChecked();
+      expect(discount).toHaveTextContent("Решено: верно у заказчика");
+      expect(view).toHaveTextContent("Решено 1 из 2.");
+      expect(send).toBeDisabled();
+
+      await user.click(right(discount, "код"));
+      await user.click(send);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "layer", layer: "code" } }]);
+    });
+
+    it("keeps the picks and says why when they could not be sent, and holds sending with no chat open", async () => {
+      const { user, view, send } = await openKept({
+        onSend: () => Promise.reject({ kind: "internal", message: "Запись чатов повреждена" }),
+        start: { 0: CLIENT_RIGHT },
       });
 
-      const view = await screen.findByRole("dialog", { name: "Сверка" });
-      expect(within(view).getByText("Несоответствий не найдено · коммит abc1234")).toBeInTheDocument();
-      expect(within(view).getByText("техническая документация ↔ код: не проверена — нет кода")).toBeInTheDocument();
-      expect(
-        within(view).getByText("документация заказчика ↔ код: не проверена — пакет «Документация заказчика» не собран: PDF не прочитан"),
-      ).toBeInTheDocument();
-      expect(within(view).queryByText(/Находка \d+ из/)).not.toBeInTheDocument();
+      await user.click(send);
+
+      expect(await within(view).findByRole("alert")).toHaveTextContent("Запись чатов повреждена");
+      expect(right(mismatchOf(view, DISCOUNT), "документация заказчика")).toBeChecked();
+      expect(send).toBeEnabled();
+    });
+
+    it("has nowhere to send without an open chat", async () => {
+      const { send } = await openKept({ chat: null, start: { 0: CLIENT_RIGHT } });
+
+      expect(send).toBeDisabled();
     });
   });
 });

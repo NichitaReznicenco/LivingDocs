@@ -5,6 +5,7 @@ import { CANCELLED_TEXT } from "../feedActions";
 import type {
   Accounts,
   AnswerSource,
+  Attachment,
   ChatAnswer,
   ChatEntry,
   Citation,
@@ -12,6 +13,7 @@ import type {
   ConsentState,
   CreationKind,
   CreationStage,
+  Decision,
   DiffBlock,
   DiscussionStep,
   DocumentDraft,
@@ -33,56 +35,16 @@ import type {
   MediaGenerating,
   MediaKind,
   PackageFiles,
+  Mismatch,
   Place,
-  PlaceNow,
   Remark,
   ReportComparison,
   SavedReport,
   SaveOutcome,
   Settings,
   SyncSummary,
+  Verdict,
 } from "../api";
-
-const DEMO_CLIENT = [
-  "# Общие требования",
-  "",
-  "## Отчёты",
-  "",
-  "- **REQ-010** Отчёт о несоответствиях хранится в проекте.",
-  "- **REQ-011** Каждая находка ссылается на строки обеих сторон.",
-  "- **REQ-012** Отчёт пишется на русском языке.",
-  "- **REQ-013** Находки нумеруются по порядку.",
-  "",
-  "## Ограничения",
-  "",
-  "- Отчёт не отправляется по почте.",
-  "- Отчёт не удаляется сам.",
-  "",
-].join("\n");
-const DEMO_SPEC = [
-  "# Отчёт о несоответствиях",
-  "",
-  "Отчёт сохраняется в `docs/mismatches/` двумя файлами.",
-  "",
-  "Отчёт пишется на английском, чтобы его читали все команды.",
-  "",
-  "Каждый пункт хранит пути и строки мест.",
-  "",
-  "Отчёт рассылается по почте после каждой сверки.",
-  "",
-].join("\n");
-const DEMO_CODE = [
-  "use std::fs;",
-  "",
-  "pub const REPORTS_DIR: &str = \"docs/mismatches\";",
-  "",
-  "/// Writes both files of a report.",
-  "pub(crate) fn save(root: &Path, report: &MismatchReport) -> io::Result<String> {",
-  "    let json = serde_json::to_string_pretty(report)?;",
-  "    write_pair(root, &json)",
-  "}",
-  "",
-].join("\n");
 
 const DEMO_REQUEST_PATH = "docs/client/features/F-002-regular-guest-discount.md";
 const DEMO_REQUEST = [
@@ -198,53 +160,97 @@ function demoProblems(path: string, text: string): FileProblems {
   return { text, problems: [], notes: [] };
 }
 
-/** A comparison of three findings over a client file, a spec and a code file, for checking the view by eye. */
-function demoComparison(path: string): ReportComparison {
-  const files = [
-    { path: "docs/client/project.md", page: null, text: DEMO_CLIENT },
-    { path: "docs/specs/report.md", page: null, text: DEMO_SPEC },
-    { path: "crates/livingdocs-core/src/report_files.rs", page: null, text: DEMO_CODE },
+/** The word standing on a mismatch in a chat: the last one, the same mismatch told by its words. */
+function demoVerdict(remarks: Remark[], { text }: Mismatch): Verdict | undefined {
+  return remarks.filter((remark) => remark.decision?.mismatch.text === text).pop()?.decision?.verdict;
+}
+
+function demoSentence({ mismatch, verdict }: Decision): string {
+  const right = { client: "верно у заказчика", tech_docs: "верно в технической документации", code: "верно в коде" };
+  const word = verdict.by === "layer" ? right[verdict.layer] : `должно быть так: ${verdict.text}`;
+  return `Договорённость: ${mismatch.text.replace(/\.$/, "")} — ${word}`;
+}
+
+/** The remarks as the app reads them: each decision a later one stands in for marked, each mismatch with its word. */
+function demoRemarks(remarks: Remark[]): Remark[] {
+  return remarks.map((remark, index) => {
+    const same = (later: Remark) => later.decision?.mismatch.text === remark.decision?.mismatch.text;
+    return {
+      ...remark,
+      ...(remark.decision && remarks.slice(index + 1).some(same) ? { replaced: true } : {}),
+      ...(remark.mismatches
+        ? { mismatches: remark.mismatches.map(({ mismatch }) => ({ mismatch, verdict: demoVerdict(remarks, mismatch) })) }
+        : {}),
+    };
+  });
+}
+
+/** The report of the coffee shop, its eight items gathered into four mismatches as the app gathers them. */
+function demoComparison(path: string, remarks: Remark[] = []): ReportComparison {
+  const packages = { client: "Документация заказчика", tech_docs: "Обзор проекта", code: "Код: src" } as const;
+  const at = (layer: Place["layer"], file: string, line: number, cited_text: string): Place => ({
+    layer,
+    package: packages[layer],
+    path: file,
+    line_from: line,
+    line_to: line,
+    cited_text,
+    footnotes: [1],
+  });
+  const payment = "docs/client/features/F-003-payment.md";
+  const cash = 'export type Payment = { orderId: number; method: "cash"; amount: number; change: number };';
+  const mismatches: Mismatch[] = [
+    {
+      kind: "contradiction",
+      text: "Заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.",
+      places: [
+        at("client", DEMO_REQUEST_PATH, 20, "Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа"),
+        at("client", DEMO_REQUEST_PATH, 21, "Постоянный гость получает скидку 10% на весь заказ"),
+        at("tech_docs", "docs/architecture.md", 16, "Постоянный гость получает скидку 5% на весь заказ."),
+        at("code", DEMO_DISCOUNT_PATH, 3, "const REGULAR_AFTER_ORDERS = 3;"),
+        at("code", DEMO_DISCOUNT_PATH, 4, "const REGULAR_DISCOUNT = 0.15;"),
+      ],
+      silent: [],
+    },
+    {
+      kind: "unimplemented",
+      text: "Оплаты картой через терминал в коде нет: оплата принимается только наличными.",
+      places: [
+        at("client", payment, 21, "Оплата картой через терминал у стойки"),
+        at("tech_docs", "docs/architecture.md", 17, "Оплата принимается наличными и картой."),
+        at("code", "src/payment.ts", 5, cash),
+      ],
+      silent: [],
+    },
+    {
+      kind: "out_of_scope",
+      text: "Заказчик вынес доставку за рамки, а в коде есть доставка с платой за километры.",
+      places: [
+        at("client", "docs/client/project.md", 24, "У кофейни нет курьеров, гости забирают заказ сами"),
+        at("code", "src/delivery.ts", 9, "export function deliver(order: Order, address: string, distanceKm: number): Delivery {"),
+      ],
+      silent: [],
+    },
+    {
+      kind: "unrequested",
+      text: "В коде есть чаевые бариста, о которых заказчик не просил.",
+      places: [
+        at("code", "src/tips.ts", 3, "export function withTip(total: number, percent: number): number {"),
+        at("tech_docs", "docs/architecture.md", 12, "| `payment` | Оплата заказа |"),
+      ],
+      silent: ["client"],
+    },
   ];
-  const packages = { client: "Документация заказчика", tech_docs: "Спеки и тикеты", code: "Код: crates" } as const;
-  const at = (file: number, cited: string, moved: [number, number] | null = null): [Place, PlaceNow] => {
-    const text = files[file].text;
-    const from = text.indexOf(cited);
-    const line = text.slice(0, from).split("\n").length;
-    const layer = (["client", "tech_docs", "code"] as const)[file];
-    return [
-      { layer, package: packages[layer], path: files[file].path, line_from: moved?.[0] ?? line, line_to: moved?.[1] ?? line, cited_text: cited, footnotes: [1] },
-      { state: "found", file, line_from: line, line_to: line, mark_from: from, mark_to: from + cited.length, moved_from: moved },
-    ];
-  };
-  const language = [at(0, "Отчёт пишется на русском языке"), at(1, "Отчёт пишется на английском")];
-  const mail = [at(1, "Отчёт рассылается по почте после каждой сверки")];
-  const save = [at(1, "Каждый пункт хранит пути и строки мест"), at(2, "pub(crate) fn save", [4, 4])];
   return {
     path,
-    report: {
-      started_at: localRfc3339(new Date(hoursAgo(2))),
-      commit: "1dbd8b8c0ffee00",
-      pairs: [
-        {
-          left: "client",
-          right: "tech_docs",
-          state: "checked",
-          items: [
-            { number: 1, kind: "contradiction", text: "Заказчик просит отчёт на русском [1], а спека пишет его на английском [2].", places: language.map(([place]) => place) },
-            { number: 2, kind: "unrequested", text: "Спека рассылает отчёт по почте [1], а заказчик этого не просил и вынес за рамки.", places: mail.map(([place]) => place) },
-          ],
-        },
-        {
-          left: "tech_docs",
-          right: "code",
-          state: "checked",
-          items: [{ number: 1, kind: "unimplemented", text: "Спека требует пути и строки мест [1], а код сохраняет отчёт без них [2].", places: save.map(([place]) => place) }],
-        },
-        { left: "client", right: "code", state: "not_checked", missing: "code" },
-      ],
-    },
-    files,
-    places_now: [[language.map(([, now]) => now), mail.map(([, now]) => now)], [save.map(([, now]) => now)], []],
+    report: { started_at: localRfc3339(new Date(hoursAgo(2))), commit: "1dbd8b8c0ffee00", pairs: [] },
+    files: [],
+    places_now: [],
+    mismatches: mismatches.map((mismatch) => ({
+      mismatch,
+      verdict: demoVerdict(remarks, mismatch) ?? null,
+      places_now: mismatch.places.map(({ line_from, line_to }) => ({ state: "found", file: 0, line_from, line_to, mark_from: 0, mark_to: 1, moved_from: null })),
+    })),
   };
 }
 
@@ -518,6 +524,19 @@ const DECISION_DEMO = [
   "```bash\n# установка\nnpm ci\nnpm run tauri build\n```",
   "| Вариант | Скорость | Риск |\n|---|---|---|\n| Rust | высокая | `unsafe` |\n| Node | средняя | память |",
   "> Решение принято голосованием команды.",
+].join("\n\n");
+
+const DEMO_SUMMARY = [
+  "# Сводка проекта",
+  "- Составлена: 2026-12-23 08:37 +02:00",
+  "## Что просили",
+  "- Скидку 10% постоянным гостям с шестого заказа.\n- Доставку заказчик вынес за рамки.",
+  "## Что сделано",
+  "- Код считает скидку и принимает наличные.",
+  "## Что расходится",
+  "- Скидка: 10%, 5% и 15%.\n- Оплаты картой в коде нет.",
+  "## Что дальше",
+  "1. Согласовать скидку. 10%, 5% или 15%: слои говорят разное.\n2. Добавить оплату картой. Её ждут и заказчик, и архитектура, а в коде её нет.",
 ].join("\n\n");
 
 /** The files the browser mode has a real text for. */
@@ -940,6 +959,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
+    open_place: ({ place }) => openFile((place as Place).path),
     chats: ({ root, text, archived }) =>
       chatsOf(root)
         .filter((chat) => chat.archived === archived && matches(chat, String(text)))
@@ -969,19 +989,25 @@ export function installBrowserBackend(params: URLSearchParams) {
       throw { kind: "refused", message: "Запись чатов не повреждена: начинать заново нечего" };
     },
     changed_files: () => CHANGED_FILES,
-    discussion: ({ root, chat }) => ({ remarks: chatOf(root, chat).remarks }),
-    ask_in_discussion: async ({ root, chat, question }) => {
+    discussion: ({ root, chat }) => ({ remarks: demoRemarks(chatOf(root, chat).remarks) }),
+    keep_decisions: ({ root, chat, decisions }) => {
+      keep(root, chat, ...(decisions as Decision[]).map((decision): Remark => ({ kind: "decision", text: demoSentence(decision), citations: [], at: now(), decision })));
+      return null;
+    },
+    ask_in_discussion: async ({ root, chat, question, attached }) => {
       await pause(800);
-      const answer: ChatAnswer = { ...demoAnswer(), ...(failing ? { knowledge_may_be_stale: true } : {}) };
+      const about = /скидк|оплат|доставк|расход/i.test(String(question));
+      const mismatches = about ? demoComparison("", chatOf(root, chat).remarks).mismatches.map(({ mismatch, verdict }) => ({ mismatch, ...(verdict ? { verdict } : {}) })) : [];
+      const answer: ChatAnswer = { ...demoAnswer(), mismatches, ...(failing ? { knowledge_may_be_stale: true } : {}) };
       keep(
         root,
         chat,
-        { kind: "question", text: String(question), citations: [], at: now() },
-        { kind: "answer", text: answer.answer, citations: answer.citations, at: now(), sources: answer.sources },
+        { kind: "question", text: String(question), citations: [], at: now(), attached: attached as Attachment[] },
+        { kind: "answer", text: answer.answer, citations: answer.citations, at: now(), sources: answer.sources, mismatches },
       );
       return answer;
     },
-    summarize_project: async ({ root, chat }) => {
+    summarize_project: async ({ root }) => {
       begin(root, "summary");
       await tracked(root, "summary", async () => {
         try {
@@ -993,10 +1019,9 @@ export function installBrowserBackend(params: URLSearchParams) {
           discussionSteps.delete(String(root));
         }
       });
-      const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
+      const answer: ChatAnswer = { answer: DEMO_SUMMARY, citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
-      keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
-      made(root, { kind: "summary", path, chat: String(chat), deletable: true, size: MADE_SIZE.summary });
+      made(root, { kind: "summary", path, chat: null, deletable: true, size: MADE_SIZE.summary });
       return { answer, warnings: [], path };
     },
     draft_document: async ({ root, chat, path }): Promise<DocumentDraft> => {
@@ -1035,7 +1060,6 @@ export function installBrowserBackend(params: URLSearchParams) {
       keep(root, chat, { kind: "edits", text: summary, citations: [], at: now() });
       return { edits, counts, summary, warnings: [] };
     },
-    latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),
     analyze: async (): Promise<SavedReport> => {
       await pause(1200);
@@ -1130,11 +1154,12 @@ export function installBrowserBackend(params: URLSearchParams) {
       path: String(path),
       kind: kind === "report" ? "report" : "docs",
       page: null,
-      before: `# ${String(path)}\n\nДемонстрационный файл браузерного режима.\n`,
+      before: kind === "summary" ? DEMO_SUMMARY : `# ${String(path)}\n\nДемонстрационный файл браузерного режима.\n`,
       marked: null,
       after: "",
     }),
-    compare_report: ({ path }): ReportComparison => demoComparison(String(path)),
+    compare_report: ({ root, path, chat }): ReportComparison =>
+      demoComparison(String(path), chat === null ? [] : chatOf(root, chat).remarks),
     "plugin:dialog|open": () => OTHER_ROOT,
   };
 

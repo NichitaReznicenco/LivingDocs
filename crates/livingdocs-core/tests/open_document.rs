@@ -3,7 +3,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{pdf_fixture, write};
-use livingdocs_core::document::{ViewKind, open_citation, open_file};
+use livingdocs_core::analysis::{Layer, Place};
+use livingdocs_core::document::{ViewKind, open_citation, open_file, open_place};
 use livingdocs_core::report_files::open_report_citation;
 use livingdocs_core::sync::SyncError;
 
@@ -328,6 +329,56 @@ fn file_outside_the_notebook_is_refused() {
             "{path}: {result:?}"
         );
     }
+}
+
+fn code_place(path: &str, line: usize, cited_text: &str) -> Place {
+    Place {
+        layer: Layer::Code,
+        package: "Код: прежний пакет".into(),
+        path: path.into(),
+        line_from: line,
+        line_to: line,
+        page: None,
+        cited_text: cited_text.into(),
+        footnotes: Vec::new(),
+    }
+}
+
+#[test]
+fn a_place_opens_the_file_it_names_though_an_earlier_one_holds_the_quote_too() {
+    let (_dir, root) = project();
+    write(&root, "src/zeta.ts", "// zeta\nreturn 1;\n");
+
+    let view = open_place(&root, &code_place("src/zeta.ts", 2, "return 1;")).unwrap();
+
+    assert_eq!(view.path, "src/zeta.ts");
+    assert_eq!(view.kind, ViewKind::Code);
+    assert_eq!(view.before, "// zeta\n");
+    assert_eq!(view.marked.as_deref(), Some("return 1"));
+}
+
+#[test]
+fn a_place_whose_quote_is_gone_opens_its_own_file_unmarked() {
+    let (_dir, root) = project();
+    write(&root, "src/zeta.ts", "// zeta\nreturn 2;\n");
+
+    let view = open_place(&root, &code_place("src/zeta.ts", 2, "return 1;")).unwrap();
+
+    assert_eq!(view.path, "src/zeta.ts");
+    assert_eq!(view.before, "// zeta\nreturn 2;\n");
+    assert_eq!(view.marked, None);
+}
+
+#[test]
+fn a_place_in_a_file_the_notebook_does_not_get_is_refused() {
+    let (_dir, root) = project();
+
+    let result = open_place(&root, &code_place(".env", 1, "TOKEN=1"));
+
+    assert!(
+        matches!(result, Err(SyncError::NotInNotebook(_))),
+        "{result:?}"
+    );
 }
 
 const REPORT: &str = "docs/mismatches/2026-11-08-0346.md";

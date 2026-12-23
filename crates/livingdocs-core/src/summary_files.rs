@@ -64,7 +64,7 @@ fn claim_name(dir: &Path, base: &str) -> io::Result<String> {
 }
 
 /// The summary as people read it without the app: when it was asked, then the notebook's text
-/// without its footnotes, which lead to quotes kept only in the chat.
+/// without its footnotes, whose quotes are kept nowhere.
 fn markdown(answer: &str, at: DateTime<FixedOffset>) -> String {
     let mut out = format!("{TITLE}\n\n");
     let _ = writeln!(out, "{ASKED_PREFIX}{}", at.format(ASKED_FORMAT));

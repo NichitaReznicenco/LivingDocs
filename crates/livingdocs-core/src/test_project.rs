@@ -155,6 +155,7 @@ pub static PREPARED_ANSWERS: PreparedAnswers = PreparedAnswers {
     summary: &[
         PreparedSection {
             heading: "Что просили",
+            numbered: false,
             points: &[
                 point(
                     "Заказчик просит скидку 10% постоянным гостям с шестого заказа и оплату наличными и картой.",
@@ -165,6 +166,7 @@ pub static PREPARED_ANSWERS: PreparedAnswers = PreparedAnswers {
         },
         PreparedSection {
             heading: "Что сделано",
+            numbered: false,
             points: &[point(
                 "Код считает скидку постоянному гостю и принимает оплату наличными со сдачей.",
                 &[CODE_DISCOUNT, CODE_CASH_ONLY],
@@ -172,6 +174,7 @@ pub static PREPARED_ANSWERS: PreparedAnswers = PreparedAnswers {
         },
         PreparedSection {
             heading: "Что расходится",
+            numbered: false,
             points: &[
                 point(
                     "Последняя сверка нашла расхождения между всеми тремя слоями.",
@@ -193,10 +196,21 @@ pub static PREPARED_ANSWERS: PreparedAnswers = PreparedAnswers {
         },
         PreparedSection {
             heading: "Что дальше",
-            points: &[point(
-                "Сначала согласовать скидку и привести к ней архитектуру и код, затем добавить оплату картой; доставку и чаевые — убрать или вынести на решение заказчика.",
-                &[],
-            )],
+            numbered: true,
+            points: &[
+                point(
+                    "Согласовать скидку. 10%, 5% или 15%: слои говорят разное. Потом привести к решению архитектуру и код.",
+                    &[],
+                ),
+                point(
+                    "Добавить оплату картой. Её ждут и заказчик, и архитектура, а в коде её нет.",
+                    &[],
+                ),
+                point(
+                    "Решить про доставку и чаевые. Убрать их из кода или вынести на решение заказчика.",
+                    &[],
+                ),
+            ],
         },
     ],
     summary_without_report: NO_ANALYSIS_YET,
@@ -268,6 +282,7 @@ pub static PREPARED_EDITS: &[PreparedEdit] = &[
 const NO_ANALYSIS_YET: &[PreparedSection] = &[
     PreparedSection {
         heading: "Что расходится",
+        numbered: false,
         points: &[point(
             "Сверки ещё не было: отчёта о несоответствиях нет. Нажмите «Сверка», чтобы найти, где документация заказчика, техническая документация и код говорят разное.",
             &[],
@@ -275,8 +290,9 @@ const NO_ANALYSIS_YET: &[PreparedSection] = &[
     },
     PreparedSection {
         heading: "Что дальше",
+        numbered: true,
         points: &[point(
-            "Первым делом запустить «Сверка»: по её отчёту станет видно, что согласовать и доделать в первую очередь.",
+            "Запустить «Сверка». По её отчёту станет видно, что согласовать и доделать в первую очередь.",
             &[],
         )],
     },

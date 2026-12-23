@@ -1,0 +1,289 @@
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{built_at, write};
+use livingdocs_core::analysis::{Layer, MismatchKind, MismatchReport, analyze_project};
+use livingdocs_core::fake_provider::FakeProvider;
+use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::mismatches::{Mismatch, mismatches_of};
+use livingdocs_core::report_comparison::{PlaceNow, compare_report};
+use livingdocs_core::test_project;
+use serde_json::{Value, json};
+
+/// The coffee shop with its analysis made: eight items over three pairs of layers.
+fn coffee_shop() -> (tempfile::TempDir, PathBuf, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("test-project");
+    test_project::unpack(&root).unwrap();
+    let saved = analyze_project(
+        &root,
+        &FakeProvider::with_prepared(&test_project::PREPARED_ANSWERS),
+        &FileManifestStore::new(dir.path().join("manifests")),
+        built_at(),
+        &mut |_| {},
+    )
+    .unwrap();
+    (dir, root, saved.path)
+}
+
+fn gathered(root: &Path, path: &str) -> Vec<Mismatch> {
+    compare_report(root, path)
+        .unwrap()
+        .mismatches
+        .into_iter()
+        .map(|compared| compared.mismatch)
+        .collect()
+}
+
+fn quotes(mismatch: &Mismatch, layer: Layer) -> Vec<&str> {
+    mismatch
+        .places
+        .iter()
+        .filter(|place| place.layer == layer)
+        .map(|place| place.cited_text.as_str())
+        .collect()
+}
+
+#[test]
+fn the_eight_items_of_the_coffee_shop_are_four_mismatches_each_with_all_its_layers() {
+    let (_dir, root, path) = coffee_shop();
+
+    let mismatches = gathered(&root, &path);
+
+    let told: Vec<(Option<MismatchKind>, &str, &[Layer])> = mismatches
+        .iter()
+        .map(|mismatch| {
+            (
+                mismatch.kind,
+                mismatch.text.as_str(),
+                mismatch.silent.as_slice(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                Some(MismatchKind::Contradiction),
+                "Заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.",
+                &[][..],
+            ),
+            (
+                Some(MismatchKind::Unimplemented),
+                "Оплаты картой через терминал в коде нет: оплата принимается только наличными.",
+                &[][..],
+            ),
+            (
+                Some(MismatchKind::OutOfScope),
+                "Заказчик вынес доставку за рамки, а в коде есть доставка с платой за километры.",
+                &[][..],
+            ),
+            (
+                Some(MismatchKind::Unrequested),
+                "Модуля чаевых нет среди модулей архитектуры, а в коде он есть.",
+                &[Layer::Client][..],
+            ),
+        ]
+    );
+    let discount = &mismatches[0];
+    assert_eq!(
+        quotes(discount, Layer::Client),
+        [
+            "Постоянный гость получает скидку 10% на весь заказ",
+            "Постоянный гость — тот, у кого уже было пять заказов; скидка действует с шестого заказа",
+        ]
+    );
+    assert_eq!(
+        quotes(discount, Layer::TechDocs),
+        ["Постоянный гость получает скидку 5% на весь заказ."]
+    );
+    assert_eq!(
+        quotes(discount, Layer::Code),
+        [
+            "const REGULAR_AFTER_ORDERS = 3;",
+            "const REGULAR_DISCOUNT = 0.15;"
+        ]
+    );
+}
+
+#[test]
+fn every_place_of_a_mismatch_tells_where_it_stands_now() {
+    let (_dir, root, path) = coffee_shop();
+    write(
+        &root,
+        "docs/architecture.md",
+        "# Архитектура\n\nСкидок больше нет.\n",
+    );
+
+    let compared = compare_report(&root, &path).unwrap();
+
+    let discount = &compared.mismatches[0];
+    assert_eq!(discount.places_now.len(), discount.mismatch.places.len());
+    for (place, now) in discount.mismatch.places.iter().zip(&discount.places_now) {
+        match place.layer {
+            Layer::TechDocs => assert_eq!(*now, PlaceNow::Changed),
+            _ => assert!(matches!(now, PlaceNow::Found { .. }), "{place:?}: {now:?}"),
+        }
+    }
+}
+
+fn place(layer: &str, path: &str, line: usize, cited: &str) -> Value {
+    json!({ "layer": layer, "package": "П", "path": path, "line_from": line, "line_to": line, "cited_text": cited })
+}
+
+fn page(path: &str, page: u32, cited: &str) -> Value {
+    let mut place = place("client", path, 1, cited);
+    place["page"] = json!(page);
+    place
+}
+
+fn item(number: u32, kind: Option<&str>, text: &str, places: Vec<Value>) -> Value {
+    json!({ "number": number, "kind": kind, "text": text, "places": places })
+}
+
+/// A report as an earlier version saved it, read from its JSON.
+fn report(pairs: Value) -> MismatchReport {
+    serde_json::from_value(json!({
+        "started_at": "2026-11-08T03:46:00+02:00", "commit": null, "pairs": pairs
+    }))
+    .unwrap()
+}
+
+fn client_and_code(items: Vec<Value>) -> MismatchReport {
+    report(json!([{ "left": "client", "right": "code", "state": "checked", "items": items }]))
+}
+
+fn texts(report: &MismatchReport) -> Vec<String> {
+    mismatches_of(report)
+        .into_iter()
+        .map(|mismatch| mismatch.text)
+        .collect()
+}
+
+#[test]
+fn items_joined_only_through_a_third_one_are_one_mismatch_in_the_place_of_the_first() {
+    let report = client_and_code(vec![
+        item(
+            1,
+            Some("contradiction"),
+            "Первый.",
+            vec![place("client", "a.md", 1, "один")],
+        ),
+        item(
+            2,
+            Some("unrequested"),
+            "Другой.",
+            vec![place("code", "z.rs", 9, "иное")],
+        ),
+        item(
+            3,
+            Some("contradiction"),
+            "Второй.",
+            vec![place("code", "b.rs", 2, "два")],
+        ),
+        item(
+            4,
+            Some("contradiction"),
+            "Связка.",
+            vec![
+                place("client", "a.md", 1, "один"),
+                place("code", "b.rs", 2, "два"),
+            ],
+        ),
+    ]);
+
+    let mismatches = mismatches_of(&report);
+
+    assert_eq!(texts(&report), ["Связка.", "Другой."]);
+    assert_eq!(mismatches[0].places.len(), 2, "{mismatches:?}");
+}
+
+#[test]
+fn the_first_of_items_with_as_many_lines_words_the_mismatch() {
+    let shared = place("client", "a.md", 1, "один");
+    let report = client_and_code(vec![
+        item(
+            1,
+            Some("contradiction"),
+            "**Слои говорят разное:** первый [1].",
+            vec![shared.clone()],
+        ),
+        item(2, Some("contradiction"), "Второй.", vec![shared]),
+    ]);
+
+    assert_eq!(texts(&report), ["Первый."]);
+}
+
+#[test]
+fn different_kinds_on_one_line_and_unknown_kinds_stay_apart() {
+    let shared = || vec![place("client", "a.md", 1, "один")];
+    let report = client_and_code(vec![
+        item(1, Some("contradiction"), "Разное.", shared()),
+        item(2, Some("unimplemented"), "Нет в коде.", shared()),
+        item(3, None, "Странность.", shared()),
+        item(4, None, "Ещё странность.", shared()),
+    ]);
+
+    assert_eq!(
+        texts(&report),
+        ["Разное.", "Нет в коде.", "Странность.", "Ещё странность."]
+    );
+}
+
+#[test]
+fn the_same_words_are_one_line_only_in_one_file_and_on_one_page_of_a_pdf() {
+    let on = |number, places| item(number, Some("contradiction"), "Язык.", vec![places]);
+    let apart = client_and_code(vec![
+        on(1, page("brief.pdf", 1, "на русском")),
+        on(2, page("brief.pdf", 2, "на русском")),
+        on(3, page("other.pdf", 1, "на русском")),
+    ]);
+    let together = client_and_code(vec![
+        on(1, page("brief.pdf", 2, "на русском")),
+        on(2, page("brief.pdf", 2, "на русском")),
+    ]);
+
+    assert_eq!(mismatches_of(&apart).len(), 3);
+    assert_eq!(mismatches_of(&together).len(), 1);
+}
+
+#[test]
+fn a_mismatch_without_exact_lines_names_no_silent_layer() {
+    let report = client_and_code(vec![item(1, Some("contradiction"), "Где-то.", vec![])]);
+
+    assert_eq!(mismatches_of(&report)[0].silent, []);
+}
+
+#[test]
+fn a_mismatch_is_the_same_in_a_later_report_by_its_kind_and_a_line_of_it() {
+    let first = client_and_code(vec![item(
+        1,
+        Some("contradiction"),
+        "Скидка.",
+        vec![
+            place("client", "a.md", 1, "10%"),
+            place("code", "b.rs", 2, "0.15"),
+        ],
+    )]);
+    let later = client_and_code(vec![
+        item(
+            1,
+            Some("contradiction"),
+            "Скидка иначе.",
+            vec![place("client", "a.md", 7, "10%")],
+        ),
+        item(
+            2,
+            Some("unimplemented"),
+            "Нет скидки.",
+            vec![place("client", "a.md", 7, "10%")],
+        ),
+    ]);
+
+    let decided = &mismatches_of(&first)[0];
+    let found = mismatches_of(&later);
+
+    assert!(decided.is_same(&found[0]));
+    assert!(!decided.is_same(&found[1]));
+}

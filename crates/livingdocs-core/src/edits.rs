@@ -297,14 +297,8 @@ pub fn write_accepted(
     discussions.keep(
         &key,
         vec![Remark {
-            kind: RemarkKind::Edits,
-            text: summary.clone(),
-            citations: Vec::new(),
-            at: at.to_rfc3339(),
             rejected,
-            sources: Vec::new(),
-            file: None,
-            file_deleted: false,
+            ..Remark::new(RemarkKind::Edits, summary.clone(), at.to_rfc3339())
         }],
     )?;
     Ok(EditsWritten {
@@ -673,11 +667,12 @@ fn layers(packages: &[PackageFiles]) -> BTreeMap<String, Layer> {
         .collect()
 }
 
-/// The remarks numbered in order, an outcome of edits with the edits rejected then, every
-/// secret-looking line cut out, then the task and the files edits may change.
+/// The remarks numbered in order, a decision replaced since left out with its number, an outcome of
+/// edits with the edits rejected then, every secret-looking line cut out, then the task and the files edits may change.
 fn edit_request(discussion: &Discussion, editable: &BTreeSet<String>) -> String {
     let remarks = (1..)
         .zip(&discussion.remarks)
+        .filter(|(_, remark)| !remark.replaced)
         .map(|(number, remark)| format!("[{number}] {}", redact(&request_line(remark))))
         .collect::<Vec<_>>()
         .join("\n\n");
