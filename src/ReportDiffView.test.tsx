@@ -1,9 +1,10 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { DocumentView, Mismatch, PairReport, Place, PlaceNow, ReportComparison } from "./api";
-import { ReportDiffView } from "./ReportDiffView";
+import type { Decision, DocumentView, Mismatch, PairReport, Place, PlaceNow, ReportComparison, Verdict } from "./api";
+import { Picks, ReportDiffView } from "./ReportDiffView";
 import { callsOf, Handlers, mockWindow } from "./test-backend";
 
 const ROOT = "D:\\LivingDocs";
@@ -43,6 +44,7 @@ const DISCOUNT: Mismatch = {
   text: "Заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.",
   places: [
     place("client", CLIENT, 21, "Постоянный гость получает скидку 10% на весь заказ"),
+    place("client", CLIENT, 20, "Постоянный гость — тот, у кого уже было пять заказов"),
     place("code", CODE, 3, "const REGULAR_AFTER_ORDERS = 3;"),
     place("code", CODE, 4, "const REGULAR_DISCOUNT = 0.15;"),
     place("tech_docs", DOCS, 16, "Постоянный гость получает скидку 5% на весь заказ."),
@@ -67,8 +69,8 @@ const COMPARISON: ReportComparison = {
   files: [],
   places_now: [],
   mismatches: [
-    { mismatch: DISCOUNT, places_now: [at(21), at(3), at(4), at(16)] },
-    { mismatch: TIPS, places_now: [at(3)] },
+    { mismatch: DISCOUNT, places_now: [at(21), at(20), at(3), at(4), at(16)], verdict: null },
+    { mismatch: TIPS, places_now: [at(3)], verdict: null },
   ],
 };
 
@@ -78,7 +80,19 @@ async function openWindow(comparison: ReportComparison = COMPARISON, props: Prop
   const calls = mockWindow({ compare_report: () => comparison, ...handlers });
   const user = userEvent.setup();
   render(
-    <ReportDiffView root={ROOT} path={REPORT} when="сегодня 08:37" onClose={() => {}} onDiscuss={() => {}} onFailed={() => {}} {...props} />,
+    <ReportDiffView
+      root={ROOT}
+      path={REPORT}
+      when="сегодня 08:37"
+      chat="1"
+      picks={{}}
+      onPick={() => {}}
+      onSend={() => Promise.resolve()}
+      onClose={() => {}}
+      onDiscuss={() => {}}
+      onFailed={() => {}}
+      {...props}
+    />,
   );
   const view = await screen.findByRole("dialog", { name: "Сверка" });
   await waitFor(() => expect(within(view).queryByText("Открываю…")).not.toBeInTheDocument());
@@ -96,11 +110,19 @@ describe("«Сверка»", () => {
     expect(within(view).getByText("сегодня 08:37, 2 несоответствия")).toHaveAttribute("title", "коммит abc1234");
     expect(within(view).getAllByRole("article")).toHaveLength(2);
     const discount = mismatchOf(view, DISCOUNT);
-    expect(within(discount).getByText("Слои говорят разное")).toBeInTheDocument();
+    expect(within(discount).getByText("Слои говорят разное. Кто прав?")).toBeInTheDocument();
     expect(layers(discount)).toEqual(["документация заказчика", "техническая документация", "код"]);
     const code = within(discount).getByRole("region", { name: "код" });
     expect(within(code).getAllByText("discount.ts")).toHaveLength(1);
     expect(within(code).getByRole("button", { name: `${CODE}:4 — открыть` })).toHaveTextContent("const REGULAR_DISCOUNT = 0.15;");
+  });
+
+  it("quotes a file's lines from top to bottom, whatever order the analysis found them in", async () => {
+    const { view } = await openWindow();
+
+    const client = within(mismatchOf(view, DISCOUNT)).getByRole("region", { name: "документация заказчика" });
+    const lines = within(client).getAllByRole("button", { name: /— открыть$/ });
+    expect(lines.map((line) => line.querySelector(".problem-number")!.textContent)).toEqual(["20", "21"]);
   });
 
   it("says a layer that keeps silent says nothing of it (С8)", async () => {
@@ -115,7 +137,7 @@ describe("«Сверка»", () => {
     const onClose = vi.fn();
     const file: DocumentView = { path: CODE, kind: "code", page: null, before: "", marked: "const REGULAR_AFTER_ORDERS = 3;", after: "\n" };
     const { user, view, calls } = await openWindow(COMPARISON, { onClose }, {
-      open_citation: () => file,
+      open_place: () => file,
       file_problems: () => ({ text: "", problems: [], notes: [] }),
     });
     const code = within(mismatchOf(view, DISCOUNT)).getByRole("region", { name: "код" });
@@ -124,9 +146,7 @@ describe("«Сверка»", () => {
 
     const opened = await screen.findByRole("dialog", { name: CODE });
     await waitFor(() => expect(opened.querySelector("mark")).toHaveTextContent("const REGULAR_AFTER_ORDERS = 3;"));
-    expect(callsOf(calls, "open_citation")).toEqual([
-      { root: ROOT, package: "Код: src", citedText: "const REGULAR_AFTER_ORDERS = 3;" },
-    ]);
+    expect(callsOf(calls, "open_place")).toEqual([{ root: ROOT, place: DISCOUNT.places[2] }]);
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: CODE })).not.toBeInTheDocument();
@@ -136,7 +156,7 @@ describe("«Сверка»", () => {
 
     await user.click(within(code).getByRole("button", { name: `${CODE}:4 — открыть` }));
     await screen.findByRole("dialog", { name: CODE });
-    expect(callsOf(calls, "open_citation")[1]).toMatchObject({ citedText: "const REGULAR_DISCOUNT = 0.15;" });
+    expect(callsOf(calls, "open_place")[1]).toEqual({ root: ROOT, place: DISCOUNT.places[3] });
   });
 
   it("numbers a line as its file reads now, a PDF by its page, and says why a quote is not there any more", async () => {
@@ -151,11 +171,12 @@ describe("«Сверка»", () => {
         {
           mismatch: { kind: null, text: "Язык отчёта разный.", places: [pdf, moved, gone, hidden, changed], silent: [] },
           places_now: [at(3), at(11), { state: "gone" }, { state: "not_sent" }, { state: "changed" }],
+          verdict: null,
         },
       ],
     });
 
-    expect(within(view).getByText("Несоответствие")).toBeInTheDocument();
+    expect(within(view).getByText("Несоответствие. Кто прав?")).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: "docs/client/brief.pdf, стр. 2 — открыть" })).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: `${DOCS}:11 — открыть` })).toBeInTheDocument();
     const code = within(view).getByRole("region", { name: "код" });
@@ -167,7 +188,7 @@ describe("«Сверка»", () => {
   it("tells a mismatch without exact lines", async () => {
     const { view } = await openWindow({
       ...COMPARISON,
-      mismatches: [{ mismatch: { kind: null, text: "Где-то расходится.", places: [], silent: [] }, places_now: [] }],
+      mismatches: [{ mismatch: { kind: null, text: "Где-то расходится.", places: [], silent: [] }, places_now: [], verdict: null }],
     });
 
     expect(mismatchOf(view, { kind: null, text: "Где-то расходится.", places: [], silent: [] })).toHaveTextContent("без точных строк");
@@ -197,5 +218,115 @@ describe("«Сверка»", () => {
     expect(
       within(view).getByText("«Документация заказчика»: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен"),
     ).toBeInTheDocument();
+  });
+
+  describe("«Кто прав?»", () => {
+    const CLIENT_RIGHT: Verdict = { by: "layer", layer: "client" };
+    const right = (article: HTMLElement, layer: string) => within(article).getByRole("radio", { name: `Верно: ${layer}` });
+
+    /** The window with its picks kept as the feed keeps them. */
+    function Kept({ onSend, start = {}, chat = "1" }: { onSend: (decisions: Decision[]) => Promise<void>; start?: Picks; chat?: string | null }) {
+      const [picks, setPicks] = useState<Picks>(start);
+      return (
+        <ReportDiffView
+          root={ROOT}
+          path={REPORT}
+          when="сегодня 08:37"
+          chat={chat}
+          picks={picks}
+          onPick={(index, verdict) => setPicks((now) => ({ ...now, [index]: verdict }))}
+          onSend={onSend}
+          onClose={() => {}}
+          onDiscuss={() => {}}
+          onFailed={() => {}}
+        />
+      );
+    }
+
+    async function openKept(props: Partial<Parameters<typeof Kept>[0]> = {}, comparison = COMPARISON) {
+      const calls = mockWindow({ compare_report: () => comparison });
+      const onSend = props.onSend ?? vi.fn(() => Promise.resolve());
+      const user = userEvent.setup();
+      render(<Kept onSend={onSend} {...props} />);
+      const view = await screen.findByRole("dialog", { name: "Сверка" });
+      await within(view).findAllByRole("article");
+      const send = within(view).getByRole("button", { name: "Отправить решение в чат" });
+      return { user, view, send, onSend, calls };
+    }
+
+    it("sends each pick with its mismatch, the rest left for later (С3, С7)", async () => {
+      const { user, view, send, onSend, calls } = await openKept();
+      expect(callsOf(calls, "compare_report")).toEqual([{ root: ROOT, path: REPORT, chat: "1" }]);
+      expect(view).toHaveTextContent("Решено 0 из 2. Остальные можно оставить на потом.");
+      expect(send).toBeDisabled();
+
+      await user.click(right(mismatchOf(view, DISCOUNT), "документация заказчика"));
+
+      expect(right(mismatchOf(view, DISCOUNT), "документация заказчика")).toBeChecked();
+      expect(mismatchOf(view, DISCOUNT)).toHaveTextContent("Не отправлено: верно у заказчика");
+      expect(view).toHaveTextContent("Решено 1 из 2.");
+      expect(onSend).not.toHaveBeenCalled();
+      await user.click(send);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: CLIENT_RIGHT }]);
+    });
+
+    it("lets the layer that keeps silent be right (С8)", async () => {
+      const { user, view, send, onSend } = await openKept();
+
+      await user.click(right(mismatchOf(view, TIPS), "документация заказчика"));
+      await user.click(send);
+
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: TIPS, verdict: CLIENT_RIGHT }]);
+    });
+
+    it("takes words of one's own on «Иначе…», and Esc folds their field, not the window (С3а)", async () => {
+      const { user, view, send, onSend } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+
+      await user.click(within(discount).getByRole("button", { name: "Иначе…" }));
+      await user.type(within(discount).getByRole("textbox", { name: "Как должно быть?" }), "Скидка{Escape}");
+      expect(within(discount).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Сверка" })).toBeInTheDocument();
+
+      await user.click(within(discount).getByRole("button", { name: "Иначе…" }));
+      await user.type(within(discount).getByRole("textbox", { name: "Как должно быть?" }), " Скидка 12% {Enter}");
+      expect(discount).toHaveTextContent("Не отправлено: Скидка 12%");
+      await user.click(send);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "own", text: "Скидка 12%" } }]);
+    });
+
+    it("shows what the chat has decided already, and lets it be decided anew (С3б, С3в, С12)", async () => {
+      const [first, ...rest] = COMPARISON.mismatches;
+      const { user, view, send, onSend } = await openKept({}, { ...COMPARISON, mismatches: [{ ...first, verdict: CLIENT_RIGHT }, ...rest] });
+      const discount = mismatchOf(view, DISCOUNT);
+
+      expect(right(discount, "документация заказчика")).toBeChecked();
+      expect(discount).toHaveTextContent("Решено: верно у заказчика");
+      expect(view).toHaveTextContent("Решено 1 из 2.");
+      expect(send).toBeDisabled();
+
+      await user.click(right(discount, "код"));
+      await user.click(send);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "layer", layer: "code" } }]);
+    });
+
+    it("keeps the picks and says why when they could not be sent, and holds sending with no chat open", async () => {
+      const { user, view, send } = await openKept({
+        onSend: () => Promise.reject({ kind: "internal", message: "Запись чатов повреждена" }),
+        start: { 0: CLIENT_RIGHT },
+      });
+
+      await user.click(send);
+
+      expect(await within(view).findByRole("alert")).toHaveTextContent("Запись чатов повреждена");
+      expect(right(mismatchOf(view, DISCOUNT), "документация заказчика")).toBeChecked();
+      expect(send).toBeEnabled();
+    });
+
+    it("has nowhere to send without an open chat", async () => {
+      const { send } = await openKept({ chat: null, start: { 0: CLIENT_RIGHT } });
+
+      expect(send).toBeDisabled();
+    });
   });
 });

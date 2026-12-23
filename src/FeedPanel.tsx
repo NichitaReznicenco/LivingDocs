@@ -1,7 +1,9 @@
 import { KeyboardEvent, MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
+  Attachment,
   CreationStage,
+  Decision,
   cancelCreation,
   FeedFolder,
   FeedItem,
@@ -15,6 +17,7 @@ import {
   generatePodcast,
   generateVideo,
   isCommandError,
+  keepDecisions,
   mediaGenerating,
   mediaSupported,
   projectFeed,
@@ -41,7 +44,7 @@ import { ImageModal } from "./ImageModal";
 import { FailureVerdict, feedVerdict } from "./media";
 import { momentOf, whenOf } from "./moments";
 import { RenameDialog } from "./RenameDialog";
-import { ReportDiffView, ReportVerdict } from "./ReportDiffView";
+import { Picks, ReportDiffView, ReportVerdict } from "./ReportDiffView";
 import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
 import { RunEnd, useProjectRun } from "./useProjectRun";
 import { VideoPlayer } from "./VideoPlayer";
@@ -121,6 +124,7 @@ const KIND_TO_RENAME: Record<FeedKind, string> = {
 
 const NO_ITEMS: FeedItem[] = [];
 const NO_PATHS: string[] = [];
+const NO_PICKS: Picks = {};
 
 const isMedia = (kind: FeedKind): kind is MediaKind => kind === "infographic" || kind === "podcast" || kind === "video";
 
@@ -254,8 +258,10 @@ export function FeedPanel({
   consentMissing = false,
   chatActions = NO_ACTIONS,
   onActions,
-  onRunFailed,
+  onRunTold,
   summaryRequest,
+  chat = null,
+  onDecided,
   onDiscuss,
   onShowFile,
   onDeleted,
@@ -274,12 +280,16 @@ export function FeedPanel({
   consentMissing?: boolean;
   chatActions?: ActionSet;
   onActions?: (set: ActionSet) => void;
-  /** A summary or an analysis failed while the window watched it: the feed may be folded then. */
-  onRunFailed?: () => void;
+  /** A summary or an analysis ended with something to read here, a failure or a warning: the feed may be folded then. */
+  onRunTold?: () => void;
   /** A summary the window asks to show in its panel, by its file; `id` tells a repeated request. */
   summaryRequest?: SummaryRequest;
-  /** Puts a finding of the comparison, quoted, into the open chat's question, unsent. */
-  onDiscuss?: (text: string) => void;
+  /** The chat open beside, which decisions on mismatches go to; null while none is. */
+  chat?: string | null;
+  /** Hears of decisions kept in the open chat, so it is shown and read again. */
+  onDecided?: () => void;
+  /** Attaches a mismatch or a step of a summary to the open chat's question, unsent. */
+  onDiscuss?: (attachment: Attachment) => void;
   onShowFile?: (path: string) => void;
   /** Hears of each thing deleted, so a chat holding a deleted summary can be read again. */
   onDeleted?: (item: FeedItem) => void;
@@ -316,6 +326,8 @@ export function FeedPanel({
   /** Like `failedAt`, for the summary whose file the panel could not read. */
   const [readingFailedAt, setReadingFailedAt] = useState<number | null>(null);
   const [comparing, setComparing] = useState<FeedItem | null>(null);
+  /** Who is right in each report, by its project and file, picked and not sent: kept as long as the window lives. */
+  const [picks, setPicks] = useState<Record<string, Picks>>({});
   /** Like `failedAt`, for the report the comparison could not read. */
   const [comparingFailedAt, setComparingFailedAt] = useState<number | null>(null);
   /**
@@ -329,7 +341,7 @@ export function FeedPanel({
   const busy = run.state === "generating" || run.state === "resumed";
   const ownRun = run.state === "generating" ? run.startedAt : null;
   const reread = () => setRereads((count) => count + 1);
-  const hearRun = { onMade: reread, onFailed: () => onRunFailed?.() };
+  const hearRun = { onMade: reread, onTold: () => onRunTold?.() };
   const summary = useProjectRun("summary", requestedRoot, provider, hearRun);
   const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun);
   const runsHeld =
@@ -574,6 +586,17 @@ export function FeedPanel({
     }
   }
 
+  const picksKey = (path: string) => `${requestedRoot}\u0000${path}`;
+
+  /** Refused, the picks stay for another try; kept, they are the chat's and the window steps aside for it. */
+  async function sendDecisions(path: string, decisions: Decision[]) {
+    if (chat === null) return;
+    await keepDecisions(requestedRoot, chat, decisions);
+    setPicks(({ [picksKey(path)]: _, ...rest }) => rest);
+    setComparing(null);
+    onDecided?.();
+  }
+
   function startRenaming(item: FeedItem) {
     setRenameFailure(null);
     setRenaming(item);
@@ -593,6 +616,7 @@ export function FeedPanel({
       setReading(follow);
       setComparing(follow);
       setPlaying(follow);
+      setPicks(({ [picksKey(item.path)]: moved, ...rest }) => (moved === undefined ? rest : { ...rest, [picksKey(path)]: moved }));
       setRenaming(null);
       onRenamed?.(item, path);
       reread();
@@ -866,6 +890,10 @@ export function FeedPanel({
           path={reading.path}
           when={whenOf(reading.at, now)}
           onClose={() => setReading(null)}
+          onDiscuss={(step) => {
+            setReading(null);
+            onDiscuss?.(step);
+          }}
           onShowFile={() => onShowFile?.(reading.path)}
           onFailed={() => {
             setReadingFailedAt(feedReads);
@@ -879,10 +907,16 @@ export function FeedPanel({
           root={requestedRoot}
           path={comparing.path}
           when={whenOf(comparing.at, now)}
+          chat={chat}
+          picks={picks[picksKey(comparing.path)] ?? NO_PICKS}
+          onPick={(index, verdict) =>
+            setPicks((all) => ({ ...all, [picksKey(comparing.path)]: { ...all[picksKey(comparing.path)], [index]: verdict } }))
+          }
+          onSend={(decisions) => sendDecisions(comparing.path, decisions)}
           onClose={() => setComparing(null)}
-          onDiscuss={(text) => {
+          onDiscuss={(mismatch) => {
             setComparing(null);
-            onDiscuss?.(text);
+            onDiscuss?.(mismatch);
           }}
           onFailed={() => {
             setComparingFailedAt(feedReads);

@@ -156,7 +156,7 @@ fn mismatches(
         for item in items {
             let mut spots = Vec::new();
             for place in item.places.iter().filter(|place| place.path == path) {
-                match found_now(catalog, place) {
+                match catalog.place_now(place) {
                     Some(found) => spots.extend(spot_in(shown, &found)),
                     None if page.is_none() || place.page == page => problems.push(changed(place)),
                     None => {}
@@ -207,12 +207,6 @@ fn mismatch(catalog: &Catalog, path: &str, item: &Item, mut spots: Vec<Spot>) ->
     }
 }
 
-/// Where the place stands now, in whatever package sends its file; `None` when it cannot be told.
-fn found_now(catalog: &Catalog, place: &Place) -> Option<Found> {
-    let package = catalog.package_of(&place.path)?;
-    catalog.find_place(package, place).ok().flatten()
-}
-
 fn changed(place: &Place) -> Problem {
     Problem {
         source: ProblemSource::Analysis,
@@ -229,7 +223,7 @@ fn changed(place: &Place) -> Problem {
 }
 
 fn side(catalog: &Catalog, place: &Place) -> Side {
-    let found = found_now(catalog, place);
+    let found = catalog.place_now(place);
     let (page, line) = match &found {
         Some(found) => (found.page, found.lines().0),
         None => (place.page, place.line_from),

@@ -200,6 +200,10 @@ fn remark(kind: RemarkKind, text: &str, at: &str) -> Remark {
         sources: Vec::new(),
         file: None,
         file_deleted: false,
+        mismatches: Vec::new(),
+        attached: Vec::new(),
+        decision: None,
+        replaced: false,
     }
 }
 

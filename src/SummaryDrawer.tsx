@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { errorMessage, openCreated } from "./api";
+import type { Attachment } from "./api";
 import { ActionIcon } from "./ActionTile";
 import { MarkdownView } from "./markdown";
 import { Told } from "./mismatch";
@@ -16,7 +17,7 @@ const NEXT_TITLE = "Что дальше";
 const MISSING = "Файл сводки не найден";
 
 /** The steps of «Что дальше» first, the other sections folded under them. */
-function Parts({ parts }: { parts: SummaryParts }) {
+function Parts({ parts, onDiscuss }: { parts: SummaryParts; onDiscuss: (step: Attachment) => void }) {
   return (
     <>
       <ol aria-label={NEXT_TITLE} className="summary-steps">
@@ -32,6 +33,14 @@ function Parts({ parts }: { parts: SummaryParts }) {
                 </p>
               )}
               {why !== "" && <MarkdownView text={why} />}
+              <button
+                type="button"
+                className="button-quiet"
+                aria-label={`Обсудить: ${title ?? NEXT_TITLE}`}
+                onClick={() => onDiscuss({ kind: "step", title, text: why })}
+              >
+                Обсудить
+              </button>
             </div>
           </li>
         ))}
@@ -61,6 +70,7 @@ export function SummaryDrawer({
   path,
   when,
   onClose,
+  onDiscuss,
   onShowFile,
   onFailed,
   verdict,
@@ -69,6 +79,7 @@ export function SummaryDrawer({
   path: string;
   when: string;
   onClose: () => void;
+  onDiscuss: (step: Attachment) => void;
   onShowFile: () => void;
   onFailed: () => void;
   verdict?: SummaryVerdict;
@@ -146,7 +157,7 @@ export function SummaryDrawer({
             {verdict === "missing" ? MISSING : shown.message}
           </p>
         )}
-        {text !== null && (parts === null ? <MarkdownView text={text} /> : <Parts parts={parts} />)}
+        {text !== null && (parts === null ? <MarkdownView text={text} /> : <Parts parts={parts} onDiscuss={onDiscuss} />)}
       </div>
       <footer className="summary-drawer-foot">
         <button type="button" className="button-quiet" onClick={onShowFile}>

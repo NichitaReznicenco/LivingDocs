@@ -23,6 +23,7 @@ use crate::draft_plan::{self, DocumentPlan};
 use crate::git;
 use crate::manifest::{FileManifestStore, Manifest};
 use crate::materials::{self, MATERIALS_TITLE};
+use crate::mismatches::{Decided, Decision, Mismatch, Verdict};
 use crate::package::parse_built_at;
 use crate::project_files::{PackageFiles, project_files};
 use crate::provider::{Answer, NotebookProvider, Reference, SourceId};
@@ -40,9 +41,56 @@ pub struct Discussion {
     pub remarks: Vec<Remark>,
 }
 
+impl Discussion {
+    /// The decisions that stand, in order: of those on one mismatch, the last.
+    fn standing_decisions(&self) -> impl DoubleEndedIterator<Item = &Decision> {
+        self.remarks
+            .iter()
+            .filter(|remark| !remark.replaced)
+            .filter_map(|remark| remark.decision.as_ref())
+    }
+
+    /// The word standing on the mismatch in this discussion, if one was given.
+    pub fn verdict_on(&self, mismatch: &Mismatch) -> Option<&Verdict> {
+        self.standing_decisions()
+            .rev()
+            .find(|decision| decision.mismatch.is_same(mismatch))
+            .map(|decision| &decision.verdict)
+    }
+
+    /// Marks the decisions a later one on the same mismatch stands in for, then the word on every
+    /// mismatch under an answer.
+    fn settle_decisions(&mut self) {
+        for at in 0..self.remarks.len() {
+            let (earlier, later) = self.remarks.split_at_mut(at + 1);
+            let remark = &mut earlier[at];
+            remark.replaced = remark.decision.as_ref().is_some_and(|decision| {
+                later
+                    .iter()
+                    .filter_map(|remark| remark.decision.as_ref())
+                    .any(|other| other.mismatch.is_same(&decision.mismatch))
+            });
+        }
+        let verdicts: Vec<Vec<Option<Verdict>>> = self
+            .remarks
+            .iter()
+            .map(|remark| {
+                let on = |decided: &Decided| self.verdict_on(&decided.mismatch).cloned();
+                remark.mismatches.iter().map(on).collect()
+            })
+            .collect();
+        for (remark, verdicts) in self.remarks.iter_mut().zip(verdicts) {
+            for (decided, verdict) in remark.mismatches.iter_mut().zip(verdicts) {
+                decided.verdict = verdict;
+            }
+        }
+    }
+}
+
 /// `citations` are empty for a question; `at` is RFC 3339; `rejected` are the edits an outcome of
 /// edits tells the next run of the edit model not to propose again, and are empty otherwise;
-/// `sources` are an answer's files as they were found when it came, never found again.
+/// `sources` are an answer's files, and `mismatches` those of the report then on their lines, as
+/// they were found when it came, never found again; `attached` is what a question was asked with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remark {
     pub kind: RemarkKind,
@@ -63,6 +111,92 @@ pub struct Remark {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub file_deleted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mismatches: Vec<Decided>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<Attachment>,
+    /// What a decision decided; `None` for every other remark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+    /// Whether a later decision stands in for this one: found anew on every read, never kept.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub replaced: bool,
+}
+
+impl Remark {
+    /// A remark of nothing but its text.
+    pub fn new(kind: RemarkKind, text: impl Into<String>, at: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            citations: Vec::new(),
+            at: at.into(),
+            rejected: Vec::new(),
+            sources: Vec::new(),
+            file: None,
+            file_deleted: false,
+            mismatches: Vec::new(),
+            attached: Vec::new(),
+            decision: None,
+            replaced: false,
+        }
+    }
+}
+
+/// What a question is asked with: a mismatch of a report, or a step of a summary, whose `title`
+/// says what to do and is `None` for a summary without steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Attachment {
+    Mismatch { mismatch: Mismatch },
+    Step { title: Option<String>, text: String },
+}
+
+impl Attachment {
+    /// As a model is told it, secrets and all.
+    fn told(&self) -> String {
+        match self {
+            Self::Mismatch { mismatch } => mismatch.told(),
+            Self::Step { title, text } => {
+                let step = [title.as_deref(), Some(text.as_str())]
+                    .into_iter()
+                    .flatten()
+                    .map(|part| part.trim().trim_end_matches('.'))
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(". ");
+                format!("Шаг сводки: {step}.")
+            }
+        }
+    }
+}
+
+fn attached_told(attached: &[Attachment]) -> String {
+    attached
+        .iter()
+        .map(Attachment::told)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// A question with what is attached to it; a plain text is one with nothing.
+#[derive(Debug, Clone)]
+pub struct Asked<'q> {
+    pub question: &'q str,
+    pub attached: Vec<Attachment>,
+}
+
+impl<'q> From<&'q str> for Asked<'q> {
+    fn from(question: &'q str) -> Self {
+        Self {
+            question,
+            attached: Vec::new(),
+        }
+    }
 }
 
 /// An edit the person rejected, as the model proposed it.
@@ -87,6 +221,8 @@ pub enum RemarkKind {
     Edits,
     /// A task for the edit model typed on a chip of an empty chat, kept before the model is asked.
     Task,
+    /// Who is right in a mismatch, as the person decided; its text is the decision in a sentence.
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -338,9 +474,11 @@ impl ChatStore<'_> {
     pub(crate) fn load(&self, project_key: &Path) -> Result<Discussion, DiscussionError> {
         let mut chats = self.store.load_chats(project_key)?;
         let chat = chats.find_mut(&self.id)?;
-        Ok(Discussion {
+        let mut discussion = Discussion {
             remarks: std::mem::take(&mut chat.remarks),
-        })
+        };
+        discussion.settle_decisions();
+        Ok(discussion)
     }
 
     /// Adds `remarks` after those the chat holds now, whatever was kept since it was read.
@@ -518,51 +656,83 @@ const MAX_QUESTION_CHARS: usize = 3_500;
 /// The record is read before the notebook is asked, so a damaged one costs no question, and read
 /// again once it has answered: what another instance of the app kept in the meantime stays. The
 /// question and its answer are kept only once the notebook has answered. The question goes with
-/// the last pairs of its own chat (`with_context`): the notebook's own conversation is shared by
-/// every chat, so it is left as it is: no new one, no conversation id. A question over the limit
-/// is refused before anything else, since the notebook would reject it anyway.
-pub fn ask_in_discussion(
+/// what is attached to it, the decisions of its own chat and its last pairs (`with_context`): the
+/// notebook's own conversation is shared by every chat, so it is left as it is: no new one, no
+/// conversation id. A question that does not fit the limit with what is attached is refused before
+/// anything else, since the notebook would reject it anyway. The answer's mismatches come with the
+/// word that stands on them in the chat.
+pub fn ask_in_discussion<'q>(
     root: &Path,
-    question: &str,
+    asked: impl Into<Asked<'q>>,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
     chat: &ChatStore<'_>,
     at: DateTime<FixedOffset>,
 ) -> Result<ChatAnswer, SyncError> {
-    let length = question.chars().count();
-    if length > MAX_QUESTION_CHARS {
-        return Err(SyncError::Refused(format!(
-            "Вопрос слишком длинный для блокнота: {length} знаков из {MAX_QUESTION_CHARS} — \
-             сократите его"
-        )));
-    }
+    let Asked { question, attached } = asked.into();
+    let told = redact(&attached_told(&attached));
+    check_length(question, &told)?;
     let key = project_key(root)?;
     let before = chat.load(&key)?;
-    let asked = with_context(&before, question);
-    let answer = chat::with_sources(root, chat::ask_project(root, &asked, provider, manifests)?);
+    let asked = with_context(&before, question, &told);
+    let mut answer =
+        chat::with_sources(root, chat::ask_project(root, &asked, provider, manifests)?);
     let at = at.to_rfc3339();
     let question = Remark {
-        kind: RemarkKind::Question,
-        text: question.to_string(),
-        citations: Vec::new(),
-        at: at.clone(),
-        rejected: Vec::new(),
-        sources: Vec::new(),
-        file: None,
-        file_deleted: false,
+        attached,
+        ..Remark::new(RemarkKind::Question, question, at.clone())
     };
     let reply = Remark {
-        kind: RemarkKind::Answer,
-        text: answer.answer.clone(),
         citations: answer.citations.clone(),
-        at,
-        rejected: Vec::new(),
         sources: answer.sources.clone(),
-        file: None,
-        file_deleted: false,
+        mismatches: answer.mismatches.clone(),
+        ..Remark::new(RemarkKind::Answer, answer.answer.clone(), at)
     };
     chat.keep(&key, vec![question, reply])?;
+    for decided in &mut answer.mismatches {
+        decided.verdict = before.verdict_on(&decided.mismatch).cloned();
+    }
     Ok(answer)
+}
+
+fn check_length(question: &str, attached: &str) -> Result<(), SyncError> {
+    let length = composed(question, attached, &[], &[]).chars().count();
+    if length <= MAX_QUESTION_CHARS {
+        return Ok(());
+    }
+    Err(SyncError::Refused(if attached.is_empty() {
+        format!(
+            "Вопрос слишком длинный для блокнота: {length} знаков из {MAX_QUESTION_CHARS} — \
+             сократите его"
+        )
+    } else {
+        format!(
+            "Вопрос вместе с прикреплённым слишком длинный для блокнота: {length} знаков из \
+             {MAX_QUESTION_CHARS} — сократите вопрос или уберите прикреплённое"
+        )
+    }))
+}
+
+/// Keeps what the person decided on each mismatch as the next remarks of the chat, one for each, all
+/// of them or none. An earlier decision on the same mismatch stays in the chat and stands no more.
+pub fn keep_decisions(
+    root: &Path,
+    decisions: Vec<Decision>,
+    chat: &ChatStore<'_>,
+    at: DateTime<FixedOffset>,
+) -> Result<(), SyncError> {
+    if let Some(problem) = decisions.iter().find_map(Decision::problem) {
+        return Err(SyncError::Refused(problem.to_string()));
+    }
+    let remarks = decisions
+        .into_iter()
+        .map(|decision| Remark {
+            text: decision.sentence(),
+            decision: Some(decision),
+            ..Remark::new(RemarkKind::Decision, "", at.to_rfc3339())
+        })
+        .collect();
+    Ok(chat.keep(&project_key(root)?, remarks)?)
 }
 
 /// Keeps a task for the edit model, typed on a chip, as the next remark of the chat, so the edit
@@ -580,16 +750,7 @@ pub fn keep_task(
             "Напишите, что изменить в проекте".to_string(),
         ));
     }
-    let remark = Remark {
-        kind: RemarkKind::Task,
-        text: task.to_string(),
-        citations: Vec::new(),
-        at: at.to_rfc3339(),
-        rejected: Vec::new(),
-        sources: Vec::new(),
-        file: None,
-        file_deleted: false,
-    };
+    let remark = Remark::new(RemarkKind::Task, task, at.to_rfc3339());
     chat.keep(&project_key(root)?, vec![remark])?;
     Ok(())
 }
@@ -603,11 +764,21 @@ const CONTEXT_REMARK_CHARS: usize = 600;
 const CONTEXT_LEAD: &str = "Контекст разговора — последние реплики этого чата, чтобы понять \
                             вопрос; отвечай только на новый вопрос.";
 
-/// The question as the notebook gets it: after the last pairs of question and answer of its chat,
-/// neither summaries, documents nor edits, answers without their footnotes, each remark cut and
-/// every secret-looking line cut out. The oldest pairs drop first until the whole fits the limit
-/// of a question; a chat without pairs leaves the question as typed.
-fn with_context(discussion: &Discussion, question: &str) -> String {
+const DECISIONS_LEAD: &str = "Договорённости этого чата о том, кто прав, — следуй им, даже если \
+                              источники говорят другое.";
+
+const ATTACHED_LEAD: &str = "К новому вопросу прикреплено:";
+
+/// The question as the notebook gets it, by seniority: itself with what is attached, both whole,
+/// then the decisions that stand, then the last pairs of question and answer of its chat, neither
+/// summaries, documents nor edits, answers without their footnotes. Each decision and remark is cut
+/// and every secret-looking line cut out. What does not fit the limit of a question drops from the
+/// end, the oldest first; a chat with none of it leaves the question as typed.
+fn with_context(discussion: &Discussion, question: &str, attached: &str) -> String {
+    let decisions: Vec<String> = discussion
+        .standing_decisions()
+        .map(|decision| cut(&redact(&decision.told())))
+        .collect();
     let pairs: Vec<String> = discussion
         .remarks
         .windows(2)
@@ -615,21 +786,51 @@ fn with_context(discussion: &Discussion, question: &str) -> String {
         .map(|pair| {
             format!(
                 "Вопрос: {}\nОтвет: {}",
-                cut(&redact(&pair[0].text)),
+                cut(&redact(&question_told(&pair[0]))),
                 cut(&redact(&citing::without_footnotes(&pair[1].text)))
             )
         })
         .collect();
+    let fits = |asked: &String| asked.chars().count() <= MAX_QUESTION_CHARS;
+    let kept = (0..decisions.len())
+        .map(|dropped| &decisions[dropped..])
+        .find(|kept| fits(&composed(question, attached, kept, &[])))
+        .unwrap_or_default();
     let recent = &pairs[pairs.len().saturating_sub(CONTEXT_PAIRS)..];
     (0..recent.len())
-        .map(|dropped| {
-            format!(
-                "{CONTEXT_LEAD}\n\n{}\n\nНовый вопрос: {question}",
-                recent[dropped..].join("\n\n")
-            )
-        })
-        .find(|asked| asked.chars().count() <= MAX_QUESTION_CHARS)
-        .unwrap_or_else(|| question.to_string())
+        .map(|dropped| composed(question, attached, kept, &recent[dropped..]))
+        .find(fits)
+        .unwrap_or_else(|| composed(question, attached, kept, &[]))
+}
+
+fn composed(question: &str, attached: &str, decisions: &[String], pairs: &[String]) -> String {
+    let mut parts = Vec::new();
+    if !pairs.is_empty() {
+        parts.push(format!("{CONTEXT_LEAD}\n\n{}", pairs.join("\n\n")));
+    }
+    if !decisions.is_empty() {
+        parts.push(format!("{DECISIONS_LEAD}\n\n{}", decisions.join("\n\n")));
+    }
+    if !attached.is_empty() {
+        parts.push(format!("{ATTACHED_LEAD}\n\n{attached}"));
+    }
+    if parts.is_empty() {
+        return question.to_string();
+    }
+    parts.push(format!("Новый вопрос: {question}"));
+    parts.join("\n\n")
+}
+
+/// A kept question with what was attached to it, secrets and all.
+fn question_told(remark: &Remark) -> String {
+    if remark.attached.is_empty() {
+        return remark.text.clone();
+    }
+    format!(
+        "{}\nК вопросу прикреплено:\n{}",
+        remark.text,
+        attached_told(&remark.attached)
+    )
 }
 
 fn cut(text: &str) -> String {
@@ -1142,22 +1343,17 @@ pub fn write_draft(
     }
     Ok(discussions.keep(
         &key,
-        vec![Remark {
-            kind: RemarkKind::Document,
-            text: path.clone(),
-            citations: Vec::new(),
-            at: at.to_rfc3339(),
-            rejected: Vec::new(),
-            sources: Vec::new(),
-            file: None,
-            file_deleted: false,
-        }],
+        vec![Remark::new(
+            RemarkKind::Document,
+            path.clone(),
+            at.to_rfc3339(),
+        )],
     )?)
 }
 
 const CHANGED_SINCE_DRAFTING: &str = "файл изменился после оформления — оформите заново";
 
-/// The materials a draft stands on: the remarks in order, then the document's current text under
+/// The materials a draft stands on: the remarks in order without the decisions replaced since, then the document's current text under
 /// its path when there is one, without its old sources; every secret-looking line cut out, since
 /// the web version shows the materials. Old answers lose their footnotes: the notebook would see
 /// numbers without the references they stood for.
@@ -1165,6 +1361,7 @@ fn draft_materials(discussion: &Discussion, path: &str, current: Option<&str>) -
     let remarks = discussion
         .remarks
         .iter()
+        .filter(|remark| !remark.replaced)
         .map(remark_line)
         .collect::<Vec<_>>();
     let remarks = if remarks.is_empty() {
@@ -1325,12 +1522,16 @@ fn discussion_in_materials() -> String {
 /// references the model never sees.
 pub(crate) fn remark_line(remark: &Remark) -> String {
     match remark.kind {
-        RemarkKind::Question => format!("Вопрос: {}", remark.text),
+        RemarkKind::Question => format!("Вопрос: {}", question_told(remark)),
         RemarkKind::Answer => format!("Ответ: {}", citing::without_footnotes(&remark.text)),
         RemarkKind::Summary => format!("Сводка: {}", citing::without_footnotes(&remark.text)),
         RemarkKind::Document => format!("Оформлен документ `{}`.", remark.text),
         RemarkKind::Edits => remark.text.clone(),
         RemarkKind::Task => format!("Задание для правок: {}", remark.text),
+        RemarkKind::Decision => remark
+            .decision
+            .as_ref()
+            .map_or_else(|| remark.text.clone(), Decision::told),
     }
 }
 

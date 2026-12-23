@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
-import { compareReport, errorMessage, openCitation } from "./api";
-import type { Mismatch, PairReport, Place, PlaceNow, ReportComparison } from "./api";
+import { compareReport, errorMessage, openPlace } from "./api";
+import type { Attachment, Decision, Mismatch, PairReport, Place, PlaceNow, ReportComparison, Verdict } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { LAYER_MISSING, LAYER_NAMES } from "./kinds";
 import { counted, kindTitle, layersOf, MismatchColumns, placeLines, QuotedLine, Told } from "./mismatch";
+import { layerChoice, OwnVerdict, verdictLabel } from "./MismatchDecision";
+
+/** Who is right in the mismatches of one report, by their place in it, picked and not sent to a chat yet. */
+export type Picks = Readonly<Record<number, Verdict>>;
 
 /** What a fresh read of the feed says of a report whose files could not be read: still listed, or gone. */
 export type ReportVerdict = "listed" | "missing";
@@ -24,7 +28,8 @@ function commitLabel({ report }: ReportComparison): string {
 
 /**
  * The mismatch report of the feed in a window over the app: each mismatch with its layers side by side, then what was
- * not checked. A file's name and a quoted line open the file over it at the quote; Esc closes the two one by one. A
+ * not checked. Who is right is picked under each; `picks` wait, marked «не отправлено», until «Отправить решение в чат»
+ * hands them to `onSend`. A file's name and a quoted line open the file over it at the quote; Esc closes the two one by one. A
  * report that cannot be read is told by `onFailed`, and the window waits for `verdict`, the feed read again, to tell a
  * deleted file from another refusal.
  */
@@ -32,6 +37,10 @@ export function ReportDiffView({
   root,
   path,
   when,
+  chat,
+  picks,
+  onPick,
+  onSend,
   onClose,
   onDiscuss,
   onFailed,
@@ -40,13 +49,20 @@ export function ReportDiffView({
   root: string;
   path: string;
   when: string;
+  /** The chat open beside, whose decisions are shown; null while none is. */
+  chat: string | null;
+  picks: Picks;
+  onPick: (index: number, verdict: Verdict) => void;
+  onSend: (decisions: Decision[]) => Promise<void>;
   onClose: () => void;
-  onDiscuss: (text: string) => void;
+  onDiscuss: (attachment: Attachment) => void;
   onFailed: () => void;
   verdict?: ReportVerdict;
 }) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sendFailure, setSendFailure] = useState<string | null>(null);
   const openings = useRef(0);
   const closeButton = useRef<HTMLButtonElement>(null);
   /** Esc belongs to the file while one is open over the window. */
@@ -71,7 +87,7 @@ export function ReportDiffView({
   useEffect(() => {
     let cancelled = false;
     setShown({ state: "loading" });
-    compareReport(root, path)
+    compareReport(root, path, chat)
       .then((comparison) => {
         if (!cancelled) setShown({ state: "shown", comparison });
       })
@@ -83,14 +99,14 @@ export function ReportDiffView({
     return () => {
       cancelled = true;
     };
-  }, [root, path]);
+  }, [root, path, chat]);
 
-  async function openPlace(place: Place) {
+  async function openFile(place: Place) {
     const opening = ++openings.current;
     const current = () => openings.current === opening;
     setOpened({ state: "loading", title: place.path, cited: place.cited_text });
     try {
-      const view = await openCitation(root, place.package, place.cited_text);
+      const view = await openPlace(root, place);
       if (current()) setOpened({ state: "shown", view, cited: place.cited_text, root });
     } catch (failure) {
       if (current()) setOpened({ state: "failed", title: place.path, message: errorMessage(failure) });
@@ -104,6 +120,19 @@ export function ReportDiffView({
 
   const comparison = shown.state === "shown" ? shown.comparison : null;
   const mismatches = comparison?.mismatches ?? [];
+  const picked = mismatches.flatMap(({ mismatch }, index): Decision[] => (picks[index] === undefined ? [] : [{ mismatch, verdict: picks[index] }]));
+  const settled = mismatches.filter(({ verdict }, index) => (picks[index] ?? verdict) !== null).length;
+
+  async function send() {
+    setSending(true);
+    setSendFailure(null);
+    try {
+      await onSend(picked);
+    } catch (failure) {
+      setSendFailure(errorMessage(failure));
+      setSending(false);
+    }
+  }
 
   return (
     <>
@@ -126,17 +155,36 @@ export function ReportDiffView({
               </p>
             )}
             {comparison !== null && mismatches.length === 0 && <p className="modal-note">{NOTHING_FOUND}</p>}
-            {mismatches.map(({ mismatch, places_now }, index) => (
+            {mismatches.map(({ mismatch, places_now, verdict }, index) => (
               <MismatchView
                 key={index}
                 mismatch={mismatch}
                 now={places_now}
-                onOpen={(place) => void openPlace(place)}
-                onDiscuss={() => onDiscuss(`Сверка ${when}, ${kindTitle(mismatch.kind)}: ${mismatch.text.replace(/\s+/g, " ")}`)}
+                verdict={picks[index] ?? verdict}
+                unsent={picks[index] !== undefined}
+                held={sending}
+                onDecide={(next) => onPick(index, next)}
+                onOpen={(place) => void openFile(place)}
+                onDiscuss={() => onDiscuss({ kind: "mismatch", mismatch })}
               />
             ))}
             {comparison !== null && <Notes comparison={comparison} />}
           </div>
+          {mismatches.length > 0 && (
+            <footer className="report-window-foot">
+              <p>
+                Решено {settled} из {mismatches.length}.{settled < mismatches.length && " Остальные можно оставить на потом."}
+              </p>
+              {sendFailure !== null && (
+                <p role="alert" className="error">
+                  {sendFailure}
+                </p>
+              )}
+              <button type="button" className="button-primary" disabled={picked.length === 0 || chat === null || sending} onClick={() => void send()}>
+                Отправить решение в чат
+              </button>
+            </footer>
+          )}
         </div>
       </div>
       {opened && <DocumentModal opened={opened} onClose={closeFile} />}
@@ -149,27 +197,42 @@ type PlaceSeen = Place & { now: PlaceNow };
 function MismatchView({
   mismatch,
   now,
+  verdict,
+  unsent,
+  held,
+  onDecide,
   onOpen,
   onDiscuss,
 }: {
   mismatch: Mismatch;
   now: PlaceNow[];
+  verdict: Verdict | null;
+  unsent: boolean;
+  held: boolean;
+  onDecide: (verdict: Verdict) => void;
   onOpen: (place: Place) => void;
   onDiscuss: () => void;
 }) {
   const places = mismatch.places.map((place, at): PlaceSeen => ({ ...place, now: now[at] ?? { state: "gone" } }));
+  /** Asked for as the report has it, without where it stands now. */
+  const open = ({ now: _, ...place }: PlaceSeen) => onOpen(place);
   return (
     <article aria-label={mismatch.text} className="report-mismatch">
       <h3>
         <Told text={mismatch.text} />
       </h3>
-      <p className="report-mismatch-kind">{kindTitle(mismatch.kind)}</p>
+      <p className="report-mismatch-kind">{kindTitle(mismatch.kind)}. Кто прав?</p>
       <MismatchColumns
         groups={layersOf(mismatch, places)}
-        onOpenFile={onOpen}
-        render={(own) => own.map((place, index) => <PlaceView key={index} place={place} onOpen={onOpen} />)}
+        onOpenFile={open}
+        choice={layerChoice(verdict, onDecide, held)}
+        render={(own) => own.map((place, index) => <PlaceView key={index} place={place} onOpen={() => open(place)} />)}
       />
-      <div className="problem-foot">
+      <div className="problem-foot decision-foot">
+        <span className="decision-word">
+          {verdict !== null && `${unsent ? "Не отправлено" : "Решено"}: ${verdictLabel(verdict)}`}
+        </span>
+        <OwnVerdict verdict={verdict} held={held} onDecide={onDecide} />
         <button type="button" className="button-quiet" onClick={onDiscuss}>
           Обсудить
         </button>
@@ -186,7 +249,7 @@ const ABSENT_NOTES: Record<Exclude<PlaceNow["state"], "found">, string> = {
 };
 
 /** A quoted line numbered as its file reads now, or as the report saved it with why it is not there any more. */
-function PlaceView({ place, onOpen }: { place: PlaceSeen; onOpen: (place: Place) => void }) {
+function PlaceView({ place, onOpen }: { place: PlaceSeen; onOpen: () => void }) {
   const { now } = place;
   const lines = placeLines(now.state === "found" ? { ...place, line_from: now.line_from, line_to: now.line_to } : place);
   return (
@@ -195,7 +258,7 @@ function PlaceView({ place, onOpen }: { place: PlaceSeen; onOpen: (place: Place)
         label={lines}
         layer={place.layer}
         quote={place.cited_text.trim()}
-        open={{ name: `${place.path}${place.page === undefined ? ":" : ", "}${lines} — открыть`, run: () => onOpen(place) }}
+        open={{ name: `${place.path}${place.page === undefined ? ":" : ", "}${lines} — открыть`, run: onOpen }}
       />
       {now.state !== "found" && <p className="problem-absent">{ABSENT_NOTES[now.state]}</p>}
     </>

@@ -172,6 +172,13 @@ impl<'a> Catalog<'a> {
             .map(|file| file.package.as_str())
     }
 
+    /// Where the place stands now, in whatever package sends its file; `None` when it cannot be
+    /// told.
+    pub(crate) fn place_now(&self, place: &Place) -> Option<Found> {
+        let package = self.package_of(&place.path)?;
+        self.find_place(package, place).ok().flatten()
+    }
+
     /// Where the place of a mismatch report stands now, in the file of `package` it names: on its own
     /// page of a PDF if the quote is still there, and of several occurrences the one nearest to its
     /// saved line. `None` when the file holds the quote no longer.
@@ -447,20 +454,35 @@ pub fn open_citation(
 ) -> Result<DocumentView, SyncError> {
     let catalog = Catalog::load(root)?;
     if let Some(found) = catalog.find(package, cited_text)? {
-        return Ok(DocumentView {
-            path: found.path,
-            kind: PackageKind::of(package).into(),
-            page: found.page,
-            before: found.file_text[..found.start].to_string(),
-            marked: Some(found.file_text[found.start..found.end].to_string()),
-            after: found.file_text[found.end..].to_string(),
-        });
+        return Ok(marked(package, found));
     }
     let file = catalog
         .files_of(package)
         .next()
         .ok_or_else(|| SyncError::NotInNotebook(package.to_string()))?;
     Ok(unmarked(file, catalog.read(file)?))
+}
+
+/// Opens the file the place of a mismatch names, its quote marked where it stands now, in whatever
+/// package sends the file; the same file unmarked when it holds the quote no longer.
+pub fn open_place(root: &Path, place: &Place) -> Result<DocumentView, SyncError> {
+    let catalog = Catalog::load(root)?;
+    let file = catalog.file(&place.path)?;
+    if let Some(found) = catalog.place_now(place) {
+        return Ok(marked(&file.package, found));
+    }
+    Ok(unmarked(&file, catalog.read(&file)?))
+}
+
+fn marked(package: &str, found: Found) -> DocumentView {
+    DocumentView {
+        path: found.path,
+        kind: PackageKind::of(package).into(),
+        page: found.page,
+        before: found.file_text[..found.start].to_string(),
+        marked: Some(found.file_text[found.start..found.end].to_string()),
+        after: found.file_text[found.end..].to_string(),
+    }
 }
 
 /// The mismatch report at `path` holding `text`, with the fragment that holds `cited` marked, found

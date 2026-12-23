@@ -564,13 +564,27 @@ describe("FeedPanel", () => {
       const panel = await screen.findByRole("dialog", { name: "Сводка" });
       const steps = within(await within(panel).findByRole("list", { name: "Что дальше" })).getAllByRole("listitem");
       expect(steps.map((step) => step.textContent)).toEqual([
-        "1Согласовать скидкуСлои говорят разное.",
-        "2Добавить оплату картойЕё ждут.",
+        "1Согласовать скидкуСлои говорят разное.Обсудить",
+        "2Добавить оплату картойЕё ждут.Обсудить",
       ]);
       expect(within(panel).getByText("сводка, сегодня 10:41")).toBeInTheDocument();
       const sections = [...panel.querySelectorAll("details")];
       expect(sections.map((section) => section.querySelector("summary")!.textContent)).toEqual(["Что расходится1", "Что просили2"]);
       expect(sections.every((section) => !section.open)).toBe(true);
+    });
+
+    it("attaches a step to the chat's question on «Обсудить» and steps aside (С5)", async () => {
+      const text = "# Сводка проекта\n\n## Что дальше\n\n1. Согласовать скидку. Слои говорят разное.\n";
+      mockFeed(() => [summary(SUMMARY_FILE, null)], { open_created: ({ path }) => ({ ...summaryView(path as string), before: text }) });
+      const onDiscuss = vi.fn();
+      const user = userEvent.setup();
+      renderPanel({ onDiscuss });
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
+
+      await user.click(await screen.findByRole("button", { name: "Обсудить: Согласовать скидку" }));
+
+      expect(onDiscuss).toHaveBeenCalledWith({ kind: "step", title: "Согласовать скидку", text: "Слои говорят разное." });
+      expect(screen.queryByRole("dialog", { name: "Сводка" })).not.toBeInTheDocument();
     });
 
     it("asks the window to show the summary's file in the tree", async () => {
@@ -723,7 +737,7 @@ describe("FeedPanel", () => {
       const view = await screen.findByRole("dialog", { name: "Сверка" });
       expect(await within(view).findByText("Несоответствий не найдено")).toBeInTheDocument();
       expect(within(view).getByText("сегодня 09:30")).toHaveAttribute("title", "коммит abc1234");
-      expect(callsOf(calls, "compare_report")).toEqual([{ root: ROOT, path: report.path }]);
+      expect(callsOf(calls, "compare_report")).toEqual([{ root: ROOT, path: report.path, chat: null }]);
       expect(callsOf(calls, "open_created")).toEqual([]);
 
       await user.click(within(view).getByRole("button", { name: "Закрыть" }));

@@ -66,13 +66,14 @@ function failedEnd(failure: unknown): RunEnd {
 /**
  * The project's summary or analysis: what runs now, how the last one ended, and how to start and stop it. Each folder
  * under its provider keeps its own, so a run goes on unseen while another project is open. `onMade` hears of one made
- * for the project shown, `onFailed` of one that failed here, but not of an old failure found on opening.
+ * for the project shown, `onTold` of one that ended with something to tell, a failure or a warning, but not of an old
+ * failure found on opening.
  */
 export function useProjectRun(
   kind: RunKind,
   root: string,
   provider: Provider | null,
-  { onMade, onFailed }: { onMade: () => void; onFailed: () => void },
+  { onMade, onTold }: { onMade: () => void; onTold: () => void },
 ) {
   const key = `${provider ?? ""}\u0000${root}`;
   const [kept, setKept] = useState<Record<string, Kept>>({});
@@ -85,8 +86,8 @@ export function useProjectRun(
   runNow.current = run;
   const shownKey = useRef(key);
   shownKey.current = key;
-  const tell = useRef({ onMade, onFailed });
-  tell.current = { onMade, onFailed };
+  const tell = useRef({ onMade, onTold });
+  tell.current = { onMade, onTold };
   /** Runs started here, so the app's answer about an earlier one is known to be stale. */
   const starts = useRef(0);
 
@@ -101,7 +102,7 @@ export function useProjectRun(
           if (now.run !== null) return now;
           return found.state === "running"
             ? { run: { stage: found.stage, startedAt: null, own: false, stopping: false }, end: null }
-            : { run: null, end: found.end };
+            : { run: null, end: found.end ?? now.end };
         });
       })
       .catch(() => {});
@@ -126,7 +127,7 @@ export function useProjectRun(
           } else if (!own) {
             const stopped = runNow.current?.stopping ?? false;
             change(key, () => ({ run: null, end: found.end ?? (stopped ? { state: "stopped", told: CANCELLED_TEXT } : null) }));
-            if (found.end !== null) tell.current.onFailed();
+            if (found.end !== null) tell.current.onTold();
             else if (!stopped) tell.current.onMade();
             return;
           }
@@ -156,11 +157,13 @@ export function useProjectRun(
     try {
       const warnings = await MAKE[kind](root);
       change(key, () => ({ run: null, end: warnings.length === 0 ? null : { state: "warned", warnings } }));
-      if (shownKey.current === key) tell.current.onMade();
+      if (shownKey.current !== key) return;
+      tell.current.onMade();
+      if (warnings.length > 0) tell.current.onTold();
     } catch (failure) {
       const cancelled = isCommandError(failure, "cancelled");
       change(key, () => ({ run: null, end: cancelled ? { state: "stopped", told: errorMessage(failure) } : failedEnd(failure) }));
-      if (!cancelled && shownKey.current === key) tell.current.onFailed();
+      if (!cancelled && shownKey.current === key) tell.current.onTold();
     }
   }
 

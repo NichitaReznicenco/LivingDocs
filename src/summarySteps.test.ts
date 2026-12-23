@@ -62,6 +62,15 @@ describe("the steps of a summary (С5)", () => {
     expect(parts.sections[0].text).toContain("в архитектуре 5%");
   });
 
+  it("keeps what stands under deeper headings in its section and in the steps", () => {
+    const text = "# Сводка\n\n## Что расходится\n\n### Скидка\n\n10% и 15%.\n\n## Что дальше\n\n### Сначала\n\n1. Согласовать скидку. Слои разные.\n";
+
+    const parts = summaryParts(text)!;
+
+    expect(parts.sections[0].text).toBe("### Скидка\n\n10% и 15%.");
+    expect(parts.steps).toEqual([{ title: "Согласовать скидку", why: "Слои разные." }]);
+  });
+
   it("finds no parts in a text without «Что дальше»", () => {
     expect(summaryParts("# Сводка проекта\n\nВсё сделано.\n")).toBeNull();
   });

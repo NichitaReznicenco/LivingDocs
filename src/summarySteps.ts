@@ -26,9 +26,14 @@ const ENDING = /[\s.:]+$/;
  * step. Null for a text with no «Что дальше».
  */
 export function summaryParts(text: string): SummaryParts | null {
-  const sections = sectionsOf(text).flatMap(({ heading, text: whole }) =>
-    heading?.level === SECTION_LEVEL ? [{ heading: heading.text, text: whole.slice(whole.indexOf("\n") + 1).trim() }] : [],
-  );
+  const sections: { heading: string; text: string }[] = [];
+  for (const { heading, text: whole } of sectionsOf(text)) {
+    const body = whole.slice(whole.indexOf("\n") + 1);
+    const last = sections[sections.length - 1];
+    if (heading?.level === SECTION_LEVEL) sections.push({ heading: heading.text, text: body });
+    else if (heading !== null && heading.level > SECTION_LEVEL && last !== undefined) last.text += whole;
+  }
+  for (const section of sections) section.text = section.text.trim();
   const next = sections.find(({ heading }) => heading === NEXT);
   if (next === undefined) return null;
   const others = sections.filter((section) => section !== next).map((section) => ({ ...section, count: pointsOf(section.text) }));

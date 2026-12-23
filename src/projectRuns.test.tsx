@@ -172,9 +172,12 @@ describe("a summary or an analysis run from the feed (С1)", () => {
 
   it("shows how far the notebook is behind the project once the summary is made", async () => {
     const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях";
-    await openFeed({ summarize_project: () => ({ ...SUMMARY, warnings: [behind] }) });
+    const onRunTold = vi.fn();
+    await openFeed({ summarize_project: () => ({ ...SUMMARY, warnings: [behind] }) }, { onRunTold });
 
     await press("Сводка");
+
+    expect(onRunTold).toHaveBeenCalledTimes(1);
 
     expect(notice("Сводка")).toHaveTextContent(behind);
     expect(within(notice("Сводка")).queryByRole("alert")).not.toBeInTheDocument();
@@ -184,7 +187,7 @@ describe("a summary or an analysis run from the feed (С1)", () => {
 describe("a run that failed or was stopped (С1а)", () => {
   it("tells why the summary failed and runs it again from there", async () => {
     let tries = 0;
-    const onRunFailed = vi.fn();
+    const onRunTold = vi.fn();
     const { calls } = await openFeed(
       {
         summarize_project: () => {
@@ -193,12 +196,12 @@ describe("a run that failed or was stopped (С1а)", () => {
           return SUMMARY;
         },
       },
-      { onRunFailed },
+      { onRunTold },
     );
 
     await press("Сводка");
     expect(within(notice("Сводка")).getByRole("alert")).toHaveTextContent("Блокнот недоступен");
-    expect(onRunFailed).toHaveBeenCalledTimes(1);
+    expect(onRunTold).toHaveBeenCalledTimes(1);
 
     fireEvent.click(within(notice("Сводка")).getByRole("button", { name: "Запустить снова" }));
     await settle();
@@ -288,13 +291,13 @@ describe("a run found going when the window opens (С11)", () => {
 
   it("tells why an analysis failed before the window opened, in its folder only", async () => {
     const failed: AnalysisState = { state: "failed", kind: "provider", message: "Анализ остановился на шаге «точные строки»: сбой" };
-    const onRunFailed = vi.fn();
+    const onRunTold = vi.fn();
     const { show } = await openFeed(
       { analysis_state: ({ root }) => (root === ROOT ? failed : { state: "idle" }) },
-      { onRunFailed },
+      { onRunTold },
     );
     expect(within(notice("Сверка")).getByRole("alert")).toHaveTextContent("сбой");
-    expect(onRunFailed, "an old failure does not unfold the feed").not.toHaveBeenCalled();
+    expect(onRunTold, "an old failure does not unfold the feed").not.toHaveBeenCalled();
 
     show({ root: OTHER });
     await settle();
@@ -366,5 +369,20 @@ describe("runs of two project folders", () => {
     expect(creating()).toHaveTextContent("Сверка");
     await analysis.end(REPORT);
     expect(creating()).toBeNull();
+  });
+
+  it("tells on the way back why a summary failed while another folder was open", async () => {
+    const summary = hanging<ProjectSummary>();
+    const { show } = await openFeed({ summarize_project: summary.run });
+    await press("Сводка");
+
+    show({ root: OTHER });
+    await settle();
+    await act(async () => summary.refuse({ kind: "provider", message: "Блокнот недоступен" }));
+    expectNoNotice("Сводка");
+    show({ root: ROOT });
+    await settle();
+
+    expect(within(notice("Сводка")).getByRole("alert")).toHaveTextContent("Блокнот недоступен");
   });
 });

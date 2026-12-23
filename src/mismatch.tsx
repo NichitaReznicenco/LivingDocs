@@ -45,11 +45,12 @@ export function byLayer<T extends Located>(places: T[], first: Layer[] = []): La
 
 const LAYER_ORDER: readonly Layer[] = ["client", "tech_docs", "code"];
 
-/** A mismatch by layer, from the client's word to the code, the silent layers with no places. */
+/** A mismatch by layer, from the client's word to the code, a file's lines from top to bottom, the silent layers empty. */
 export function layersOf<T extends Place>({ silent }: Mismatch, places: T[]): LayerGroup<T>[] {
   if (places.length === 0) return [];
   const named = LAYER_ORDER.filter((layer) => silent.includes(layer) || places.some((place) => place.layer === layer));
-  return byLayer(places, named);
+  const fromTop = [...places].sort((a, b) => (a.page ?? 0) - (b.page ?? 0) || a.line_from - b.line_from);
+  return byLayer(fromTop, named);
 }
 
 /** "3", "3–4", or "стр. 2" in a PDF. */

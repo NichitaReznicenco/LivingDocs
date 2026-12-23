@@ -5,6 +5,7 @@ import { CANCELLED_TEXT } from "../feedActions";
 import type {
   Accounts,
   AnswerSource,
+  Attachment,
   ChatAnswer,
   ChatEntry,
   Citation,
@@ -12,6 +13,7 @@ import type {
   ConsentState,
   CreationKind,
   CreationStage,
+  Decision,
   DiffBlock,
   DiscussionStep,
   DocumentDraft,
@@ -41,6 +43,7 @@ import type {
   SaveOutcome,
   Settings,
   SyncSummary,
+  Verdict,
 } from "../api";
 
 const DEMO_REQUEST_PATH = "docs/client/features/F-002-regular-guest-discount.md";
@@ -157,8 +160,33 @@ function demoProblems(path: string, text: string): FileProblems {
   return { text, problems: [], notes: [] };
 }
 
+/** The word standing on a mismatch in a chat: the last one, the same mismatch told by its words. */
+function demoVerdict(remarks: Remark[], { text }: Mismatch): Verdict | undefined {
+  return remarks.filter((remark) => remark.decision?.mismatch.text === text).pop()?.decision?.verdict;
+}
+
+function demoSentence({ mismatch, verdict }: Decision): string {
+  const right = { client: "верно у заказчика", tech_docs: "верно в технической документации", code: "верно в коде" };
+  const word = verdict.by === "layer" ? right[verdict.layer] : `должно быть так: ${verdict.text}`;
+  return `Договорённость: ${mismatch.text.replace(/\.$/, "")} — ${word}`;
+}
+
+/** The remarks as the app reads them: each decision a later one stands in for marked, each mismatch with its word. */
+function demoRemarks(remarks: Remark[]): Remark[] {
+  return remarks.map((remark, index) => {
+    const same = (later: Remark) => later.decision?.mismatch.text === remark.decision?.mismatch.text;
+    return {
+      ...remark,
+      ...(remark.decision && remarks.slice(index + 1).some(same) ? { replaced: true } : {}),
+      ...(remark.mismatches
+        ? { mismatches: remark.mismatches.map(({ mismatch }) => ({ mismatch, verdict: demoVerdict(remarks, mismatch) })) }
+        : {}),
+    };
+  });
+}
+
 /** The report of the coffee shop, its eight items gathered into four mismatches as the app gathers them. */
-function demoComparison(path: string): ReportComparison {
+function demoComparison(path: string, remarks: Remark[] = []): ReportComparison {
   const packages = { client: "Документация заказчика", tech_docs: "Обзор проекта", code: "Код: src" } as const;
   const at = (layer: Place["layer"], file: string, line: number, cited_text: string): Place => ({
     layer,
@@ -220,6 +248,7 @@ function demoComparison(path: string): ReportComparison {
     places_now: [],
     mismatches: mismatches.map((mismatch) => ({
       mismatch,
+      verdict: demoVerdict(remarks, mismatch) ?? null,
       places_now: mismatch.places.map(({ line_from, line_to }) => ({ state: "found", file: 0, line_from, line_to, mark_from: 0, mark_to: 1, moved_from: null })),
     })),
   };
@@ -930,6 +959,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
+    open_place: ({ place }) => openFile((place as Place).path),
     chats: ({ root, text, archived }) =>
       chatsOf(root)
         .filter((chat) => chat.archived === archived && matches(chat, String(text)))
@@ -959,15 +989,21 @@ export function installBrowserBackend(params: URLSearchParams) {
       throw { kind: "refused", message: "Запись чатов не повреждена: начинать заново нечего" };
     },
     changed_files: () => CHANGED_FILES,
-    discussion: ({ root, chat }) => ({ remarks: chatOf(root, chat).remarks }),
-    ask_in_discussion: async ({ root, chat, question }) => {
+    discussion: ({ root, chat }) => ({ remarks: demoRemarks(chatOf(root, chat).remarks) }),
+    keep_decisions: ({ root, chat, decisions }) => {
+      keep(root, chat, ...(decisions as Decision[]).map((decision): Remark => ({ kind: "decision", text: demoSentence(decision), citations: [], at: now(), decision })));
+      return null;
+    },
+    ask_in_discussion: async ({ root, chat, question, attached }) => {
       await pause(800);
-      const answer: ChatAnswer = { ...demoAnswer(), ...(failing ? { knowledge_may_be_stale: true } : {}) };
+      const about = /скидк|оплат|доставк|расход/i.test(String(question));
+      const mismatches = about ? demoComparison("", chatOf(root, chat).remarks).mismatches.map(({ mismatch, verdict }) => ({ mismatch, ...(verdict ? { verdict } : {}) })) : [];
+      const answer: ChatAnswer = { ...demoAnswer(), mismatches, ...(failing ? { knowledge_may_be_stale: true } : {}) };
       keep(
         root,
         chat,
-        { kind: "question", text: String(question), citations: [], at: now() },
-        { kind: "answer", text: answer.answer, citations: answer.citations, at: now(), sources: answer.sources },
+        { kind: "question", text: String(question), citations: [], at: now(), attached: attached as Attachment[] },
+        { kind: "answer", text: answer.answer, citations: answer.citations, at: now(), sources: answer.sources, mismatches },
       );
       return answer;
     },
@@ -1122,7 +1158,8 @@ export function installBrowserBackend(params: URLSearchParams) {
       marked: null,
       after: "",
     }),
-    compare_report: ({ path }): ReportComparison => demoComparison(String(path)),
+    compare_report: ({ root, path, chat }): ReportComparison =>
+      demoComparison(String(path), chat === null ? [] : chatOf(root, chat).remarks),
     "plugin:dialog|open": () => OTHER_ROOT,
   };
 

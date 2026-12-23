@@ -33,7 +33,7 @@ import {
   startChatsOver,
 } from "./api";
 import { ChatList } from "./ChatList";
-import { ChatPanel, EditModelConsent, PrefillRequest } from "./ChatPanel";
+import { AttachRequest, ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTab } from "./DocumentTab";
 import { ActionSet, NO_ACTIONS, inRowOrder, latestNotice, stopNoticeText } from "./feedActions";
@@ -806,10 +806,11 @@ export function Shell() {
   const [summaryRequest, setSummaryRequest] = useState<SummaryRequest>();
   const summaryRequests = useRef(0);
   /**
-   * A finding to discuss, put into the question of the chat open when it was asked (or, with none open yet, of the
-   * next one to open), and of that chat only; let go once another chat is open, so coming back does not put it again.
+   * A mismatch or a step of a summary to discuss, attached to the question of the chat open when it was asked (or, with
+   * none open yet, of the next one to open), and of that chat only; let go once another chat is open, so coming back
+   * does not attach it again.
    */
-  const [discussed, setDiscussed] = useState<(PrefillRequest & { chat: string | null }) | null>(null);
+  const [discussed, setDiscussed] = useState<(AttachRequest & { chat: string | null }) | null>(null);
   const discussRequests = useRef(0);
   useEffect(() => {
     setDiscussed((current) => {
@@ -1184,12 +1185,11 @@ export function Shell() {
                 setSummaryRequest({ path, at, id: ++summaryRequests.current });
               }}
               onSourcesChange={setAnswerSources}
-              onShowFile={showFile}
               onChatChanged={chatSaved}
               reread={rereadChat}
               onLoginRequired={() => setLoginAgain((current) => current ?? "expired")}
               loginRestored={loginRestored}
-              prefill={discussed !== null && discussed.chat === chats.id ? discussed : undefined}
+              attach={discussed !== null && discussed.chat === chats.id ? discussed : undefined}
             />
           ) : chats.failure !== null ? (
             <p role="alert" className="error">
@@ -1252,11 +1252,19 @@ export function Shell() {
               consentMissing={notebook.needed && !sendAllowed}
               chatActions={chatActions}
               onActions={setFeedActions}
-              onRunFailed={() => openSide("right")}
+              onRunTold={() => openSide("right")}
               summaryRequest={summaryRequest}
-              onDiscuss={(text) => {
+              chat={chats.id}
+              onDecided={() => {
                 documents.showChat();
-                setDiscussed({ text, id: ++discussRequests.current, chat: chats.id });
+                setOver(null);
+                chats.bump();
+                setRereadChat((count) => count + 1);
+              }}
+              onDiscuss={(attachment) => {
+                documents.showChat();
+                setOver(null);
+                setDiscussed({ attachment, id: ++discussRequests.current, chat: chats.id });
               }}
               onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {

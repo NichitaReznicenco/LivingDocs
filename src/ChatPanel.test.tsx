@@ -8,11 +8,15 @@ import type {
   AnswerSource,
   ChatAnswer,
   CommandError,
+  Decided,
   Discussion,
   DiscussionStep,
   DocumentDraft,
   EditProposal,
   EditsWritten,
+  Mismatch,
+  Place,
+  Verdict,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
 import type { ActionSet } from "./feedActions";
@@ -71,7 +75,7 @@ describe("ChatPanel", () => {
 
     expect(await screen.findByText("Блокнот думает…")).toBeInTheDocument();
     expect(askButton()).toBeDisabled();
-    expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: "D:\\LivingDocs", chat: "c1", question: "Почему ядро на Rust?" } });
+    expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: "D:\\LivingDocs", chat: "c1", question: "Почему ядро на Rust?", attached: [] } });
 
     release(decision);
 
@@ -741,7 +745,16 @@ const UPDATE: DocumentDraft = {
 
 const draftButton = () => screen.getByRole("button", { name: "Оформить документ" });
 const draftDialog = () => screen.getByRole("dialog", { name: "Черновик: docs/decision.md" });
-const draftPath = () => screen.getByLabelText("Путь документа");
+const docWindow = () => screen.queryByRole("dialog", { name: "Документ из этого чата" });
+const draftPath = () => screen.getByRole("textbox", { name: "Путь документа" });
+
+/** Names a new document in «Док», already open, and has it drafted. */
+async function nameAndDraft(user: ReturnType<typeof userEvent.setup>, path: string) {
+  await user.click(screen.getByRole("radio", { name: "Создать новый" }));
+  await user.clear(draftPath());
+  await user.type(draftPath(), path);
+  await user.click(screen.getByRole("button", { name: "Оформить" }));
+}
 
 /** Drafting needs a chat that keeps something, so these tests read one. */
 const withKept = (handlers: Handlers = {}) => mockCommands({ discussion: () => kept, ...handlers });
@@ -753,8 +766,7 @@ async function enabledDraft() {
 
 async function draftAt(user: ReturnType<typeof userEvent.setup>, path: string) {
   await user.click(await enabledDraft());
-  await user.type(draftPath(), path);
-  await user.click(screen.getByRole("button", { name: "Оформить" }));
+  await nameAndDraft(user, path);
 }
 
 describe("ChatPanel document from the discussion", () => {
@@ -779,7 +791,7 @@ describe("ChatPanel document from the discussion", () => {
     expect(screen.queryByText("Блокнот пишет документ…")).not.toBeInTheDocument();
   });
 
-  it("stops a draft from the feed's stop: the form keeps its path without an error and the feed is told (С2)", async () => {
+  it("stops a draft: «Док» comes back to the choice with its path, the window is told, and starting again drafts the same (С2)", async () => {
     let refuse: (error: { kind: "cancelled"; message: string }) => void = () => {};
     const calls = withKept({
       draft_document: () => new Promise((_, reject) => (refuse = reject)),
@@ -796,10 +808,8 @@ describe("ChatPanel document from the discussion", () => {
     await vi.waitFor(() => expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(false));
 
     act(() => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
-    await user.type(draftPath(), "docs/decision.md");
-    await user.click(screen.getByRole("button", { name: "Оформить" }));
-    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
-    await act(async () => lastSet()!.creating[0].stop!());
+    await nameAndDraft(user, "docs/decision.md");
+    await user.click(await screen.findByRole("button", { name: "Остановить" }));
 
     expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "draft" } });
     await vi.waitFor(() => expect(lastSet()?.notice).toMatchObject({ kind: "doc", told: "Создание отменено" }));
@@ -812,21 +822,12 @@ describe("ChatPanel document from the discussion", () => {
     expect(drafts).toHaveLength(2);
     expect(drafts[1].args).toEqual({ root: PROJECT, chat: "c1", path: "docs/decision.md" });
     expect(lastSet()?.notice ?? null).toBeNull();
-
-    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
     await act(async () => lastSet()!.creating[0].stop!());
-    await vi.waitFor(() => expect(lastSet()?.creating).toEqual([]));
   });
 
-  it("drops a stopped draft's notice once the form drafts again", async () => {
-    let refuse: (error: { kind: "cancelled"; message: string }) => void = () => {};
-    withKept({
-      draft_document: () => new Promise((_, reject) => (refuse = reject)),
-      cancel_creation: () => {
-        refuse({ kind: "cancelled", message: "Создание отменено" });
-        return null;
-      },
-    });
+  it("goes on writing with «Док» closed, tells the window of it, and opens the draft by itself (С6а)", async () => {
+    let release: (draft: DocumentDraft) => void = () => {};
+    const calls = withKept({ draft_document: () => new Promise((resolve) => (release = resolve)), cancel_creation: () => null });
     const onActions = vi.fn();
     const lastSet = () => onActions.mock.lastCall?.[0] as ActionSet | undefined;
     const user = userEvent.setup();
@@ -834,18 +835,28 @@ describe("ChatPanel document from the discussion", () => {
     await screen.findByText("Кто выбрал Rust?");
     await vi.waitFor(() => expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(false));
     act(() => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
-    await user.type(draftPath(), "docs/decision.md");
-    await user.click(screen.getByRole("button", { name: "Оформить" }));
-    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
-    await act(async () => lastSet()!.creating[0].stop!());
-    await vi.waitFor(() => expect(lastSet()?.notice).toMatchObject({ kind: "doc" }));
+    await nameAndDraft(user, "docs/decision.md");
 
-    await user.click(screen.getByRole("button", { name: "Оформить" }));
+    await user.keyboard("{Escape}");
 
-    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
-    expect(lastSet()?.notice ?? null).toBeNull();
-    await act(async () => lastSet()!.creating[0].stop!());
-    await vi.waitFor(() => expect(lastSet()?.creating).toEqual([]));
+    expect(docWindow()).not.toBeInTheDocument();
+    expect(lastSet()?.creating[0]).toMatchObject({ kind: "doc" });
+    expect(calls.map((call) => call.cmd)).not.toContain("cancel_creation");
+    await act(async () => release(DRAFT));
+    expect(draftDialog()).toBeInTheDocument();
+  });
+
+  it("comes back to the choice with the reason when the notebook fails with «Док» closed", async () => {
+    let refuse: (error: CommandError) => void = () => {};
+    withKept({ draft_document: () => new Promise((_, reject) => (refuse = reject)) });
+    const user = renderPanel();
+    await draftAt(user, "docs/decision.md");
+    await user.click(screen.getByRole("button", { name: "Свернуть" }));
+
+    await act(async () => refuse({ kind: "provider", message: "Блокнот недоступен" }));
+
+    expect(within(docWindow()!).getByRole("alert")).toHaveTextContent("Блокнот недоступен");
+    expect(draftPath()).toHaveValue("docs/decision.md");
   });
 
   it("writes the draft, closes it, marks the feed and has the project's files read again", async () => {
@@ -911,20 +922,23 @@ describe("ChatPanel document from the discussion", () => {
     await draftAt(user, "docs/client/originals/x.md");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(refused.message);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /^Черновик/ })).not.toBeInTheDocument();
     expect(draftPath()).toHaveValue("docs/client/originals/x.md");
   });
 
-  it("offers the project's documents to rewrite and puts the chosen one into the path", async () => {
-    const calls = withKept({ draftable_documents: () => ["docs/adr/0001-core.md", UPDATE_PATH] });
+  it("offers the project's documents to rewrite, those the chat speaks of first (С6б)", async () => {
+    const source: AnswerSource = { number: 1, path: UPDATE_PATH, package: "Документация заказчика", kind: "client", lines: [], footnotes: [1] };
+    const [question, answer, ...rest] = kept.remarks;
+    const calls = withKept({
+      discussion: () => ({ remarks: [question, { ...answer, sources: [source] }, ...rest] }),
+      draftable_documents: () => ["docs/adr/0001-core.md", UPDATE_PATH],
+    });
     const user = renderPanel();
 
     await user.click(await enabledDraft());
-    const existing = await screen.findByRole("combobox", { name: "Существующий документ" });
-    await screen.findByRole("option", { name: UPDATE_PATH });
-    await user.selectOptions(existing, UPDATE_PATH);
 
-    expect(draftPath()).toHaveValue(UPDATE_PATH);
+    const mentioned = await screen.findByRole("radiogroup", { name: "Упоминались в этом чате" });
+    expect(within(mentioned).getAllByRole("radio").map((one) => one.getAttribute("aria-label"))).toEqual([UPDATE_PATH]);
     expect(calls).toContainEqual({ cmd: "draftable_documents", args: { root: PROJECT } });
   });
 
@@ -937,7 +951,7 @@ describe("ChatPanel document from the discussion", () => {
     const user = renderPanel();
 
     await user.click(await enabledDraft());
-    await user.selectOptions(await screen.findByRole("combobox", { name: "Существующий документ" }), UPDATE_PATH);
+    await user.click(await screen.findByRole("radio", { name: UPDATE_PATH }));
     await user.click(screen.getByRole("button", { name: "Оформить" }));
 
     const dialog = await screen.findByRole("dialog", { name: `Черновик: ${UPDATE_PATH}` });
@@ -955,31 +969,6 @@ describe("ChatPanel document from the discussion", () => {
 
     expect(calls).toContainEqual({ cmd: "write_draft", args: { root: PROJECT, chat: "c1", draft: UPDATE } });
     expect(await screen.findByText(/Оформлен документ/)).toHaveTextContent(`Оформлен документ ${UPDATE_PATH}`);
-  });
-
-  it("says the project's documents are being looked for while the list comes", async () => {
-    withKept({ draftable_documents: () => new Promise<string[]>(() => {}) });
-    const user = renderPanel();
-
-    await user.click(await enabledDraft());
-
-    expect(screen.getByRole("status")).toHaveTextContent("Ищу документы проекта…");
-    expect(draftPath()).toBeEnabled();
-  });
-
-  it("says why the project's documents could not be listed and still takes a path", async () => {
-    withKept({
-      draftable_documents: () => {
-        throw { kind: "manifest", message: "манифест повреждён" } satisfies CommandError;
-      },
-    });
-    const user = renderPanel();
-
-    await user.click(await enabledDraft());
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Список документов не получен: манифест повреждён");
-    await user.type(draftPath(), "docs/decision.md");
-    expect(screen.getByRole("button", { name: "Оформить" })).toBeEnabled();
   });
 
   it("keeps drafting off without consent and says why", async () => {
@@ -1030,6 +1019,7 @@ describe("ChatPanel discussion while a document is drafted", () => {
 
       fireEvent.click(draftButton());
       await act(async () => {});
+      fireEvent.click(screen.getByRole("radio", { name: "Создать новый" }));
       fireEvent.change(draftPath(), { target: { value: "docs/decision.md" } });
       fireEvent.click(screen.getByRole("button", { name: "Оформить" }));
       await act(async () => {});
@@ -1117,7 +1107,7 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
     expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(true);
   });
 
-  it("shows a draft running for the project as a card, holds «Документ», stops it and opens the form to start again (С2, С2а, С3)", async () => {
+  it("shows a draft running for the project as a card, holds «Документ», stops it and opens «Док» to start again (С2, С2а, С3)", async () => {
     vi.useFakeTimers();
     let running = ["draft"];
     const { calls, lastSet } = await openPanel({
@@ -1140,7 +1130,7 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
     expect(lastSet()?.creating).toEqual([]);
 
     await act(async () => lastSet()!.notice!.again());
-    expect(draftPath()).toBeInTheDocument();
+    expect(docWindow()).toBeInTheDocument();
     expect(calls.filter((call) => call.cmd === "draft_document")).toEqual([]);
   });
 
@@ -1237,6 +1227,19 @@ describe("ChatPanel beside the project's summary and analysis (С1)", () => {
     expect(calls.map((call) => call.cmd)).not.toContain("latest_report");
     expect(calls.map((call) => call.cmd)).not.toContain("analysis_state");
     expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
+  });
+
+  it("holds «Оформить документ» and «Внести договорённости в проект» while the notebook makes them too", async () => {
+    mockCommands({ discussion: () => kept });
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" notebookBusy />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    expect(draftButton()).toBeDisabled();
+    expect(editsButton()).toBeDisabled();
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    expect(draftButton()).toBeEnabled();
+    expect(editsButton()).toBeEnabled();
   });
 
   it("holds a question while the notebook makes the summary or the analysis, and tells when a question of its own waits", async () => {
@@ -1344,7 +1347,7 @@ describe("ChatPanel edits from the discussion", () => {
     expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toBeInTheDocument();
     expect(calls).toContainEqual({
       cmd: "ask_in_discussion",
-      args: { root: PROJECT, chat: "c1", question: "Что сейчас с проектом?" },
+      args: { root: PROJECT, chat: "c1", question: "Что сейчас с проектом?", attached: [] },
     });
     expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
     expect(editsButton()).toBeEnabled();
@@ -1550,14 +1553,14 @@ describe("ChatPanel edits from the discussion", () => {
     expect(draftButton()).toBeDisabled();
   });
 
-  it("keeps proposing off while the draft form is open", async () => {
+  it("keeps proposing off while «Док» is open", async () => {
     mockCommands({ discussion: () => kept });
     const user = renderPanel();
     await screen.findByText("Кто выбрал Rust?");
 
     await user.click(draftButton());
 
-    expect(draftPath()).toBeInTheDocument();
+    expect(docWindow()).toBeInTheDocument();
     expect(editsButton()).toBeDisabled();
   });
 
@@ -2033,7 +2036,7 @@ describe("ChatPanel answer sources", () => {
     await screen.findByText(/Ядро на Rust по выбору автора/);
 
     expect(calls).toContainEqual({ cmd: "discussion", args: { root: PROJECT, chat: "c1" } });
-    expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: PROJECT, chat: "c1", question: "Почему ядро на Rust?" } });
+    expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: PROJECT, chat: "c1", question: "Почему ядро на Rust?", attached: [] } });
   });
 
   it("shows a numbered chip per source under the answer: a file's chip is colored by its kind, one without a file is idle", async () => {
@@ -2076,16 +2079,26 @@ describe("ChatPanel answer sources", () => {
     expect(onSourcesChange).toHaveBeenLastCalledWith([]);
   });
 
-  it("shows a file of the tree on a click of its chip", async () => {
-    const onShowFile = vi.fn();
-    mockCommands({ ask_in_discussion: () => SOURCED });
-    const user = userEvent.setup();
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onShowFile={onShowFile} />);
+  it("opens the file over the chat at the first of its lines on a click of its chip", async () => {
+    const quote = (number: number, cited_text: string) => ({ ...decision.citations[0], number, package: "Код: crates", kind: "code" as const, cited_text });
+    const calls = mockCommands({
+      ask_in_discussion: () => ({ ...SOURCED, citations: [quote(2, "другой файл"), quote(1, "fn sync()"), quote(1, "fn later()")] }),
+      open_place: () => ({ path: SYNC_PATH, kind: "code", page: null, before: "", marked: "fn sync()", after: "" }),
+      file_problems: () => ({ text: "", problems: [], notes: [] }),
+    });
+    const user = renderPanel();
     await ask(user, "Как синхронизируется проект?");
 
     await user.click(await screen.findByRole("button", { name: "1 sync.rs" }));
 
-    expect(onShowFile).toHaveBeenCalledWith(SYNC_PATH);
+    expect(await screen.findByRole("dialog", { name: SYNC_PATH })).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "open_place",
+      args: {
+        root: PROJECT,
+        place: { layer: "code", package: "Код: crates", path: SYNC_PATH, line_from: 10, line_to: 20, cited_text: "fn sync()", footnotes: [] },
+      },
+    });
   });
 
   describe("selected answer", () => {
@@ -2223,8 +2236,7 @@ describe("ChatPanel in the feed's action row", () => {
       await vi.waitFor(() => expect(actionOf(onActions, "doc")?.disabled).toBe(false));
 
       await act(async () => actionOf(onActions, "doc")!.run());
-      await user.type(draftPath(), "docs/decision.md");
-      await user.click(screen.getByRole("button", { name: "Оформить" }));
+      await nameAndDraft(user, "docs/decision.md");
 
       await vi.waitFor(() => expect(lastSet(onActions)?.creating[0]).toMatchObject({ kind: "doc", stage: "generating" }), polled);
       await act(async () => releaseDraft(DRAFT));
@@ -2314,5 +2326,287 @@ describe("ChatPanel question waiting for the login", () => {
     await act(async () => {});
 
     expect(askedTimes(calls, REFUSED)).toBe(2);
+  });
+});
+
+describe("ChatPanel attached to a question refused for the login", () => {
+  const LOGIN: CommandError = { kind: "login_required", message: "вход в Gemini Notebook истёк" };
+  const attachment = { kind: "step", title: "Согласовать скидку", text: "" } as const;
+  const chips = () => within(questionBox().closest("form")!).queryByRole("list");
+  const attachedTo = (calls: { cmd: string; args: unknown }[]) =>
+    calls.filter((call) => call.cmd === "ask_in_discussion").map((call) => (call.args as { attached: unknown }).attached);
+
+  async function refuseForLogin() {
+    let refused = false;
+    const calls = mockCommands({
+      ask_in_discussion: () => {
+        if (refused) return decision;
+        refused = true;
+        throw LOGIN;
+      },
+    });
+    const user = userEvent.setup();
+    const attach = { attachment, id: 1 };
+    const view = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} />);
+    await vi.waitFor(() => expect(chips()).toBeInTheDocument());
+    await ask(user, "Как поступить?");
+    await vi.waitFor(() => expect(questionBox()).toHaveValue("Как поступить?"));
+    expect(chips()).toBeInTheDocument();
+    const logIn = () => view.rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={1} />);
+    return { calls, user, logIn };
+  }
+
+  it("goes with it and leaves the field, though another question is being typed there", async () => {
+    const { calls, user, logIn } = await refuseForLogin();
+    await user.clear(questionBox());
+    await user.type(questionBox(), "Другой вопрос");
+
+    logIn();
+
+    await vi.waitFor(() => expect(attachedTo(calls)).toEqual([[attachment], [attachment]]));
+    expect(chips()).not.toBeInTheDocument();
+    expect(questionBox()).toHaveValue("Другой вопрос");
+  });
+
+  it("stays off when it was taken off before the login", async () => {
+    const { calls, user, logIn } = await refuseForLogin();
+    await user.click(screen.getByRole("button", { name: /^Открепить/ }));
+
+    logIn();
+
+    await vi.waitFor(() => expect(attachedTo(calls)).toEqual([[attachment], []]));
+  });
+});
+
+describe("ChatPanel mismatches and decisions", () => {
+  const place = (layer: Place["layer"], path: string, line: number, cited_text: string): Place => ({
+    layer,
+    package: layer === "code" ? "Код: src" : "Документация заказчика",
+    path,
+    line_from: line,
+    line_to: line,
+    cited_text,
+    footnotes: [],
+  });
+  const mismatch = (text: string): Mismatch => ({
+    kind: "contradiction",
+    text,
+    places: [place("client", "docs/client/F-002.md", 21, "скидку 10%"), place("code", "src/discount.ts", 4, "const REGULAR_DISCOUNT = 0.15;")],
+    silent: ["tech_docs"],
+  });
+  const DISCOUNT = mismatch("Заказчик просил 10%, код даёт 15%.");
+  const CLIENT_RIGHT: Verdict = { by: "layer", layer: "client" };
+  const under = (...mismatches: Decided[]): Discussion => ({
+    remarks: [
+      { kind: "question", text: "Какая скидка?", citations: [], at: FIRST_AT },
+      { kind: "answer", text: "Скидка 10%.", citations: [], at: FIRST_AT, mismatches },
+    ],
+  });
+  const decided = (verdict: Verdict, text: string, replaced = false): Discussion["remarks"][number] => ({
+    kind: "decision",
+    text,
+    citations: [],
+    at: SECOND_AT,
+    decision: { mismatch: DISCOUNT, verdict },
+    ...(replaced ? { replaced } : {}),
+  });
+  const cards = () => screen.queryAllByRole("group", { name: "Слои говорят разное. Кто прав?" });
+  const right = (card: HTMLElement, layer: string) => within(card).getByRole("radio", { name: `Верно: ${layer}` });
+
+  it("shows a card with «≠» and «Кто прав?» under an answer on a mismatch's lines, and keeps the pick in the chat (С3, С4)", async () => {
+    let discussion = under({ mismatch: DISCOUNT });
+    const calls = mockCommands({
+      discussion: () => discussion,
+      keep_decisions: () => {
+        const answered = under({ mismatch: DISCOUNT, verdict: CLIENT_RIGHT });
+        discussion = { remarks: [...answered.remarks, decided(CLIENT_RIGHT, "Договорённость: 10% — верно у заказчика")] };
+        return null;
+      },
+    });
+    const onChatChanged = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onChatChanged={onChatChanged} />);
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    const [card] = cards();
+    expect(card).toHaveTextContent("≠");
+    expect(card).toHaveTextContent("Заказчик просил 10%, код даёт 15%.");
+    expect(within(card).getByRole("region", { name: "техническая документация" })).toHaveTextContent("Об этом ничего не сказано");
+
+    await user.click(right(card, "документация заказчика"));
+
+    expect(await screen.findByText("Договорённость: 10% — верно у заказчика")).toHaveClass("chat-question");
+    expect(calls).toContainEqual({
+      cmd: "keep_decisions",
+      args: { root: PROJECT, chat: "c1", decisions: [{ mismatch: DISCOUNT, verdict: CLIENT_RIGHT }] },
+    });
+    expect(onChatChanged).toHaveBeenCalledTimes(1);
+    for (const shown of cards()) {
+      expect(right(shown, "документация заказчика")).toBeChecked();
+      expect(shown).toHaveTextContent("Договорённость: верно у заказчика");
+    }
+    expect(calls.map((call) => call.cmd)).not.toContain("ask_in_discussion");
+  });
+
+  it("keeps the chat as it stands around a pick: the list unfolded, the answer selected, no jump to the end", async () => {
+    const many = [DISCOUNT, mismatch("Второе."), mismatch("Третье.")];
+    let discussion: Discussion = {
+      remarks: [...under(...many.map((one) => ({ mismatch: one }))).remarks, ...kept.remarks],
+    };
+    mockCommands({
+      discussion: () => discussion,
+      keep_decisions: () => {
+        discussion = { remarks: [...discussion.remarks, decided(CLIENT_RIGHT, "Договорённость: верно у заказчика")] };
+        return null;
+      },
+    });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(2));
+    await user.click(screen.getByText("Скидка 10%."));
+    await user.click(screen.getByRole("button", { name: "ещё 1" }));
+    const scroller = document.querySelector<HTMLElement>(".chat-scroll")!;
+    Object.defineProperty(scroller, "scrollHeight", { value: 5000, configurable: true });
+    scroller.scrollTop = 40;
+
+    await user.click(right(cards()[2], "документация заказчика"));
+
+    await screen.findByText("Договорённость: верно у заказчика", { selector: ".chat-question" });
+    expect(cards()).toHaveLength(4);
+    expect(scroller.scrollTop).toBe(40);
+    expect(screen.getByRole("group", { name: "Ответ на «Какая скидка?»" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("keeps a pick shown while the chat is read again after it was kept", async () => {
+    let reads = 0;
+    mockCommands({
+      discussion: () => (++reads === 1 ? under({ mismatch: DISCOUNT, verdict: CLIENT_RIGHT }) : new Promise(() => {})),
+      keep_decisions: () => null,
+    });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+
+    await user.click(right(cards()[0], "код"));
+    await vi.waitFor(() => expect(reads).toBe(2));
+
+    expect(right(cards()[0], "код")).toBeChecked();
+    expect(cards()[0]).toHaveTextContent("Договорённость: верно в коде");
+  });
+
+  it("says on the card why a pick could not be kept", async () => {
+    mockCommands({
+      discussion: () => under({ mismatch: DISCOUNT }),
+      keep_decisions: () => {
+        throw DAMAGED;
+      },
+    });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+
+    await user.click(right(cards()[0], "код"));
+
+    expect(await within(cards()[0]).findByRole("alert")).toHaveTextContent(DAMAGED.message);
+    expect(right(cards()[0], "код")).not.toBeChecked();
+  });
+
+  it("marks a decision a later one stands in for, with no card to pick on (С3б)", async () => {
+    mockCommands({
+      discussion: () => ({
+        remarks: [decided({ by: "layer", layer: "code" }, "Договорённость: верно в коде", true), decided({ by: "own", text: "12%" }, "Договорённость: 12%")],
+      }),
+    });
+    renderPanel();
+
+    const replaced = (await screen.findByText("Договорённость: верно в коде")).closest("li")!;
+    expect(replaced).toHaveTextContent("заменено");
+    expect(within(replaced).queryByRole("radio")).not.toBeInTheDocument();
+    expect(cards()).toHaveLength(1);
+    expect(screen.queryByRole("group", { name: "С чего начать" })).not.toBeInTheDocument();
+  });
+
+  it("shows two mismatches under an answer and the rest on «ещё N» (С4б)", async () => {
+    mockCommands({ discussion: () => under({ mismatch: DISCOUNT }, { mismatch: mismatch("Второе.") }, { mismatch: mismatch("Третье.") }) });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(2));
+
+    await user.click(screen.getByRole("button", { name: "ещё 1" }));
+
+    expect(cards()).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /^ещё/ })).not.toBeInTheDocument();
+  });
+
+  it("opens the file of a quoted place over the chat", async () => {
+    const calls = mockCommands({
+      discussion: () => under({ mismatch: DISCOUNT }),
+      open_place: () => ({ path: "src/discount.ts", kind: "code", page: null, before: "", marked: "const", after: "" }),
+      file_problems: () => ({ text: "", problems: [], notes: [] }),
+    });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+
+    await user.click(within(cards()[0]).getByRole("button", { name: "discount.ts" }));
+
+    expect(await screen.findByRole("dialog", { name: "src/discount.ts" })).toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "open_place", args: { root: PROJECT, place: DISCOUNT.places[1] } });
+  });
+
+  it("attaches a mismatch once on «Обсудить», takes it off on the cross, and sends it with the question (С4в)", async () => {
+    const calls = mockCommands({ discussion: () => under({ mismatch: DISCOUNT }), ask_in_discussion: () => decision });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    const discuss = () => user.click(within(cards()[0]).getByRole("button", { name: "Обсудить" }));
+    const form = () => questionBox().closest("form")!;
+    const label = "Слои говорят разное: Заказчик просил 10%, код даёт 15%.";
+
+    await discuss();
+    await discuss();
+    expect(within(form()).getAllByRole("listitem")).toHaveLength(1);
+    expect(questionBox()).toHaveFocus();
+    await user.click(within(form()).getByRole("button", { name: `Открепить: ${label}` }));
+    expect(within(form()).queryByRole("list")).not.toBeInTheDocument();
+
+    await discuss();
+    await ask(user, "Как поступить?");
+
+    expect(calls).toContainEqual({
+      cmd: "ask_in_discussion",
+      args: { root: PROJECT, chat: "c1", question: "Как поступить?", attached: [{ kind: "mismatch", mismatch: DISCOUNT }] },
+    });
+    const asked = (await screen.findByText("Как поступить?")).closest("li")!;
+    expect(within(asked).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent(label);
+    expect(within(form()).queryByRole("list")).not.toBeInTheDocument();
+  });
+
+  it("shows what a kept question was asked with above it", async () => {
+    mockCommands({
+      discussion: () => ({
+        remarks: [
+          { kind: "question", text: "Как поступить?", citations: [], at: FIRST_AT, attached: [{ kind: "step", title: "Согласовать скидку", text: "Слои говорят разное." }] },
+          { kind: "answer", text: "Договориться.", citations: [], at: FIRST_AT },
+        ],
+      }),
+    });
+    renderPanel();
+
+    const asked = (await screen.findByText("Как поступить?")).closest("li")!;
+    expect(within(asked).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Шаг сводки: Согласовать скидку");
+  });
+
+  it("gives a refused question back with what was attached (С10)", async () => {
+    const reason = "Вопрос вместе с прикреплённым слишком длинный для блокнота: 3600 знаков из 3500 — сократите вопрос или уберите прикреплённое";
+    mockCommands({
+      discussion: () => kept,
+      ask_in_discussion: () => {
+        throw { kind: "refused", message: reason } satisfies CommandError;
+      },
+    });
+    const user = userEvent.setup();
+    const attachment = { kind: "step", title: "Согласовать скидку", text: "Слои говорят разное." } as const;
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={{ attachment, id: 1 }} />);
+    await screen.findByText("Кто выбрал Rust?");
+
+    await ask(user, "Как поступить?");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(questionBox()).toHaveValue("Как поступить?");
+    expect(within(questionBox().closest("form")!).getByRole("list")).toHaveTextContent("Шаг сводки: Согласовать скидку");
   });
 });
