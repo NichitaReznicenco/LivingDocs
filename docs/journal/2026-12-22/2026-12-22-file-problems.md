@@ -277,4 +277,4 @@ PR #134 слит по локальным прогонам на том же де�
 - Заявка: `docs/client/features/F-009-file-problems.md`
 - Spec: `docs/specs/file-problems.md`
 - Тикет: `docs/issues/098-file-problems.md`
-- Прототип: удалён 22.12.2026 по решению заказчика
+- Прототип: `удалён 22.12.2026 по решению заказчика`
