@@ -4,7 +4,7 @@
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-011 — REQ-047…054, ACC-33…39
-- **Макет:** [«LivingDocs: F-011 на выбор»](https://claude.ai/artifact/8isxKmYhTkfUbPcWCyje5c) — сверка A, сводка C, док B, чат G
+- **Макет:** снимки выбранных вариантов — [«Сверка»](../client/originals/2026-12-23-decide-mismatches-report.jpg), [сводка](../client/originals/2026-12-23-decide-mismatches-summary.jpg), [«Док»](../client/originals/2026-12-23-decide-mismatches-doc.jpg), [чат](../client/originals/2026-12-23-decide-mismatches-chat.jpg). Страница с вариантами удалена 23.12.2026; дальше по тексту они названы сверка A, сводка C, док B, чат G
 
 # Зачем
 
