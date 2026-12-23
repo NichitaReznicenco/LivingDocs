@@ -3030,26 +3030,11 @@ body {
   display: none;
 }
 
-:root[data-theme="dark"] .report-diff-code mark {
-  background: #5c4a0e;
-  color: #f6f0d8;
-}
-
 .settings-theme .segmented {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 /* In a report the card stands on its own, under no line. */
-.report-diff-finding > .problem-card {
-  margin: 0;
-  box-shadow: none;
-  animation: none;
-}
-
-.report-diff-finding > .problem-card::before {
-  display: none;
-}
-
 @keyframes problem-unfold {
   from {
     opacity: 0;
@@ -5654,207 +5639,140 @@ button.tree-open:hover {
   color: var(--fg2);
 }
 
-/* The mismatch report as a diff over the whole window: findings on the left, both sides of the current one on the
-   right; each side lit in its layer's colour. Above a pane opened over the chat, below the modal windows (10). */
-.report-diff {
-  position: fixed;
-  inset: 0;
-  z-index: 9;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-  color: var(--fg);
+/* «Сверка»: every mismatch of a report with its layers side by side. */
+.modal.report-window {
+  width: min(1080px, 100%);
+  height: calc(100vh - 32px);
+  border-radius: 14px;
 }
 
-.report-diff-head {
+.report-window-head {
   display: flex;
-  flex-wrap: wrap;
+  gap: 12px;
+  align-items: baseline;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-window-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.report-window-when {
+  flex: 1;
+  margin: 0;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.report-window-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.report-window-body > .modal-note,
+.report-window-body > .error {
+  margin: 16px 22px;
+}
+
+.report-mismatch {
+  padding: 20px 26px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-mismatch h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.report-mismatch-kind {
+  margin: 0 0 12px;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.report-notes {
+  padding: 14px 26px;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.report-notes p {
+  margin: 4px 0;
+}
+
+.report-window-foot {
+  display: flex;
   gap: 12px;
   align-items: center;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.report-diff-title {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  font-weight: 600;
-}
-
-.report-diff-steps {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-
-.report-diff-position {
-  margin: 0;
+  justify-content: space-between;
+  padding: 12px 22px;
+  border-top: 1px solid var(--border);
   color: var(--fg2);
-  font-variant-numeric: tabular-nums;
+  font-size: 13px;
 }
 
-.report-diff-modes {
-  display: flex;
-  overflow: hidden;
+.report-window-foot p {
+  margin: 0;
+}
+
+.problem-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.problem-columns > .problem-side {
+  padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  background: none;
 }
 
-.report-diff-modes button {
-  padding: 4px 10px;
-  border: 0;
-  background: transparent;
-  color: var(--fg2);
-  cursor: pointer;
-}
-
-.report-diff-modes button[aria-pressed="true"] {
-  background: var(--hover);
-  color: var(--fg);
-  font-weight: 600;
-}
-
-.report-diff-body {
-  display: grid;
-  flex: 1;
-  grid-template-columns: minmax(220px, 300px) 1fr;
-  min-height: 0;
-}
-
-.report-diff-list {
-  padding: 8px;
-  overflow-y: auto;
-  border-right: 1px solid var(--border);
-}
-
-.report-diff-list-items {
-  margin: 0;
+.problem-at--open {
+  align-self: flex-start;
   padding: 0;
-  list-style: none;
-}
-
-.report-diff-list-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--fg);
-  text-align: left;
-  cursor: pointer;
-}
-
-.report-diff-list-item:hover {
-  background: var(--hover);
-}
-
-.report-diff-list-item[aria-current="true"] {
-  border-color: var(--accent);
-  background: var(--surface);
-}
-
-.report-diff-list-head {
-  font-weight: 600;
-}
-
-.report-diff-list-places {
-  overflow-wrap: anywhere;
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 12px;
-  color: var(--fg3);
-}
-
-.report-diff-notes {
-  margin: 12px 4px 0;
-  font-size: 13px;
-  color: var(--fg2);
-}
-
-.report-diff-finding {
-  min-width: 0;
-  padding: 14px 18px 24px;
-  overflow-y: auto;
-}
-
-.report-diff-note {
-  margin: 2px 0;
-  font-size: 12px;
-  color: var(--fg2);
-}
-
-.report-diff-band {
-  margin: 6px 0;
-  padding: 10px 12px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-  color: var(--fg2);
-  font-size: 13px;
-}
-
-.report-diff-band blockquote {
-  margin: 6px 0 0;
-  padding-left: 10px;
-  border-left: 3px solid var(--border);
-  color: var(--fg);
-}
-
-.report-diff-excerpt {
-  padding-bottom: 8px;
-  overflow-x: auto;
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.report-diff-line {
-  display: grid;
-  grid-template-columns: 5ch minmax(0, 1fr);
-}
-
-.report-diff-line--lit {
-  background: color-mix(in srgb, #ffd83d 22%, transparent);
-}
-
-.report-diff-number {
-  padding-right: 8px;
-  color: var(--fg3);
-  text-align: right;
-  user-select: none;
-}
-
-.report-diff-code {
-  font: inherit;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.report-diff-code mark {
-  border-radius: 3px;
-  background: #fff1a8;
-  color: #1f2328;
-}
-
-.report-diff-fold {
-  display: block;
-  width: 100%;
-  padding: 3px 12px;
   border: 0;
-  background: var(--hover);
-  color: var(--fg3);
+  border-bottom: 1px solid var(--border);
+  background: none;
   font: inherit;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
 
-.report-diff-fold:hover {
+.problem-at--open:hover {
+  border-color: currentColor;
   color: var(--fg);
 }
 
-.report-diff-empty {
-  padding: 24px;
+.problem-pick {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: auto;
+  padding: 10px 6px 0;
+  color: var(--fg2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.problem-pick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.problem-side--picked,
+.problem-columns > .problem-side--picked {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.problem-side--picked .problem-pick {
+  color: var(--accent);
+  font-weight: 600;
 }

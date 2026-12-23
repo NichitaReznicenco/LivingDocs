@@ -112,39 +112,22 @@ describe("Shell", () => {
       const REPORT_FILE = "docs/mismatches/2026-12-09-0930.md";
       const comparison: ReportComparison = {
         path: REPORT_FILE,
-        report: {
-          started_at: "2026-12-09T09:30:00+02:00",
-          commit: "abc1234def5678",
-          pairs: [
-            {
-              left: "client",
-              right: "tech_docs",
-              state: "checked",
-              items: [
-                {
-                  number: 1,
-                  kind: "contradiction",
-                  text: "Язык отчёта расходится.",
-                  places: [
-                    { layer: "client", package: "Документация заказчика", path: "docs/client/a.md", line_from: 6, line_to: 6, cited_text: "по-русски", footnotes: [1] },
-                    { layer: "tech_docs", package: "Спеки и тикеты", path: "docs/specs/b.md", line_from: 2, line_to: 2, cited_text: "in English", footnotes: [2] },
-                  ],
-                },
+        report: { started_at: "2026-12-09T09:30:00+02:00", commit: "abc1234def5678", pairs: [] },
+        files: [],
+        places_now: [],
+        mismatches: [
+          {
+            mismatch: {
+              kind: "contradiction",
+              text: "Язык отчёта расходится.",
+              places: [
+                { layer: "client", package: "Документация заказчика", path: "docs/client/a.md", line_from: 6, line_to: 6, cited_text: "по-русски", footnotes: [1] },
+                { layer: "tech_docs", package: "Спеки и тикеты", path: "docs/specs/b.md", line_from: 2, line_to: 2, cited_text: "in English", footnotes: [2] },
               ],
+              silent: [],
             },
-          ],
-        },
-        files: [
-          { path: "docs/client/a.md", page: null, text: "1\n2\n3\n4\n5\nОтчёт по-русски.\n" },
-          { path: "docs/specs/b.md", page: null, text: "# Отчёт\nReport in English.\n" },
-        ],
-        places_now: [
-          [
-            [
-              { state: "found", file: 0, line_from: 6, line_to: 6, mark_from: 16, mark_to: 25, moved_from: null },
-              { state: "found", file: 1, line_from: 2, line_to: 2, mark_from: 15, mark_to: 25, moved_from: null },
-            ],
-          ],
+            places_now: [{ state: "changed" }, { state: "changed" }],
+          },
         ],
       };
 
@@ -157,12 +140,12 @@ describe("Shell", () => {
 
         await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сверка/ }));
         const view = await screen.findByRole("dialog", { name: "Сверка" });
-        await within(view).findByText("Находка 1 из 1");
-        await user.click(within(view).getByRole("button", { name: "Обсудить в чате" }));
+        await within(view).findByRole("article");
+        await user.click(within(view).getByRole("button", { name: "Обсудить" }));
 
         expect(screen.queryByRole("dialog", { name: "Сверка" })).not.toBeInTheDocument();
         expect((screen.getByLabelText("Вопрос") as HTMLInputElement).value).toMatch(
-          /^Сверка .+, находка 1 — Слои говорят разное \(документация заказчика ↔ техническая документация\): Язык отчёта расходится\. Места: \(1\) docs\/client\/a\.md:6–6; \(2\) docs\/specs\/b\.md:2–2$/,
+          /^Сверка .+, Слои говорят разное: Язык отчёта расходится\.$/,
         );
         expect(callsOf(calls, "ask_in_discussion")).toEqual([]);
       });
@@ -179,10 +162,10 @@ describe("Shell", () => {
 
         await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сверка/ }));
         const view = await screen.findByRole("dialog", { name: "Сверка" });
-        await within(view).findByText("Находка 1 из 1");
-        await user.click(within(view).getByRole("button", { name: "Обсудить в чате" }));
+        await within(view).findByRole("article");
+        await user.click(within(view).getByRole("button", { name: "Обсудить" }));
         const question = () => screen.getByLabelText("Вопрос") as HTMLInputElement;
-        expect(question().value).toMatch(/^Сверка .+, находка 1/);
+        expect(question().value).toMatch(/^Сверка .+, Слои говорят разное/);
         await user.clear(question());
         await user.type(question(), "Свой вопрос");
 
@@ -208,12 +191,12 @@ describe("Shell", () => {
 
         await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сверка/ }, WINDOW_READY));
         const view = await screen.findByRole("dialog", { name: "Сверка" });
-        await within(view).findByText("Находка 1 из 1");
-        await user.click(within(view).getByRole("button", { name: "Обсудить в чате" }));
+        await within(view).findByRole("article");
+        await user.click(within(view).getByRole("button", { name: "Обсудить" }));
         await act(async () => openChats());
 
         const question = (await screen.findByLabelText("Вопрос", {}, WINDOW_READY)) as HTMLInputElement;
-        await waitFor(() => expect(question.value).toMatch(/^Сверка .+, находка 1/));
+        await waitFor(() => expect(question.value).toMatch(/^Сверка .+, Слои говорят разное/));
       }, 15000);
     });
 

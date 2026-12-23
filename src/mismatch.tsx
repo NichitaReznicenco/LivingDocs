@@ -1,6 +1,6 @@
-import { Fragment, ReactNode, Ref } from "react";
+import { Fragment, ReactNode, Ref, useId } from "react";
 
-import type { Layer, MismatchItem } from "./api";
+import type { Layer, Mismatch, MismatchKind, Place } from "./api";
 import { LAYER_NAMES, MISMATCH_KIND_NAMES } from "./kinds";
 
 const UNKNOWN_KIND = "Несоответствие";
@@ -16,30 +16,8 @@ export function counted(count: number, [one, few, many]: PluralForms): string {
   return `${count} ${many}`;
 }
 
-/** The notebook's footnote marks, "[2]", "[2, 5]", "[5-7]", with the space before them; a Markdown link's text is not one. */
-const FOOTNOTE_MARK = /\s*\[\d+(?:\s*[,–-]\s*\d+)*\](?!\()/g;
-
-const CODE = /(```[\s\S]*?```|`[^`\n]*`)/;
-
-/** An item's text without the notebook's footnotes: its places are quoted beside it. An index in quoted code is none. */
-function withoutFootnotes(text: string): string {
-  return text
-    .split(CODE)
-    .map((part, index) => (index % 2 === 0 ? part.replace(FOOTNOTE_MARK, "") : part))
-    .join("");
-}
-
-export function mismatchTitle(item: MismatchItem): string {
-  return item.kind === null ? UNKNOWN_KIND : MISMATCH_KIND_NAMES[item.kind];
-}
-
-/** An item's text for under its title: no footnotes, and not the kind the notebook starts it with, as the core does. */
-export function mismatchText(item: MismatchItem): string {
-  const text = withoutFootnotes(item.text).trim();
-  if (item.kind === null) return text;
-  const words = MISMATCH_KIND_NAMES[item.kind].split(" ").join("[\\s*_]+");
-  const told = text.replace(new RegExp(`^[\\s*_#]*${words}(?!\\p{L})[\\s*_:.—–-]*`, "iu"), "");
-  return told === text ? text : told.charAt(0).toUpperCase() + told.slice(1);
+export function kindTitle(kind: MismatchKind | null): string {
+  return kind === null ? UNKNOWN_KIND : MISMATCH_KIND_NAMES[kind];
 }
 
 const HEADING_MARK = /^#{1,6}\s+/gm;
@@ -63,6 +41,21 @@ export function byLayer<T extends Located>(places: T[], first: Layer[] = []): La
     const paths = [...new Set(own.map((place) => place.path))];
     return { layer, files: paths.map((path) => ({ path, places: own.filter((place) => place.path === path) })) };
   });
+}
+
+const LAYER_ORDER: readonly Layer[] = ["client", "tech_docs", "code"];
+
+/** A mismatch by layer, from the client's word to the code, the silent layers with no places. */
+export function layersOf<T extends Place>({ silent }: Mismatch, places: T[]): LayerGroup<T>[] {
+  if (places.length === 0) return [];
+  const named = LAYER_ORDER.filter((layer) => silent.includes(layer) || places.some((place) => place.layer === layer));
+  return byLayer(places, named);
+}
+
+/** "3", "3–4", or "стр. 2" in a PDF. */
+export function placeLines(place: Pick<Place, "page" | "line_from" | "line_to">): string {
+  if (place.page !== undefined) return `стр. ${place.page}`;
+  return place.line_from === place.line_to ? String(place.line_from) : `${place.line_from}–${place.line_to}`;
 }
 
 /** The frame of a card: what is wrong, then what tells it. The same in an opened file, in the chat and on the report's page. */
@@ -121,48 +114,98 @@ function Differs() {
   );
 }
 
+/** Which layer of a mismatch is right: the one picked, null while none is, and how to pick; `held` while it is kept. */
+export type LayerChoice = { picked: Layer | null; pick: (layer: Layer) => void; held?: boolean };
+
+/** What a layer's block can do beside showing its quotes: open a file at its first place, and be picked as right. */
+type SideActions<T> = { onOpenFile?: (first: T) => void; choice?: LayerChoice };
+
 /** A layer's block: its name and its files once, `render` drawing a file's places. */
-function LayerSide<T extends Located>({ group, render }: { group: LayerGroup<T>; render: (places: T[]) => ReactNode }) {
+function LayerSide<T extends Located>({
+  group,
+  render,
+  onOpenFile,
+  choice,
+  radio,
+}: { group: LayerGroup<T>; render: (places: T[]) => ReactNode; radio?: string } & SideActions<T>) {
+  const name = LAYER_NAMES[group.layer];
+  const picked = choice?.picked === group.layer;
   return (
-    <section aria-label={LAYER_NAMES[group.layer]} className="problem-side">
-      <span className={`problem-layer problem-layer--${group.layer}`}>{LAYER_NAMES[group.layer]}</span>
-      {group.files.length === 0 && <p className="problem-absent">Соответствующей строки нет — в этом слое об этом ничего не сказано</p>}
-      {group.files.map(({ path, places }) => (
-        <Fragment key={path}>
-          <span className="problem-at" title={path}>
-            {path.split("/").pop()}
-          </span>
-          {render(places)}
-        </Fragment>
-      ))}
+    <section aria-label={name} className={`problem-side${picked ? " problem-side--picked" : ""}`}>
+      <span className={`problem-layer problem-layer--${group.layer}`}>{name}</span>
+      {group.files.length === 0 && <p className="problem-absent">Об этом ничего не сказано</p>}
+      {group.files.map(({ path, places }) => {
+        const file = path.split("/").pop();
+        return (
+          <Fragment key={path}>
+            {onOpenFile === undefined ? (
+              <span className="problem-at" title={path}>
+                {file}
+              </span>
+            ) : (
+              <button type="button" className="problem-at problem-at--open" title={`${path} — открыть`} onClick={() => onOpenFile(places[0])}>
+                {file}
+              </button>
+            )}
+            {render(places)}
+          </Fragment>
+        );
+      })}
+      {choice !== undefined && (
+        <label className="problem-pick">
+          <input
+            type="radio"
+            name={radio}
+            aria-label={`Верно: ${name}`}
+            checked={picked}
+            disabled={choice.held}
+            onChange={() => choice.pick(group.layer)}
+          />
+          {picked ? "Верно так" : "Выбрать"}
+        </label>
+      )}
     </section>
   );
 }
 
-/** The first layer set against the others, a block for each; `stacked` puts the two sides one under the other. */
+/** The first layer set against the others, a block for each. */
 export function MismatchSides<T extends Located>({
   groups: [own, ...others],
   render,
-  stacked = false,
-}: {
-  groups: LayerGroup<T>[];
-  render: (places: T[]) => ReactNode;
-  stacked?: boolean;
-}) {
+  ...actions
+}: { groups: LayerGroup<T>[]; render: (places: T[]) => ReactNode } & SideActions<T>) {
+  const radio = useId();
   if (own === undefined) return <p className="problem-absent">без точных строк</p>;
   return (
-    <div className={`problem-sides${others.length === 0 || stacked ? " problem-sides--one" : ""}`}>
-      <LayerSide group={own} render={render} />
+    <div className={`problem-sides${others.length === 0 ? " problem-sides--one" : ""}`}>
+      <LayerSide group={own} render={render} radio={radio} {...actions} />
       {others.length > 0 && (
         <>
           <Differs />
           <div className="problem-others">
             {others.map((group) => (
-              <LayerSide key={group.layer} group={group} render={render} />
+              <LayerSide key={group.layer} group={group} render={render} radio={radio} {...actions} />
             ))}
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** The layers side by side, a column for each. */
+export function MismatchColumns<T extends Located>({
+  groups,
+  render,
+  ...actions
+}: { groups: LayerGroup<T>[]; render: (places: T[]) => ReactNode } & SideActions<T>) {
+  const radio = useId();
+  if (groups.length === 0) return <p className="problem-absent">без точных строк</p>;
+  return (
+    <div className="problem-columns">
+      {groups.map((group) => (
+        <LayerSide key={group.layer} group={group} render={render} radio={radio} {...actions} />
+      ))}
     </div>
   );
 }

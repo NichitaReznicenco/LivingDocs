@@ -710,9 +710,10 @@ describe("FeedPanel", () => {
       },
       files: [],
       places_now: [[]],
+      mismatches: [],
     };
 
-    it("opens a report as the whole-window comparison, not in the document reader (С1)", async () => {
+    it("opens a report in the window «Сверка», not in the document reader (С2)", async () => {
       const calls = mockFeed(() => [report], { compare_report: () => clean });
       const user = userEvent.setup();
       renderPanel();
@@ -720,8 +721,8 @@ describe("FeedPanel", () => {
       await user.click(await screen.findByRole("button", { name: /^Открыть: Сверка/ }));
 
       const view = await screen.findByRole("dialog", { name: "Сверка" });
-      expect(await within(view).findByText("Несоответствий не найдено · коммит abc1234")).toBeInTheDocument();
-      expect(within(view).getByText("Сверка · сегодня 09:30 · коммит abc1234 · 0 находок")).toBeInTheDocument();
+      expect(await within(view).findByText("Несоответствий не найдено")).toBeInTheDocument();
+      expect(within(view).getByText("сегодня 09:30")).toHaveAttribute("title", "коммит abc1234");
       expect(callsOf(calls, "compare_report")).toEqual([{ root: ROOT, path: report.path }]);
       expect(callsOf(calls, "open_created")).toEqual([]);
 

@@ -275,12 +275,22 @@ export type PlaceNow =
   | { state: "not_sent" }
   | { state: "gone" };
 
-/** A saved report with every file its places quote, each once, and `places_now[pair][item][place]` in its order. */
+/**
+ * One mismatch gathered from the items of a report about the same thing: `text` is the notebook's words without the kind
+ * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it.
+ */
+export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[] };
+
+/**
+ * A saved report with every file its places quote, each once, and `places_now[pair][item][place]` in its order;
+ * `mismatches` are its items gathered, each with where its own places stand now.
+ */
 export type ReportComparison = {
   path: string;
   report: MismatchReport;
   files: ComparedFile[];
   places_now: PlaceNow[][][];
+  mismatches: { mismatch: Mismatch; places_now: PlaceNow[] }[];
 };
 
 /** The report of the feed at `path` (its Markdown file) with the files its places quote, as they read now. */
