@@ -53,7 +53,7 @@ pub struct Remark {
     pub rejected: Vec<RejectedEdit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<AnswerSource>,
-    /// The file a summary was saved in, relative to the project; `None` when it could not be.
+    /// The file a kept summary was saved in, relative to the project; `None` when it could not be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Whether `file` is gone from the project: found anew on every read, never kept.
@@ -79,7 +79,7 @@ pub struct RejectedEdit {
 pub enum RemarkKind {
     Question,
     Answer,
-    /// The notebook's summary of the project; the prepared question it answers is not kept.
+    /// A summary of the project, kept by an earlier version; summaries now stay out of the chats.
     Summary,
     /// A document written from the discussion; its text is the document's path.
     Document,
@@ -326,8 +326,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Dis
         })
 }
 
-/// The discussion of one chat of a project's record: what a question, a summary, a draft and
-/// edits read and keep. Keeping remarks in an archived chat brings it back among the active.
+/// The discussion of one chat of a project's record: what a question, a draft and edits read
+/// and keep. Keeping remarks in an archived chat brings it back among the active.
 #[derive(Debug, Clone)]
 pub struct ChatStore<'s> {
     store: &'s FileDiscussionStore,
@@ -662,30 +662,28 @@ pub enum DiscussionStep {
 pub struct ProjectSummary {
     pub answer: ChatAnswer,
     pub warnings: Vec<String>,
-    /// The file the summary was saved in, relative to the project; `None` when it could not be.
-    pub path: Option<String>,
+    /// The file the summary was saved in, relative to the project.
+    pub path: String,
 }
 
 /// Asks the notebook the prepared question of the summary by the project's packages and, when
 /// there is a mismatch report, by the discussion materials holding the latest one, every
 /// secret-looking line cut out; the question only points at them, so a report of any length fits.
 /// Without a report the materials are left as they are and not asked by; their footnotes lead to
-/// the report's file. Neither analyses nor syncs. The discussion is read before asking and again
-/// after, as for a question. `on_step` hears of the upload of the materials, when there is one,
-/// of the question and of saving the summary's file.
+/// the report's file. Neither analyses nor syncs. The summary is a file of the project, and no chat
+/// hears of it. `on_step` hears of the upload of the materials, when there is one, of the question
+/// and of saving the summary's file.
 pub fn summarize_project(
     root: &Path,
     provider: &dyn NotebookProvider,
     manifests: &FileManifestStore,
-    discussions: &ChatStore<'_>,
     at: DateTime<FixedOffset>,
     on_step: &mut dyn FnMut(DiscussionStep),
 ) -> Result<ProjectSummary, SyncError> {
     let key = project_key(root)?;
-    discussions.load(&key)?;
     let manifest = manifests.load(&key)?;
     let latest = report_files::latest_report(root)?;
-    let mut warnings = behind_warnings(root, manifests, &manifest)?;
+    let warnings = behind_warnings(root, manifests, &manifest)?;
     let report = match &latest {
         None => None,
         Some(saved) => Some(ReportMaterials {
@@ -703,31 +701,13 @@ pub fn summarize_project(
     on_step(DiscussionStep::Asking);
     let answer = chat::ask_project_with(root, &question, report, provider, manifests)?;
     on_step(DiscussionStep::Saving);
-    let path = summary_files::save(root, &answer.answer, at)
-        .inspect_err(|error| warnings.push(format!("{SUMMARY_NOT_SAVED}: {error}")))
-        .ok();
-    discussions.keep(
-        &key,
-        vec![Remark {
-            kind: RemarkKind::Summary,
-            text: answer.answer.clone(),
-            citations: answer.citations.clone(),
-            at: at.to_rfc3339(),
-            rejected: Vec::new(),
-            sources: Vec::new(),
-            file: path.clone(),
-            file_deleted: false,
-        }],
-    )?;
+    let path = summary_files::save(root, &answer.answer, at).map_err(SyncError::SummaryNotSaved)?;
     Ok(ProjectSummary {
         answer,
         warnings,
         path,
     })
 }
-
-/// Told beside an answered summary whose file could not be written: the answer stays in the chat.
-const SUMMARY_NOT_SAVED: &str = "Сводка не сохранена в файл";
 
 /// Told before the notebook is asked, so a manifest that cannot be read costs no question. The
 /// commits are counted only when HEAD has some the synced commit lacks: after checking out an
@@ -766,8 +746,9 @@ pub(crate) const SUMMARY_TASK: &str = "Составь сводку о состо
                             и коде.\n\n\
                             ## Что расходится\n\nГде документация заказчика, техническая \
                             документация и код говорят разное.\n\n\
-                            ## Что дальше\n\nЧто осталось сделать и что решить в первую \
-                            очередь.\n\n\
+                            ## Что дальше\n\nШаги нумерованным списком, самый важный — первым: \
+                            что осталось сделать и что решить. Первое предложение шага — что \
+                            сделать, дальше — почему.\n\n\
                             Опирайся на документацию заказчика, техническую документацию и код \
                             проекта и ставь сноски на них.";
 

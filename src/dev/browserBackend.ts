@@ -520,6 +520,19 @@ const DECISION_DEMO = [
   "> Решение принято голосованием команды.",
 ].join("\n\n");
 
+const DEMO_SUMMARY = [
+  "# Сводка проекта",
+  "- Составлена: 2026-12-23 08:37 +02:00",
+  "## Что просили",
+  "- Скидку 10% постоянным гостям с шестого заказа.\n- Доставку заказчик вынес за рамки.",
+  "## Что сделано",
+  "- Код считает скидку и принимает наличные.",
+  "## Что расходится",
+  "- Скидка: 10%, 5% и 15%.\n- Оплаты картой в коде нет.",
+  "## Что дальше",
+  "1. Согласовать скидку. 10%, 5% или 15%: слои говорят разное.\n2. Добавить оплату картой. Её ждут и заказчик, и архитектура, а в коде её нет.",
+].join("\n\n");
+
 /** The files the browser mode has a real text for. */
 const DEMO_TEXTS: Record<string, string> = {
   "docs/decision.md": DECISION_DEMO,
@@ -981,7 +994,7 @@ export function installBrowserBackend(params: URLSearchParams) {
       );
       return answer;
     },
-    summarize_project: async ({ root, chat }) => {
+    summarize_project: async ({ root }) => {
       begin(root, "summary");
       await tracked(root, "summary", async () => {
         try {
@@ -993,10 +1006,9 @@ export function installBrowserBackend(params: URLSearchParams) {
           discussionSteps.delete(String(root));
         }
       });
-      const answer: ChatAnswer = { answer: "Проект синхронизирован, расхождений между слоями не найдено.", citations: [] };
+      const answer: ChatAnswer = { answer: DEMO_SUMMARY, citations: [] };
       const path = `docs/summaries/${stamp(new Date())}.md`;
-      keep(root, chat, { kind: "summary", text: answer.answer, citations: [], at: now(), file: path });
-      made(root, { kind: "summary", path, chat: String(chat), deletable: true, size: MADE_SIZE.summary });
+      made(root, { kind: "summary", path, chat: null, deletable: true, size: MADE_SIZE.summary });
       return { answer, warnings: [], path };
     },
     draft_document: async ({ root, chat, path }): Promise<DocumentDraft> => {
@@ -1035,7 +1047,6 @@ export function installBrowserBackend(params: URLSearchParams) {
       keep(root, chat, { kind: "edits", text: summary, citations: [], at: now() });
       return { edits, counts, summary, warnings: [] };
     },
-    latest_report: () => null,
     analysis_state: () => ({ state: "idle" }),
     analyze: async (): Promise<SavedReport> => {
       await pause(1200);
@@ -1130,7 +1141,7 @@ export function installBrowserBackend(params: URLSearchParams) {
       path: String(path),
       kind: kind === "report" ? "report" : "docs",
       page: null,
-      before: `# ${String(path)}\n\nДемонстрационный файл браузерного режима.\n`,
+      before: kind === "summary" ? DEMO_SUMMARY : `# ${String(path)}\n\nДемонстрационный файл браузерного режима.\n`,
       marked: null,
       after: "",
     }),

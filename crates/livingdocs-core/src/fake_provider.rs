@@ -88,9 +88,11 @@ pub struct PreparedPoint {
     pub quotes: &'static [&'static str],
 }
 
+/// `numbered`: its points are steps, a numbered list instead of bullets.
 #[derive(Debug)]
 pub struct PreparedSection {
     pub heading: &'static str,
+    pub numbered: bool,
     pub points: &'static [PreparedPoint],
 }
 
@@ -341,8 +343,8 @@ impl PreparedAnswers {
         self.analysis_answer(question, asked)
     }
 
-    /// The sections in order, each point under its heading as a bullet; a point whose quotes are
-    /// gone is left out. Before any analysis the sections on mismatches and next steps say there
+    /// The sections in order, each point under its heading as a bullet or a numbered step; a point
+    /// whose quotes are gone is left out. Before any analysis the sections on mismatches and next steps say there
     /// was none.
     fn summary_answer(&self, asked: &[&Source], no_report: bool) -> Answer {
         let mut cited = Cited::new(asked);
@@ -360,7 +362,12 @@ impl PreparedAnswers {
                     .iter()
                     .filter_map(|point| {
                         let footnotes = cited.footnotes(point)?;
-                        Some(format!("- {}{footnotes}", point.text))
+                        Some(format!("{}{footnotes}", point.text))
+                    })
+                    .zip(1..)
+                    .map(|(point, number)| match section.numbered {
+                        true => format!("{number}. {point}"),
+                        false => format!("- {point}"),
                     })
                     .collect();
                 format!("## {}\n\n{}", section.heading, points.join("\n"))

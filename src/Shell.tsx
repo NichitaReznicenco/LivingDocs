@@ -33,12 +33,12 @@ import {
   startChatsOver,
 } from "./api";
 import { ChatList } from "./ChatList";
-import { ChatPanel, EditModelConsent, HighlightRequest, PrefillRequest } from "./ChatPanel";
+import { ChatPanel, EditModelConsent, PrefillRequest } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTab } from "./DocumentTab";
-import { ActionSet, NO_ACTIONS, latestNotice, stopNoticeText } from "./feedActions";
+import { ActionSet, NO_ACTIONS, inRowOrder, latestNotice, stopNoticeText } from "./feedActions";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { FeedPanel } from "./FeedPanel";
+import { FeedPanel, SummaryRequest } from "./FeedPanel";
 import { FeedRailActions } from "./FeedRail";
 import { KnowledgeStatus, ShownStatus } from "./KnowledgeStatus";
 import { PodcastPlayer } from "./PodcastPlayer";
@@ -703,10 +703,14 @@ export function Shell() {
   const [feedRefresh, setFeedRefresh] = useState(0);
   /** The open chat's actions of the feed's row, kept by the window so the row is not the only place that knows them. */
   const [chatActions, setChatActions] = useState<ActionSet>(NO_ACTIONS);
-  /** The feed's media actions, for the rail that starts them while the feed is folded. */
-  const [mediaActions, setMediaActions] = useState<ActionSet>(NO_ACTIONS);
+  /** The feed's own actions, for the rail that starts them while the feed is folded. */
+  const [feedActions, setFeedActions] = useState<ActionSet>(NO_ACTIONS);
+  /** Whether a question of the open chat waits for the notebook: the summary and the analysis wait for it. */
+  const [asking, setAsking] = useState(false);
+  const notebookBusy = feedActions.creating.some(({ kind }) => kind === "sum" || kind === "report");
+  const syncing = knowledge?.state === "syncing" || knowledge?.state === "marking";
   /** A creation the person stopped, told over the chat for a few seconds. */
-  const stopNotice = latestNotice(mediaActions.notice, chatActions.notice);
+  const stopNotice = latestNotice(feedActions.notice, chatActions.notice);
   const feedChanged = useCallback(() => setFeedRefresh((count) => count + 1), []);
   const project = root.trim();
   const chats = useChats(project, provider);
@@ -798,9 +802,9 @@ export function Shell() {
     setAnswerSources(null);
   }, [project, provider, chats.id]);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
-  /** The summary the feed's «Открыть чат» asked to bring to view in its chat; let go once another chat is open. */
-  const [litSummary, setLitSummary] = useState<(HighlightRequest & { chat: string }) | null>(null);
-  const litRequests = useRef(0);
+  /** A summary an earlier version kept in the chat, asked to show in the feed's panel. */
+  const [summaryRequest, setSummaryRequest] = useState<SummaryRequest>();
+  const summaryRequests = useRef(0);
   /**
    * A finding to discuss, put into the question of the chat open when it was asked (or, with none open yet, of the
    * next one to open), and of that chat only; let go once another chat is open, so coming back does not put it again.
@@ -808,7 +812,6 @@ export function Shell() {
   const [discussed, setDiscussed] = useState<(PrefillRequest & { chat: string | null }) | null>(null);
   const discussRequests = useRef(0);
   useEffect(() => {
-    setLitSummary((current) => (current !== null && current.chat !== chats.id ? null : current));
     setDiscussed((current) => {
       if (current === null || current.chat === chats.id) return current;
       return current.chat === null ? { ...current, chat: chats.id } : null;
@@ -1165,7 +1168,7 @@ export function Shell() {
               chat={chats.id ?? ""}
               provider={provider}
               blocked={blocking}
-              syncing={knowledge?.state === "syncing" || knowledge?.state === "marking"}
+              notebookBusy={notebookBusy}
               consentMissing={notebook.needed && !sendAllowed}
               editModelConsent={editModelState}
               onAskEditModelConsent={askEditModelConsent}
@@ -1175,13 +1178,17 @@ export function Shell() {
               }}
               onActions={setChatActions}
               onCreated={feedChanged}
+              onAsking={setAsking}
+              onOpenSummary={(path, at) => {
+                openSide("right");
+                setSummaryRequest({ path, at, id: ++summaryRequests.current });
+              }}
               onSourcesChange={setAnswerSources}
               onShowFile={showFile}
               onChatChanged={chatSaved}
               reread={rereadChat}
               onLoginRequired={() => setLoginAgain((current) => current ?? "expired")}
               loginRestored={loginRestored}
-              highlight={litSummary !== null && litSummary.chat === chats.id ? litSummary : undefined}
               prefill={discussed !== null && discussed.chat === chats.id ? discussed : undefined}
             />
           ) : chats.failure !== null ? (
@@ -1222,8 +1229,8 @@ export function Shell() {
             />
             <div className={`rail-actions${refused ? " is-dimmed" : ""}`} inert={refused}>
               <FeedRailActions
-                actions={[...chatActions.actions, ...mediaActions.actions]}
-                creating={[chatActions.creating, mediaActions.creating].flatMap((creating) => (creating === null ? [] : [creating]))}
+                actions={inRowOrder([...chatActions.actions, ...feedActions.actions])}
+                creating={[...chatActions.creating, ...feedActions.creating]}
                 playing={podcast.playingPath === null ? [] : ["pod"]}
               />
             </div>
@@ -1240,19 +1247,20 @@ export function Shell() {
               provider={provider}
               blocked={blocking}
               refresh={feedRefresh}
+              asking={asking}
+              syncing={syncing}
+              consentMissing={notebook.needed && !sendAllowed}
               chatActions={chatActions}
-              onMediaActions={setMediaActions}
-              onOpenChat={(chat, file) => {
-                setLitSummary({ chat, file, id: ++litRequests.current });
-                openChat(chat);
-              }}
+              onActions={setFeedActions}
+              onRunFailed={() => openSide("right")}
+              summaryRequest={summaryRequest}
               onDiscuss={(text) => {
                 documents.showChat();
                 setDiscussed({ text, id: ++discussRequests.current, chat: chats.id });
               }}
               onShowFile={(path) => showFile(path, true)}
               onDeleted={(item) => {
-                if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+                if (item.kind === "summary") setRereadChat((count) => count + 1);
                 if (item.kind === "podcast") podcast.forget(item.path);
                 if (item.kind === "document") {
                   markDirty(item.path, false);
@@ -1261,7 +1269,7 @@ export function Shell() {
                 }
               }}
               onRenamed={(item, path) => {
-                if (item.kind === "summary" || item.kind === "report") setRereadChat((count) => count + 1);
+                if (item.kind === "summary") setRereadChat((count) => count + 1);
                 if (item.kind === "podcast") podcast.rename(item.path, path);
                 if (item.kind === "document") {
                   documents.rename(item.path, path);

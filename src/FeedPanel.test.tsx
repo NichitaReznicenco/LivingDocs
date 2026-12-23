@@ -48,7 +48,7 @@ function mockFeed(feed: () => FeedItem[] | Promise<FeedItem[]>, extra: Record<st
 }
 
 function renderPanel(props: Partial<Parameters<typeof FeedPanel>[0]> = {}) {
-  return render(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} {...props} />);
+  return render(<FeedPanel root={ROOT} provider="fake" {...props} />);
 }
 
 beforeEach(() => {
@@ -120,7 +120,7 @@ describe("FeedPanel", () => {
     expect(await screen.findByText("2026-12-09-1041.md")).toBeInTheDocument();
 
     items = [report];
-    rerender(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} refresh={1} />);
+    rerender(<FeedPanel root={ROOT} provider="fake" refresh={1} />);
 
     await vi.waitFor(() => expect(screen.queryByText("2026-12-09-1041.md")).not.toBeInTheDocument());
     expect(screen.getByText("2026-12-09-0930.md")).toBeInTheDocument();
@@ -526,9 +526,8 @@ describe("FeedPanel", () => {
 
     it("slides the summary's file out over the feed instead of leaving the open chat (С5д)", async () => {
       const calls = mockFeed(() => [summary(SUMMARY_FILE, "7")], { open_created: ({ path }) => summaryView(path as string) });
-      const onOpenChat = vi.fn();
       const user = userEvent.setup();
-      renderPanel({ onOpenChat });
+      renderPanel();
 
       await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
 
@@ -538,7 +537,7 @@ describe("FeedPanel", () => {
       expect(await within(panel).findByRole("heading", { name: "Сводка проекта" })).toBeInTheDocument();
       expect(within(panel).getByRole("listitem")).toHaveTextContent("Составлена: 09.12.2026 10:41");
       expect(within(panel).getByText("синхронизирует").tagName).toBe("STRONG");
-      expect(onOpenChat).not.toHaveBeenCalled();
+      expect(within(panel).queryByRole("button", { name: "Открыть чат" })).not.toBeInTheDocument();
       expect(callsOf(calls, "open_created")).toEqual([{ root: ROOT, kind: "summary", path: SUMMARY_FILE }]);
     });
 
@@ -552,21 +551,26 @@ describe("FeedPanel", () => {
       return { user, panel };
     }
 
-    it("leads «Открыть чат» to the summary's chat with its file, and steps aside", async () => {
-      const onOpenChat = vi.fn();
-      const { user, panel } = await openPanel("7", { onOpenChat });
+    it("puts the next steps first, the other sections folded with the number of their points (С5)", async () => {
+      const text =
+        "# Сводка проекта\n\n- Составлена: 2026-12-09 10:41 +02:00\n\n## Что просили\n\n- Скидку 10%.\n- Доставки нет.\n\n## Что расходится\n\n- Скидка.\n\n" +
+        "## Что дальше\n\n1. Согласовать скидку. Слои говорят разное.\n2. Добавить оплату картой. Её ждут.\n";
+      mockFeed(() => [summary(SUMMARY_FILE, null)], { open_created: ({ path }) => ({ ...summaryView(path as string), before: text }) });
+      const user = userEvent.setup();
+      renderPanel();
 
-      await user.click(within(panel).getByRole("button", { name: "Открыть чат" }));
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
 
-      expect(onOpenChat).toHaveBeenCalledWith("7", SUMMARY_FILE);
-      expect(screen.queryByRole("dialog", { name: "Сводка" })).not.toBeInTheDocument();
-    });
-
-    it("says the chat is deleted instead of offering it", async () => {
-      const { panel } = await openPanel(null);
-
-      expect(within(panel).getByText("Чат сводки удалён")).toBeInTheDocument();
-      expect(within(panel).queryByRole("button", { name: "Открыть чат" })).not.toBeInTheDocument();
+      const panel = await screen.findByRole("dialog", { name: "Сводка" });
+      const steps = within(await within(panel).findByRole("list", { name: "Что дальше" })).getAllByRole("listitem");
+      expect(steps.map((step) => step.textContent)).toEqual([
+        "1Согласовать скидкуСлои говорят разное.",
+        "2Добавить оплату картойЕё ждут.",
+      ]);
+      expect(within(panel).getByText("сводка, сегодня 10:41")).toBeInTheDocument();
+      const sections = [...panel.querySelectorAll("details")];
+      expect(sections.map((section) => section.querySelector("summary")!.textContent)).toEqual(["Что расходится1", "Что просили2"]);
+      expect(sections.every((section) => !section.open)).toBe(true);
     });
 
     it("asks the window to show the summary's file in the tree", async () => {
@@ -603,6 +607,21 @@ describe("FeedPanel", () => {
       expect(await within(panel).findByText(RENAMED)).toBeInTheDocument();
       await user.click(within(panel).getByRole("button", { name: "Показать в дереве" }));
       expect(onShowFile).toHaveBeenCalledWith(RENAMED);
+    });
+
+    it("opens the summary the window asks for, again when asked again (С1б)", async () => {
+      const calls = mockFeed(() => [], { open_created: ({ path }) => summaryView(path as string) });
+      const user = userEvent.setup();
+      const asked = { path: SUMMARY_FILE, at: "2026-12-09T10:41:00+02:00" };
+      const { rerender } = renderPanel({ summaryRequest: { ...asked, id: 1 } });
+
+      const panel = await screen.findByRole("dialog", { name: "Сводка" });
+      expect(within(panel).getByText("Сводка · сегодня 10:41")).toBeInTheDocument();
+      expect(callsOf(calls, "open_created")).toEqual([{ root: ROOT, kind: "summary", path: SUMMARY_FILE }]);
+
+      await user.click(within(panel).getByRole("button", { name: "Закрыть" }));
+      rerender(<FeedPanel root={ROOT} provider="fake" summaryRequest={{ ...asked, id: 2 }} />);
+      expect(await screen.findByRole("dialog", { name: "Сводка" })).toBeInTheDocument();
     });
 
     const unread: CommandError = { kind: "refused", message: `${SUMMARY_FILE} не прочитан: файл не найден` };
@@ -656,22 +675,6 @@ describe("FeedPanel", () => {
       expect(await within(panel).findByRole("alert")).toHaveTextContent(unread.message);
     });
 
-    it("follows the feed: a chat deleted meanwhile is no longer offered", async () => {
-      let chat: string | null = "7";
-      mockFeed(() => [summary(SUMMARY_FILE, chat)], { open_created: ({ path }) => summaryView(path as string) });
-      const user = userEvent.setup();
-      const { rerender } = renderPanel({ refresh: 0 });
-      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
-      const panel = await screen.findByRole("dialog", { name: "Сводка" });
-      expect(within(panel).getByRole("button", { name: "Открыть чат" })).toBeInTheDocument();
-
-      chat = null;
-      rerender(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} refresh={1} />);
-
-      expect(await within(panel).findByText("Чат сводки удалён")).toBeInTheDocument();
-      expect(within(panel).queryByRole("button", { name: "Открыть чат" })).not.toBeInTheDocument();
-    });
-
     it("closes when another project folder is chosen", async () => {
       mockFeed(() => [summary(SUMMARY_FILE, "7")], { open_created: ({ path }) => summaryView(path as string) });
       const user = userEvent.setup();
@@ -679,7 +682,7 @@ describe("FeedPanel", () => {
       await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
       await screen.findByRole("dialog", { name: "Сводка" });
 
-      rerender(<FeedPanel root={"D:\\Other"} provider="fake" onOpenChat={() => {}} />);
+      rerender(<FeedPanel root={"D:\\Other"} provider="fake" />);
 
       expect(screen.queryByRole("dialog", { name: "Сводка" })).not.toBeInTheDocument();
     });
@@ -1204,9 +1207,9 @@ describe("FeedPanel", () => {
           return null;
         },
       });
-      const onMediaActions = vi.fn();
-      const lastSet = () => onMediaActions.mock.lastCall?.[0] as ActionSet | undefined;
-      renderPanel({ onMediaActions });
+      const onActions = vi.fn();
+      const lastSet = () => onActions.mock.lastCall?.[0] as ActionSet | undefined;
+      renderPanel({ onActions });
       await act(async () => {});
       fireEvent.click(screen.getByRole("button", { name: "Видео" }));
       await act(async () => {});
@@ -1238,9 +1241,9 @@ describe("FeedPanel", () => {
           return null;
         },
       });
-      const onMediaActions = vi.fn();
-      const lastSet = () => onMediaActions.mock.lastCall?.[0] as ActionSet | undefined;
-      renderPanel({ onMediaActions });
+      const onActions = vi.fn();
+      const lastSet = () => onActions.mock.lastCall?.[0] as ActionSet | undefined;
+      renderPanel({ onActions });
       await act(async () => {});
       fireEvent.click(screen.getByRole("button", { name: "Видео" }));
       await act(async () => {});
@@ -1276,8 +1279,8 @@ describe("FeedPanel", () => {
           return null;
         },
       });
-      const onMediaActions = vi.fn();
-      renderPanel({ onMediaActions });
+      const onActions = vi.fn();
+      renderPanel({ onActions });
       await act(async () => {});
       fireEvent.click(screen.getByRole("button", { name: "Подкаст" }));
       await act(async () => {});
@@ -1286,7 +1289,7 @@ describe("FeedPanel", () => {
         fireEvent.click(screen.getByRole("button", { name: /^Остановить создание: Подкаст/ }));
       });
 
-      expect((onMediaActions.mock.lastCall?.[0] as ActionSet).notice).toMatchObject({ kind: "pod", told });
+      expect((onActions.mock.lastCall?.[0] as ActionSet).notice).toMatchObject({ kind: "pod", told });
     });
 
     it("stops its generation in the project it was started for, though another project is shown since", async () => {
@@ -1302,7 +1305,7 @@ describe("FeedPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Видео" }));
       await act(async () => {});
 
-      rerender(<FeedPanel root="D:\\Other" provider="fake" onOpenChat={() => {}} />);
+      rerender(<FeedPanel root="D:\\Other" provider="fake" />);
       await act(async () => {});
       const stop = screen.queryByRole("button", { name: /^Остановить создание/ });
       if (stop !== null) {
@@ -1321,8 +1324,8 @@ describe("FeedPanel", () => {
         media_generating: () => ({ kind: "podcast", stage: "generating" }),
         cancel_creation: () => null,
       });
-      const onMediaActions = vi.fn();
-      renderPanel({ onMediaActions });
+      const onActions = vi.fn();
+      renderPanel({ onActions });
       await act(async () => {});
 
       await act(async () => {
@@ -1330,7 +1333,7 @@ describe("FeedPanel", () => {
       });
 
       expect(callsOf(calls, "cancel_creation")).toEqual([{ root: ROOT, kind: "media" }]);
-      expect((onMediaActions.mock.lastCall?.[0] as ActionSet).notice).toMatchObject({ kind: "pod", told: "Создание отменено" });
+      expect((onActions.mock.lastCall?.[0] as ActionSet).notice).toMatchObject({ kind: "pod", told: "Создание отменено" });
     });
 
     it("has no media buttons when the provider cannot make media", async () => {
@@ -1345,22 +1348,17 @@ describe("FeedPanel", () => {
   });
 
   describe("what is running in the chat", () => {
-    const minuteAgo = Date.parse("2026-12-09T14:59:00+02:00");
-
-    it.each<[Creating, string, string, string | null]>([
-      [{ kind: "sum", stage: "generating", startedAt: minuteAgo }, "Сводка", "шаг 2 из 3 · генерация", "1:00"],
-      [{ kind: "report", stage: "saving", startedAt: null }, "Сверка", "шаг 3 из 3 · сохранение", null],
-      [{ kind: "doc", stage: "sending", startedAt: minuteAgo }, "Документ", "шаг 1 из 3 · отправка", "1:00"],
-    ])("puts it as a card of its kind first in «Сегодня», above what was made: %o (С5з)", async (creating, name, stage, time) => {
+    it("puts it as a card of its kind first in «Сегодня», above what was made (С5з)", async () => {
+      const creating: Creating = { kind: "doc", stage: "sending", startedAt: Date.parse("2026-12-09T14:59:00+02:00") };
       mockFeed(() => [report]);
-      renderPanel({ chatActions: { actions: [], creating } });
+      renderPanel({ chatActions: { actions: [], creating: [creating] } });
 
       const today = await screen.findByRole("group", { name: "Сегодня" });
       const card = within(today).getByRole("status");
-      expect(card).toHaveTextContent(name);
-      expect(card).toHaveClass(`feed-creating--${creating.kind}`);
-      expect(within(card).getByText(stage)).toBeInTheDocument();
-      expect(card.querySelector(".feed-creating-time")?.textContent ?? null).toBe(time);
+      expect(card).toHaveTextContent("Документ");
+      expect(card).toHaveClass("feed-creating--doc");
+      expect(within(card).getByText("шаг 1 из 3 · отправка")).toBeInTheDocument();
+      expect(card.querySelector(".feed-creating-time")).toHaveTextContent("1:00");
       expect(today.children[1]).toBe(card);
     });
 
@@ -1370,35 +1368,22 @@ describe("FeedPanel", () => {
       await screen.findByText(/Здесь появится всё/);
       const reads = callsOf(calls, "project_feed").length;
 
-      rerender(<FeedPanel root={ROOT} provider="fake" onOpenChat={() => {}} refresh={1} />);
+      rerender(<FeedPanel root={ROOT} provider="fake" refresh={1} />);
 
       await vi.waitFor(() => expect(callsOf(calls, "project_feed").length).toBe(reads + 1));
     });
   });
 
-  describe("the chat's actions in the row", () => {
-    const ANALYSIS_NO_CONSENT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
-    const SUMMARY_NO_CONSENT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+  describe("the row of actions", () => {
     const DRAFT_NO_CONSENT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
     const DRAFT_EMPTY = "Оформлять не из чего: чат пуст.";
     const chatRow = (held = false, run: () => void = () => {}): ActionSet => ({
-      actions: [
-        { kind: "sum", caption: "Сводка", label: "Сводка", hints: held ? [SUMMARY_NO_CONSENT] : [], disabled: held, run },
-        {
-          kind: "report",
-          caption: "Сверка",
-          label: "Сверка",
-          hints: ["3 вопроса блокноту", ...(held ? [ANALYSIS_NO_CONSENT] : [])],
-          disabled: held,
-          run: () => {},
-        },
-        { kind: "doc", caption: "Док", label: "Документ", hints: held ? [DRAFT_NO_CONSENT, DRAFT_EMPTY] : [], disabled: held, run: () => {} },
-      ],
-      creating: null,
+      actions: [{ kind: "doc", caption: "Док", label: "Документ", hints: held ? [DRAFT_NO_CONSENT, DRAFT_EMPTY] : [], disabled: held, run }],
+      creating: [],
     });
     const row = () => document.querySelector<HTMLElement>(".feed-actions")!;
 
-    it("draws each action first as a coloured badge with an icon over a short caption, the full name kept for the ear", async () => {
+    it("draws the summary, the analysis and the chat's document before media, each a coloured badge over a short caption", async () => {
       mockFeed(() => []);
       renderPanel({ chatActions: chatRow() });
       await screen.findByText(/Здесь появится всё/);
@@ -1427,15 +1412,12 @@ describe("FeedPanel", () => {
 
       const hint = within(row()).getByText(DRAFT_EMPTY);
       expect(hint).toHaveClass("visually-hidden");
-      expect(within(row()).getByText(ANALYSIS_NO_CONSENT)).toHaveClass("visually-hidden");
-      expect(within(row()).getByText(SUMMARY_NO_CONSENT)).toHaveClass("visually-hidden");
       expect(within(row()).getByText(DRAFT_NO_CONSENT)).toHaveClass("visually-hidden");
       const draft = within(row()).getByRole("button", { name: "Документ" });
       expect(draft).toBeDisabled();
       expect(draft).toHaveAccessibleDescription(expect.stringContaining(DRAFT_EMPTY));
       expect(draft.getAttribute("title")).toContain(DRAFT_EMPTY);
       expect(within(row()).getByRole("button", { name: "Сверка" }).getAttribute("title")).toContain("3 вопроса блокноту");
-      expect(within(row()).getByRole("button", { name: "Сводка" }).getAttribute("title")).toContain(SUMMARY_NO_CONSENT);
     });
 
     it("starts an action through its run", async () => {
@@ -1444,7 +1426,7 @@ describe("FeedPanel", () => {
       const user = userEvent.setup();
       renderPanel({ chatActions: chatRow(false, run) });
 
-      await user.click(await within(row()).findByRole("button", { name: "Сводка" }));
+      await user.click(await within(row()).findByRole("button", { name: "Документ" }));
 
       expect(run).toHaveBeenCalledTimes(1);
     });

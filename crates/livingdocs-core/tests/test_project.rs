@@ -8,7 +8,7 @@ use common::built_at;
 use livingdocs_core::analysis::{
     Item, Layer, MismatchKind, MismatchReport, PairState, Place, analyze_project,
 };
-use livingdocs_core::discussion::{FileDiscussionStore, create_chat, summarize_project};
+use livingdocs_core::discussion::{FileDiscussionStore, create_chat, keep_task, summarize_project};
 use livingdocs_core::edits::{EditDecisions, EditState, propose_edits, write_accepted};
 use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_provider::FakeProvider;
@@ -271,20 +271,10 @@ fn a_question_without_a_prepared_answer_is_answered_as_before() {
 fn the_summary_names_the_planted_mismatches_and_cites_the_report() {
     let (dir, root) = unpacked();
     let store = FileManifestStore::new(dir.path().join("manifests"));
-    let discussions = FileDiscussionStore::new(dir.path().join("discussions"));
     let provider = prepared();
     analyzed(&root, &provider, &store);
-    let chat = create_chat(&root, &discussions, built_at()).unwrap().id;
 
-    let summary = summarize_project(
-        &root,
-        &provider,
-        &store,
-        &discussions.chat(&chat),
-        built_at(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let summary = summarize_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
 
     let text = &summary.answer.answer;
     for expected in [
@@ -298,6 +288,16 @@ fn the_summary_names_the_planted_mismatches_and_cites_the_report() {
         "чаевые",
     ] {
         assert!(text.contains(expected), "no «{expected}» in {text}");
+    }
+    let next = text.split("## Что дальше\n\n").nth(1).unwrap();
+    let steps: Vec<&str> = next.lines().collect();
+    assert_eq!(steps.len(), 3, "{next}");
+    for (step, (number, todo)) in steps.iter().zip([
+        (1, "Согласовать скидку."),
+        (2, "Добавить оплату картой."),
+        (3, "Решить про доставку и чаевые."),
+    ]) {
+        assert!(step.starts_with(&format!("{number}. {todo} ")), "{step}");
     }
     let citations = &summary.answer.citations;
     assert!(
@@ -324,7 +324,7 @@ fn the_prepared_edits_leave_only_what_the_client_decides_and_show_two_refusals()
     analyzed(&root, &provider, &store);
     let chat = create_chat(&root, &discussions, built_at()).unwrap().id;
     let chat = discussions.chat(&chat);
-    summarize_project(&root, &provider, &store, &chat, built_at(), &mut |_| {}).unwrap();
+    keep_task(&root, "Исправить найденное сверкой", &chat, built_at()).unwrap();
 
     let proposal = propose_edits(
         &root,
@@ -388,20 +388,10 @@ fn the_prepared_edits_leave_only_what_the_client_decides_and_show_two_refusals()
 fn a_summary_before_any_analysis_says_there_was_none() {
     let (dir, root) = unpacked();
     let store = FileManifestStore::new(dir.path().join("manifests"));
-    let discussions = FileDiscussionStore::new(dir.path().join("discussions"));
     let provider = prepared();
     sync_project(&root, &provider, &store, built_at()).unwrap();
-    let chat = create_chat(&root, &discussions, built_at()).unwrap().id;
 
-    let summary = summarize_project(
-        &root,
-        &provider,
-        &store,
-        &discussions.chat(&chat),
-        built_at(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let summary = summarize_project(&root, &provider, &store, built_at(), &mut |_| {}).unwrap();
 
     let text = &summary.answer.answer;
     let mismatches = text
@@ -416,7 +406,10 @@ fn a_summary_before_any_analysis_says_there_was_none() {
         .split("## Что дальше")
         .nth(1)
         .unwrap_or_else(|| panic!("no «Что дальше» in {text}"));
-    assert!(next.contains("«Сверка»"), "{next}");
+    assert!(
+        next.trim_start().starts_with("1. Запустить «Сверка». "),
+        "{next}"
+    );
     for found_only_by_analysis in ["скидк", "картой", "доставк", "чаевые"] {
         assert!(!next.contains(found_only_by_analysis), "{next}");
     }

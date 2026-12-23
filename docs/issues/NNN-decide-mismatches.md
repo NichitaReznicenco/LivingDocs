@@ -1,6 +1,7 @@
 # NNN: Решаем, кто прав
 
-- **Status:** todo
+- **Status:** in progress
+- **Claimed by:** feat/decide-mismatches
 - **Type:** AFK
 - **Spec:** ../specs/decide-mismatches.md
 - **Blocked by:** —
@@ -65,3 +66,30 @@
 
 - Вопросы анализа и формат отчёта; правки в проекте без подтверждения; решения, общие для всех чатов; переписывание прежних реплик-сводок.
 - Настоящий Gemini Notebook — `NNN-decide-mismatches-live-check.md`.
+
+## План
+
+- **Base:** `feat/decide-mismatches`, `16049f4`
+- **Seams:** (1) публичный API ядра с фейковым и сценарным провайдером: `summarize_project`, `compare_report`, `ask_in_discussion`, `keep_decision`, `read_discussion`, `draft_document`, `propose_edits`; (2) окно с подменённым IPC: `Shell`, `FeedPanel`, `ChatPanel`, «Сверка», «Док». Новых нет
+
+| # | Шаг | Файлы | Проверка → ожидание |
+|---|---|---|---|
+| **1** | **Результаты справа** | | |
+| 1.1 | Сводка без чата: реплики нет, файл есть, запись не удалась → ошибка; задание просит нумерованный список | `tests/discussion_summary.rs`, `tests/test_project.rs` | `cargo test -p livingdocs-core --test discussion_summary` → FAIL: в чате осталась реплика-сводка |
+| 1.2 | `summarize_project` без `ChatStore`; `SUMMARY_TASK`; заготовка «Что дальше» списком | `discussion.rs`, `fake_provider.rs`, `test_project.rs`, `commands.rs` | то же → PASS |
+| 1.3 | Запуск, ход, отмена, ошибка с «Запустить снова», подхват после перезагрузки — в ленте; чат не меняется | `FeedPanel.test.tsx`, `Shell.test.tsx` | `npx vitest run src/FeedPanel.test.tsx` → FAIL: нет кнопки «Сводка» |
+| 1.4 | Перенос из `ChatPanel` в ленту; в чате остаются вопросы, черновик и правки | `useProjectRuns.ts` (новый), `FeedPanel.tsx`, `ChatPanel.tsx`, `Shell.tsx`, `feedActions.ts`, `api.ts` | то же → PASS |
+| 1.5 | Прежняя реплика-сводка строкой; панель сводки шагами | `ChatPanel.tsx`, `SummaryDrawer.tsx`, `summarySteps.ts` (новый) | `npx vitest run src/summarySteps.test.ts src/ChatPanel.test.tsx` → FAIL, затем PASS |
+| **2** | **Окно «Сверка»** | | |
+| 2.1 | Объединение: кофейня 8 → 4, цепочка, разные виды, неизвестный вид, PDF, старый отчёт, промолчавшие слои | `tests/mismatches.rs` (новый), `tests/report_comparison.rs` | `cargo test -p livingdocs-core --test mismatches` → FAIL: 8 вместо 4 |
+| 2.2 | Модуль объединения; `mismatches` в ответе сравнения | `mismatches.rs` (новый), `report_comparison.rs`, `lib.rs` | то же → PASS |
+| 2.3 | Модальное окно колонками, файл поверх, Esc по одному, строки о несверенном | `ReportDiffView.tsx` + тест, `mismatch.tsx`, `DocumentModal.tsx`, `App.css` | `npx vitest run src/ReportDiffView.test.tsx` → FAIL, затем PASS |
+| **3** | **«Кто прав?»** | | |
+| 3.1 | Реплика-решение, замена, передача вопросу, черновику и правкам, секреты; прикреплённое и предел | `tests/mismatch_decisions.rs` (новый) | `cargo test -p livingdocs-core --test mismatch_decisions` → FAIL: решения нет в вопросе |
+| 3.2 | Вид реплики, `keep_decision`, прикреплённое, несоответствия под ответом, команды IPC | `discussion.rs`, `chat.rs`, `mismatches.rs`, `edits.rs`, `commands.rs`, `lib.rs`, `api.ts` | то же → PASS |
+| 3.3 | Отметки и отправка в «Сверке», карточка под ответом, «Обсудить», чип открывает файл | `ReportDiffView.tsx`, `ChatPanel.tsx`, `Shell.tsx`, `SummaryDrawer.tsx` + тесты | `npx vitest run` по этим тестам → FAIL, затем PASS |
+| **4** | **Окно «Док»** | | |
+| 4.1 | Шаги окна, закрытие во время работы, упомянутые первыми, папка и номер нового | `DocWindow.tsx` (новый) + тест, `ChatPanel.tsx`, `DraftModal.tsx` | `npx vitest run src/DocWindow.test.tsx` → FAIL, затем PASS |
+| **5** | ADR, дополнение ADR 0010, `CONTEXT.md`, руководство | `docs/adr/NNNN-…`, `CONTEXT.md`, `docs/user-guide*` | чтение; `node scripts/renumber.mjs --check` перед PR |
+
+**Ticket-гейт** (меняются команды Tauri и типы IPC, поэтому полный): `cargo test --workspace`, `npm test`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `npx tsc --noEmit` → 0 failures. Живая проверка: релизная сборка в тестовом режиме, сценарии С1–С12 на кофейне, обе темы, снимки.

@@ -1567,7 +1567,7 @@ impl AppState {
     /// Sends the latest mismatch report, so it passes the consent gate before the provider is
     /// asked anything; no sync lock, as for a question. Its step is kept for `discussion_step`
     /// until it ends.
-    fn summarize_project(&self, root: &Path, chat: &str) -> Result<ProjectSummary, CommandError> {
+    fn summarize_project(&self, root: &Path) -> Result<ProjectSummary, CommandError> {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
@@ -1577,16 +1577,10 @@ impl AppState {
             &creation.cancel,
             |provider, manifests, choice| {
                 self.require_consent(root, choice)?;
-                let discussions = self.discussions_for(choice);
                 let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-                discussion::summarize_project(
-                    root,
-                    provider,
-                    manifests,
-                    &discussions.chat(chat),
-                    at,
-                    &mut |step| mark.step(step),
-                )
+                discussion::summarize_project(root, provider, manifests, at, &mut |step| {
+                    mark.step(step)
+                })
                 .map_err(CommandError::from)
             },
         )
@@ -2381,6 +2375,7 @@ impl From<SyncError> for CommandError {
             | SyncError::MediaStore(_)
             | SyncError::NotInNotebook(_)
             | SyncError::ReportNotSaved(_)
+            | SyncError::SummaryNotSaved(_)
             | SyncError::ReportUnreadable { .. }
             | SyncError::MirrorNotBuilt(_) => ErrorKind::Internal,
         };
@@ -2641,15 +2636,14 @@ pub async fn discussion_step(
         .map_err(CommandError::internal)
 }
 
-/// The notebook's summary of the project, kept in the chat.
+/// The notebook's summary of the project, saved as its file.
 #[tauri::command]
 pub async fn summarize_project(
     root: String,
-    chat: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ProjectSummary, CommandError> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root), &chat))
+    tauri::async_runtime::spawn_blocking(move || state.summarize_project(Path::new(&root)))
         .await
         .map_err(CommandError::internal)?
 }
@@ -3655,7 +3649,7 @@ mod tests {
                 );
             });
             let others = [
-                state.summarize_project(root, chat).map(|_| ()),
+                state.summarize_project(root).map(|_| ()),
                 state
                     .draft_document(root, chat, "docs/notes.md")
                     .map(|_| ()),
@@ -6165,34 +6159,28 @@ mod tests {
         let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let error = state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap_err();
+        let error = state.summarize_project(&root).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NoConsent);
         assert_eq!(error.message, NO_CONSENT_SHOWN);
     }
 
     #[test]
-    fn a_summary_with_the_fake_provider_needs_no_consent_and_is_kept_as_a_summary() {
+    fn a_summary_with_the_fake_provider_needs_no_consent_and_leaves_the_chat_alone() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
 
-        let summary = state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap();
+        let summary = state.summarize_project(&root).unwrap();
 
         let shown = serde_json::to_value(&summary).unwrap();
         assert_eq!(shown["warnings"], json!([]));
         let answer = shown["answer"]["answer"].as_str().unwrap();
         assert!(!answer.is_empty(), "{shown}");
         assert!(shown["answer"]["citations"].is_array(), "{shown}");
-        let remarks = discussion_json(&state, &root)["remarks"].clone();
-        assert_eq!(remarks.as_array().unwrap().len(), 1, "{remarks}");
-        assert_eq!(remarks[0]["kind"], json!("summary"));
-        assert_eq!(remarks[0]["text"], json!(answer));
+        assert!(root.join(shown["path"].as_str().unwrap()).is_file());
+        assert_eq!(discussion_json(&state, &root)["remarks"], json!([]));
     }
 
     #[test]
@@ -6235,9 +6223,7 @@ mod tests {
         )
         .unwrap();
 
-        state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap();
+        state.summarize_project(&root).unwrap();
 
         let notebook = state.fake.notebooks()[0].id.clone();
         let titles: Vec<String> = state
@@ -6289,9 +6275,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
 
-        let error = state
-            .summarize_project(&root, &first_chat(&state, &root))
-            .unwrap_err();
+        let error = state.summarize_project(&root).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::NotSynced, "{}", error.message);
     }
@@ -7705,32 +7689,24 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_deleted_from_the_feed_leaves_its_remark_marked() {
+    fn a_summary_in_the_feed_is_of_no_chat_and_is_deleted_with_its_file() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
-        let chat = first_chat(&state, &root);
-        let summary = state.summarize_project(&root, &chat).unwrap();
-        let path = summary
-            .path
-            .clone()
-            .expect("the summary is saved in a file");
+        let path = state.summarize_project(&root).unwrap().path;
 
         let feed = serde_json::to_value(state.project_feed(&root).unwrap()).unwrap();
         let size = fs::metadata(root.join(&path)).unwrap().len();
         assert_eq!(
             feed[0],
-            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": chat, "deletable": true, "size": size })
+            json!({ "kind": "summary", "path": path, "at": feed[0]["at"], "chat": null, "deletable": true, "size": size })
         );
         state
             .delete_feed_item(&root, FeedKind::Summary, &path)
             .unwrap();
 
         assert!(!root.join(&path).exists());
-        let remarks = discussion_json(&state, &root)["remarks"].clone();
-        assert_eq!(remarks[0]["file"], json!(path));
-        assert_eq!(remarks[0]["file_deleted"], json!(true));
         assert!(
             state
                 .project_feed(&root)
@@ -7791,12 +7767,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
         state.sync(&root).unwrap();
-        let chat = first_chat(&state, &root);
-        let path = state
-            .summarize_project(&root, &chat)
-            .unwrap()
-            .path
-            .expect("the summary is saved in a file");
+        let path = state.summarize_project(&root).unwrap().path;
 
         let folder = state.feed_folder(&root, FeedKind::Summary, &path).unwrap();
 

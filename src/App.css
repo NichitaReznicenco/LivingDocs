@@ -158,8 +158,7 @@ body {
   .modal-backdrop,
   .modal-backdrop > .modal,
   .settings-panel,
-  .summary-drawer,
-  .chat-turn--highlighted .chat-reply {
+  .summary-drawer {
     animation: none;
   }
 
@@ -2219,20 +2218,6 @@ body {
   margin-bottom: 16px;
 }
 
-/* The summary the feed led to: its reply ringed in the summary's hue, with a glow that fades once. */
-.chat-turn--highlighted .chat-reply {
-  border-radius: 14px;
-  outline: 2px solid var(--hue-sum);
-  outline-offset: 4px;
-  animation: summary-lit 1.6s ease-out;
-}
-
-@keyframes summary-lit {
-  from {
-    box-shadow: 0 0 0 10px color-mix(in srgb, var(--hue-sum) 22%, transparent);
-  }
-}
-
 .chat-asked-of {
   margin: 0 4px 2px;
   font-size: 12px;
@@ -2728,55 +2713,6 @@ body {
   color: var(--fg2);
 }
 
-.chat-latest {
-  margin-bottom: 16px;
-}
-
-.report-head code {
-  font-weight: 400;
-  overflow-wrap: anywhere;
-}
-
-/* Mismatch report card: pairs of layers, each item with its kind, layers, text and exact lines. */
-.report {
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--card);
-}
-
-.report-head {
-  margin: 0 0 6px;
-  font-weight: 600;
-}
-
-.report-pair + .report-pair {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.report-pair h3 {
-  margin: 0 0 4px;
-  font-size: 13px;
-}
-
-.report-note {
-  margin: 2px 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.report-warnings {
-  margin: 0;
-  padding-left: 20px;
-}
-
-.report-items {
-  display: grid;
-  gap: 10px;
-}
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -3104,14 +3040,12 @@ body {
 }
 
 /* In a report the card stands on its own, under no line. */
-.report-items > .problem-card,
 .report-diff-finding > .problem-card {
   margin: 0;
   box-shadow: none;
   animation: none;
 }
 
-.report-items > .problem-card::before,
 .report-diff-finding > .problem-card::before {
   display: none;
 }
@@ -4599,6 +4533,22 @@ button.tree-open:hover {
   }
 }
 
+/* How a summary or an analysis ended, atop the feed. */
+.feed-notice {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.feed-notice p {
+  margin: 0;
+}
+
 /* What the window tells of a stopped creation, over the chat above the question box, with a way to start it again. */
 .stop-notice {
   position: absolute;
@@ -5370,11 +5320,20 @@ button.tree-open:hover {
   font-weight: 600;
 }
 
-.chat-saved {
-  margin: 8px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
+/* A summary an earlier version kept in the chat: a line leading to the feed's panel. */
+.chat-summary {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.chat-summary-gone > div {
+  margin-top: 8px;
+  white-space: pre-wrap;
 }
 
 /* The login screen over a window already open: the window stays mounted underneath. */
@@ -5524,9 +5483,88 @@ button.tree-open:hover {
   border-top: 1px solid var(--border);
 }
 
-.summary-drawer-foot .chat-hint {
+.summary-drawer-when {
+  margin-left: 4px;
+  color: var(--fg3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.summary-steps {
+  display: grid;
+  gap: 20px;
+  margin: 12px 0 20px;
+  padding: 0;
+  list-style: none;
+}
+
+.summary-step {
+  display: flex;
+  gap: 14px;
+}
+
+.summary-step-number {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.summary-step-text {
   flex: 1;
-  margin: 0;
+  min-width: 0;
+  padding-top: 3px;
+  color: var(--fg2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.summary-step-title {
+  margin: 0 0 4px;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.summary-section {
+  border-bottom: 1px solid var(--border);
+}
+
+.summary-section > summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 13px 0;
+  list-style: none;
+  cursor: pointer;
+}
+
+.summary-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary-section > summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  margin: -4px 4px 0 auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.summary-section[open] > summary::after {
+  margin-top: 4px;
+  transform: rotate(225deg);
+}
+
+.summary-section-count {
+  color: var(--fg3);
 }
 
 .markdown h3,

@@ -1,24 +1,16 @@
-import { FormEvent, Fragment, KeyboardEvent, ReactNode, Ref, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AnswerSource,
   ChatAnswer,
   Citation,
-  CitedReport,
-  CommandError,
   CreationStage,
   Discussion,
   PackageKind,
-  PairReport,
-  Place,
-  SavedReport,
   Provider,
-  analysisState,
-  analyzeProject,
   askInDiscussion,
   cancelCreation,
   cancelEdits,
-  CreationKind,
   creationsRunning,
   discussionStep,
   DiscussionStep,
@@ -30,15 +22,10 @@ import {
   finishedDraft,
   forgetDraft,
   isCommandError,
-  latestReport,
   openCitation,
-  openCreated,
-  openReportCitation,
   proposeEdits,
   proposeTaskEdits,
   readDiscussion,
-  SourceKind,
-  summarizeProject,
   writeDraft,
   writeEdits,
 } from "./api";
@@ -47,77 +34,57 @@ import { DraftModal, ShownDraft } from "./DraftModal";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
 import { ActionSet, CANCELLED_TEXT, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
-import {
-  KIND_NAMES,
-  LAYER_MISSING,
-  LAYER_NAMES,
-  SOURCE_NAMES,
-} from "./kinds";
-import { byLayer, MismatchCard, mismatchText, mismatchTitle, MismatchSides, QuotedLine, Told } from "./mismatch";
+import { KIND_NAMES } from "./kinds";
+import { dayAndTime } from "./moments";
 
 type Outcome =
-  | { state: "answered"; answer: ChatAnswer; warnings?: string[]; file?: string; fileDeleted?: boolean }
-  | { state: "reported"; saved: SavedReport }
+  | { state: "answered"; answer: ChatAnswer }
   | { state: "written" }
   | { state: "failed"; message: string; notSynced: boolean };
 
-/**
- * `wait` is what the reply says while it is pending; `project` is the folder it was asked of. A document turn is the
- * mark of a document written from the discussion, its path in `question`; an edits turn is the outcome of writing
- * edits, its line in `question`; a summary turn asks «Сводка».
- */
 /**
  * The edit model's consent as the window knows it: `unknown` while it is read or could not be, which holds
  * «Внести договорённости в проект» without claiming a refusal; `unasked` lets the button ask for it first.
  * The fake model needs none, so it is `given`.
  */
-/** A request to bring a summary's reply to view; `id` tells a repeated request for the same file from the one shown. */
-export type HighlightRequest = { file: string; id: number };
-
 /** Text to put into the question, unsent, as the comparison's «Обсудить в чате» asks; `id` tells a repeated request. */
 export type PrefillRequest = { text: string; id: number };
 
 export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
+/** A summary an earlier version kept in the chat: its words, its moment, and its file while there is one. */
+type KeptSummary = { text: string; at: string; file: string | null; fileDeleted: boolean };
+
+/**
+ * `project` is the folder it was asked of. A document turn is the mark of a document written from the discussion, its
+ * path in `question`; an edits turn is the outcome of writing edits, its line in `question`; a summary turn is one an
+ * earlier version kept.
+ */
 type Turn = {
   id: number;
-  kind: "question" | "summary" | "analysis" | "document" | "edits" | "task";
+  kind: "question" | "summary" | "document" | "edits" | "task";
   project: string;
   question: string;
   askedOf: string;
-  wait: string;
-} & (
-  | { state: "pending"; startedAt: number; stage: CreationStage }
-  | Outcome
-);
-
-type PendingTurn = Turn & { state: "pending" };
+  summary?: KeptSummary;
+} & ({ state: "pending" } | Outcome);
 
 const PROVIDER_NAMES: Record<Provider, string> = {
   fake: "Фейковый",
   notebooklm: "Gemini Notebook",
 };
 
-const ANALYSIS_LABEL = "Найти несоответствия";
 const UNBOUND_SOURCE = "Сноска не привязана к файлу";
 const NO_SOURCES: AnswerSource[] = [];
 const STALE_KNOWLEDGE = "Знания могли устареть: последняя синхронизация проекта не удалась.";
 const QUESTION_WAIT = "Блокнот думает…";
-const SUMMARY_LABEL = "Сводка";
-const SUMMARY_WAIT = "Блокнот составляет сводку…";
+const NOTEBOOK_BUSY = "Блокнот занят: идёт сводка или сверка";
 const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
-const SUMMARY_NO_CONSENT_ID = "summary-no-consent";
-const ANALYSIS_COST_ID = "analysis-cost";
-const ANALYSIS_NO_CONSENT_ID = "analysis-no-consent";
 const DRAFT_LABEL = "Оформить документ";
 const DRAFT_NO_CONSENT_ID = "draft-no-consent";
 const DRAFT_EMPTY_ID = "draft-empty";
-const ANALYSIS_SLOT_LABEL = "Сверка";
 const DRAFT_SLOT_LABEL = "Документ";
 const DRAFT_CAPTION = "Док";
-const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
-const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
-const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
 const DRAFT_NO_CONSENT_TEXT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
 const DRAFT_EMPTY_TEXT = "Оформлять не из чего: чат пуст.";
 const DRAFT_WAIT = "Блокнот пишет документ…";
@@ -145,12 +112,6 @@ const EDITS_COST = "Расходует лимит подписки Claude";
 const EDITS_NO_CONSENT_ID = "edits-no-consent";
 const EDITS_NO_CONSENT = "Правки недоступны: отправка в Claude Code запрещена в настройках проекта.";
 const STEP_POLL_MS = 1000;
-const SHORT_SHA_CHARS = 7;
-/** Worded as the commit label of a package built from uncommitted edits. */
-const UNCOMMITTED_MARK = " + незакоммиченные правки";
-/** "2026-11-16T18:34:00+02:00" → "2026-11-16 18:34" */
-const MINUTE_PRECISION_CHARS = 16;
-
 /** "LivingDocs-007 · Фейковый": which notebook a question went to, fixed when it is asked. */
 function askedOf(root: string, provider: Provider | null): string {
   const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
@@ -182,19 +143,14 @@ function footnoteNumbers(reference: string, last: number): number[] {
 
 type OpenCitation = (citation: Citation) => void;
 
-/** Whose word a citation is: a package's kind, the mismatch report, or null for a source outside the project. */
-function citedKind(citation: Citation): SourceKind | null {
-  return citation.report ? "report" : citation.kind;
-}
-
 function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitation }) {
-  const kind = citedKind(citation);
+  const { kind } = citation;
   if (kind === null) return <span className="footnote footnote--outside">[{citation.number}]</span>;
   return (
     <button
       type="button"
       className={`footnote footnote--${kind}`}
-      aria-label={`Сноска ${citation.number}: ${SOURCE_NAMES[kind]}`}
+      aria-label={`Сноска ${citation.number}: ${KIND_NAMES[kind]}`}
       title={`${citedSource(citation)} — открыть`}
       onClick={() => onOpen(citation)}
     >
@@ -231,31 +187,15 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
   );
 }
 
-/** "docs/mismatches/2026-11-08-0346.md:9-10", or the report's path alone when it no longer holds the quote. */
-function reportPlace(report: CitedReport): string {
-  return report.lines === null ? report.path : `${report.path}:${report.lines.from}-${report.lines.to}`;
-}
-
-/**
- * The package a citation comes from, "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF, or the place in the
- * mismatch report.
- */
+/** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
 function citedSource(citation: Citation): string | null {
-  if (citation.report) return reportPlace(citation.report);
   if (citation.page === null) return citation.package;
   const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
   return `${fileName}, стр. ${citation.page.page}`;
 }
 
-/**
- * "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00", or "[2] docs/mismatches/….md:9-10" for the
- * mismatch report, which has no build.
- */
+/** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
 function citationLabel(citation: Citation): string {
-  if (citation.report) {
-    const exact = citation.report.lines === null ? " — без точных строк" : "";
-    return `[${citation.number}] ${reportPlace(citation.report)}${exact}`;
-  }
   if (citation.package === null) return `[${citation.number}] источник вне проекта`;
   return [
     `[${citation.number}] ${citedSource(citation)}`,
@@ -344,10 +284,10 @@ function AnswerView({
       {answer.citations.length > 0 && (
         <ol className="citations">
           {answer.citations.map((citation, index) => {
-            const kind = citedKind(citation);
+            const { kind } = citation;
             return (
               <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
-                {kind && <span className={`kind-badge kind-badge--${kind}`}>{SOURCE_NAMES[kind]}</span>}
+                {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
                 {kind ? (
                   <button type="button" className="citation-label citation-open" onClick={() => onOpen(citation)}>
                     {citationLabel(citation)}
@@ -367,92 +307,26 @@ function AnswerView({
   );
 }
 
-type OpenSource = (pkg: string, cited: string) => void;
-
-/** "3", "3–4", or "стр. 2" in a PDF. */
-function placeLines(place: Place): string {
-  if (place.page !== undefined) return `стр. ${place.page}`;
-  return place.line_from === place.line_to ? String(place.line_from) : `${place.line_from}–${place.line_to}`;
-}
-
-function pairLayers(pair: PairReport): string {
-  return `${LAYER_NAMES[pair.left]} ↔ ${LAYER_NAMES[pair.right]}`;
-}
-
-function PairView({ pair, onOpen }: { pair: PairReport; onOpen: OpenSource }) {
-  const layers = pairLayers(pair);
+/** A summary an earlier version kept in the chat, as a line leading to its panel; its own words when the file is gone. */
+function SummaryLine({ summary, onOpen }: { summary: KeptSummary; onOpen?: (file: string, at: string) => void }) {
+  const { file, at } = summary;
+  const name = `Сводка ${dayAndTime(at)}`;
+  if (file !== null && !summary.fileDeleted) {
+    return (
+      <button type="button" className="chat-summary" onClick={() => onOpen?.(file, at)}>
+        {name}
+      </button>
+    );
+  }
   return (
-    <section aria-label={layers} className="report-pair">
-      <h3>{layers}</h3>
-      {pair.state === "no_mismatches" && <p className="report-note">несоответствий нет</p>}
-      {pair.state === "not_checked" && <p className="report-note">не проверена: {LAYER_MISSING[pair.missing]}</p>}
-      {pair.state === "package_failed" && (
-        <p className="report-note">
-          не проверена: пакет «{pair.package}» не собран — {pair.reason}
-        </p>
-      )}
-      {pair.state === "checked" && (
-        <div className="report-items">
-          {pair.items.map((item) => (
-            <MismatchCard key={item.number} title={mismatchTitle(item)}>
-              <p>
-                <Told text={mismatchText(item)} />
-              </p>
-              <MismatchSides
-                groups={item.places.length === 0 ? [] : byLayer(item.places, [pair.left, pair.right])}
-                render={(places) =>
-                  places.map((place) => (
-                    <QuotedLine
-                      key={`${place.page ?? ""}|${place.line_from}-${place.line_to}`}
-                      label={placeLines(place)}
-                      layer={place.layer}
-                      quote={place.cited_text.trim()}
-                      open={{
-                        name: `${place.path}${place.page === undefined ? ":" : ", "}${placeLines(place)} — открыть`,
-                        run: () => onOpen(place.package, place.cited_text),
-                      }}
-                    />
-                  ))
-                }
-              />
-            </MismatchCard>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/**
- * The mismatch report as a card of the chat: when and on which commit it ran, the file it is saved in, then every
- * pair of layers.
- */
-function ReportCard({ saved, onOpen }: { saved: SavedReport; onOpen: OpenSource }) {
-  const report = saved.report;
-  const edits = report.uncommitted ? UNCOMMITTED_MARK : "";
-  const commit = report.commit === null ? "вне git" : `коммит ${report.commit.slice(0, SHORT_SHA_CHARS)}${edits}`;
-  const started = report.started_at.slice(0, MINUTE_PRECISION_CHARS).replace("T", " ");
-  return (
-    <section aria-label="Отчёт о несоответствиях" className="report">
-      <p className="report-head">
-        Отчёт о несоответствиях · {started} · {commit} · <code>{saved.path}</code>
-      </p>
-      {report.warnings && report.warnings.length > 0 && (
-        <section aria-label="Предупреждения синхронизации" className="report-pair">
-          <h3>Предупреждения синхронизации</h3>
-          <ul className="report-warnings">
-            {report.warnings.map((warning) => (
-              <li key={`${warning.package}: ${warning.text}`} className="report-note">
-                «{warning.package}»: {warning.text}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {report.pairs.map((pair) => (
-        <PairView key={pairLayers(pair)} pair={pair} onOpen={onOpen} />
-      ))}
-    </section>
+    <details className="chat-summary-gone">
+      <summary>
+        {name} · {file === null ? "файл не сохранён" : "файл удалён"}
+      </summary>
+      <div>
+        <NotebookText text={summary.text} />
+      </div>
+    </details>
   );
 }
 
@@ -465,21 +339,15 @@ function TurnView({
   selected,
   onSelect,
   onOpen,
-  onOpenSource,
   onShowFile,
   onOpenSummary,
-  highlighted = false,
-  highlightRef,
 }: {
   turn: Turn;
   selected: boolean;
   onSelect: () => void;
   onOpen: OpenCitation;
-  onOpenSource: OpenSource;
   onShowFile?: (path: string) => void;
-  onOpenSummary?: (file: string) => void;
-  highlighted?: boolean;
-  highlightRef?: Ref<HTMLLIElement>;
+  onOpenSummary?: (file: string, at: string) => void;
 }) {
   if (turn.kind === "document") {
     return (
@@ -487,6 +355,13 @@ function TurnView({
         <p>
           Оформлен документ <code>{turn.question}</code>
         </p>
+      </li>
+    );
+  }
+  if (turn.summary !== undefined) {
+    return (
+      <li className="chat-turn chat-mark">
+        <SummaryLine summary={turn.summary} onOpen={onOpenSummary} />
       </li>
     );
   }
@@ -508,7 +383,7 @@ function TurnView({
     );
   }
   return (
-    <li className={`chat-turn${highlighted ? " chat-turn--highlighted" : ""}`} ref={highlighted ? highlightRef : undefined}>
+    <li className="chat-turn">
       <div className="chat-mine">
         <p className="chat-asked-of">{turn.askedOf}</p>
         <p className="chat-question">{turn.question}</p>
@@ -533,28 +408,10 @@ function TurnView({
       >
         {turn.state === "pending" && (
           <p role="status" className="chat-wait">
-            {turn.wait}
+            {QUESTION_WAIT}
           </p>
         )}
-        {turn.state === "answered" &&
-          turn.warnings?.map((warning) => (
-            <p key={warning} role="status" className="stale">
-              {warning}
-            </p>
-          ))}
         {turn.state === "answered" && <AnswerView answer={turn.answer} onOpen={onOpen} onShowFile={onShowFile} />}
-        {turn.kind === "summary" && turn.state === "answered" && turn.fileDeleted === true && (
-          <p className="chat-hint">файл удалён</p>
-        )}
-        {turn.kind === "summary" && turn.state === "answered" && turn.file !== undefined && turn.fileDeleted !== true && (
-          <p className="chat-saved">
-            Сохранено:{" "}
-            <button type="button" className="citation-open" onClick={() => onOpenSummary?.(turn.file!)}>
-              {turn.file}
-            </button>
-          </p>
-        )}
-        {turn.state === "reported" && <ReportCard saved={turn.saved} onOpen={onOpenSource} />}
         {turn.state === "failed" &&
           (turn.notSynced ? (
             <p role="status" className="chat-hint">
@@ -572,7 +429,7 @@ function TurnView({
 
 type Kept =
   | { kind: "question"; question: string; answer: ChatAnswer }
-  | { kind: "summary"; answer: ChatAnswer; file?: string; fileDeleted?: boolean }
+  | { kind: "summary"; summary: KeptSummary }
   | { kind: "document"; path: string }
   | { kind: "edits"; summary: string }
   | { kind: "task"; text: string };
@@ -591,9 +448,7 @@ function keptRemarks(discussion: Discussion): Kept[] {
       return [
         {
           kind: "summary",
-          answer: { answer: remark.text, citations: remark.citations },
-          file: remark.file,
-          fileDeleted: remark.file_deleted === true,
+          summary: { text: remark.text, at: remark.at, file: remark.file ?? null, fileDeleted: remark.file_deleted === true },
         },
       ];
     }
@@ -609,29 +464,19 @@ function keptRemarks(discussion: Discussion): Kept[] {
   });
 }
 
-/** An answered question: the answers whose sources the tree can show; a summary stands on none. */
+/** An answered question: the answers whose sources the tree can show. */
 function isSelectable(turn: Turn): turn is Turn & { kind: "question"; state: "answered" } {
   return turn.kind === "question" && turn.state === "answered";
 }
 
-/** A question or a summary: what the notebook answers into the discussion. */
-function asksNotebook(turn: Turn): boolean {
-  return turn.kind === "question" || turn.kind === "summary";
-}
-
 /** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
 function isKept(turn: Turn): boolean {
-  return (
-    turn.kind === "document" ||
-    turn.kind === "edits" ||
-    turn.kind === "task" ||
-    (asksNotebook(turn) && turn.state === "answered")
-  );
+  return turn.kind !== "question" || turn.state === "answered";
 }
 
 /**
- * A folder's turns with its kept ones replaced by `kept`, which come first; its analyses and the questions still
- * waiting or left unanswered stay: the discussion holds none of them.
+ * A folder's turns with its kept ones replaced by `kept`, which come first; the questions still waiting or left
+ * unanswered stay: the discussion holds none of them.
  */
 function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
   const stays = turns.filter((turn) => turn.project !== folder || !isKept(turn));
@@ -639,15 +484,19 @@ function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
 }
 
 function documentTurn(id: number, project: string, path: string, caption: string): Turn {
-  return { id, kind: "document", project, question: path, askedOf: caption, wait: "", state: "written" };
+  return { id, kind: "document", project, question: path, askedOf: caption, state: "written" };
 }
 
 function editsTurn(id: number, project: string, summary: string, caption: string): Turn {
-  return { id, kind: "edits", project, question: summary, askedOf: caption, wait: "", state: "written" };
+  return { id, kind: "edits", project, question: summary, askedOf: caption, state: "written" };
 }
 
 function taskTurn(id: number, project: string, task: string): Turn {
-  return { id, kind: "task", project, question: task, askedOf: TASK_CAPTION, wait: "", state: "written" };
+  return { id, kind: "task", project, question: task, askedOf: TASK_CAPTION, state: "written" };
+}
+
+function summaryTurn(id: number, project: string, summary: KeptSummary, caption: string): Turn {
+  return { id, kind: "summary", project, question: "", askedOf: caption, summary, state: "written" };
 }
 
 /** The path being typed or picked for a document, and why the last try was refused. */
@@ -656,52 +505,31 @@ type DraftForm = { path: string; failure: string | null };
 /** The project's documents a draft may rewrite, offered in the form beside a new path. */
 type Draftable = { state: "loading" } | { state: "listed"; paths: string[] } | { state: "failed"; message: string };
 
-type Latest = { state: "none" } | { state: "shown"; saved: SavedReport } | { state: "failed"; message: string };
+/** A draft the app is writing for the project that this panel did not ask for: another chat or window did. */
+type PickedUp = { stage: CreationStage };
 
 /**
- * A running analysis: its step as the app words it, null until the first poll answers, its stage, whether it was
- * found running rather than started here, and when it was started here (null when found running).
- */
-type RunningAnalysis = { step: string | null; stage: CreationStage; resumed: boolean; startedAt: number | null };
-/** A summary or draft the app is making for the project that this panel did not ask for: another chat or window did. */
-type PickedUp = { kind: "summary" | "draft"; stage: CreationStage };
-const ACTION_OF = { summary: "sum", draft: "doc" } as const;
-
-/** Running analyses by the folder they run for, so a refused try in one folder leaves another's alone. */
-type RunningByFolder = Record<string, RunningAnalysis>;
-
-function without(running: RunningByFolder, folder: string): RunningByFolder {
-  if (!(folder in running)) return running;
-  const rest = { ...running };
-  delete rest[folder];
-  return rest;
-}
-
-/**
- * One chat of the project's discussion with its notebook, and the mismatch analysis. The window opens it anew for
- * each chat (its `key`), so `chat` never changes under a mounted panel. The chat, the latest saved report and
- * a running or failed analysis are asked of the app on opening the project and shown for that project only; an
- * analysis card started here lives as long as the panel. The selected answer — the last one until a click picks
- * another — reports its sources through `onSourcesChange` (null while there is no answer); a click on a source's chip
- * asks `onShowFile` to show its file; `onChatChanged` hears, with the chat's id and whether this panel is still open, of every remark kept in it, which
- * may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such as when an
- * answer came for it while another panel was open.
- * `blocked` holds asking while the provider choice is still being saved; `syncing` and `consentMissing` hold
- * the analysis, which syncs the project first. `consentMissing` holds the summary too, which sends the latest report,
- * and drafting a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every
- * document written into the project. `syncing` is the knowledge being updated: a question still goes, the app waits
- * for the sync itself. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
+ * One chat of the project's discussion with its notebook. The window opens it anew for each chat (its `key`), so `chat`
+ * never changes under a mounted panel. The selected answer — the last one until a click picks another — reports its
+ * sources through `onSourcesChange` (null while there is no answer); a click on a source's chip asks `onShowFile` to
+ * show its file; `onChatChanged` hears, with the chat's id and whether this panel is still open, of every remark kept
+ * in it, which may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such
+ * as when an answer came for it while another panel was open.
+ * `blocked` holds asking while the provider choice is still being saved, `notebookBusy` while the project's summary or
+ * analysis runs; `onAsking` hears whether a question waits, which holds those in turn. `consentMissing` holds drafting
+ * a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every document written
+ * into the project. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
  * `onAskEditModelConsent` and runs only on a yes.
- * With `onActions`, the summary, the analysis (named «Сверка») and the document («Документ») are not drawn here: the
- * window hears them as actions of the feed's row, with what the chat is creating now, and starts them through their
- * `run`. `onCreated` hears of every summary, analysis and document that was made.
+ * With `onActions` the document («Документ») is not drawn here: the window hears it as an action of the feed's row,
+ * with the draft being written now, and starts it through its `run`. `onCreated` hears of every document written.
+ * `onOpenSummary` shows a summary an earlier version kept here in the feed's panel.
  */
 export function ChatPanel({
   root,
   chat,
   provider,
   blocked = false,
-  syncing = false,
+  notebookBusy = false,
   consentMissing = false,
   editModelConsent = "given",
   onAskEditModelConsent,
@@ -712,16 +540,17 @@ export function ChatPanel({
   reread = 0,
   onActions,
   onCreated,
+  onAsking,
+  onOpenSummary,
   onLoginRequired,
   loginRestored = 0,
-  highlight,
   prefill,
 }: {
   root: string;
   chat: string;
   provider: Provider | null;
   blocked?: boolean;
-  syncing?: boolean;
+  notebookBusy?: boolean;
   consentMissing?: boolean;
   editModelConsent?: EditModelConsent;
   onAskEditModelConsent?: () => Promise<boolean>;
@@ -732,15 +561,12 @@ export function ChatPanel({
   reread?: number;
   onActions?: (set: ActionSet) => void;
   onCreated?: () => void;
+  onAsking?: (asking: boolean) => void;
+  onOpenSummary?: (file: string, at: string) => void;
   /** A question met an expired login the app could not repair: the window asks the person to log in. */
   onLoginRequired?: () => void;
   /** Grows with each login made over the window; a question waiting for it then goes again. */
   loginRestored?: number;
-  /**
-   * A summary to bring to the middle of the chat and light, by its file, as the feed's «Открыть чат» asks; `id` tells
-   * a repeated request from the one already shown.
-   */
-  highlight?: HighlightRequest;
   prefill?: PrefillRequest;
 }) {
   const editModelConsentMissing = editModelConsent === "missing";
@@ -771,9 +597,6 @@ export function ChatPanel({
   useEffect(() => setTask(null), [root, chat]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [opened, setOpened] = useState<Opened | null>(null);
-  const [latest, setLatest] = useState<Latest>({ state: "none" });
-  const [running, setRunning] = useState<RunningByFolder>({});
-  const [stopped, setStopped] = useState<CommandError | null>(null);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [draftForm, setDraftForm] = useState<DraftForm | null>(null);
@@ -787,10 +610,10 @@ export function ChatPanel({
   const [proposingFor, setProposingFor] = useState<string | null>(null);
   const [shownEdits, setShownEdits] = useState<EditProposal | null>(null);
   const [editsFailure, setEditsFailure] = useState<string | null>(null);
-  /** The summary, draft or analysis the person stopped; the window tells it for `NOTICE_MS`. */
+  /** The draft the person stopped; the window tells it for `NOTICE_MS`. */
   const [notice, setNotice] = useState<StopNotice | null>(null);
   const [pickedUp, setPickedUp] = useState<PickedUp | null>(null);
-  const pickedUpKind = pickedUp?.kind ?? null;
+  const followsDraft = pickedUp !== null;
   useEffect(() => {
     if (notice === null) return;
     const shown = setTimeout(() => setNotice(null), NOTICE_MS);
@@ -803,9 +626,8 @@ export function ChatPanel({
   const reworkPath = useRef("");
   const lastId = useRef(0);
   const lastOpen = useRef(0);
-  const analysisStarts = useRef(0);
-  /** Summaries and drafts this panel started, so the app's answer of what runs is not taken for another's. */
-  const discussionStarts = useRef(0);
+  /** Drafts this panel started, so the app's answer of what runs is not taken for another's. */
+  const draftStarts = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const [rereads, setRereads] = useState(0);
   /** Questions answered in each folder, so a read that overlapped one is known to be stale. */
@@ -836,26 +658,12 @@ export function ChatPanel({
   }, []);
   const reportSources = useRef(onSourcesChange);
   reportSources.current = onSourcesChange;
-  /** A picked-up summary holds what the panel's own waiting summary holds; a picked-up draft what its own draft holds. */
-  const waiting = shownTurns.some((turn) => turn.state === "pending") || pickedUp?.kind === "summary";
-  const draftingAnywhere = drafting || pickedUp?.kind === "draft";
-  /** What the panel itself is making now, so the app's answer of what runs is not picked up as another's. */
-  const ownDiscussion = useRef({ summary: false, draft: false });
-  ownDiscussion.current = { summary: shownTurns.some((turn) => turn.kind === "summary" && turn.state === "pending"), draft: drafting };
-  const asking = shownTurns.some((turn) => turn.state === "pending" && asksNotebook(turn));
-  const shownRunning = running[project] ?? null;
-  const analyzing = shownRunning !== null;
-  const stopShownInHistory =
-    stopped !== null &&
-    turns.some(
-      (turn) =>
-        turn.kind === "analysis" && turn.project === project && turn.state === "failed" && turn.message === stopped.message,
-    );
-  const shownStop = stopShownInHistory ? null : stopped;
-  const resumed = shownRunning?.resumed ?? false;
-  const canAsk = !waiting && !blocked && project !== "";
-  const canAnalyze = !asking && !blocked && project !== "" && !analyzing && !syncing && !consentMissing;
-  const canSummarize = !waiting && !blocked && project !== "" && !consentMissing && !analyzing && !syncing;
+  const waiting = shownTurns.some((turn) => turn.state === "pending");
+  const draftingAnywhere = drafting || pickedUp !== null;
+  /** What the panel itself is drafting now, so the app's answer of what runs is not picked up as another's. */
+  const draftingNow = useRef(drafting);
+  draftingNow.current = drafting;
+  const canAsk = !waiting && !blocked && !notebookBusy && project !== "";
   const proposing = proposingFor === project;
   const editing = proposing || shownEdits !== null;
   const discussed = shownTurns.some(isKept);
@@ -872,77 +680,42 @@ export function ChatPanel({
   const draftDescription =
     [consentMissing && DRAFT_NO_CONSENT_ID, project !== "" && !discussed && DRAFT_EMPTY_ID].filter(Boolean).join(" ") ||
     undefined;
-  const pendingSummary = shownTurns.find(
-    (turn): turn is PendingTurn => turn.kind === "summary" && turn.state === "pending",
-  );
-  /** Stops what the chat is creating for the project shown now; writing a draft to disk is not stopped. */
-  const stopNow = useRef((_kind: CreationKind) => {});
-  stopNow.current = (kind) => void cancelCreation(project, kind).catch(() => {});
+  /** Stops the draft written here for the project shown now; writing it to disk is not stopped. */
+  const stopNow = useRef(() => {});
+  stopNow.current = () => void cancelCreation(project, "draft").catch(() => {});
   /**
-   * Stops the summary or draft this panel picked up. Its command ran elsewhere, so no refusal comes back here to tell
-   * of it: once the app took the stop, the panel lets it go at once, so «Запустить снова» is not held while the app
-   * unwinds it, and tells it itself.
+   * Stops the draft this panel picked up. Its command ran elsewhere, so no refusal comes back here to tell of it: once
+   * the app took the stop, the panel lets it go at once, so «Запустить снова» is not held while the app unwinds it, and
+   * tells it itself.
    */
   const stopPickedUp = useRef(() => {});
   stopPickedUp.current = () => {
-    if (pickedUp === null) return;
-    const { kind } = pickedUp;
-    cancelCreation(project, kind)
+    cancelCreation(project, "draft")
       .then(() => {
-        setPickedUp((current) => (current?.kind === kind ? null : current));
-        setNotice(stoppedNotice(ACTION_OF[kind], CANCELLED_TEXT));
+        setPickedUp(null);
+        setNotice(stoppedNotice(CANCELLED_TEXT));
       })
       .catch(() => {});
   };
-  const creatingNow: Creating | null =
-    shownRunning !== null
-      ? { kind: "report", stage: shownRunning.stage, startedAt: shownRunning.startedAt, stop: () => stopNow.current("analysis") }
-      : pendingSummary !== undefined
-        ? { kind: "sum", stage: pendingSummary.stage, startedAt: pendingSummary.startedAt, stop: () => stopNow.current("summary") }
-        : drafting
-          ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt, stop: () => stopNow.current("draft") }
-          : shownDraft?.writing
-            ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
-            : pickedUp !== null
-              ? { kind: ACTION_OF[pickedUp.kind], stage: pickedUp.stage, startedAt: null, stop: () => stopPickedUp.current() }
-              : null;
-  /** Kept while its fields stay, so the analysis's poll each second does not tell the window again. */
+  const creatingNow: Creating | null = drafting
+    ? { kind: "doc", stage: draftStage, startedAt: draftStartedAt, stop: () => stopNow.current() }
+    : shownDraft?.writing
+      ? { kind: "doc", stage: "saving", startedAt: draftStartedAt }
+      : pickedUp !== null
+        ? { kind: "doc", stage: pickedUp.stage, startedAt: null, stop: () => stopPickedUp.current() }
+        : null;
+  /** Kept while its fields stay, so a poll that changed nothing does not tell the window again. */
   const creating = useMemo(
-    () => creatingNow,
-    [creatingNow?.kind, creatingNow?.stage, creatingNow?.startedAt, creatingNow?.stop === undefined],
+    () => (creatingNow === null ? [] : [creatingNow]),
+    [creatingNow?.stage, creatingNow?.startedAt, creatingNow?.stop === undefined],
   );
   const chatEmpty = project !== "" && !discussed;
-  /** The row's actions start through these, so a `run` the window keeps always reaches the panel as it is now. */
-  const runs = useRef({ sum: () => {}, report: () => {}, doc: () => {}, again: { sum: () => {}, report: () => {}, doc: () => {} } });
-  runs.current = {
-    sum: () => void summarize(),
-    report: () => void analyze(),
-    doc: openDraftForm,
-    again: {
-      sum: () => void summarize(),
-      report: () => void analyze(),
-      doc: () => (draftForm !== null ? void draftAt(draftForm) : openDraftForm()),
-    },
-  };
+  /** The row's action starts through these, so a `run` the window keeps always reaches the panel as it is now. */
+  const runs = useRef({ doc: () => {}, again: () => {} });
+  runs.current = { doc: openDraftForm, again: () => (draftForm !== null ? void draftAt(draftForm) : openDraftForm()) };
   const actionSet = useMemo(
     (): ActionSet => ({
       actions: [
-        {
-          kind: "sum",
-          caption: SUMMARY_LABEL,
-          label: SUMMARY_LABEL,
-          hints: consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : [],
-          disabled: !canSummarize,
-          run: () => runs.current.sum(),
-        },
-        {
-          kind: "report",
-          caption: ANALYSIS_SLOT_LABEL,
-          label: ANALYSIS_SLOT_LABEL,
-          hints: [ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])],
-          disabled: !canAnalyze,
-          run: () => runs.current.report(),
-        },
         {
           kind: "doc",
           caption: DRAFT_CAPTION,
@@ -955,7 +728,7 @@ export function ChatPanel({
       creating,
       notice,
     }),
-    [canSummarize, canAnalyze, canDraft, consentMissing, chatEmpty, creating, notice],
+    [canDraft, consentMissing, chatEmpty, creating, notice],
   );
   const inRow = onActions !== undefined;
   const reportActions = useRef(onActions);
@@ -998,19 +771,7 @@ export function ChatPanel({
     draftForm === null &&
     shownDraft === null;
 
-  function showLatest(requested: string) {
-    latestReport(requested)
-      .then((saved) => {
-        if (shownProject.current === requested) setLatest(saved === null ? { state: "none" } : { state: "shown", saved });
-      })
-      .catch((failure) => {
-        if (shownProject.current === requested) setLatest({ state: "failed", message: errorMessage(failure) });
-      });
-  }
-
   useEffect(() => {
-    setLatest({ state: "none" });
-    setStopped(null);
     setDraftForm(null);
     setShownDraft(null);
     setShownEdits(null);
@@ -1018,28 +779,11 @@ export function ChatPanel({
     reworkPath.current = "";
     if (project === "") return;
     let cancelled = false;
-    const startsAtOpen = analysisStarts.current;
-    showLatest(project);
-    analysisState(project)
-      .then((found) => {
-        if (cancelled || analysisStarts.current !== startsAtOpen) return;
-        if (found.state === "running") {
-          setRunning((current) =>
-            project in current
-              ? current
-              : { ...current, [project]: { step: found.step, stage: found.stage, resumed: true, startedAt: null } },
-          );
-        } else if (found.state === "failed") {
-          setStopped(found);
-        }
-      })
-      .catch(() => {});
-    const ownAtOpen = discussionStarts.current;
+    const startsAtOpen = draftStarts.current;
     creationsRunning(project)
       .then((kinds) => {
-        if (cancelled || discussionStarts.current !== ownAtOpen) return;
-        const next = nextPickedUp(kinds);
-        if (next !== null) setPickedUp(next);
+        if (cancelled || draftStarts.current !== startsAtOpen || draftingNow.current) return;
+        if (kinds.includes("draft")) setPickedUp({ stage: "sending" });
       })
       .catch(() => {});
     return () => {
@@ -1047,16 +791,6 @@ export function ChatPanel({
       setPickedUp(null);
     };
   }, [project]);
-
-  /**
-   * Of the creations the app tells running, the summary or else the draft to pick up — none the panel runs itself, so
-   * its own is never shown twice. A summary and a draft may run together; the other is picked up once this one ends.
-   */
-  function nextPickedUp(kinds: CreationKind[]): PickedUp | null {
-    const own = ownDiscussion.current;
-    const kind = kinds.includes("summary") && !own.summary ? "summary" : kinds.includes("draft") && !own.draft ? "draft" : null;
-    return kind === null ? null : { kind, stage: "sending" };
-  }
 
   /** The draft the app kept for this chat, finished while no panel of the chat waited for it. */
   function showKeptDraft(folder: string, kept: string) {
@@ -1072,30 +806,22 @@ export function ChatPanel({
     if (project !== "") showKeptDraft(project, chat);
   }, [project, chat]);
 
-  /**
-   * Follows the summary or draft picked up, each second: its stage from the discussion's step, and its end. A summary
-   * the app kept by itself, so the feed and the chat are read again; a draft it keeps for its chat.
-   */
+  /** Follows the draft picked up, each second: its stage from the discussion's step, and its end: kept for its chat. */
   useEffect(() => {
-    if (pickedUpKind === null || project === "") return;
+    if (!followsDraft || project === "") return;
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     function look() {
       Promise.all([creationsRunning(project), discussionStep(project)])
         .then(([kinds, step]) => {
-          if (stopped || pickedUpKind === null) return;
-          if (kinds.includes(pickedUpKind)) {
-            setPickedUp((current) => current && { ...current, stage: discussionStage(step, current.stage) });
-            poll = setTimeout(look, STEP_POLL_MS);
+          if (stopped) return;
+          if (!kinds.includes("draft")) {
+            setPickedUp(null);
+            showKeptDraft(project, chat);
             return;
           }
-          setPickedUp(nextPickedUp(kinds));
-          if (pickedUpKind === "summary") {
-            reportCreated.current?.();
-            setRereads((count) => count + 1);
-          } else {
-            showKeptDraft(project, chat);
-          }
+          setPickedUp((current) => current && { stage: discussionStage(step, current.stage) });
+          poll = setTimeout(look, STEP_POLL_MS);
         })
         .catch(() => {
           if (!stopped) poll = setTimeout(look, STEP_POLL_MS);
@@ -1106,54 +832,14 @@ export function ChatPanel({
       stopped = true;
       clearTimeout(poll);
     };
-  }, [pickedUpKind, project]);
+  }, [followsDraft, project]);
 
+  const reportAsking = useRef(onAsking);
+  reportAsking.current = onAsking;
   useEffect(() => {
-    if (reread === 0 || project === "") return;
-    const requested = project;
-    latestReport(requested)
-      .then((saved) => {
-        if (shownProject.current !== requested) return;
-        setLatest((current) =>
-          current.state !== "shown" ? current : saved === null ? { state: "none" } : { state: "shown", saved },
-        );
-      })
-      .catch(() => {});
-  }, [reread]);
-
-  useEffect(() => {
-    if (!analyzing || project === "") return;
-    let cancelled = false;
-    let poll: ReturnType<typeof setTimeout> | undefined;
-    function pollStep() {
-      analysisState(project)
-        .then((found) => {
-          if (cancelled) return;
-          if (found.state === "running") {
-            setRunning((current) =>
-              project in current
-                ? { ...current, [project]: { ...current[project], step: found.step, stage: found.stage } }
-                : current,
-            );
-          } else if (resumed) {
-            setRunning((current) => without(current, project));
-            if (found.state === "failed") setStopped(found);
-            else reportCreated.current?.();
-            showLatest(project);
-            return;
-          }
-          poll = setTimeout(pollStep, STEP_POLL_MS);
-        })
-        .catch(() => {
-          if (!cancelled) poll = setTimeout(pollStep, STEP_POLL_MS);
-        });
-    }
-    pollStep();
-    return () => {
-      cancelled = true;
-      clearTimeout(poll);
-    };
-  }, [analyzing, resumed, project]);
+    reportAsking.current?.(waiting);
+  }, [waiting]);
+  useEffect(() => () => reportAsking.current?.(false), []);
 
   useEffect(() => {
     reportSources.current?.(selectedSources);
@@ -1174,7 +860,7 @@ export function ChatPanel({
         }
         const waitsHere =
           taskRuns.current.has(project) ||
-          turnsNow.current.some((turn) => turn.project === project && asksNotebook(turn) && turn.state === "pending");
+          turnsNow.current.some((turn) => turn.project === project && turn.state === "pending");
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
@@ -1183,17 +869,15 @@ export function ChatPanel({
           if (remark.kind === "document") return documentTurn(++lastId.current, project, remark.path, caption);
           if (remark.kind === "edits") return editsTurn(++lastId.current, project, remark.summary, caption);
           if (remark.kind === "task") return taskTurn(++lastId.current, project, remark.text);
-          const summary = remark.kind === "summary";
+          if (remark.kind === "summary") return summaryTurn(++lastId.current, project, remark.summary, caption);
           return {
             id: ++lastId.current,
-            kind: remark.kind,
+            kind: "question",
             project,
-            question: summary ? SUMMARY_LABEL : remark.question,
+            question: remark.question,
             askedOf: caption,
-            wait: summary ? SUMMARY_WAIT : QUESTION_WAIT,
             state: "answered",
             answer: remark.answer,
-            ...(remark.kind === "summary" ? { file: remark.file, fileDeleted: remark.fileDeleted } : {}),
           };
         });
         setTurns((current) => withKept(current, project, kept));
@@ -1215,55 +899,26 @@ export function ChatPanel({
     if (history) history.scrollTop = history.scrollHeight;
   }, [turns]);
 
-  const highlightedId =
-    highlight === undefined
-      ? undefined
-      : shownTurns.find((turn) => turn.kind === "summary" && turn.state === "answered" && turn.file === highlight.file)?.id;
-  const highlightedTurn = useRef<HTMLLIElement>(null);
-  /** Runs after the scroll to the end above, so the summary asked for is what stays in view. */
-  const highlightRequest = highlight?.id;
-  useEffect(() => {
-    if (highlightedId !== undefined) highlightedTurn.current?.scrollIntoView?.({ block: "center" });
-  }, [highlightedId, highlightRequest]);
-
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
 
   /**
-   * Adds a pending turn and settles it with what `run`, told the turn's id, brings. A question refused for the login
-   * leaves no turn: it waits in the box for the login over the window and goes again as a new one.
+   * Adds the question as a pending turn and settles it with what `run` brings. One refused for the login leaves no turn:
+   * it waits in the box for the login over the window and goes again as a new one.
    */
-  async function start(kind: Turn["kind"], shown: string, wait: string, run: (id: number) => Promise<Outcome>) {
+  async function start(shown: string, run: () => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
-    if (kind === "summary" || kind === "analysis") setNotice(null);
-    if (kind === "summary") discussionStarts.current += 1;
     setTurns((current) => [
       ...current,
-      {
-        id,
-        kind,
-        project,
-        question: shown,
-        askedOf: askedOf(project, provider),
-        wait,
-        state: "pending",
-        startedAt: Date.now(),
-        stage: "sending",
-      },
+      { id, kind: "question", project, question: shown, askedOf: askedOf(project, provider), state: "pending" },
     ]);
     try {
-      settle(id, await run(id));
+      settle(id, await run());
     } catch (failure) {
-      if (kind === "question" && isCommandError(failure, "login_required")) {
+      if (isCommandError(failure, "login_required") || isCommandError(failure, "cancelled")) {
         setTurns((current) => current.filter((turn) => turn.id !== id));
-        return;
-      }
-      if (isCommandError(failure, "cancelled")) {
-        setTurns((current) => current.filter((turn) => turn.id !== id));
-        if (kind === "summary") setNotice(stoppedNotice("sum", errorMessage(failure)));
-        if (kind === "analysis") setNotice(stoppedNotice("report", errorMessage(failure)));
         return;
       }
       settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
@@ -1283,7 +938,7 @@ export function ChatPanel({
   async function askQuestion(asked: string) {
     if (!canAsk) return;
     const askedFor = project;
-    await start("question", asked, QUESTION_WAIT, async () => {
+    await start(asked, async () => {
       try {
         const answer = await askInDiscussion(askedFor, chat, asked);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
@@ -1318,28 +973,7 @@ export function ChatPanel({
     void askQuestion(refused.asked);
   }, [loginRestored, canAsk]);
 
-  /** Kept in the discussion as a question's answer is, so it shares the guard against reads that overlap it. */
-  async function summarize() {
-    if (!canSummarize) return;
-    const askedFor = project;
-    await start("summary", SUMMARY_LABEL, SUMMARY_WAIT, async (id) => {
-      const stopWatching = watchDiscussionStep(askedFor, (step) =>
-        setWait(id, step === "materials" ? MATERIALS_WAIT : SUMMARY_WAIT, step),
-      );
-      try {
-        const summary = await summarizeProject(askedFor, chat);
-        answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
-        onChatChanged?.(chat, alive.current);
-        reportCreated.current?.();
-        return { state: "answered", answer: summary.answer, warnings: summary.warnings, file: summary.path ?? undefined };
-      } finally {
-        stopWatching();
-      }
-    });
-    rereadIfDeferred(askedFor);
-  }
-
-  /** Tells `onStep`, until stopped, the step of the folder's summary or draft now, null while none is told. */
+  /** Tells `onStep`, until stopped, the step of the folder's draft now, null while none is told. */
   function watchDiscussionStep(folder: string, onStep: (step: DiscussionStep | null) => void): () => void {
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
@@ -1360,44 +994,8 @@ export function ChatPanel({
     };
   }
 
-  /** Words the pending turn's wait and moves its stage on by the step told; no step leaves the stage where it was. */
-  function setWait(id: number, wait: string, step: DiscussionStep | null) {
-    setTurns((current) =>
-      current.map((turn) => {
-        if (turn.id !== id || turn.state !== "pending") return turn;
-        const stage = discussionStage(step, turn.stage);
-        return turn.wait !== wait || turn.stage !== stage ? { ...turn, wait, stage } : turn;
-      }),
-    );
-  }
-
   function rereadIfDeferred(folder: string) {
     if (deferredReads.current.delete(folder) && shownProject.current === folder) setRereads((count) => count + 1);
-  }
-
-  /**
-   * The report it brings replaces the latest one only if its folder is still the one shown; a reply to opening the
-   * folder that comes after it starts is stale, since the app forgets the failure it may tell of.
-   */
-  async function analyze() {
-    if (!canAnalyze) return;
-    const startedFor = project;
-    analysisStarts.current++;
-    setStopped(null);
-    setRunning((current) => ({
-      ...current,
-      [startedFor]: { step: null, stage: "sending", resumed: false, startedAt: Date.now() },
-    }));
-    try {
-      await start("analysis", ANALYSIS_LABEL, "Идёт анализ…", async () => {
-        const saved = await analyzeProject(startedFor);
-        if (shownProject.current === startedFor) setLatest({ state: "none" });
-        reportCreated.current?.();
-        return { state: "reported", saved };
-      });
-    } finally {
-      setRunning((current) => without(current, startedFor));
-    }
   }
 
   /** The documents to rewrite are read anew each time the form opens, so a file written since is offered too. */
@@ -1418,15 +1016,15 @@ export function ChatPanel({
       });
   }
 
-  /** What the window tells of a stopped creation; starting again clears it and runs that kind as it is now. */
-  function stoppedNotice(kind: "sum" | "report" | "doc", told: string): StopNotice {
+  /** What the window tells of a stopped draft; starting again clears it and drafts as the form is now. */
+  function stoppedNotice(told: string): StopNotice {
     return {
-      kind,
+      kind: "doc",
       told,
       at: Date.now(),
       again: () => {
         setNotice(null);
-        runs.current.again[kind]();
+        runs.current.again();
       },
     };
   }
@@ -1442,7 +1040,7 @@ export function ChatPanel({
     const path = form.path.trim();
     if (path === "") return;
     const draftedFor = project;
-    discussionStarts.current += 1;
+    draftStarts.current += 1;
     setNotice(null);
     setDrafting(true);
     setDraftStartedAt(Date.now());
@@ -1460,7 +1058,7 @@ export function ChatPanel({
       setShownDraft({ draft, writing: false, failure: null });
     } catch (failure) {
       if (isCommandError(failure, "cancelled")) {
-        setNotice(stoppedNotice("doc", errorMessage(failure)));
+        setNotice(stoppedNotice(errorMessage(failure)));
       } else if (shownProject.current === draftedFor) {
         setDraftForm((form) => form && { ...form, failure: errorMessage(failure) });
       }
@@ -1614,18 +1212,8 @@ export function ChatPanel({
     }
   }
 
-  function openSummaryFile(file: string) {
-    void openView(file, null, () => openCreated(project, "summary", file));
-  }
-
-  function openSource(pkg: string, cited: string) {
-    void openView(pkg, cited, () => openCitation(project, pkg, cited), project);
-  }
-
-  function openCited(citation: Citation) {
-    const { report, package: pkg, cited_text: cited } = citation;
-    if (report) void openView(report.path, cited, () => openReportCitation(project, report.path, cited));
-    else if (pkg !== null) openSource(pkg, cited);
+  function openCited({ package: pkg, cited_text: cited }: Citation) {
+    if (pkg !== null) void openView(pkg, cited, () => openCitation(project, pkg, cited), project);
   }
 
   function closeDocument() {
@@ -1633,53 +1221,8 @@ export function ChatPanel({
     setOpened(null);
   }
 
-  const analysis = (
-    <Fragment key="analysis">
-      {shownRunning ? (
-        <p role="status" className="analysis-step">
-          {shownRunning.step === null ? "Анализ…" : `Анализ: ${shownRunning.step}`}
-        </p>
-      ) : (
-        <button
-          type="button"
-          className="chat-prepared-button"
-          disabled={!canAnalyze}
-          aria-describedby={consentMissing ? `${ANALYSIS_COST_ID} ${ANALYSIS_NO_CONSENT_ID}` : ANALYSIS_COST_ID}
-          onClick={() => void analyze()}
-        >
-          {ANALYSIS_LABEL}
-        </button>
-      )}
-      <p id={ANALYSIS_COST_ID} className="chat-prepared-note">
-        {ANALYSIS_COST_TEXT}
-      </p>
-      {consentMissing && (
-        <p id={ANALYSIS_NO_CONSENT_ID} className="hint">
-          {ANALYSIS_NO_CONSENT_TEXT}
-        </p>
-      )}
-    </Fragment>
-  );
-  const summary = (
-    <Fragment key="summary">
-      <button
-        type="button"
-        className="chat-prepared-button"
-        disabled={!canSummarize}
-        aria-describedby={consentMissing ? SUMMARY_NO_CONSENT_ID : undefined}
-        onClick={() => void summarize()}
-      >
-        {SUMMARY_LABEL}
-      </button>
-      {consentMissing && (
-        <p id={SUMMARY_NO_CONSENT_ID} className="hint">
-          {SUMMARY_NO_CONSENT_TEXT}
-        </p>
-      )}
-    </Fragment>
-  );
   const draft = (
-    <Fragment key="draft">
+    <>
       <button
         type="button"
         className="chat-prepared-button"
@@ -1699,48 +1242,24 @@ export function ChatPanel({
           {DRAFT_EMPTY_TEXT}
         </p>
       )}
-    </Fragment>
+    </>
   );
-  /** Drawn here only when no window takes them into the feed's row. */
-  const actions = inRow ? null : [analysis, summary, draft];
 
   return (
     <section aria-label="Чат с блокнотом" className="chat">
       <h2>Чат с блокнотом</h2>
       <div className="chat-scroll" ref={scroller}>
-        {shownStop !== null &&
-          (shownStop.kind === "not_synced" ? (
-            <p role="status" className="chat-hint">
-              {shownStop.message}
-            </p>
-          ) : (
-            <p role="alert" className="error">
-              {shownStop.message}
-            </p>
-          ))}
         {discussionError !== null && (
           <p role="alert" className="error">
             {discussionError}
           </p>
         )}
-        {latest.state === "failed" && (
-          <p role="alert" className="error">
-            {latest.message}
-          </p>
-        )}
-        {latest.state === "shown" && (
-          <div className="chat-latest">
-            <p className="chat-asked-of">Последний отчёт</p>
-            <ReportCard saved={latest.saved} onOpen={(pkg, cited) => void openSource(pkg, cited)} />
-          </div>
-        )}
         {shownTurns.length === 0 ? (
-          latest.state === "none" &&
           discussionError === null && (
-          <div className="chat-empty">
-            <p className="chat-empty-title">Спросите о проекте</p>
-            <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
-          </div>
+            <div className="chat-empty">
+              <p className="chat-empty-title">Спросите о проекте</p>
+              <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
+            </div>
           )
         ) : (
           <ol className="chat-history">
@@ -1751,18 +1270,15 @@ export function ChatPanel({
                 selected={turn.id === selectedTurn?.id}
                 onSelect={() => setSelectedId(turn.id)}
                 onOpen={openCited}
-                onOpenSource={(pkg, cited) => void openSource(pkg, cited)}
                 onShowFile={onShowFile}
-                onOpenSummary={openSummaryFile}
-                highlighted={turn.id === highlightedId}
-                highlightRef={highlightedTurn}
+                onOpenSummary={onOpenSummary}
               />
             ))}
           </ol>
         )}
       </div>
       <div className="chat-prepared">
-        {actions}
+        {!inRow && draft}
         {starting ? (
           <div role="group" aria-label="С чего начать" className="chat-starters">
             <button
@@ -1928,7 +1444,7 @@ export function ChatPanel({
             onChange={(event) => setQuestion(event.currentTarget.value)}
             placeholder="Почему ядро на Rust?"
           />
-          <button type="submit" disabled={!canAsk || question.trim() === ""}>
+          <button type="submit" disabled={!canAsk || question.trim() === ""} title={notebookBusy ? NOTEBOOK_BUSY : undefined}>
             Спросить
           </button>
         </div>

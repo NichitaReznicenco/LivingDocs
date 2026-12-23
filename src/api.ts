@@ -248,11 +248,6 @@ export function analysisState(root: string): Promise<AnalysisState> {
   return invoke<AnalysisState>("analysis_state", { root });
 }
 
-/** The newest report saved in the project, if any. */
-export function latestReport(root: string): Promise<SavedReport | null> {
-  return invoke<SavedReport | null>("latest_report", { root });
-}
-
 export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
   return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
 }
@@ -329,11 +324,6 @@ export type FileLink = { address: string; from: number; to: number };
 /** The problems of a project file, or of the page of a PDF shown alone. */
 export function fileProblems(root: string, path: string, page: number | null, links: FileLink[]): Promise<FileProblems> {
   return invoke<FileProblems>("file_problems", { root, path, page, links });
-}
-
-/** Opens the mismatch report a summary's footnote leads to, with the quote marked when it still holds it. */
-export function openReportCitation(root: string, path: string, citedText: string): Promise<DocumentView> {
-  return invoke<DocumentView>("open_report_citation", { root, path, citedText });
 }
 
 export function openFile(root: string, path: string): Promise<DocumentView> {
@@ -605,15 +595,18 @@ export function askInDiscussion(root: string, chat: string, question: string): P
   return invoke<ChatAnswer>("ask_in_discussion", { root, chat, question });
 }
 
-/** The notebook's summary of the project and what to show beside it, such as a notebook behind the project. */
-export type ProjectSummary = { answer: ChatAnswer; warnings: string[]; path: string | null };
+/**
+ * The notebook's summary of the project, the file it was saved in, relative to the project, and what to show beside
+ * it, such as a notebook behind the project.
+ */
+export type ProjectSummary = { answer: ChatAnswer; warnings: string[]; path: string };
 
 /**
  * Asks the notebook for the summary of the project, the latest mismatch report put into the discussion materials
- * first, and keeps the answer.
+ * first, and saves it as a file of the project; no chat hears of it.
  */
-export function summarizeProject(root: string, chat: string): Promise<ProjectSummary> {
-  return invoke<ProjectSummary>("summarize_project", { root, chat });
+export function summarizeProject(root: string): Promise<ProjectSummary> {
+  return invoke<ProjectSummary>("summarize_project", { root });
 }
 
 /**

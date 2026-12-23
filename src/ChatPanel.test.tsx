@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 
 import type {
-  AnalysisState,
   AnswerSource,
   ChatAnswer,
   CommandError,
@@ -14,15 +13,10 @@ import type {
   DocumentDraft,
   EditProposal,
   EditsWritten,
-  MismatchReport,
-  ProjectSummary,
-  Place,
-  SavedReport,
 } from "./api";
 import { ChatPanel } from "./ChatPanel";
 import type { ActionSet } from "./feedActions";
 
-const IDLE: AnalysisState = { state: "idle" };
 const NO_DISCUSSION: Discussion = { remarks: [] };
 
 type AskHandler = (question: string) => ChatAnswer | Promise<ChatAnswer>;
@@ -32,8 +26,6 @@ function mockAsk(onAsk: AskHandler) {
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "ask_in_discussion") return onAsk((args as { question: string }).question);
-    if (cmd === "latest_report") return null;
-    if (cmd === "analysis_state") return IDLE;
     if (cmd === "discussion") return NO_DISCUSSION;
     throw new Error(`unexpected command ${cmd}`);
   });
@@ -322,10 +314,8 @@ const threeSides: ChatAnswer = {
 
 type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
 
-/** Opening a project asks for its latest report and a running analysis: none, unless a test says otherwise. */
+/** Opening a chat asks for its remarks, a running draft and a finished one: none, unless a test says otherwise. */
 const NOTHING_SAVED_OR_RUNNING: Handlers = {
-  latest_report: () => null,
-  analysis_state: () => IDLE,
   discussion: () => NO_DISCUSSION,
   draftable_documents: () => [],
   discussion_step: () => null,
@@ -525,651 +515,8 @@ describe("ChatPanel footnotes", () => {
   });
 });
 
-const report: MismatchReport = {
-  started_at: "2026-11-16T18:34:00+02:00",
-  commit: "7f1da4bc0ffee",
-  pairs: [
-    {
-      left: "client",
-      right: "tech_docs",
-      state: "checked",
-      items: [
-        {
-          number: 1,
-          kind: "unimplemented",
-          text: "**Требование без реализации**: отчёт должен сохраняться в проекте [1].",
-          places: [
-            {
-              layer: "client",
-              package: "Документация заказчика",
-              path: "docs/client/F-001.md",
-              line_from: 3,
-              line_to: 4,
-              cited_text: "REQ-001. Отчёт сохраняется в docs/mismatches.",
-              footnotes: [1],
-            },
-          ],
-        },
-        { number: 2, kind: null, text: "Странность без сносок.", places: [] },
-      ],
-    },
-    { left: "client", right: "code", state: "no_mismatches" },
-    { left: "tech_docs", right: "code", state: "not_checked", missing: "code" },
-  ],
-};
-
-const saved: SavedReport = { path: "docs/mismatches/2026-11-16-1834.md", report };
-
-const analyzeButton = () => screen.getByRole("button", { name: "Найти несоответствия" });
-const noAnalyzeButton = () => screen.queryByRole("button", { name: "Найти несоответствия" });
-const card = () => screen.findByRole("region", { name: "Отчёт о несоответствиях" });
-
-describe("ChatPanel mismatch analysis", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("offers the analysis in place of the prepared question and says what it costs", () => {
-    mockCommands({});
-    renderPanel();
-
-    expect(analyzeButton()).toBeEnabled();
-    expect(analyzeButton()).toHaveAccessibleDescription("3 вопроса блокноту");
-    expect(screen.queryByRole("button", { name: "Где документация расходится с кодом?" })).not.toBeInTheDocument();
-  });
-
-  it("shows the analysis under way, then the report card in the chat with the path of its file", async () => {
-    let finish: (value: SavedReport) => void = () => {};
-    const calls = mockCommands({ analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)) });
-    const user = renderPanel();
-
-    await user.click(analyzeButton());
-
-    expect(await screen.findByText("Идёт анализ…")).toBeInTheDocument();
-    expect(screen.getByText("Анализ…")).toBeInTheDocument();
-    expect(noAnalyzeButton()).not.toBeInTheDocument();
-    expect(calls).toContainEqual({ cmd: "analyze", args: { root: "D:\\LivingDocs" } });
-    finish(saved);
-
-    const shown = await card();
-    expect(shown).toHaveTextContent("2026-11-16 18:34");
-    expect(shown).toHaveTextContent("коммит 7f1da4b");
-    expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
-    expect(screen.queryByText("Анализ…")).not.toBeInTheDocument();
-    const clientDocs = within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" });
-    const first = within(clientDocs).getByRole("group", { name: "Требование без реализации" });
-    expect(first.textContent!.split("Требование без реализации")).toHaveLength(2);
-    expect(first).toHaveTextContent("Отчёт должен сохраняться в проекте.");
-    const side = within(first).getByRole("region", { name: "документация заказчика" });
-    expect(side).toHaveTextContent("F-001.md");
-    expect(within(side).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" })).toHaveTextContent(
-      "REQ-001. Отчёт сохраняется в docs/mismatches.",
-    );
-    expect(within(first).getByRole("region", { name: "техническая документация" })).toHaveTextContent("Соответствующей строки нет");
-    const second = within(clientDocs).getByRole("group", { name: "Несоответствие" });
-    expect(second).toHaveTextContent("Странность без сносок.");
-    expect(second).toHaveTextContent("без точных строк");
-    expect(within(shown).getByRole("region", { name: "документация заказчика ↔ код" })).toHaveTextContent(
-      "несоответствий нет",
-    );
-    expect(within(shown).getByRole("region", { name: "техническая документация ↔ код" })).toHaveTextContent(
-      "не проверена: нет кода",
-    );
-    expect(analyzeButton()).toBeEnabled();
-  });
-
-  it("opens a place of an item with its quote marked", async () => {
-    const calls = mockCommands({
-      analyze: () => saved,
-      open_citation: () => ({
-        path: "docs/client/F-001.md",
-        kind: "client",
-        page: null,
-        before: "# F-001\n\nREQ-001. ",
-        marked: "Отчёт сохраняется в docs/mismatches.",
-        after: "\n",
-      }),
-    });
-    const user = renderPanel();
-    await user.click(analyzeButton());
-
-    await user.click(within(await card()).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "docs/client/F-001.md" });
-    expect(calls).toContainEqual({
-      cmd: "open_citation",
-      args: {
-        root: "D:\\LivingDocs",
-        package: "Документация заказчика",
-        citedText: "REQ-001. Отчёт сохраняется в docs/mismatches.",
-      },
-    });
-    expect(dialog.querySelector("mark")).toHaveTextContent("Отчёт сохраняется в docs/mismatches.");
-  });
-
-  it("labels a place in a client PDF with its file and page", async () => {
-    const onPdf: SavedReport = {
-      ...saved,
-      report: {
-        ...report,
-        pairs: [
-          {
-            left: "client",
-            right: "tech_docs",
-            state: "checked",
-            items: [
-              {
-                number: 1,
-                kind: "unimplemented",
-                text: "Язык отчёта задан в брифе [1].",
-                places: [
-                  {
-                    layer: "client",
-                    package: "Документация заказчика",
-                    path: "docs/client/originals/2026-11-11-brief.pdf",
-                    line_from: 3,
-                    line_to: 4,
-                    page: 2,
-                    cited_text: "Отчёт о несоответствиях пишется на русском",
-                    footnotes: [1],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    };
-    mockCommands({ analyze: () => onPdf });
-    const user = renderPanel();
-
-    await user.click(analyzeButton());
-
-    expect(
-      within(await card()).getByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2 — открыть" }),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps two places on one page of a client PDF apart", async () => {
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const onPage: Place = {
-      layer: "client",
-      package: "Документация заказчика",
-      path: "docs/client/originals/2026-11-11-brief.pdf",
-      line_from: 3,
-      line_to: 4,
-      page: 2,
-      cited_text: "Отчёт о несоответствиях пишется на русском",
-      footnotes: [1],
-    };
-    const twoOnPage: SavedReport = {
-      ...saved,
-      report: {
-        ...report,
-        pairs: [
-          {
-            left: "client",
-            right: "tech_docs",
-            state: "checked",
-            items: [
-              {
-                number: 1,
-                kind: "unimplemented",
-                text: "Язык отчёта задан в брифе [1] и повторён ниже [3].",
-                places: [onPage, { ...onPage, line_from: 10, line_to: 12, cited_text: "Язык — русский", footnotes: [3] }],
-              },
-            ],
-          },
-        ],
-      },
-    };
-    mockCommands({ analyze: () => twoOnPage });
-    const user = renderPanel();
-
-    await user.click(analyzeButton());
-
-    const shown = await card();
-    const places = within(shown).getAllByRole("button", { name: "docs/client/originals/2026-11-11-brief.pdf, стр. 2 — открыть" });
-    expect(places.map((one) => one.textContent)).toEqual([
-      expect.stringContaining("Отчёт о несоответствиях пишется на русском"),
-      expect.stringContaining("Язык — русский"),
-    ]);
-    const logged = errors.mock.calls.flat().map(String);
-    errors.mockRestore();
-    expect(logged.filter((line) => line.includes("same key"))).toEqual([]);
-  });
-
-  it("leaves the notebook's footnotes out of the card: the places are quoted beside it", async () => {
-    const cited: Place = {
-      layer: "client",
-      package: "Документация заказчика",
-      path: "docs/client/F-001.md",
-      line_from: 3,
-      line_to: 4,
-      cited_text: "REQ-001. Отчёт сохраняется в docs/mismatches.",
-      footnotes: [],
-    };
-    const older: SavedReport = {
-      ...saved,
-      report: {
-        ...report,
-        pairs: [
-          {
-            left: "client",
-            right: "tech_docs",
-            state: "checked",
-            items: [
-              {
-                number: 1,
-                kind: "unimplemented",
-                text: "Отчёт должен сохраняться [2], а держится в окне [3] и только там [5].",
-                places: [
-                  { ...cited, footnotes: [2, 5] },
-                  { ...cited, layer: "tech_docs", path: "CONTEXT.md", line_from: 4, line_to: 4 },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    };
-    mockCommands({ analyze: () => older });
-    const user = renderPanel();
-
-    await user.click(analyzeButton());
-
-    const shown = await card();
-    expect(shown).toHaveTextContent("Отчёт должен сохраняться, а держится в окне и только там.");
-    expect(shown).not.toHaveTextContent(/\[\d/);
-    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" })).toBeInTheDocument();
-    expect(within(shown).getByRole("button", { name: "CONTEXT.md:4 — открыть" })).toBeInTheDocument();
-  });
-
-  it("shows the step the analysis stopped at and why, and no card", async () => {
-    const failure: CommandError = {
-      kind: "provider",
-      message:
-        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов",
-    };
-    mockCommands({
-      analyze: () => {
-        throw failure;
-      },
-    });
-    const user = renderPanel();
-
-    await user.click(analyzeButton());
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
-    expect(screen.queryByRole("region", { name: "Отчёт о несоответствиях" })).not.toBeInTheDocument();
-    expect(analyzeButton()).toBeEnabled();
-  });
-
-  it("shows the step of the analysis in words in place of the button as it moves on", async () => {
-    vi.useFakeTimers();
-    let step: string | null = null;
-    let finish: (value: SavedReport) => void = () => {};
-    mockCommands({
-      analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
-      analysis_state: (): AnalysisState => (step === null ? IDLE : { state: "running", step, stage: "generating" }),
-    });
-    render(<ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="fake" />);
-    await act(async () => {});
-
-    step = "синхронизация";
-    fireEvent.click(analyzeButton());
-    await act(async () => {});
-    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
-
-    for (const next of ["вопрос 2 из 3: документация заказчика ↔ код", "точные строки", "запись отчёта"]) {
-      step = next;
-      await act(async () => {
-        vi.advanceTimersByTime(1_000);
-      });
-      await act(async () => {});
-      expect(screen.getByText(`Анализ: ${next}`)).toBeInTheDocument();
-      expect(noAnalyzeButton()).not.toBeInTheDocument();
-    }
-
-    step = null;
-    await act(async () => finish(saved));
-    expect(screen.getByRole("region", { name: "Отчёт о несоответствиях" })).toBeInTheDocument();
-    expect(screen.queryByText(/^Анализ: /)).not.toBeInTheDocument();
-    expect(analyzeButton()).toBeEnabled();
-  });
-
-  it("names the package that did not build in its pairs and the files the sync left out", async () => {
-    const withFailures: SavedReport = {
-      ...saved,
-      report: {
-        ...report,
-        pairs: [
-          {
-            left: "client",
-            right: "tech_docs",
-            state: "package_failed",
-            layer: "client",
-            package: "Документация заказчика",
-            reason: "docs/client/F-002.md не в кодировке UTF-8",
-          },
-        ],
-        warnings: [
-          {
-            package: "Документация заказчика",
-            text: "docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
-          },
-        ],
-      },
-    };
-    mockCommands({ analyze: () => withFailures });
-    const user = renderPanel();
-
-    await user.click(analyzeButton());
-
-    const shown = await card();
-    expect(within(shown).getByRole("region", { name: "документация заказчика ↔ техническая документация" })).toHaveTextContent(
-      "не проверена: пакет «Документация заказчика» не собран — docs/client/F-002.md не в кодировке UTF-8",
-    );
-    expect(within(shown).getByRole("region", { name: "Предупреждения синхронизации" })).toHaveTextContent(
-      "«Документация заказчика»: docs/client/originals/scan.pdf — нет текстового слоя, файл пропущен",
-    );
-  });
-
-  it("drops the earlier report once a new analysis brings its own", async () => {
-    const fresh: SavedReport = { ...saved, path: "docs/mismatches/2026-11-21-0117.md" };
-    mockCommands({ latest_report: () => saved, analyze: () => fresh });
-    const user = renderPanel();
-    await card();
-
-    await user.click(analyzeButton());
-
-    expect(await screen.findByText("docs/mismatches/2026-11-21-0117.md")).toBeInTheDocument();
-    expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("region", { name: "Отчёт о несоответствиях" })).toHaveLength(1);
-  });
-
-  it("shows the latest report of the project on opening it, with the path of its file", async () => {
-    const calls = mockCommands({ latest_report: () => saved });
-    renderPanel();
-
-    const shown = await card();
-
-    expect(shown).toHaveTextContent("docs/mismatches/2026-11-16-1834.md");
-    expect(within(shown).getByRole("button", { name: "docs/client/F-001.md:3–4 — открыть" })).toBeInTheDocument();
-    expect(calls).toContainEqual({ cmd: "latest_report", args: { root: "D:\\LivingDocs" } });
-    expect(calls.filter((call) => call.cmd === "analyze")).toEqual([]);
-    expect(analyzeButton()).toBeEnabled();
-  });
-
-  it("marks the commit of a report whose sync sent uncommitted edits as the packages mark theirs", async () => {
-    mockCommands({ latest_report: () => ({ ...saved, report: { ...report, uncommitted: true } }) });
-    renderPanel();
-
-    expect(await card()).toHaveTextContent("коммит 7f1da4b + незакоммиченные правки");
-  });
-
-  it("shows the commit of a report saved before edits were noted without the mark", async () => {
-    mockCommands({ latest_report: () => saved });
-    renderPanel();
-
-    const shown = await card();
-
-    expect(shown).toHaveTextContent("коммит 7f1da4b");
-    expect(shown).not.toHaveTextContent("незакоммиченные правки");
-  });
-
-  it("says which report file could not be read", async () => {
-    const failure: CommandError = {
-      kind: "internal",
-      message: "Отчёт docs/mismatches/2026-11-16-1834.json не прочитан: EOF while parsing an object at line 1 column 1",
-    };
-    mockCommands({
-      latest_report: () => {
-        throw failure;
-      },
-    });
-    renderPanel();
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(failure.message);
-  });
-
-  it("finds an analysis still running after a reload, shows its step, then its report once it ends", async () => {
-    vi.useFakeTimers();
-    let running = true;
-    mockCommands({
-      analysis_state: (): AnalysisState =>
-        running ? { state: "running", step: "вопрос 2 из 3: документация заказчика ↔ код", stage: "generating" } : IDLE,
-      latest_report: () => (running ? null : saved),
-    });
-    render(<ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="fake" />);
-    await act(async () => {});
-    await act(async () => {});
-
-    expect(screen.getByText("Анализ: вопрос 2 из 3: документация заказчика ↔ код")).toBeInTheDocument();
-    expect(noAnalyzeButton()).not.toBeInTheDocument();
-
-    running = false;
-    await act(async () => {
-      vi.advanceTimersByTime(1_000);
-    });
-    await act(async () => {});
-    await act(async () => {});
-
-    expect(screen.getByRole("region", { name: "Отчёт о несоответствиях" })).toHaveTextContent(
-      "docs/mismatches/2026-11-16-1834.md",
-    );
-    expect(screen.queryByText(/^Анализ: /)).not.toBeInTheDocument();
-    expect(analyzeButton()).toBeEnabled();
-  });
-
-  it("keeps the analysis off without consent and says why, and while a sync runs", () => {
-    mockCommands({});
-    const { rerender } = render(<ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="notebooklm" consentMissing />);
-
-    expect(analyzeButton()).toBeDisabled();
-    expect(analyzeButton()).toHaveAccessibleDescription(
-      "3 вопроса блокноту Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.",
-    );
-
-    rerender(<ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="notebooklm" syncing />);
-    expect(analyzeButton()).toBeDisabled();
-  });
-
-  it("shows the step and reason of an analysis that failed before the reload, with the earlier report under it", async () => {
-    const message =
-      "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов";
-    mockCommands({
-      latest_report: () => saved,
-      analysis_state: (): AnalysisState => ({ state: "failed", kind: "provider", message }),
-    });
-    renderPanel();
-
-    const shown = await card();
-    const stopped = await screen.findByRole("alert");
-
-    expect(stopped).toHaveTextContent(message);
-    expect(stopped.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(analyzeButton()).toBeEnabled();
-  });
-
-  it("shows a kept failure for want of a sync as the hint to sync first, as the chat does", async () => {
-    const message =
-      "Анализ остановился на шаге «вопрос 1 из 3: документация заказчика ↔ техническая документация»: Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата";
-    mockCommands({ analysis_state: (): AnalysisState => ({ state: "failed", kind: "not_synced", message }) });
-    renderPanel();
-
-    expect(await screen.findByText(message)).toHaveClass("chat-hint");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("does not bring back a failure that the analysis started since has cleared", async () => {
-    const answers: Array<(found: AnalysisState) => void> = [];
-    mockCommands({
-      analysis_state: () => new Promise<AnalysisState>((resolve) => answers.push(resolve)),
-      analyze: () => new Promise<SavedReport>(() => {}),
-    });
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-
-    fireEvent.click(analyzeButton());
-    await act(async () => answers[0]({ state: "failed", kind: "provider", message: "Прежний сбой анализа" }));
-
-    expect(screen.queryByText("Прежний сбой анализа")).not.toBeInTheDocument();
-  });
-});
-
 const PROJECT = "D:\\LivingDocs";
 const OTHER = "D:\\Other";
-const BUSY: CommandError = { kind: "busy", message: "Синхронизация или анализ уже идут — дождитесь итога" };
-
-describe("ChatPanel analysis of another folder", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  async function settle() {
-    await act(async () => {});
-    await act(async () => {});
-  }
-
-  it("shows a running analysis only in its folder, refuses another as busy, and shows the step again back home", async () => {
-    vi.useFakeTimers();
-    mockCommands({
-      analysis_state: ({ root }): AnalysisState =>
-        root === PROJECT ? { state: "running", step: "точные строки", stage: "saving" } : IDLE,
-      analyze: () => {
-        throw BUSY;
-      },
-    });
-    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-    expect(screen.getByText("Анализ: точные строки")).toBeInTheDocument();
-
-    rerender(<ChatPanel chat="c1" root={OTHER} provider="fake" />);
-    await settle();
-    expect(screen.queryByText(/^Анализ/)).not.toBeInTheDocument();
-    expect(analyzeButton()).toBeEnabled();
-    fireEvent.click(analyzeButton());
-    await settle();
-    expect(screen.getByRole("alert")).toHaveTextContent(BUSY.message);
-
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-    expect(screen.getByText("Анализ: точные строки")).toBeInTheDocument();
-  });
-
-  it("frees the button in another folder while this window's analysis runs on, and shows its step back home", async () => {
-    vi.useFakeTimers();
-    let started = false;
-    mockCommands({
-      analyze: () => {
-        started = true;
-        return new Promise<SavedReport>(() => {});
-      },
-      analysis_state: ({ root }): AnalysisState =>
-        started && root === PROJECT
-          ? { state: "running", step: "вопрос 1 из 3: документация заказчика ↔ техническая документация", stage: "generating" }
-          : IDLE,
-    });
-    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-    fireEvent.click(analyzeButton());
-    await settle();
-
-    rerender(<ChatPanel chat="c1" root={OTHER} provider="fake" />);
-    await settle();
-    expect(screen.queryByText(/^Анализ/)).not.toBeInTheDocument();
-    expect(analyzeButton()).toBeEnabled();
-
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-    expect(
-      screen.getByText("Анализ: вопрос 1 из 3: документация заказчика ↔ техническая документация"),
-    ).toBeInTheDocument();
-  });
-
-  it("waits for this window's analysis to answer, not the poll, after a refused try in another folder", async () => {
-    vi.useFakeTimers();
-    let finish: (value: SavedReport) => void = () => {};
-    let started = false;
-    let done = false;
-    mockCommands({
-      analyze: ({ root }) => {
-        if (root === OTHER) throw BUSY;
-        started = true;
-        return new Promise<SavedReport>((resolve) => (finish = resolve));
-      },
-      analysis_state: ({ root }): AnalysisState =>
-        root === PROJECT && started && !done ? { state: "running", step: "точные строки", stage: "saving" } : IDLE,
-      latest_report: ({ root }) => (root === PROJECT && done ? saved : null),
-    });
-    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-    fireEvent.click(analyzeButton());
-    await settle();
-    rerender(<ChatPanel chat="c1" root={OTHER} provider="fake" />);
-    await settle();
-    fireEvent.click(analyzeButton());
-    await settle();
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-
-    done = true;
-    await act(async () => {
-      vi.advanceTimersByTime(1_000);
-    });
-    await settle();
-    expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
-    expect(screen.getByText("Идёт анализ…")).toBeInTheDocument();
-
-    await act(async () => finish(saved));
-    await settle();
-    expect(screen.getAllByRole("region", { name: "Отчёт о несоответствиях" })).toHaveLength(1);
-  });
-
-  it("shows the failure of this window's analysis once after a trip to another folder", async () => {
-    vi.useFakeTimers();
-    const failure: CommandError = { kind: "provider", message: "Анализ остановился на шаге «точные строки»: сбой блокнота" };
-    let fail: (error: CommandError) => void = () => {};
-    let failed = false;
-    mockCommands({
-      analyze: () => new Promise<SavedReport>((_, reject) => (fail = reject)),
-      analysis_state: ({ root }): AnalysisState => (root === PROJECT && failed ? { state: "failed", ...failure } : IDLE),
-    });
-    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-    fireEvent.click(analyzeButton());
-    await settle();
-    rerender(<ChatPanel chat="c1" root={OTHER} provider="fake" />);
-    await settle();
-
-    failed = true;
-    await act(async () => fail(failure));
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await settle();
-
-    expect(screen.getAllByText(failure.message)).toHaveLength(1);
-  });
-
-  it("keeps the open folder's latest report when the analysis of another folder ends", async () => {
-    let finish: (value: SavedReport) => void = () => {};
-    const otherLatest: SavedReport = { ...saved, path: "docs/mismatches/2026-11-20-0900.md" };
-    mockCommands({
-      analyze: () => new Promise<SavedReport>((resolve) => (finish = resolve)),
-      latest_report: ({ root }) => (root === OTHER ? otherLatest : null),
-    });
-    const user = userEvent.setup();
-    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await user.click(analyzeButton());
-    rerender(<ChatPanel chat="c1" root={OTHER} provider="fake" />);
-    expect(await screen.findByText("Последний отчёт")).toBeInTheDocument();
-
-    await act(async () => finish(saved));
-
-    expect(screen.getByText("Последний отчёт")).toBeInTheDocument();
-    expect(screen.getByText("docs/mismatches/2026-11-20-0900.md")).toBeInTheDocument();
-  });
-});
-
 const FIRST_AT = "2026-11-26T19:00:00+02:00";
 const SECOND_AT = "2026-11-26T19:05:00+02:00";
 
@@ -1451,12 +798,12 @@ describe("ChatPanel document from the discussion", () => {
     act(() => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
     await user.type(draftPath(), "docs/decision.md");
     await user.click(screen.getByRole("button", { name: "Оформить" }));
-    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
-    await act(async () => lastSet()!.creating!.stop!());
+    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
+    await act(async () => lastSet()!.creating[0].stop!());
 
     expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "draft" } });
     await vi.waitFor(() => expect(lastSet()?.notice).toMatchObject({ kind: "doc", told: "Создание отменено" }));
-    expect(lastSet()?.creating).toBeNull();
+    expect(lastSet()?.creating).toEqual([]);
     expect(draftPath()).toHaveValue("docs/decision.md");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
@@ -1466,9 +813,9 @@ describe("ChatPanel document from the discussion", () => {
     expect(drafts[1].args).toEqual({ root: PROJECT, chat: "c1", path: "docs/decision.md" });
     expect(lastSet()?.notice ?? null).toBeNull();
 
-    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
-    await act(async () => lastSet()!.creating!.stop!());
-    await vi.waitFor(() => expect(lastSet()?.creating).toBeNull());
+    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
+    await act(async () => lastSet()!.creating[0].stop!());
+    await vi.waitFor(() => expect(lastSet()?.creating).toEqual([]));
   });
 
   it("drops a stopped draft's notice once the form drafts again", async () => {
@@ -1489,16 +836,16 @@ describe("ChatPanel document from the discussion", () => {
     act(() => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
     await user.type(draftPath(), "docs/decision.md");
     await user.click(screen.getByRole("button", { name: "Оформить" }));
-    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
-    await act(async () => lastSet()!.creating!.stop!());
+    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
+    await act(async () => lastSet()!.creating[0].stop!());
     await vi.waitFor(() => expect(lastSet()?.notice).toMatchObject({ kind: "doc" }));
 
     await user.click(screen.getByRole("button", { name: "Оформить" }));
 
-    await vi.waitFor(() => expect(lastSet()?.creating?.stop).toBeDefined());
+    await vi.waitFor(() => expect(lastSet()?.creating[0]?.stop).toBeDefined());
     expect(lastSet()?.notice ?? null).toBeNull();
-    await act(async () => lastSet()!.creating!.stop!());
-    await vi.waitFor(() => expect(lastSet()?.creating).toBeNull());
+    await act(async () => lastSet()!.creating[0].stop!());
+    await vi.waitFor(() => expect(lastSet()?.creating).toEqual([]));
   });
 
   it("writes the draft, closes it, marks the feed and has the project's files read again", async () => {
@@ -1734,37 +1081,7 @@ describe("ChatPanel discussion while a document is drafted", () => {
   });
 });
 
-const SUMMARY_WAIT = "Блокнот составляет сводку…";
-const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
-const REPORT_MD = "docs/mismatches/2026-11-08-0346.md";
-const REPORT_QUOTE = "REQ-001 не описан в решениях";
-const REPORT_LINES = { from: 9, to: 10 };
-const REPORT_FOOTNOTE = "Сноска 2: отчёт о несоответствиях";
-
-/** A summary leaning on a decision [1] and on the latest report in the discussion materials [2]. */
-function onTheReport(lines: { from: number; to: number } | null): ChatAnswer {
-  return {
-    answer: "REQ-001 не описан в решениях [2]. Ядро на Rust по выбору автора [1].",
-    citations: [
-      decision.citations[0],
-      {
-        number: 2,
-        package: null,
-        kind: null,
-        commit: null,
-        built_at: null,
-        cited_text: REPORT_QUOTE,
-        page: null,
-        report: { path: REPORT_MD, lines },
-      },
-    ],
-  };
-}
-
-const summaryButton = () => screen.getByRole("button", { name: "Сводка" });
-const summaryMark = () => screen.queryByText("Сводка", { selector: ".chat-question" });
-
-describe("ChatPanel picking up a summary or a draft it did not start (091)", () => {
+describe("ChatPanel picking up a draft it did not start (091)", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -1790,94 +1107,14 @@ describe("ChatPanel picking up a summary or a draft it did not start (091)", () 
     await act(async () => {});
   }
 
-  it("shows a summary running for the project as a card without a time, holds «Сводка», and stops it (С1, С1а, С3)", async () => {
-    vi.useFakeTimers();
-    let running = ["summary"];
-    const { calls, lastSet } = await openPanel({
-      creations_running: () => running,
-      discussion_step: () => "asking",
-      cancel_creation: () => {
-        running = [];
-        return null;
-      },
-      summarize_project: () => new Promise(() => {}),
-    });
-
-    expect(lastSet()?.creating).toMatchObject({ kind: "sum", stage: "generating", startedAt: null });
-    expect(lastSet()?.creating?.stop).toBeDefined();
-    expect(lastSet()?.actions.find((action) => action.kind === "sum")?.disabled).toBe(true);
-
-    await act(async () => lastSet()!.creating!.stop!());
-    expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "summary" } });
-    expect(lastSet()?.notice).toMatchObject({ kind: "sum", told: "Создание отменено" });
-    await nextPoll();
-    expect(lastSet()?.creating).toBeNull();
-
-    await act(async () => lastSet()!.notice!.again());
-    expect(calls.filter((call) => call.cmd === "summarize_project")).toEqual([
-      { cmd: "summarize_project", args: { root: PROJECT, chat: "c1" } },
-    ]);
-  });
-
-  it("starts the summary again at once after stopping the one it picked up, before the app has unwound it", async () => {
-    vi.useFakeTimers();
-    const { calls, lastSet } = await openPanel({
-      creations_running: () => ["summary"],
-      cancel_creation: () => null,
-      summarize_project: () => new Promise(() => {}),
-    });
-
-    await act(async () => lastSet()!.creating!.stop!());
-    await act(async () => lastSet()!.notice!.again());
-
-    expect(calls.filter((call) => call.cmd === "summarize_project")).toHaveLength(1);
-  });
-
-  it("picks up a draft still running after the summary it picked up ends, and shows the draft when it ends", async () => {
-    vi.useFakeTimers();
-    let running = ["summary", "draft"];
-    const { lastSet } = await openPanel({
-      discussion: () => kept,
-      creations_running: () => running,
-      finished_draft: () => (running.length === 0 ? DRAFT : null),
-    });
-    expect(lastSet()?.creating).toMatchObject({ kind: "sum" });
-
-    running = ["draft"];
-    await nextPoll();
-    expect(lastSet()?.creating).toMatchObject({ kind: "doc", startedAt: null });
-    expect(lastSet()?.creating?.stop).toBeDefined();
-
-    running = [];
-    await nextPoll();
-    expect(lastSet()?.creating).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Черновик: docs/decision.md" })).toBeInTheDocument();
-  });
-
-  it("holds only what the panel's own draft holds while a picked-up draft runs: questions and the summary stay open", async () => {
+  it("holds only what the panel's own draft holds while a picked-up draft runs: questions stay open", async () => {
     vi.useFakeTimers();
     const { lastSet } = await openPanel({ discussion: () => kept, creations_running: () => ["draft"] });
 
-    expect(lastSet()?.creating).toMatchObject({ kind: "doc" });
+    expect(lastSet()?.creating[0]).toMatchObject({ kind: "doc" });
     fireEvent.change(screen.getByLabelText("Вопрос"), { target: { value: "Что дальше?" } });
     expect(askButton()).toBeEnabled();
-    expect(lastSet()?.actions.find((action) => action.kind === "sum")?.disabled).toBe(false);
     expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(true);
-  });
-
-  it("takes the card away once the summary it picked up ends, and has the feed read again (С1б)", async () => {
-    vi.useFakeTimers();
-    let running = ["summary"];
-    const { lastSet, onCreated } = await openPanel({ creations_running: () => running });
-    expect(lastSet()?.creating).toMatchObject({ kind: "sum" });
-
-    running = [];
-    await nextPoll();
-
-    expect(lastSet()?.creating).toBeNull();
-    expect(lastSet()?.notice ?? null).toBeNull();
-    expect(onCreated).toHaveBeenCalledTimes(1);
-    expect(lastSet()?.actions.find((action) => action.kind === "sum")?.disabled).toBe(false);
   });
 
   it("shows a draft running for the project as a card, holds «Документ», stops it and opens the form to start again (С2, С2а, С3)", async () => {
@@ -1893,14 +1130,14 @@ describe("ChatPanel picking up a summary or a draft it did not start (091)", () 
       },
     });
 
-    expect(lastSet()?.creating).toMatchObject({ kind: "doc", stage: "generating", startedAt: null });
+    expect(lastSet()?.creating[0]).toMatchObject({ kind: "doc", stage: "generating", startedAt: null });
     expect(lastSet()?.actions.find((action) => action.kind === "doc")?.disabled).toBe(true);
 
-    await act(async () => lastSet()!.creating!.stop!());
+    await act(async () => lastSet()!.creating[0].stop!());
     expect(calls).toContainEqual({ cmd: "cancel_creation", args: { root: PROJECT, kind: "draft" } });
     expect(lastSet()?.notice).toMatchObject({ kind: "doc", told: "Создание отменено" });
     await nextPoll();
-    expect(lastSet()?.creating).toBeNull();
+    expect(lastSet()?.creating).toEqual([]);
 
     await act(async () => lastSet()!.notice!.again());
     expect(draftPath()).toBeInTheDocument();
@@ -1955,193 +1192,69 @@ describe("ChatPanel picking up a summary or a draft it did not start (091)", () 
   });
 });
 
-describe("ChatPanel project summary", () => {
-  afterEach(() => {
-    vi.useRealTimers();
+describe("ChatPanel beside the project's summary and analysis (С1)", () => {
+  const SUMMARY_FILE = "docs/summaries/2026-12-22-1713.md";
+  const withSummary = (extra: Partial<Discussion["remarks"][number]> = {}): Discussion => ({
+    remarks: [
+      { kind: "summary", text: "Всё **сделано**.", citations: [], at: "2026-12-22T17:13:00+02:00", ...extra },
+      ...kept.remarks,
+    ],
   });
 
-  it("shows the materials being prepared while the summary uploads them, then the wait for the answer", async () => {
-    vi.useFakeTimers();
-    let step: "materials" | "asking" | null = null;
-    let finish: (summary: ProjectSummary) => void = () => {};
-    const calls = mockCommands({
-      summarize_project: () => new Promise<ProjectSummary>((resolve) => (finish = resolve)),
-      discussion_step: () => step,
-    });
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await act(async () => {});
+  it("shows a summary kept by an earlier version as a line with its moment, which asks for the summary's panel (С1б)", async () => {
+    const calls = mockCommands({ discussion: () => withSummary({ file: SUMMARY_FILE }) });
+    const onOpenSummary = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onOpenSummary={onOpenSummary} />);
 
-    fireEvent.click(summaryButton());
-    await act(async () => {});
-    expect(screen.getByText(SUMMARY_WAIT)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Сводка 22.12, 17:13" }));
 
-    step = "materials";
-    await act(async () => {
-      vi.advanceTimersByTime(1_000);
-    });
-    await act(async () => {});
-    expect(screen.getByText(MATERIALS_WAIT)).toBeInTheDocument();
-    expect(screen.queryByText(SUMMARY_WAIT)).not.toBeInTheDocument();
-
-    step = "asking";
-    await act(async () => {
-      vi.advanceTimersByTime(1_000);
-    });
-    await act(async () => {});
-    expect(screen.getByText(SUMMARY_WAIT)).toBeInTheDocument();
-    expect(screen.queryByText(MATERIALS_WAIT)).not.toBeInTheDocument();
-    expect(calls).toContainEqual({ cmd: "discussion_step", args: { root: PROJECT } });
-
-    step = null;
-    await act(async () => finish({ answer: decision, warnings: [], path: null }));
-    const polls = calls.filter((call) => call.cmd === "discussion_step").length;
-    await act(async () => {
-      vi.advanceTimersByTime(3_000);
-    });
-    expect(calls.filter((call) => call.cmd === "discussion_step")).toHaveLength(polls);
-    expect(screen.queryByText(SUMMARY_WAIT)).not.toBeInTheDocument();
-    expect(summaryMark()).toBeInTheDocument();
-  });
-
-  it("asks for the summary and shows it marked «Сводка» with its footnotes", async () => {
-    let release: (summary: ProjectSummary) => void = () => {};
-    const calls = mockCommands({ summarize_project: () => new Promise((resolve) => (release = resolve)) });
-    const user = renderPanel();
-
-    await user.click(summaryButton());
-
-    expect(await screen.findByText(SUMMARY_WAIT)).toBeInTheDocument();
-    expect(summaryButton()).toBeDisabled();
-    expect(analyzeButton()).toBeDisabled();
-    expect(askButton()).toBeDisabled();
-    expect(calls).toContainEqual({ cmd: "summarize_project", args: { root: PROJECT, chat: "c1" } });
-
-    release({ answer: decision, warnings: [], path: null });
-
-    expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
-    expect(summaryMark()).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Сноска 1: документация" })).toBeInTheDocument();
-    expect(screen.queryByText(SUMMARY_WAIT)).not.toBeInTheDocument();
-    expect(summaryButton()).toBeEnabled();
-  });
-
-  it("shows how far the notebook is behind the project beside the summary", async () => {
-    const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях — дождитесь «Знания актуальны» в шапке чата и повторите";
-    mockCommands({ summarize_project: () => ({ answer: decision, warnings: [behind] }) });
-    const user = renderPanel();
-
-    await user.click(summaryButton());
-
-    expect(await screen.findByText(behind)).toBeInTheDocument();
-  });
-
-  it("asks to sync first when the project was never synced", async () => {
-    const notSynced: CommandError = {
-      kind: "not_synced",
-      message: "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата",
-    };
-    mockCommands({
-      summarize_project: () => {
-        throw notSynced;
-      },
-    });
-    const user = renderPanel();
-
-    await user.click(summaryButton());
-
-    expect(await screen.findByRole("status")).toHaveTextContent(notSynced.message);
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("shows a summary kept in the discussion, marked, after the window is opened again", async () => {
-    mockCommands({
-      discussion: () => ({
-        remarks: [
-          { kind: "summary", text: decision.answer, citations: decision.citations, at: FIRST_AT },
-          ...kept.remarks.slice(2),
-        ],
-      }),
-    });
-    renderPanel();
-
-    expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
-    expect(summaryMark()).toBeInTheDocument();
+    expect(onOpenSummary).toHaveBeenCalledWith(SUMMARY_FILE, "2026-12-22T17:13:00+02:00");
+    expect(screen.queryByText(/Всё/)).not.toBeInTheDocument();
     expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+    expect(calls.map((call) => call.cmd)).not.toContain("open_created");
   });
 
-  it("leads a footnote on the report to its lines and opens the report with the quote marked", async () => {
-    const calls = mockCommands({
-      summarize_project: () => ({ answer: onTheReport(REPORT_LINES), warnings: [] }),
-      open_report_citation: () => ({
-        path: REPORT_MD,
-        kind: "report",
-        page: null,
-        before: "### 1. Требование без реализации\n\n",
-        marked: "REQ-001 не описан\nв решениях",
-        after: " [1].\n",
-      }),
-    });
-    const user = renderPanel();
-
-    await user.click(summaryButton());
-
-    const footnote = (await screen.findAllByRole("button", { name: REPORT_FOOTNOTE }))[0];
-    expect(footnote).toHaveClass("footnote--report");
-    expect(footnote).toHaveAttribute("title", `${REPORT_MD}:9-10 — открыть`);
-    const label = screen.getByRole("button", { name: `[2] ${REPORT_MD}:9-10` });
-    expect(within(label.closest("li")!).getByText("отчёт о несоответствиях")).toHaveClass("kind-badge--report");
-    expect(screen.getByRole("button", { name: "Сноска 1: документация" })).toBeInTheDocument();
-
-    await user.click(footnote);
-
-    const dialog = await screen.findByRole("dialog", { name: REPORT_MD });
-    expect(calls).toContainEqual({
-      cmd: "open_report_citation",
-      args: { root: PROJECT, path: REPORT_MD, citedText: REPORT_QUOTE },
-    });
-    expect(calls.some((call) => call.cmd === "open_citation")).toBe(false);
-    expect(dialog.querySelector("mark")).toHaveTextContent("REQ-001 не описан в решениях");
-    expect(within(dialog).getByText("отчёт о несоответствиях")).toHaveClass("kind-badge--report");
-  });
-
-  it("signs a footnote on the report the report no longer holds as without exact lines, and still opens the report", async () => {
-    const calls = mockCommands({
-      summarize_project: () => ({ answer: onTheReport(null), warnings: [] }),
-      open_report_citation: () => ({ path: REPORT_MD, kind: "report", page: null, before: "# Отчёт\n", marked: null, after: "" }),
-    });
-    const user = renderPanel();
-
-    await user.click(summaryButton());
-
-    const footnote = (await screen.findAllByRole("button", { name: REPORT_FOOTNOTE }))[0];
-    expect(footnote).toHaveAttribute("title", `${REPORT_MD} — открыть`);
-    await user.click(screen.getByRole("button", { name: `[2] ${REPORT_MD} — без точных строк` }));
-
-    const dialog = await screen.findByRole("dialog", { name: REPORT_MD });
-    expect(within(dialog).getByText(/Цитата не найдена в отчёте/)).toBeInTheDocument();
-    expect(calls).toContainEqual({
-      cmd: "open_report_citation",
-      args: { root: PROJECT, path: REPORT_MD, citedText: REPORT_QUOTE },
-    });
-  });
-
-  it("shows the footnote on the report of a summary kept in the discussion after the window is opened again", async () => {
-    const kept = onTheReport(REPORT_LINES);
-    mockCommands({ discussion: () => ({ remarks: [{ kind: "summary", text: kept.answer, citations: kept.citations, at: FIRST_AT }] }) });
+  it.each([
+    ["файл удалён", { file: SUMMARY_FILE, file_deleted: true }],
+    ["файл не сохранён", {}],
+  ])("keeps the words of a kept summary folded when there is no file to open: %s", async (why, extra) => {
+    mockCommands({ discussion: () => withSummary(extra) });
     renderPanel();
 
-    const footnote = (await screen.findAllByRole("button", { name: REPORT_FOOTNOTE }))[0];
-    expect(footnote).toHaveAttribute("title", `${REPORT_MD}:9-10 — открыть`);
+    const line = (await screen.findByText(`Сводка 22.12, 17:13 · ${why}`)).closest("details")!;
+
+    expect(line).not.toHaveAttribute("open");
+    expect(line).toHaveTextContent("Всё сделано.");
+    expect(screen.queryByRole("button", { name: /^Сводка/ })).not.toBeInTheDocument();
   });
 
-  it("keeps the summary off without consent and says why", () => {
-    mockCommands({});
-    render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing />);
+  it("asks the app for neither the latest report nor a running analysis", async () => {
+    const calls = mockCommands({ discussion: () => kept });
+    renderPanel();
+    await screen.findByText("Кто выбрал Rust?");
 
-    expect(summaryButton()).toBeDisabled();
-    expect(summaryButton()).toHaveAccessibleDescription(
-      "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.",
-    );
+    expect(calls.map((call) => call.cmd)).not.toContain("latest_report");
+    expect(calls.map((call) => call.cmd)).not.toContain("analysis_state");
+    expect(screen.queryByText("Последний отчёт")).not.toBeInTheDocument();
+  });
+
+  it("holds a question while the notebook makes the summary or the analysis, and tells when a question of its own waits", async () => {
+    let release: (answer: ChatAnswer) => void = () => {};
+    mockCommands({ ask_in_discussion: () => new Promise((resolve) => (release = resolve)) });
+    const onAsking = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" notebookBusy onAsking={onAsking} />);
+    await user.type(questionBox(), "Почему ядро на Rust?");
+    expect(askButton()).toBeDisabled();
+    expect(askButton()).toHaveAttribute("title", "Блокнот занят: идёт сводка или сверка");
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" onAsking={onAsking} />);
+    await user.click(askButton());
+    await vi.waitFor(() => expect(onAsking).toHaveBeenLastCalledWith(true));
+
+    await act(async () => release(decision));
+    await vi.waitFor(() => expect(onAsking).toHaveBeenLastCalledWith(false));
   });
 });
 
@@ -2203,7 +1316,7 @@ const PROPOSAL: EditProposal = {
 const EDITS_WAIT = "Модель правок ищет правки…";
 const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
 /** What opening the project reads, which proposing and closing the list must not add to. */
-const READS = ["latest_report", "analysis_state", "discussion", "draftable_documents", "creations_running", "finished_draft"];
+const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft"];
 
 describe("ChatPanel edits from the discussion", () => {
   it("starts an empty chat with three chips instead of «Внести договорённости в проект»", async () => {
@@ -2898,27 +2011,6 @@ describe("ChatPanel edits by Claude Code", () => {
   });
 });
 
-describe("ChatPanel summary while the project changes", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("keeps the summary off while a sync runs and while an analysis found after a reload runs", async () => {
-    vi.useFakeTimers();
-    mockCommands({ analysis_state: (): AnalysisState => ({ state: "running", step: "синхронизация", stage: "sending" }) });
-    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" syncing />);
-
-    expect(summaryButton()).toBeDisabled();
-
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
-    await act(async () => {});
-    await act(async () => {});
-
-    expect(screen.getByText("Анализ: синхронизация")).toBeInTheDocument();
-    expect(summaryButton()).toBeDisabled();
-  });
-});
-
 const SYNC_PATH = "crates/livingdocs-core/src/sync.rs";
 const SOURCES: AnswerSource[] = [
   { number: 1, path: SYNC_PATH, package: "Код: crates", kind: "code", lines: [{ from: 10, to: 20 }], footnotes: [1, 2, 5] },
@@ -3063,12 +2155,6 @@ describe("ChatPanel answer sources", () => {
 });
 
 describe("ChatPanel in the feed's action row", () => {
-  const SAVED_AT = "2026-12-09T10:41:00+02:00";
-  const summaryFile = "docs/summaries/2026-12-09-1041.md";
-  const keptSummary = (extra: Partial<Discussion["remarks"][number]> = {}): Discussion => ({
-    remarks: [{ kind: "summary", text: decision.answer, citations: decision.citations, at: SAVED_AT, ...extra }],
-  });
-
   it("holds «Оформить документ» in an empty chat and says why", async () => {
     mockCommands({});
     renderPanel();
@@ -3080,133 +2166,40 @@ describe("ChatPanel in the feed's action row", () => {
   });
 
   it("offers «Оформить документ» once the chat keeps something", async () => {
-    mockCommands({ discussion: () => keptSummary() });
+    mockCommands({ discussion: () => kept });
     renderPanel();
 
-    await screen.findByText(/Ядро на Rust по выбору автора/);
+    await screen.findByText("Кто выбрал Rust?");
 
     expect(screen.getByRole("button", { name: "Оформить документ" })).toBeEnabled();
   });
 
-  it("links a summary to the file it was saved in and opens it whole", async () => {
-    const calls = mockCommands({
-      discussion: () => keptSummary({ file: summaryFile }),
-      open_created: () => ({ path: summaryFile, kind: "report", page: null, before: "Текст сводки целиком", marked: null, after: "" }),
-    });
-    const user = renderPanel();
-
-    await user.click(await screen.findByRole("button", { name: summaryFile }));
-
-    expect(await screen.findByRole("dialog")).toHaveTextContent("Текст сводки целиком");
-    expect(calls).toContainEqual({ cmd: "open_created", args: { root: PROJECT, kind: "summary", path: summaryFile } });
-  });
-
-  it("brings the summary asked for to the middle and lights it (С5д)", async () => {
-    const otherFile = "docs/summaries/2026-12-08-0900.md";
-    mockCommands({
-      discussion: () => ({
-        remarks: [
-          { kind: "summary", text: decision.answer, citations: decision.citations, at: SAVED_AT, file: summaryFile },
-          { kind: "summary", text: decision.answer, citations: decision.citations, at: SAVED_AT, file: otherFile },
-        ],
-      }),
-    });
-    const scrolled: { element: Element; options: unknown }[] = [];
-    const scrollIntoView = vi.fn(function (this: Element, options?: unknown) {
-      scrolled.push({ element: this, options });
-    });
-    Object.defineProperty(Element.prototype, "scrollIntoView", { value: scrollIntoView, configurable: true });
-    try {
-      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" highlight={{ file: summaryFile, id: 1 }} />);
-
-      const asked = (await screen.findByRole("button", { name: summaryFile })).closest("li")!;
-      const other = screen.getByRole("button", { name: otherFile }).closest("li")!;
-
-      await vi.waitFor(() => expect(asked).toHaveClass("chat-turn--highlighted"));
-      expect(other).not.toHaveClass("chat-turn--highlighted");
-      expect(scrolled).toContainEqual({ element: asked, options: { block: "center" } });
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
-  });
-
-  it("brings the same summary back to view when asked again", async () => {
-    mockCommands({ discussion: () => keptSummary({ file: summaryFile }) });
-    const scrolled: Element[] = [];
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      value: function (this: Element) {
-        scrolled.push(this);
-      },
-      configurable: true,
-    });
-    try {
-      const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" highlight={{ file: summaryFile, id: 1 }} />);
-      const asked = (await screen.findByRole("button", { name: summaryFile })).closest("li")!;
-      await vi.waitFor(() => expect(scrolled.filter((element) => element === asked)).toHaveLength(1));
-
-      rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" highlight={{ file: summaryFile, id: 2 }} />);
-
-      await vi.waitFor(() => expect(scrolled.filter((element) => element === asked)).toHaveLength(2));
-    } finally {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
-  });
-
-  it("marks a summary whose file is gone instead of linking it", async () => {
-    mockCommands({ discussion: () => keptSummary({ file: summaryFile, file_deleted: true }) });
-    renderPanel();
-
-    expect(await screen.findByText("файл удалён")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: summaryFile })).not.toBeInTheDocument();
-  });
-
-  it("links a fresh summary to the path the app saved it at and tells the window something was created", async () => {
-    mockCommands({ summarize_project: () => ({ answer: decision, warnings: [], path: summaryFile }) });
-    const onCreated = vi.fn();
-    const user = userEvent.setup();
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onCreated={onCreated} />);
-
-    await user.click(summaryButton());
-
-    expect(await screen.findByRole("button", { name: summaryFile })).toBeInTheDocument();
-    expect(onCreated).toHaveBeenCalledTimes(1);
-  });
-
   describe("handing its actions to the window", () => {
-    const ANALYSIS_NO_CONSENT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
-    const SUMMARY_NO_CONSENT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
     const DRAFT_NO_CONSENT = "Оформление недоступно: отправка в Gemini Notebook не разрешена для этого проекта.";
     const lastSet = (onActions: Mock) => onActions.mock.lastCall?.[0] as ActionSet | undefined;
     const actionOf = (onActions: Mock, kind: ActionSet["actions"][number]["kind"]) =>
       lastSet(onActions)?.actions.find((action) => action.kind === kind);
 
-    it("draws none of them itself and tells the window «Сводка · Сверка · Документ» in the row's order", async () => {
-      mockCommands({ discussion: () => keptSummary() });
+    it("does not draw the document's action itself and tells the window of it", async () => {
+      mockCommands({ discussion: () => kept });
       const onActions = vi.fn();
       render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
-      await screen.findByText(/Ядро на Rust по выбору автора/);
+      await screen.findByText("Кто выбрал Rust?");
 
       await vi.waitFor(() => expect(lastSet(onActions)?.actions.every((action) => !action.disabled)).toBe(true));
       expect(lastSet(onActions)!.actions.map(({ kind, caption, label }) => ({ kind, caption, label }))).toEqual([
-        { kind: "sum", caption: "Сводка", label: "Сводка" },
-        { kind: "report", caption: "Сверка", label: "Сверка" },
         { kind: "doc", caption: "Док", label: "Документ" },
       ]);
-      expect(screen.queryByRole("button", { name: "Сводка" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Сверка" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Найти несоответствия" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Оформить документ" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Внести договорённости в проект" })).toBeInTheDocument();
     });
 
-    it("says why each is held, in the words the row has always shown", async () => {
+    it("says why it is held, in the words the row has always shown", async () => {
       mockCommands({});
       const onActions = vi.fn();
       render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing onActions={onActions} />);
 
       await vi.waitFor(() => expect(actionOf(onActions, "doc")?.hints).toHaveLength(2));
-      expect(actionOf(onActions, "sum")).toMatchObject({ disabled: true, hints: [SUMMARY_NO_CONSENT] });
-      expect(actionOf(onActions, "report")).toMatchObject({ disabled: true, hints: ["3 вопроса блокноту", ANALYSIS_NO_CONSENT] });
       expect(actionOf(onActions, "doc")).toMatchObject({
         disabled: true,
         hints: [DRAFT_NO_CONSENT, "Оформлять не из чего: чат пуст."],
@@ -3214,62 +2207,7 @@ describe("ChatPanel in the feed's action row", () => {
       expect(screen.queryByText("Оформлять не из чего: чат пуст.")).not.toBeInTheDocument();
     });
 
-    it("runs the summary when the window asks, with no row drawn anywhere", async () => {
-      const calls = mockCommands({ summarize_project: () => ({ answer: decision, warnings: [], path: null }) });
-      const onActions = vi.fn();
-      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
-      await vi.waitFor(() => expect(actionOf(onActions, "sum")?.disabled).toBe(false));
-
-      await act(async () => actionOf(onActions, "sum")!.run());
-
-      expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toBeInTheDocument();
-      expect(calls.filter((call) => call.cmd === "summarize_project")).toHaveLength(1);
-    });
-
     const polled = { timeout: 3_000 };
-
-    it("tells the window what it is creating — the kind, each stage of the summary and when it began — then nothing (С5з)", async () => {
-      let release: (summary: ProjectSummary) => void = () => {};
-      let step: DiscussionStep | null = null;
-      const calls = mockCommands({
-        summarize_project: () => new Promise((resolve) => (release = resolve)),
-        discussion_step: () => step,
-      });
-      const onActions = vi.fn();
-      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
-      await vi.waitFor(() => expect(actionOf(onActions, "sum")?.disabled).toBe(false));
-      const before = Date.now();
-
-      await act(async () => actionOf(onActions, "sum")!.run());
-
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "sending" }));
-      const startedAt = lastSet(onActions)!.creating!.startedAt;
-      expect(startedAt).toBeGreaterThanOrEqual(before);
-      expect(startedAt).toBeLessThanOrEqual(Date.now());
-      step = "asking";
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "generating" }), polled);
-      step = "saving";
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "saving" }), polled);
-      step = null;
-      const polls = calls.filter((call) => call.cmd === "discussion_step").length;
-      await vi.waitFor(() => expect(calls.filter((call) => call.cmd === "discussion_step").length).toBeGreaterThan(polls + 1), polled);
-      expect(lastSet(onActions)?.creating).toMatchObject({ kind: "sum", stage: "saving" });
-      await act(async () => release({ answer: decision, warnings: [], path: null }));
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toBeNull());
-    });
-
-    it("tells the window an analysis found running at its stage, its start unknown", async () => {
-      mockCommands({
-        analysis_state: (): AnalysisState => ({ state: "running", step: "точные строки", stage: "saving" }),
-      });
-      const onActions = vi.fn();
-      render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onActions={onActions} />);
-
-      await vi.waitFor(() =>
-        expect(lastSet(onActions)?.creating).toMatchObject({ kind: "report", stage: "saving", startedAt: null }),
-      );
-      expect(lastSet(onActions)?.creating?.stop).toBeInstanceOf(Function);
-    });
 
     it("tells the window a document generates while it is drafted and saves while its draft is written (С5з)", async () => {
       let releaseDraft: (draft: DocumentDraft) => void = () => {};
@@ -3288,15 +2226,15 @@ describe("ChatPanel in the feed's action row", () => {
       await user.type(draftPath(), "docs/decision.md");
       await user.click(screen.getByRole("button", { name: "Оформить" }));
 
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "doc", stage: "generating" }), polled);
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating[0]).toMatchObject({ kind: "doc", stage: "generating" }), polled);
       await act(async () => releaseDraft(DRAFT));
       const dialog = await screen.findByRole("dialog", { name: "Черновик: docs/decision.md" });
-      expect(lastSet(onActions)?.creating).toBeNull();
+      expect(lastSet(onActions)?.creating).toEqual([]);
 
       await user.click(within(dialog).getByRole("button", { name: "Записать" }));
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toMatchObject({ kind: "doc", stage: "saving" }));
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating[0]).toMatchObject({ kind: "doc", stage: "saving" }));
       await act(async () => releaseWrite());
-      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toBeNull());
+      await vi.waitFor(() => expect(lastSet(onActions)?.creating).toEqual([]));
     });
   });
 });
