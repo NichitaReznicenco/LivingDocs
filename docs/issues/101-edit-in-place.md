@@ -1,12 +1,11 @@
-# NNN: Правка файла на месте
+# 101: Правка файла на месте
 
-- **Status:** in progress
+- **Status:** done — ветка `feat/edit-in-place`
 - **Type:** AFK
 - **Spec:** ../specs/edit-in-place.md
 - **Blocked by:** —
 - **Touches:** core/document_edit, core/draft_path, core/problems, core/original_versions (новый), tauri/commands, ui/api, ui/DocumentModal, ui/CodeEditor (новый), ui/problems, ui/Shell, dev/browserBackend, CONTEXT.md, docs/adr, docs/architecture, docs/user-guide
 - **Triage:** ready-for-agent
-- **Claimed by:** feat/edit-in-place
 
 **What to build:** окно файла становится редактором. Заказчик печатает прямо в «Исходнике», видит ошибки, пока пишет, вставляет недостающий символ кнопкой, выравнивает текст по «Оформить» и сохраняет, ничего не затирая. Письма заказчика тоже правятся, а справа виден список версий, самая ранняя — «Как пришло». Закрывает все сценарии spec, **С1–С10** (F-013: REQ-060…065, ACC-45…50).
 

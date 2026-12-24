@@ -1,6 +1,6 @@
 # Бриф: Правка файла на месте (F-013)
 
-- **Status:** sliced — NNN-edit-in-place.md
+- **Status:** sliced — 101-edit-in-place.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-013 — REQ-060…065, ACC-45…50
