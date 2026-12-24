@@ -217,6 +217,11 @@ pub(crate) fn is_client_document(path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Whether the path is of the overview or the glossary, packaged each by its own name.
+pub(crate) fn is_root_document(path: &str) -> bool {
+    [OVERVIEW.file, GLOSSARY.file].contains(&path)
+}
+
 /// The documentation files packaged by folders: of every package but the journal and code.
 pub(crate) fn catalog_documents(repo: &Path) -> Vec<String> {
     let mut files: Vec<String> = [OVERVIEW.file, GLOSSARY.file]

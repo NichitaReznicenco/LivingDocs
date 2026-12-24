@@ -425,3 +425,28 @@ fn a_file_changed_while_the_project_is_listed_is_not_overwritten() {
         "listing took {listing:?}, the save ended as {outcome:?}"
     );
 }
+
+#[test]
+fn a_file_deleted_outside_is_told_as_not_found_wherever_it_lay() {
+    let (_dir, root) = project();
+    for path in ["README.md", "CONTEXT.md"] {
+        write(&root, path, "# Обзор\n");
+        let base = read_source(&root, path).unwrap().sha256;
+        fs::remove_file(root.join(path)).unwrap();
+
+        let outcome = save_document(&root, path, "# Другой\n", &base).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({ "state": "missing" })
+        );
+    }
+    let journal = "docs/journal/2026-12-24/session.md";
+    write(&root, journal, "# Сессия\n");
+    let base = read_source(&root, journal).unwrap().sha256;
+    fs::remove_file(root.join(journal)).unwrap();
+
+    let refused = save_document(&root, journal, "# Другая\n", &base).unwrap_err();
+
+    assert_eq!(refused.to_string(), format!("{journal}: файл не найден"));
+}

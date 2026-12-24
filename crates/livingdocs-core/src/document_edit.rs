@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::code_files::is_code;
-use crate::composer::is_pdf;
+use crate::composer::{is_pdf, is_root_document};
 use crate::document::Catalog;
 use crate::document_file::{
     self, BYTE_ORDER_MARK, DiffBlock, DocumentFile, line_diff, with_lf, with_line_ends_of,
@@ -120,10 +120,10 @@ fn editable(root: &Path, path: &str) -> Result<String, SyncError> {
     }
     if fs::symlink_metadata(root.join(&checked)).is_err() {
         let name = checked.rsplit('/').next().unwrap_or(&checked);
-        if is_code(name) {
+        if is_code(name) || is_root_document(&checked) {
             return Ok(checked);
         }
-        return Err(draft_path::refusal(path, NOT_OF_THE_PROJECT));
+        return Err(draft_path::refusal(path, NOT_FOUND));
     }
     if Catalog::listed(root, &[])?.holds(&checked) {
         return Ok(checked);
