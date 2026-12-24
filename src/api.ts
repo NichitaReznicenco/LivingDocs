@@ -365,9 +365,18 @@ export type FileProblems = { text: string; problems: FileProblem[]; notes: Probl
 /** A link of a Markdown file: its address and its span in the file's text. */
 export type FileLink = { address: string; from: number; to: number };
 
-/** The problems of a project file, or of the page of a PDF shown alone. */
-export function fileProblems(root: string, path: string, page: number | null, links: FileLink[]): Promise<FileProblems> {
-  return invoke<FileProblems>("file_problems", { root, path, page, links });
+/**
+ * The problems of a project file, or of the page of a PDF shown alone; with `text`, of the file as it is typed in the
+ * window, not saved yet.
+ */
+export function fileProblems(
+  root: string,
+  path: string,
+  page: number | null,
+  text: string | null,
+  links: FileLink[],
+): Promise<FileProblems> {
+  return invoke<FileProblems>("file_problems", { root, path, page, text, links });
 }
 
 export function openFile(root: string, path: string): Promise<DocumentView> {
@@ -375,14 +384,15 @@ export function openFile(root: string, path: string): Promise<DocumentView> {
 }
 
 /**
- * A project document as it lies on disk, for editing: whole (nothing cut out as a secret), with LF line ends and no
- * byte order mark; `sha256` is the hash of the file's bytes, the base a save is checked against.
+ * A text file of the project as it lies on disk, for editing: whole (nothing cut out as a secret), with LF line ends and
+ * no byte order mark; `sha256` is the hash of the file's bytes, the base a save is checked against.
  */
 export type DocumentSource = { path: string; text: string; sha256: string };
 
 /** `changed`: the file is no longer the one read, nothing written, `sha256` is its hash now; `missing`: no file there. */
 export type SaveOutcome = { state: "saved"; sha256: string } | { state: "changed"; sha256: string } | { state: "missing" };
 
+/** Reads a file to edit it by hand; one the app does not write to is refused with the reason, as `path: reason`. */
 export function documentSource(root: string, path: string): Promise<DocumentSource> {
   return invoke<DocumentSource>("document_source", { root, path });
 }
@@ -392,7 +402,7 @@ export function documentChanges(root: string, path: string, text: string): Promi
   return invoke<DiffBlock[]>("document_changes", { root, path, text });
 }
 
-/** Writes `text` to the document while its bytes still hash to `base`, keeping its line ends. */
+/** Writes `text` to the file while its bytes still hash to `base`, keeping its line ends. */
 export function saveDocument(root: string, path: string, text: string, base: string): Promise<SaveOutcome> {
   return invoke<SaveOutcome>("save_document", { root, path, text, base });
 }

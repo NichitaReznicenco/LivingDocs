@@ -1,0 +1,553 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { describe, expect, it, vi } from "vitest";
+
+import type { DocumentView, FileLink, FileProblem, FileProblems, SaveOutcome } from "./api";
+import { DocumentModal, DocumentTabsContext } from "./DocumentModal";
+import { changedLines, editorIn, editorRoot, rooms, textIn, textOf, typeOver } from "./test-editor";
+
+const ROOT = "D:\\cafe";
+const CODE = "src/discount.ts";
+const CODE_TEXT = "// Discount.\n\nconst REGULAR_AFTER = 3;\nconst DISCOUNT = 0.15;\nf(1);\n";
+const CLIENT = "docs/client/features/F-002.md";
+const CLIENT_TEXT = "# Скидка\n\nСкидка **10%** на весь заказ.\n";
+const SECRET = 'const API_KEY = "abcd1234abcd1234abcd1234";';
+const CUT = "[строка вырезана: похожа на секрет]";
+
+const viewOf = (path: string, text: string, quote: string | null = null, extra: Partial<DocumentView> = {}): DocumentView => {
+  const at = quote === null ? text.length : text.indexOf(quote);
+  return { path, kind: "code", page: null, before: text.slice(0, at), marked: quote, after: text.slice(at + (quote?.length ?? 0)), ...extra };
+};
+
+const missing = (text: string, quote: string, symbol: string | null = ")"): FileProblem => {
+  const from = text.indexOf(quote);
+  return {
+    source: "syntax",
+    severity: symbol === null ? "warning" : "error",
+    title: symbol === null ? "Ошибка синтаксиса" : `Ожидалось «${symbol}»`,
+    text: "Этот символ нужен сразу после подчёркнутого.",
+    spots: from < 0 ? [] : [{ page: null, line: text.slice(0, from).split("\n").length, from, to: from + quote.length }],
+    sides: [],
+    missing: symbol,
+  };
+};
+
+type Asked = { path: string; page: number | null; text: string | null; links: FileLink[] };
+type Saved = { path: string; text: string; base: string };
+
+/**
+ * Opens `view` as a file of the project that lies on disk as `disk` reads, one text for each reading, the last one from
+ * then on. `problems` answers what is wrong in the text it is asked about, `save` how a save ends.
+ */
+async function open(
+  view: DocumentView,
+  {
+    disk = [view.before + (view.marked ?? "") + view.after],
+    problems = () => [],
+    save = () => ({ state: "saved", sha256: "saved" }),
+    edited = [],
+    cited = view.marked,
+  }: {
+    disk?: string[];
+    problems?: (text: string) => FileProblem[] | Promise<FileProblem[]>;
+    save?: (sent: Saved) => SaveOutcome | Promise<SaveOutcome>;
+    edited?: string[];
+    cited?: string | null;
+  } = {},
+) {
+  const asked: Asked[] = [];
+  const saves: Saved[] = [];
+  let reads = 0;
+  mockIPC(async (cmd, args): Promise<unknown> => {
+    if (cmd === "document_source") {
+      const read = Math.min(reads++, disk.length - 1);
+      return { path: view.path, text: disk[read], sha256: `read-${read}` };
+    }
+    if (cmd === "file_problems") {
+      const question = args as Asked;
+      asked.push(question);
+      const text = question.text ?? "";
+      return { text, problems: await problems(text), notes: [] } satisfies FileProblems;
+    }
+    if (cmd === "save_document") {
+      saves.push(args as Saved);
+      return save(args as Saved);
+    }
+    throw new Error(`unexpected command ${cmd}`);
+  });
+  const onClose = vi.fn();
+  const reread = vi.fn();
+  render(
+    <DocumentTabsContext value={{ edited: new Set(edited), reread }}>
+      <DocumentModal opened={{ state: "shown", view, cited, root: ROOT }} onClose={onClose} />
+    </DocumentTabsContext>,
+  );
+  const dialog = screen.getByRole("dialog", { name: view.path });
+  return { dialog, asked, saves, onClose, reread };
+}
+
+const editing = (dialog: HTMLElement) => waitFor(() => expect(editorRoot(dialog)).not.toBeNull());
+const button = (within_: HTMLElement, name: string) => within(within_).getByRole("button", { name });
+const question = () => screen.queryByRole("alertdialog");
+const ctrlS = () => fireEvent.keyDown(document, { key: "s", code: "KeyS", ctrlKey: true });
+const quoted = (dialog: HTMLElement) => textOf(dialog, "mark");
+const underlined = (dialog: HTMLElement) => textOf(dialog, ".problem");
+/** Clicks the first underlined place of the editor, as the pointer does. */
+const clickPlace = (dialog: HTMLElement) => act(() => void fireEvent.click(editorRoot(dialog)!.querySelector(".problem")!));
+
+describe("DocumentModal — typing in the source", () => {
+  it("saves what is typed by Ctrl+S, the changed line marked until then", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+
+    typeOver(dialog, "0.15", "0.10");
+
+    expect(within(dialog).getByRole("status", { name: "Правки" })).toHaveTextContent("не сохранено");
+    expect(changedLines(dialog)).toEqual(["4"]);
+
+    ctrlS();
+
+    await waitFor(() => expect(within(dialog).getByRole("status", { name: "Правки" })).toHaveTextContent("Сохранено"));
+    expect(saves).toEqual([
+      { root: ROOT, path: CODE, text: "// Discount.\n\nconst REGULAR_AFTER = 3;\nconst DISCOUNT = 0.10;\nf(1);\n", base: "read-0" },
+    ]);
+    expect(changedLines(dialog)).toEqual([]);
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+  });
+
+  it("saves by the button, over the file as the last save left it, and by a key of another layout", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+
+    typeOver(dialog, "0.15", "0.10");
+    fireEvent.click(button(dialog, "Сохранить"));
+    await waitFor(() => expect(button(dialog, "Сохранить")).toBeDisabled());
+    typeOver(dialog, "0.10", "0.05");
+    fireEvent.keyDown(document, { key: "ы", code: "KeyS", ctrlKey: true });
+
+    await waitFor(() => expect(saves.map(({ base }) => base)).toEqual(["read-0", "saved"]));
+  });
+
+  it("saves nothing while nothing is typed, or once it is typed back", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+
+    ctrlS();
+    typeOver(dialog, "0.15", "0.10");
+    typeOver(dialog, "0.10", "0.15");
+    ctrlS();
+
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+    expect(saves).toEqual([]);
+  });
+
+  it("tells the tab of the same document to read it again once it is saved", async () => {
+    const { dialog, reread } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+
+    typeOver(dialog, "0.15", "0.10");
+    ctrlS();
+
+    await vi.waitFor(() => expect(reread).toHaveBeenCalledExactlyOnceWith(CODE));
+  });
+
+  it("keeps a lone carriage return of the file where it is", async () => {
+    const text = "a = 1;\rb = 2;\nc = 3;\n";
+    const { dialog, saves } = await open(viewOf(CODE, text));
+    await editing(dialog);
+
+    typeOver(dialog, "c = 3", "c = 4");
+    ctrlS();
+
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0].text).toBe("a = 1;\rb = 2;\nc = 4;\n");
+  });
+
+  it("shows a line like a secret as it is and saves it as it is", async () => {
+    const real = `${SECRET}\nconst DISCOUNT = 0.15;\n`;
+    const { dialog, saves } = await open(viewOf(CODE, `${CUT}\nconst DISCOUNT = 0.15;\n`), { disk: [real] });
+    await editing(dialog);
+    expect(textIn(dialog)).toBe(real);
+
+    typeOver(dialog, "0.15", "0.10");
+    ctrlS();
+
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0].text).toBe(`${SECRET}\nconst DISCOUNT = 0.10;\n`);
+  });
+});
+
+describe("DocumentModal — a file changed by someone else", () => {
+  const conflict = (sent: Saved): SaveOutcome =>
+    sent.base === "now" ? { state: "saved", sha256: "saved" } : { state: "changed", sha256: "now" };
+  const theirs = CODE_TEXT.replace("0.15", "0.2");
+
+  it("writes nothing over it and reads it again on request, the typed text let go", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT), { disk: [CODE_TEXT, theirs], save: conflict });
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    ctrlS();
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Файл изменился на диске");
+    expect(textIn(dialog)).toContain("0.10");
+
+    fireEvent.click(button(dialog, "Перечитать"));
+
+    await waitFor(() => expect(textIn(dialog)).toBe(theirs));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+    expect(saves).toHaveLength(1);
+  });
+
+  it("writes over it when told to save anyway", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT), { save: conflict });
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    ctrlS();
+
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Всё равно сохранить" }));
+
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+    expect(saves.map(({ base }) => base)).toEqual(["read-0", "now"]);
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+  });
+
+  it("tells a file deleted since, or a save that failed, and keeps the typed text", async () => {
+    const outcomes: (() => SaveOutcome | Promise<SaveOutcome>)[] = [
+      () => ({ state: "missing" }),
+      () => Promise.reject({ kind: "refused", message: "Документ src/discount.ts не записан: диск полон" }),
+    ];
+    const { dialog } = await open(viewOf(CODE, CODE_TEXT), { save: () => outcomes.shift()!() });
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+
+    ctrlS();
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Файл не найден"));
+    ctrlS();
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("не записан: диск полон"));
+
+    expect(textIn(dialog)).toContain("0.10");
+    expect(button(dialog, "Сохранить")).toBeEnabled();
+  });
+});
+
+describe("DocumentModal — closing with edits not saved", () => {
+  it("closes at once when there are none", async () => {
+    const { dialog, onClose } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+
+    fireEvent.click(button(dialog, "Закрыть"));
+
+    expect(question()).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("asks on the button, on Esc and on a click outside, and goes back to the text", async () => {
+    const { dialog, onClose } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+
+    for (const close of [
+      () => fireEvent.click(button(dialog, "Закрыть")),
+      () => fireEvent.keyDown(document, { key: "Escape" }),
+      () => fireEvent.mouseDown(dialog.parentElement!),
+    ]) {
+      close();
+      expect(question()).toHaveTextContent("discount.ts");
+      fireEvent.click(button(question()!, "Вернуться"));
+      expect(question()).toBeNull();
+      expect(editorRoot(dialog)!.activeElement).toHaveClass("cm-content");
+    }
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(question()).not.toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(question()).toBeNull();
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textIn(dialog)).toContain("0.10");
+  });
+
+  it("closes without a save, or saves first", async () => {
+    const without = await open(viewOf(CODE, CODE_TEXT));
+    await editing(without.dialog);
+    typeOver(without.dialog, "0.15", "0.10");
+    fireEvent.click(button(without.dialog, "Закрыть"));
+
+    fireEvent.click(button(question()!, "Не сохранять"));
+    expect(without.onClose).toHaveBeenCalledOnce();
+    expect(without.saves).toEqual([]);
+
+    without.onClose.mockClear();
+    fireEvent.click(button(without.dialog, "Закрыть"));
+    fireEvent.click(button(question()!, "Сохранить"));
+    await vi.waitFor(() => expect(without.onClose).toHaveBeenCalledOnce());
+    expect(without.saves).toHaveLength(1);
+  });
+
+  it("stays open and says why when the save before closing does not go through", async () => {
+    const { dialog, onClose } = await open(viewOf(CODE, CODE_TEXT), { save: () => ({ state: "changed", sha256: "now" }) });
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    fireEvent.click(button(dialog, "Закрыть"));
+
+    fireEvent.click(button(question()!, "Сохранить"));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Файл изменился на диске");
+    expect(question()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("DocumentModal — problems of the typed text", () => {
+  /** A stand-in for the parser: `f(` without its bracket misses it. */
+  const bracket = (text: string) => (text.includes("f(1;") ? [missing(text, "f(1")] : []);
+
+  it("underlines a mistake a moment after it is typed, before any save", async () => {
+    const { dialog, asked, saves } = await open(viewOf(CODE, CODE_TEXT), { problems: bracket });
+    await editing(dialog);
+    await waitFor(() => expect(asked).toHaveLength(1));
+
+    typeOver(dialog, "f(1)", "f(1");
+
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+    expect(asked.map(({ text }) => text)).toEqual([CODE_TEXT, CODE_TEXT.replace("f(1)", "f(1")]);
+    expect(saves).toEqual([]);
+  });
+
+  it("drops the answer about a text typed over since", async () => {
+    const answers: ((problems: FileProblem[]) => void)[] = [];
+    const { dialog, asked } = await open(viewOf(CODE, CODE_TEXT), {
+      problems: () => new Promise<FileProblem[]>((resolve) => answers.push(resolve)),
+    });
+    await editing(dialog);
+    typeOver(dialog, "f(1)", "f(1");
+    await waitFor(() => expect(asked.length).toBeGreaterThan(1));
+    const late = asked[asked.length - 1].text!;
+
+    typeOver(dialog, "f(1", "f(1)");
+    await act(async () => answers[answers.length - 1]([missing(late, "f(1")]));
+
+    expect(underlined(dialog)).toBe("");
+  });
+
+  it("keeps an underline on its words while the text above it is typed", async () => {
+    const broken = CODE_TEXT.replace("f(1)", "f(1");
+    const { dialog } = await open(viewOf(CODE, broken), { problems: bracket });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+
+    typeOver(dialog, "// Discount.", "// The discount of regular guests.\n// Two lines.");
+
+    expect(underlined(dialog)).toBe("f(1");
+  });
+
+  it("puts in the symbol the parser named, right after the underlined place", async () => {
+    const broken = CODE_TEXT.replace("f(1)", "f(1");
+    const { dialog } = await open(viewOf(CODE, broken), { problems: bracket });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+    clickPlace(dialog);
+
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Вставить )" }));
+
+    expect(textIn(dialog)).toBe(CODE_TEXT);
+    await waitFor(() => expect(underlined(dialog)).toBe(""));
+    expect(within(dialog).queryByRole("group", { name: "Ожидалось «)»" })).toBeNull();
+  });
+
+  it("offers nothing to put in when the parser named no symbol", async () => {
+    const { dialog } = await open(viewOf(CODE, CODE_TEXT), { problems: (text) => [missing(text, "f(1", null)] });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+
+    clickPlace(dialog);
+
+    const card = await within(dialog).findByRole("group", { name: "Ошибка синтаксиса" });
+    expect(within(card).queryByRole("button", { name: /Вставить/ })).toBeNull();
+  });
+
+  it("keeps the card open while the text beside it is typed and checked again", async () => {
+    const broken = CODE_TEXT.replace("f(1)", "f(1");
+    const { dialog, asked } = await open(viewOf(CODE, broken), { problems: bracket });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+    clickPlace(dialog);
+    const card = () => within(dialog).queryByRole("group", { name: "Ожидалось «)»" });
+    expect(card()).not.toBeNull();
+
+    typeOver(dialog, "// Discount.", "// Discounts.\n");
+    expect(card()).not.toBeNull();
+    await waitFor(() => expect(asked[asked.length - 1].text).toBe(textIn(dialog)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(card()).not.toBeNull();
+    const below = textIn(dialog).indexOf("f(1;\n") + "f(1;\n".length;
+    expect(rooms(editorIn(dialog)).map(({ from, before }) => ({ from, before }))).toEqual([{ from: below, before: true }]);
+  });
+
+  it("tells a place rewritten since the analysis", async () => {
+    const changed: FileProblem = {
+      ...missing("", "", null),
+      source: "analysis",
+      title: "Место изменилось после сверки",
+      text: "Было: «const DISCOUNT = 0.15». Запустите сверку заново.",
+      spots: [],
+    };
+    const { dialog } = await open(viewOf(CODE, CODE_TEXT), { problems: (text) => (text.includes("0.15") ? [] : [changed]) });
+    await editing(dialog);
+
+    typeOver(dialog, "0.15", "0.10");
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole("region", { name: "Проблемы" })).toHaveTextContent("Место изменилось после сверки"),
+    );
+  });
+});
+
+describe("DocumentModal — the quote a file is opened by", () => {
+  it("is marked in the text to type in, and stays on its words after an edit above it", async () => {
+    const { dialog } = await open(viewOf(CODE, CODE_TEXT, "const DISCOUNT = 0.15"));
+    await editing(dialog);
+    expect(quoted(dialog)).toBe("const DISCOUNT = 0.15");
+
+    typeOver(dialog, "// Discount.", "// The discount of regular guests.\n");
+
+    expect(quoted(dialog)).toBe("const DISCOUNT = 0.15");
+  });
+
+  it("is found past lines cut out as secrets and in a file of Windows line breaks", async () => {
+    const shown = `${CUT}\r\nconst A = 1;\r\nconst B = 2;\r\nconst A = 1;\r\n`;
+    const view = viewOf(CODE, shown);
+    const from = shown.lastIndexOf("const A");
+    const { dialog } = await open(
+      { ...view, before: shown.slice(0, from), marked: "const A = 1;", after: "\r\n" },
+      { disk: [`${SECRET}\nconst A = 1;\nconst B = 2;\nconst A = 1;\n`] },
+    );
+    await editing(dialog);
+
+    expect(quoted(dialog)).toBe("const A = 1;");
+    expect(editorRoot(dialog)!.querySelector("mark")!.closest(".cm-line")!.previousElementSibling).toHaveTextContent("const B = 2;");
+  });
+});
+
+describe("DocumentModal — a Markdown file", () => {
+  const look = (dialog: HTMLElement, name: string) => fireEvent.click(within(dialog).getByRole("radio", { name }));
+
+  it("opens laid out; its source is typed in, laid out as typed and typed on where it was left", async () => {
+    const { dialog, saves } = await open(viewOf(CLIENT, CLIENT_TEXT, null, { kind: "client" }));
+    expect(within(dialog).getByRole("radio", { name: "Оформлено" })).toHaveAttribute("aria-checked", "true");
+    expect(within(dialog).getByRole("heading", { name: "Скидка" })).toBeInTheDocument();
+    expect(editorRoot(dialog)).toBeNull();
+
+    look(dialog, "Исходник");
+    await editing(dialog);
+    typeOver(dialog, "# Скидка", "# Скидка гостям");
+    look(dialog, "Оформлено");
+
+    expect(within(dialog).getByRole("heading", { name: "Скидка гостям" })).toBeInTheDocument();
+    look(dialog, "Исходник");
+    expect(textIn(dialog)).toContain("# Скидка гостям");
+    ctrlS();
+    await waitFor(() => expect(saves).toHaveLength(1));
+  });
+
+  it("keeps a line like a secret cut out where the file is only read, edits or none", async () => {
+    const real = `# Доступ\n\n${SECRET}\n\nСкидка 10%.\n`;
+    const { dialog } = await open(viewOf(CLIENT, real.replace(SECRET, CUT), "Скидка 10%", { kind: "client" }), { disk: [real] });
+    expect(dialog).not.toHaveTextContent("abcd1234");
+
+    look(dialog, "Исходник");
+    await editing(dialog);
+    typeOver(dialog, "# Доступ", "# Доступ гостя");
+    look(dialog, "Оформлено");
+
+    const text = dialog.querySelector(".modal-text--laid-out")!;
+    expect(text).toHaveTextContent("Доступ гостя");
+    expect(text).toHaveTextContent(CUT);
+    expect(text).not.toHaveTextContent("abcd1234");
+    expect(text.querySelector("mark")).toHaveTextContent("Скидка 10%");
+  });
+});
+
+describe("DocumentModal — problems of a Markdown file with a line like a secret", () => {
+  it("are underlined in either look at their own words alone, though the secret is shown in one of them", async () => {
+    const real = `# Доступ\n\n${SECRET}\n\nСкидка 10%.\n`;
+    const { dialog, asked } = await open(viewOf(CLIENT, real.replace(SECRET, CUT), null, { kind: "client" }), {
+      disk: [real],
+      problems: (text) => [missing(text, "Скидка 10%", null)],
+    });
+    await waitFor(() => expect(dialog.querySelector(".modal-text--laid-out .problem")).toHaveTextContent("Скидка 10%"));
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+    expect(underlined(dialog)).toBe("");
+
+    await waitFor(() => expect(underlined(dialog)).toBe("Скидка 10%"));
+    expect(asked.map(({ text }) => text)).toEqual([real.replace(SECRET, CUT), real]);
+  });
+});
+
+describe("DocumentModal — a file only to be read", () => {
+  it("says why the app does not write to it", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "file_problems") return { text: "# Письмо\n", problems: [], notes: [] };
+      throw { kind: "refused", message: "docs/client/originals/brief.md: оригиналы пока только читаются" };
+    });
+    render(
+      <DocumentModal
+        opened={{ state: "shown", view: viewOf("docs/client/originals/brief.md", "# Письмо\n", null, { kind: "client" }), cited: null, root: ROOT }}
+        onClose={() => {}}
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByRole("region", { name: "Проблемы" })).toHaveTextContent("Проблем не найдено"));
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+
+    expect(within(dialog).getByText("Только чтение: оригиналы пока только читаются")).toBeInTheDocument();
+    expect(dialog.querySelector("[data-line='1']")).toHaveTextContent("# Письмо");
+    expect(editorRoot(dialog)).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Сохранить" })).toBeNull();
+  });
+
+  it("is what a document edited in its tab is here, so the edits there are not saved over", async () => {
+    const { dialog, saves } = await open(viewOf(CLIENT, CLIENT_TEXT, null, { kind: "client" }), { edited: [CLIENT] });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+
+    expect(await within(dialog).findByText(/^Только чтение: .*открыт.*вкладк/)).toBeInTheDocument();
+    ctrlS();
+
+    expect(editorRoot(dialog)).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Сохранить" })).toBeNull();
+    expect(saves).toEqual([]);
+  });
+
+  it("is what a report is, without a word about it: the app writes reports itself", () => {
+    mockIPC((cmd) => {
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    render(<DocumentModal opened={{ state: "shown", view: viewOf("docs/mismatches/a.md", "# Отчёт", null, { kind: "report" }), cited: null }} onClose={() => {}} />);
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+
+    expect(editorRoot(dialog)).toBeNull();
+    expect(dialog).not.toHaveTextContent("Только чтение");
+    expect(within(dialog).queryByRole("button", { name: "Сохранить" })).toBeNull();
+  });
+});
+
+describe("DocumentModal — a very large file", () => {
+  it("is typed in and saved without colours, and says so", async () => {
+    const line = 'const name = "guest";\n';
+    const small = await open(viewOf(CODE, line));
+    await waitFor(() => expect(editorRoot(small.dialog)?.querySelector(".cm-line span[class]")).toBeTruthy(), { timeout: 10_000 });
+    expect(small.dialog).not.toHaveTextContent("слишком большой");
+    cleanup();
+
+    const big = await open(viewOf("src/big.ts", line.repeat(5_001)));
+    await editing(big.dialog);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+
+    expect(editorRoot(big.dialog)!.querySelector(".cm-line span[class]")).toBeNull();
+    expect(big.dialog).toHaveTextContent("Файл слишком большой: правится без подсветки и проверки синтаксиса");
+    act(() => editorIn(big.dialog).dispatch({ changes: { from: 0, insert: "// New.\n" } }));
+    ctrlS();
+    await waitFor(() => expect(big.saves).toHaveLength(1));
+  });
+});

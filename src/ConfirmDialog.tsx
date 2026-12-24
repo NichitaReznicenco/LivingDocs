@@ -2,8 +2,8 @@ import { useEffect, useId, useRef } from "react";
 
 /**
  * «Вы точно уверены?» (or another `title`) over the window before something that cannot be undone; `note` is a second
- * line under the message. Focus starts on «Отмена»; Escape and a click on the backdrop cancel; focus goes back where it
- * was.
+ * line under the message, `safe` a way to go on that loses nothing, offered beside the one that does. Focus starts on
+ * «Отмена»; Escape and a click on the backdrop cancel; focus goes back where it was.
  */
 export function ConfirmDialog({
   title = "Вы точно уверены?",
@@ -11,6 +11,7 @@ export function ConfirmDialog({
   note,
   confirmLabel,
   cancelLabel = "Отмена",
+  safe,
   busy = false,
   onConfirm,
   onCancel,
@@ -20,6 +21,7 @@ export function ConfirmDialog({
   note?: string;
   confirmLabel: string;
   cancelLabel?: string;
+  safe?: { label: string; onChoose: () => void };
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -71,6 +73,11 @@ export function ConfirmDialog({
           <button type="button" className="button-danger" disabled={busy} onClick={onConfirm}>
             {confirmLabel}
           </button>
+          {safe !== undefined && (
+            <button type="button" className="button-primary" disabled={busy} onClick={safe.onChoose}>
+              {safe.label}
+            </button>
+          )}
         </div>
       </div>
     </div>

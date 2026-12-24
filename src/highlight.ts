@@ -34,7 +34,7 @@ export function languageOf(path: string): string | null {
 const MOST_CHARACTERS = 300_000;
 const MOST_LINES = 5_000;
 
-function tooLarge(text: string): boolean {
+export function tooLarge(text: string): boolean {
   if (text.length > MOST_CHARACTERS) return true;
   let lines = 1;
   for (let at = text.indexOf("\n"); at >= 0 && lines <= MOST_LINES; at = text.indexOf("\n", at + 1)) lines++;

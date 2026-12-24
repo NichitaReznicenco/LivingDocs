@@ -84,11 +84,54 @@ const DEMO_DISCOUNT = [
   "",
 ].join("\n");
 
-/** The problems of the demo's request and code, one of every kind; none in any other file. */
+/** A long file of the demo, its cited sentence far below the first screen. */
+const DEMO_SYNC_PATH = "crates/livingdocs-core/src/sync.rs";
+const DEMO_SYNC_QUOTE = "Синхронизация запускается после тихой паузы в файлах проекта.";
+const DEMO_SYNC = [
+  "//! Brings the notebook in line with the packages of the project.",
+  "",
+  ...Array.from({ length: 30 }, (_, step) => [`pub fn step_${step + 1}(packages: &[Package]) -> usize {`, `    packages.len() + ${step + 1}`, "}", ""]).flat(),
+  `/// ${DEMO_SYNC_QUOTE}`,
+  "pub fn sync(project: &Project) -> Result<Summary, SyncError> {",
+  "    let packages = compose(project);",
+  "    upload(&packages)",
+  "}",
+  "",
+  ...Array.from({ length: 10 }, (_, step) => [`pub fn after_${step + 1}(summary: &Summary) -> bool {`, "    summary.is_fresh()", "}", ""]).flat(),
+].join("\n");
+
+const DEMO_BRIEF_PATH = "docs/client/originals/brief.md";
+const DEMO_BRIEF = "# Бриф\n\nПостоянным гостям — скидка 10% на весь заказ.\n";
+
+/** Lines of the demo's code whose bracket is not closed, told as the parser tells a missing symbol; checked by itself alone. */
+function demoBrackets(text: string): FileProblem[] {
+  let start = 0;
+  return text.split("\n").flatMap((line, index) => {
+    const from = start;
+    start += line.length + 1;
+    const open = line.split("(").length - line.split(")").length;
+    const statement = /^(.*?)[;{]?\s*$/.exec(line)![1].trimEnd();
+    if (open <= 0 || statement === "") return [];
+    const word = statement.lastIndexOf(" ") + 1;
+    return [
+      {
+        source: "syntax" as const,
+        severity: "error" as const,
+        title: "Ожидалось «)»",
+        text: "Этот символ нужен сразу после подчёркнутого.",
+        spots: [{ page: null, line: index + 1, from: from + word, to: from + statement.length }],
+        sides: [],
+        missing: ")",
+      },
+    ];
+  });
+}
+
+/** The problems of the demo's request and code, one of every kind, as `text` reads now; brackets alone in other code. */
 function demoProblems(path: string, text: string): FileProblems {
-  const spot = (quote: string) => {
+  const spots = (quote: string) => {
     const from = text.indexOf(quote);
-    return { page: null, line: text.slice(0, from).split("\n").length, from, to: from + quote.length };
+    return from < 0 ? [] : [{ page: null, line: text.slice(0, from).split("\n").length, from, to: from + quote.length }];
   };
   const orders: FileProblem["sides"] = [
     { layer: "client", path: DEMO_REQUEST_PATH, page: null, line: 13, quote: "тот, у кого уже было пять заказов; скидка действует с шестого заказа", found: true },
@@ -105,28 +148,45 @@ function demoProblems(path: string, text: string): FileProblems {
     severity: "error",
     title: "Слои говорят разное",
     text: told,
-    spots: quotes.map(spot),
+    spots: quotes.flatMap(spots),
     sides,
     missing: null,
   });
+  /** As the app tells them: a place that is there no longer is a warning of its own. */
+  const told = (problems: FileProblem[], quotes: string[]): FileProblem[] => [
+    ...problems.filter(({ source, title, spots }) => source !== "analysis" || title !== "Слои говорят разное" || spots.length > 0),
+    ...quotes
+      .filter((quote) => !text.includes(quote))
+      .map((quote): FileProblem => ({
+        source: "analysis",
+        severity: "warning",
+        title: "Место изменилось после сверки",
+        text: `Было: «${quote}». Запустите сверку заново.`,
+        spots: [],
+        sides: [],
+        missing: null,
+      })),
+  ];
   const toldOrders = "Заказчик просил скидку 10% с шестого заказа, а код даёт 15% уже с четвёртого.";
   const toldShare = "Заказчик даёт постоянному гостю скидку 10%, а в архитектуре записано 5%.";
   if (path === DEMO_REQUEST_PATH) {
+    const regular = "тот, у кого уже было **пять заказов**; скидка действует с шестого заказа";
+    const discount = "Постоянный гость получает скидку 10% на весь заказ";
+    const link = spots("[письмо заказчика](../originals/letter.md)");
     return {
       text,
       notes: [],
       problems: [
-        {
+        ...link.map((spot): FileProblem => ({
           source: "link",
           severity: "warning",
           title: "Ссылка ведёт в никуда",
           text: "Файла «../originals/letter.md» нет в проекте.",
-          spots: [spot("[письмо заказчика](../originals/letter.md)")],
+          spots: [spot],
           sides: [],
           missing: null,
-        },
-        mismatch(["тот, у кого уже было **пять заказов**; скидка действует с шестого заказа", "Постоянный гость получает скидку 10% на весь заказ"], toldOrders, orders),
-        mismatch(["Постоянный гость получает скидку 10% на весь заказ"], toldShare, share),
+        })),
+        ...told([mismatch([regular, discount], toldOrders, orders), mismatch([discount], toldShare, share)], [regular, discount]),
         {
           source: "analysis",
           severity: "warning",
@@ -140,24 +200,10 @@ function demoProblems(path: string, text: string): FileProblems {
     };
   }
   if (path === DEMO_DISCOUNT_PATH) {
-    return {
-      text,
-      notes: [],
-      problems: [
-        mismatch(["const REGULAR_AFTER_ORDERS = 3;", "const REGULAR_DISCOUNT = 0.15;"], toldOrders, [...orders].reverse()),
-        {
-          source: "syntax",
-          severity: "error",
-          title: "Ожидалось «)»",
-          text: "Этот символ нужен сразу после подчёркнутого.",
-          spots: [spot("нуля\"")],
-          sides: [],
-          missing: ")",
-        },
-      ],
-    };
+    const quotes = ["const REGULAR_AFTER_ORDERS = 3;", "const REGULAR_DISCOUNT = 0.15;"];
+    return { text, notes: [], problems: [...told([mismatch(quotes, toldOrders, [...orders].reverse())], quotes), ...demoBrackets(text)] };
   }
-  return { text, problems: [], notes: [] };
+  return { text, problems: /\.(ts|tsx|rs)$/.test(path) ? demoBrackets(text) : [], notes: [] };
 }
 
 /** The word standing on a mismatch in a chat: the last one, the same mismatch told by its words. */
@@ -299,7 +345,7 @@ const FILES: PackageFiles[] = [
     name: "Документация заказчика",
     kind: "client",
     state: "in_notebook",
-    files: ["docs/client/project.md", DEMO_REQUEST_PATH, "docs/client/features/F-004-new-interface.md"],
+    files: ["docs/client/project.md", DEMO_REQUEST_PATH, "docs/client/features/F-004-new-interface.md", DEMO_BRIEF_PATH],
     left_out: ["docs/client/originals/scan.pdf"],
   },
   {
@@ -428,7 +474,7 @@ const citationOf = (source: AnswerSource, cited_text: string): Citation => ({
 });
 
 const DEMO_CITATIONS: Citation[] = [
-  citationOf(SYNC_SOURCE, "Синхронизация запускается после тихой паузы в файлах проекта."),
+  citationOf(SYNC_SOURCE, DEMO_SYNC_QUOTE),
   citationOf(ARCHITECTURE_SOURCE, "Ядро на Rust, блокнот через notebooklm-py."),
   citationOf(GLOSSARY_SOURCE, "Пакет — набор файлов одного вида, который уходит в блокнот целиком."),
 ];
@@ -544,6 +590,8 @@ const DEMO_TEXTS: Record<string, string> = {
   "docs/decision.md": DECISION_DEMO,
   [DEMO_REQUEST_PATH]: DEMO_REQUEST,
   [DEMO_DISCOUNT_PATH]: DEMO_DISCOUNT,
+  [DEMO_SYNC_PATH]: DEMO_SYNC,
+  [DEMO_BRIEF_PATH]: DEMO_BRIEF,
 };
 
 /** A stand-in for the file's SHA-256: the browser mode only needs it to change with the text. */
@@ -875,22 +923,29 @@ export function installBrowserBackend(params: URLSearchParams) {
     };
   }
 
-  function openFile(path: string): DocumentView {
+  /** The file at `path` as it lies now, a save in the window told, with `cited` marked when it holds it. */
+  function openFile(path: string, cited: string | null = null): DocumentView {
+    const text = editedDocuments.get(path) ?? DEMO_TEXTS[path] ?? `# ${path}\n\nДемонстрационный файл браузерного режима.\n`;
+    const at = cited === null ? -1 : text.indexOf(cited);
     return {
       path,
       kind: path.startsWith("docs/client/") ? "client" : /^(src|crates)\//.test(path) ? "code" : "docs",
       page: null,
-      before: DEMO_TEXTS[path] ?? `# ${path}\n\nДемонстрационный файл браузерного режима.\n`,
-      marked: null,
-      after: "",
+      before: at < 0 ? text : text.slice(0, at),
+      marked: at < 0 ? null : cited,
+      after: at < 0 ? "" : text.slice(at + cited!.length),
     };
   }
 
-  /** Documents edited in the window, by path; the rest read as `openFile` gives them. */
+  /** Files edited in the window, by path; the rest read as the demo has them. */
   const editedDocuments = new Map<string, string>();
-  const documentText = (path: string) => editedDocuments.get(path) ?? openFile(path).before;
+  const documentText = (path: string) => openFile(path).before;
 
   function documentSource(path: string): DocumentSource {
+    if (path.startsWith("docs/client/originals/")) {
+      const reason = "оригиналы заказчика пока не правятся — без сохранённых версий пропал бы исходный текст";
+      throw { kind: "refused", message: `${path}: ${reason}` } satisfies CommandError;
+    }
     const text = documentText(path);
     return { path, text, sha256: demoHash(text) };
   }
@@ -951,15 +1006,15 @@ export function installBrowserBackend(params: URLSearchParams) {
     log_in_notebook: () => (settings.mode === "test" ? { state: "not_needed" } : { state: "done" }),
     project_files: () => FILES,
     open_file: ({ path }) => openFile(path as string),
-    file_problems: async ({ path }): Promise<FileProblems> => {
+    file_problems: async ({ path, text }): Promise<FileProblems> => {
       await new Promise((resolve) => setTimeout(resolve, 400));
-      return demoProblems(path as string, openFile(path as string).before);
+      return demoProblems(path as string, (text as string | null) ?? documentText(path as string));
     },
     document_source: ({ path }) => documentSource(path as string),
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
-    open_place: ({ place }) => openFile((place as Place).path),
+    open_place: ({ place }) => openFile((place as Place).path, (place as Place).cited_text),
     chats: ({ root, text, archived }) =>
       chatsOf(root)
         .filter((chat) => chat.archived === archived && matches(chat, String(text)))

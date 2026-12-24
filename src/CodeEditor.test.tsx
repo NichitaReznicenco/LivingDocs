@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { undo } from "@codemirror/commands";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -69,6 +69,42 @@ describe("CodeEditor", () => {
     act(() => void undo(view));
     expect(changedLines(container)).toEqual([]);
   });
+
+  it("colours every kind of file the project's packages take, and leaves an unknown one plain", async () => {
+    const samples: [string, string][] = [
+      ["rs", "fn a() -> u32 { 1 }"],
+      ["ts", "const a: number = 1;"],
+      ["tsx", "const a = <b>1</b>;"],
+      ["js", "const a = 1;"],
+      ["jsx", "const a = <b>1</b>;"],
+      ["py", "def a(): return 1"],
+      ["cs", "class A { int B = 1; }"],
+      ["java", "class A { int b = 1; }"],
+      ["go", "func a() int { return 1 }"],
+      ["kt", "fun a(): Int = 1"],
+      ["vue", "<script>const a = 1;</script>"],
+      ["svelte", "<script>const a = 1;</script>"],
+      ["css", "a { color: red; }"],
+      ["toml", "a = 1"],
+      ["json", '{ "a": 1 }'],
+      ["md", "# Заголовок"],
+      ["xyz", "const a = 1;"],
+    ];
+    const coloured: string[] = [];
+    for (const [extension, text] of samples) {
+      const { container, unmount } = render(
+        <CodeEditor path={`src/a.${extension}`} text={text} saved={text} marks={[]} cards={() => null} onChange={() => {}} />,
+      );
+      const colours = () => editorRoot(container)!.querySelectorAll(".cm-line span[class]").length;
+      await waitFor(() => expect(colours()).toBeGreaterThan(0), { timeout: extension === "xyz" ? 200 : 5000 }).then(
+        () => coloured.push(extension),
+        () => {},
+      );
+      unmount();
+    }
+
+    expect(coloured).toEqual(samples.map(([extension]) => extension).filter((extension) => extension !== "xyz"));
+  }, 30_000);
 
   it("is styled inside a root of its own, for the release refuses styles put into the page", () => {
     const styles = document.head.querySelectorAll("style").length;

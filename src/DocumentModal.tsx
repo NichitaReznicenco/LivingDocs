@@ -1,6 +1,10 @@
-import { RefObject, useEffect, useRef, useState } from "react";
+import { createContext, RefObject, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { DocumentView } from "./api";
+import { CodeEditor, EditorHandle } from "./CodeEditor";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { SaveNotice, useFileEdit } from "./fileEdit";
+import { tooLarge } from "./highlight";
 import { SOURCE_NAMES } from "./kinds";
 import { MarkdownView } from "./markdown";
 import { Mark, ProblemsContext } from "./marks";
@@ -16,7 +20,16 @@ export type Opened =
   | { state: "shown"; view: DocumentView; cited: string | null; root?: string }
   | { state: "failed"; title: string; message: string };
 
-const MISSED_IN_FILE = "Файл изменился после синхронизации — фрагмент не найден.";
+/**
+ * The project's documents open in tabs beside the chat, as the window tells: the paths of those with edits not saved,
+ * and how to have the tab of a path read its file again.
+ */
+export const DocumentTabsContext = createContext<{ edited: ReadonlySet<string>; reread: (path: string) => void }>({
+  edited: new Set(),
+  reread: () => {},
+});
+
+const MISSED_IN_FILE ="Файл изменился после синхронизации — фрагмент не найден.";
 /** The report is quoted from the discussion materials, not from a sync. */
 const MISSED_IN_REPORT = "Цитата не найдена в отчёте.";
 
@@ -26,6 +39,8 @@ const LOOKS: [Look, string][] = [
   ["laid-out", "Оформлено"],
   ["source", "Исходник"],
 ];
+
+const NO_MARKS: Mark[] = [];
 
 /** A PDF, whole or one page of it: its text is what the app read from the pages. */
 function isPdf(view: DocumentView): boolean {
@@ -52,9 +67,45 @@ function viewTitle(view: DocumentView): string {
   return view.page === null ? view.path : `${view.path}, стр. ${view.page}`;
 }
 
+/** What became of the last save, when the person has to know or to choose. */
+function SaveTrouble({
+  notice,
+  saving,
+  onReadAgain,
+  onSaveAnyway,
+}: {
+  notice: SaveNotice | null;
+  saving: boolean;
+  onReadAgain: () => void;
+  onSaveAnyway: (base: string) => void;
+}) {
+  if (notice === null || notice.kind === "saved") return null;
+  if (notice.kind !== "changed") {
+    return (
+      <p role="alert" className="error modal-trouble">
+        {notice.kind === "missing" ? "Файл не найден на диске — правки не сохранены" : notice.message}
+      </p>
+    );
+  }
+  return (
+    <div className="modal-trouble modal-trouble--changed">
+      <p role="alert">Файл изменился на диске — правки не сохранены</p>
+      <button type="button" className="button-quiet" onClick={onReadAgain}>
+        Перечитать
+      </button>
+      <button type="button" className="button-quiet" disabled={saving} onClick={() => onSaveAnyway(notice.sha256)}>
+        Всё равно сохранить
+      </button>
+    </div>
+  );
+}
+
 /**
- * A project file over the window, the cited fragment marked and scrolled into view.
- * Esc, the close button and a click on the backdrop close it; focus goes back where it was.
+ * A project file over the window, the cited fragment marked and scrolled into view. The source of a text file is typed
+ * in and saved by the button or Ctrl+S, its problems told as it is typed; a file the app does not write to is shown to
+ * be read, with the reason.
+ * Esc, the close button and a click on the backdrop close it, after a question when edits are not saved; focus goes back
+ * where it was.
  */
 export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: () => void }) {
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -63,11 +114,25 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
   const [look, setLook] = useState<Look>("laid-out");
   const view = opened.state === "shown" ? opened.view : null;
   const root = opened.state === "shown" ? opened.root : undefined;
-  const text = view === null ? "" : fileText(view);
+  const tabs = useContext(DocumentTabsContext);
+  const edit = useFileEdit(root ?? null, view, view !== null && tabs.edited.has(view.path));
+  const editable = edit.read.state === "open";
+  const laidOut = view !== null && isMarkdown(view) && look === "laid-out";
+  /** The editor is made once its look is chosen and kept from then on, so a look at the document loses no undo. */
+  const [typedIn, setTypedIn] = useState(false);
+  if (editable && !laidOut && !typedIn) setTypedIn(true);
+  const editor = useRef<EditorHandle>(null);
+  const text = view === null ? "" : !editable ? fileText(view) : laidOut ? edit.readable : edit.text;
+  const quote = useMemo(() => {
+    if (view === null) return [];
+    if (!editable) return marksOf(view);
+    const mark = laidOut ? edit.readableQuote : edit.quote;
+    return mark === null ? [] : [mark];
+  }, [view, editable, laidOut, edit.quote, edit.readableQuote?.start, edit.readableQuote?.end]);
   const problems = useProblems(
-    view === null || root === undefined
+    view === null || root === undefined || edit.read.state === "reading"
       ? null
-      : { root, path: view.path, page: view.page, text, markdown: isMarkdown(view) },
+      : { root, path: view.path, page: view.page, text, typed: editable, markdown: isMarkdown(view) },
   );
   /** The place or the card to bring into view once it is drawn. */
   const [target, setTarget] = useState<{ id: number; card: boolean } | null>(null);
@@ -76,15 +141,39 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     setTarget({ id: ids[ids.length - 1], card: true });
   });
   const [listOpen, setListOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
   const { open } = problems;
-  const closing = useRef(onClose);
-  closing.current = listOpen ? () => setListOpen(false) : open.size > 0 ? problems.foldAll : onClose;
+  const leave = () => (edit.dirty ? setAsking(true) : onClose());
+  /** The question of edits not saved hears Esc itself. */
+  const escape = useRef(leave);
+  escape.current = asking ? () => {} : listOpen ? () => setListOpen(false) : open.size > 0 ? problems.foldAll : leave;
+
+  /** Saves the typed text; true once it is on disk, so a tab of the same document reads it too. */
+  async function save(base?: string): Promise<boolean> {
+    if (!edit.dirty || view === null) return true;
+    const saved = await edit.save(base);
+    if (saved) tabs.reread(view.path);
+    return saved;
+  }
+  const saveNow = useRef(save);
+  saveNow.current = save;
+
+  async function saveAndClose() {
+    const saved = await save();
+    setAsking(false);
+    if (saved) onClose();
+  }
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
     closeButton.current?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closing.current();
+      /* The editor's own search closes by the same key and says so. */
+      if (event.key === "Escape" && !event.defaultPrevented) escape.current();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === "KeyS" || event.key === "s")) {
+        event.preventDefault();
+        void saveNow.current();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -93,14 +182,21 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     };
   }, []);
 
+  /** The question gives the keyboard back to what had it, but not into the editor: it lives in a root of its own. */
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current && !asking && !laidOut) editor.current?.focus();
+    asked.current = asking;
+  }, [asking]);
+
   useEffect(() => {
     dialog.current?.querySelector("mark")?.scrollIntoView?.({ block: "center" });
   }, [opened, look]);
 
   useEffect(() => {
     if (target === null) return;
-    const place = placeOf(dialog.current, target.id);
-    if (!target.card) place?.scrollIntoView?.({ block: "center" });
+    if (!target.card && editor.current !== null && !laidOut) editor.current.show(problems.places[target.id].spots[0].from);
+    else if (!target.card) placeOf(dialog.current, target.id)?.scrollIntoView?.({ block: "center" });
     dialog.current?.querySelector(`[data-card="${target.id}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [target]);
 
@@ -120,14 +216,25 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     setTarget(place === null ? null : { id: place, card: false });
   }
 
+  const insert =
+    editable && !laidOut
+      ? (offset: number, symbol: string) => {
+          hover.hide();
+          editor.current?.insert(offset, symbol);
+        }
+      : undefined;
   const cards = (ids: number[]) =>
-    [...new Set(ids)].filter((id) => open.has(id)).map((id) => <PlaceCard key={`card${id}`} id={id} problems={problems} onFold={() => problems.toggle([id])} />);
+    [...new Set(ids)]
+      .filter((id) => open.has(id))
+      .map((id) => <PlaceCard key={`card${id}`} id={id} problems={problems} onFold={() => problems.toggle([id])} onInsert={insert} />);
 
   const title = opened.state === "shown" ? viewTitle(opened.view) : opened.title;
-  const marks = view === null ? [] : [...marksOf(view), ...problems.marks];
+  const marks = useMemo(() => [...quote, ...problems.marks], [quote, problems.marks]);
+  const plain = useMemo(() => edit.source !== null && tooLarge(edit.source.text), [edit.source]);
+  const readOnly = edit.read.state === "refused" ? edit.read.reason : null;
 
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && leave()}>
       <div
         ref={dialog}
         role="dialog"
@@ -164,10 +271,31 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
               ))}
             </div>
           )}
-          <button ref={closeButton} type="button" className="modal-close button-quiet" onClick={onClose}>
+          {editable && (
+            <>
+              <span role="status" aria-label="Правки" className="modal-edits">
+                {edit.dirty ? (
+                  <>
+                    ●<span className="modal-edits-word"> не сохранено</span>
+                  </>
+                ) : edit.notice?.kind === "saved" ? (
+                  "Сохранено"
+                ) : null}
+              </span>
+              <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || edit.saving} onClick={() => void save()}>
+                Сохранить
+              </button>
+            </>
+          )}
+          <button ref={closeButton} type="button" className="modal-close button-quiet" onClick={leave}>
             Закрыть
           </button>
         </header>
+        {listOpen && (
+          <div className="problems-list-place">
+            <ProblemsList problems={problems} onGo={go} />
+          </div>
+        )}
         {opened.state === "loading" && <p className="modal-note">Открываю…</p>}
         {opened.state === "failed" && (
           <p role="alert" className="error">
@@ -182,12 +310,42 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
                 <blockquote>{opened.cited}</blockquote>
               </div>
             )}
+            <SaveTrouble
+              notice={edit.notice}
+              saving={edit.saving}
+              onReadAgain={edit.readAgain}
+              onSaveAnyway={(base) => void save(base)}
+            />
+            {readOnly !== null && !laidOut && <p className="modal-hint">Только чтение: {readOnly}</p>}
+            {editable && !laidOut && plain && (
+              <p className="modal-hint">Файл слишком большой: правится без подсветки и проверки синтаксиса</p>
+            )}
             <div className="modal-body">
-              {isMarkdown(opened.view) && look === "laid-out" ? (
+              {edit.read.state === "open" && typedIn && (
+                <div ref={laidOut ? null : shownText} className="modal-text modal-text--source" hidden={laidOut} onScroll={hover.hide}>
+                  <CodeEditor
+                    key={edit.read.reads}
+                    ref={editor}
+                    path={opened.view.path}
+                    text={edit.text}
+                    saved={edit.read.source.text}
+                    marks={laidOut ? NO_MARKS : marks}
+                    cards={cards}
+                    plain={plain}
+                    pointer={hover.text}
+                    onChange={(typed, shift) => {
+                      hover.hide();
+                      edit.type(typed, shift);
+                      problems.move(typed, shift);
+                    }}
+                  />
+                </div>
+              )}
+              {laidOut ? (
                 <div ref={shownText} className="modal-text modal-text--laid-out" {...hover.text}>
                   <MarkdownView text={text} marks={marks} cards={cards} />
                 </div>
-              ) : !isPdf(opened.view) ? (
+              ) : editable ? null : !isPdf(opened.view) ? (
                 <div ref={shownText} className="modal-text modal-text--source" {...hover.text}>
                   <SourceView text={text} path={opened.view.path} marks={marks} cards={cards} />
                 </div>
@@ -196,14 +354,30 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
                   <PlainView text={text} marks={marks} cards={cards} />
                 </pre>
               )}
-              <ProblemTicks problems={problems} text={shownText} onGo={goToPlace} />
+              <ProblemTicks
+                problems={problems}
+                text={shownText}
+                topOf={editable && !laidOut ? (place) => editor.current?.topOf(problems.places[place].spots[0].from) ?? 0 : undefined}
+                onGo={goToPlace}
+              />
             </div>
-            <FloatingCards hover={hover} problems={problems} />
-            {listOpen && <ProblemsList problems={problems} onGo={go} />}
-            {root !== undefined && <ProblemsLine problems={problems} onGo={go} />}
+            <FloatingCards hover={hover} problems={problems} onInsert={insert} />
+            {root !== undefined && <ProblemsLine problems={problems} editing={editable} onGo={go} />}
           </ProblemsContext>
         )}
       </div>
+      {asking && view !== null && (
+        <ConfirmDialog
+          title="Сохранить правки?"
+          message={`В ${view.path.slice(view.path.lastIndexOf("/") + 1)} есть несохранённые правки.`}
+          confirmLabel="Не сохранять"
+          cancelLabel="Вернуться"
+          safe={{ label: "Сохранить", onChoose: () => void saveAndClose() }}
+          busy={edit.saving}
+          onConfirm={onClose}
+          onCancel={() => setAsking(false)}
+        />
+      )}
     </div>
   );
 }
