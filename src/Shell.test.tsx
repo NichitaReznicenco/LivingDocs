@@ -14,6 +14,7 @@ import type {
   FeedItem,
   KnowledgeStatus,
   Mode,
+  PackageFiles,
   ReportComparison,
   Settings,
 } from "./api";
@@ -31,6 +32,7 @@ import {
   mockWindow,
   stubPlayback,
 } from "./test-backend";
+import { editorRoot, textIn, typeOver } from "./test-editor";
 
 const KEPT: Discussion = {
   remarks: [
@@ -536,6 +538,48 @@ describe("Shell", () => {
       afterEach(() => {
         window.innerWidth = wide;
         localStorage.clear();
+      });
+
+      it("keeps an open file, its typed text and «Сверка» in sight when the panel they came from folds", async () => {
+        const path = "src/discount.ts";
+        const text = "const DISCOUNT = 0.15;\n";
+        mockWindow({
+          project_files: () => [{ name: "Код: src", kind: "code", files: [path], state: "in_notebook" }],
+          open_file: () => ({ path, kind: "code", page: null, before: text, marked: null, after: "" }),
+          document_source: () => ({ path, text, sha256: "sha" }),
+          file_problems: ({ text }) => ({ text, problems: [], notes: [] }),
+          project_feed: () => [{ kind: "report", path: "docs/mismatches/a.md", at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true }],
+          compare_report: (): ReportComparison => ({
+            path: "docs/mismatches/a.md",
+            report: { started_at: "2026-12-09T09:30:00+02:00", commit: null, pairs: [] },
+            files: [],
+            places_now: [],
+            mismatches: [],
+          }),
+        });
+        const { user } = await renderShell();
+        await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+        await user.click(within(await within(leftPane()).findByRole("treeitem", { name: path })).getByRole("button"));
+        const file = await screen.findByRole("dialog", { name: path });
+        await waitFor(() => expect(editorRoot(file)).not.toBeNull());
+        typeOver(file, "0.15", "0.10");
+
+        resize(500);
+
+        expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: path })).toBeVisible();
+        expect(textIn(file)).toBe("const DISCOUNT = 0.10;\n");
+        await user.click(within(file).getByRole("button", { name: "Закрыть" }));
+        await user.click(screen.getByRole("button", { name: "Не сохранять" }));
+
+        resize(1300);
+        await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сверка/ }));
+        const report = await screen.findByRole("dialog", { name: "Сверка" });
+        resize(900);
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        expect(report).toBeVisible();
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       });
 
       it("folds «Создать» into its rail in a middle window and opens it over the chat, keeping the choice", async () => {
@@ -1886,6 +1930,62 @@ describe("Shell", () => {
         expect(callsOf(calls, "save_document")).toEqual([
           { root: PROJECT, path: "docs/decision.md", text: `${DECISION_TEXT} Снова.`, base: "sha-decision" },
         ]);
+      });
+
+      describe("and its file opened in a window over them", () => {
+        const PATH = "docs/decision.md";
+        /** Opens the source of the decision from «Файлы», over its tab. */
+        async function openWindow(user: ReturnType<typeof userEvent.setup>) {
+          await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+          await user.click(within(await within(leftPane()).findByRole("treeitem", { name: PATH })).getByRole("button"));
+          const dialog = await screen.findByRole("dialog", { name: PATH });
+          await user.click(await within(dialog).findByRole("radio", { name: "Исходник" }));
+          return dialog;
+        }
+        const files = {
+          project_feed: () => [DECISION],
+          project_files: (): PackageFiles[] => [{ name: "Описание проекта", kind: "docs", files: [PATH], state: "in_notebook" }],
+          open_file: () => ({ path: PATH, kind: "docs", page: null, before: DECISION_TEXT, marked: null, after: "" }),
+          file_problems: () => ({ text: DECISION_TEXT, problems: [], notes: [] }),
+          save_document: () => ({ state: "saved", sha256: "sha-saved" }),
+        };
+
+        it("does not let the window save over the edits of the tab, and says so (С10)", async () => {
+          const calls = mockWindow({ ...files, document_source: ({ path }) => decisionView(path as string) });
+          const { user } = await renderShell();
+          await editDecision(user, " Ещё.");
+
+          const dialog = await openWindow(user);
+
+          expect(await within(dialog).findByText(/^Только чтение: файл открыт с несохранёнными правками во вкладке/)).toBeInTheDocument();
+          expect(within(dialog).queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+          fireEvent.keyDown(document, { key: "s", code: "KeyS", ctrlKey: true });
+          expect(callsOf(calls, "save_document")).toEqual([]);
+          expect(decisionTab()).toHaveTextContent("decision.md ●");
+        });
+
+        it("reads the tab again once the window saved the document", async () => {
+          let disk = DECISION_TEXT;
+          mockWindow({
+            ...files,
+            document_source: () => ({ path: PATH, text: disk, sha256: "sha" }),
+            save_document: ({ text }) => {
+              disk = text as string;
+              return { state: "saved", sha256: "sha-saved" };
+            },
+          });
+          const { user } = await renderShell();
+          await openDecision(user);
+          expect(await within(decisionPanel()).findByText("Берём Rust.")).toBeInTheDocument();
+          const dialog = await openWindow(user);
+          await waitFor(() => expect(editorRoot(dialog)).not.toBeNull());
+
+          typeOver(dialog, "Берём Rust.", "Берём Go.");
+          await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+
+          expect(await within(decisionPanel()).findByText("Берём Go.")).toBeInTheDocument();
+          expect(decisionTab()).toHaveAttribute("aria-selected", "true");
+        });
       });
 
       it("asks the same before the mode changes with edits: «Отмена» keeps the mode and the tab, «Не сохранять» changes it (С5л)", async () => {

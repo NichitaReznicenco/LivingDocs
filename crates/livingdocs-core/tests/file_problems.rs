@@ -73,7 +73,7 @@ fn save_report(root: &Path, places: Vec<Value>) {
 }
 
 fn problems_of(root: &Path, path: &str) -> FileProblems {
-    file_problems(root, path, None, &[]).unwrap()
+    file_problems(root, path, None, None, &[]).unwrap()
 }
 
 fn only(found: &FileProblems) -> &Problem {
@@ -289,8 +289,8 @@ fn a_place_in_a_pdf_is_underlined_on_its_page_shown_alone_and_in_the_whole_file(
     save_report(&root, vec![in_brief]);
 
     let whole = problems_of(&root, BRIEF);
-    let page = file_problems(&root, BRIEF, Some(2), &[]).unwrap();
-    let other_page = file_problems(&root, BRIEF, Some(1), &[]).unwrap();
+    let page = file_problems(&root, BRIEF, Some(2), None, &[]).unwrap();
+    let other_page = file_problems(&root, BRIEF, Some(1), None, &[]).unwrap();
 
     let shown = "Отчёт о несоответствиях пишется на\nрусском";
     assert_eq!(whole.text, open_file(&root, BRIEF).unwrap().before);
@@ -313,7 +313,7 @@ fn problems_of_link(root: &Path, address: &str) -> Vec<(String, String)> {
         from: 2,
         to: 8,
     }];
-    let found = file_problems(root, CLIENT, None, &links).unwrap();
+    let found = file_problems(root, CLIENT, None, None, &links).unwrap();
     for problem in &found.problems {
         assert_eq!(problem.source, ProblemSource::Link);
         assert_eq!(problem.severity, Severity::Warning);
@@ -369,7 +369,7 @@ fn a_link_with_a_span_outside_the_text_is_dropped() {
         to: 100_000,
     }];
 
-    let found = file_problems(&root, CLIENT, None, &links).unwrap();
+    let found = file_problems(&root, CLIENT, None, None, &links).unwrap();
 
     assert!(found.problems.is_empty(), "{:?}", found.problems);
 }
@@ -617,7 +617,7 @@ fn a_quote_on_several_pages_of_a_pdf_is_underlined_on_the_page_the_report_names(
     save_report(&root, vec![on_second]);
 
     let whole = problems_of(&root, BRIEF);
-    let second = file_problems(&root, BRIEF, Some(2), &[]).unwrap();
+    let second = file_problems(&root, BRIEF, Some(2), None, &[]).unwrap();
 
     assert_eq!(only(&whole).spots[0].page, Some(2));
     assert_eq!(underlined(&second, only(&second)), "страница брифа");
@@ -637,4 +637,165 @@ fn an_unreadable_report_is_told_and_leaves_the_file_its_text() {
         "{:?}",
         found.notes
     );
+}
+
+/// The problems of the file at `path` as it is typed in the window, not saved.
+fn problems_typed(root: &Path, path: &str, text: &str) -> FileProblems {
+    let found = file_problems(root, path, None, Some(text), &[]).unwrap();
+    assert_eq!(found.text, text);
+    found
+}
+
+#[test]
+fn a_symbol_dropped_or_put_back_in_the_typed_text_is_told_without_a_save() {
+    let (_dir, root) = project();
+    write(&root, CODE, "f(1);\n");
+
+    let dropped = problems_typed(&root, CODE, "// Two.\nf(1;\n");
+
+    let problem = only(&dropped);
+    assert_eq!(problem.missing.as_deref(), Some(")"));
+    assert_eq!(underlined(&dropped, problem), "f(1");
+    assert_eq!(problem.spots[0].line, 2);
+    assert_eq!(std::fs::read_to_string(root.join(CODE)).unwrap(), "f(1);\n");
+
+    write(&root, CODE, "f(1;\n");
+    let put_back = problems_typed(&root, CODE, "f(1);\n");
+    assert!(put_back.problems.is_empty(), "{:?}", put_back.problems);
+}
+
+#[test]
+fn a_mismatch_moves_with_the_typed_text_on_its_own_side_and_in_the_spot() {
+    let (_dir, root) = project();
+    save_report(&root, both_sides());
+
+    let typed = problems_typed(&root, CODE, &format!("// One more line.\n{CODE_TEXT}"));
+    let saved = problems_of(&root, CODE);
+
+    assert_eq!(only(&typed).title, "Слои говорят разное");
+    assert_eq!(underlined(&typed, only(&typed)), CODE_QUOTE);
+    assert_eq!(only(&typed).spots[0].line, 4);
+    assert_eq!(only(&typed).sides[0].line, 4);
+    assert_eq!(only(&typed).sides[1].line, 5);
+    assert_eq!(only(&saved).spots[0].line, 3);
+}
+
+#[test]
+fn a_place_rewritten_in_the_typed_text_has_changed_since_the_analysis() {
+    let (_dir, root) = project();
+    save_report(&root, both_sides());
+
+    let found = problems_typed(
+        &root,
+        CODE,
+        "// Discount.\n\nconst REGULAR_DISCOUNT = 0.10;\n",
+    );
+
+    assert_eq!(only(&found).title, "Место изменилось после сверки");
+    assert!(only(&found).spots.is_empty());
+}
+
+#[test]
+fn a_dead_link_of_the_typed_text_is_underlined() {
+    let (_dir, root) = project();
+    let links = [FileLink {
+        address: "gone.md".to_string(),
+        from: 0,
+        to: 14,
+    }];
+
+    let found = file_problems(&root, CLIENT, None, Some("[тут](gone.md)\n"), &links).unwrap();
+
+    assert_eq!(only(&found).title, "Ссылка ведёт в никуда");
+    assert_eq!(underlined(&found, only(&found)), "[тут](gone.md)");
+}
+
+#[test]
+fn lines_like_secrets_are_counted_in_the_typed_text_and_never_told_in_a_problem() {
+    let (_dir, root) = project();
+    save_report(&root, both_sides());
+    let secret = "const API_KEY = \"abcd1234abcd1234abcd1234\";";
+    let key = concat!(
+        "const PEM = `-----BEGIN ",
+        "PRIVATE KEY-----\nAAAA\nBBBB\n-----END ",
+        "PRIVATE KEY-----`;"
+    );
+    let text = format!("{secret}\n{key}\n{CODE_QUOTE};\nf(1;\n");
+
+    let found = problems_typed(&root, CODE, &text);
+
+    let told: Vec<(&str, usize, String)> = found
+        .problems
+        .iter()
+        .map(|problem| {
+            let line = problem.spots[0].line;
+            (problem.title.as_str(), line, underlined(&found, problem))
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("Слои говорят разное", 6, CODE_QUOTE.to_string()),
+            ("Ожидалось «)»", 7, "f(1".to_string()),
+        ]
+    );
+    assert_eq!(found.problems[0].sides[0].line, 6);
+    let problems = format!("{:?}", found.problems);
+    assert!(
+        !problems.contains("abcd1234") && !problems.contains("AAAA"),
+        "{problems}"
+    );
+}
+
+#[test]
+fn a_quote_across_a_line_cut_out_as_a_secret_is_underlined_over_that_line_as_typed() {
+    let (_dir, root) = project();
+    let cited = "const REGULAR_AFTER_ORDERS = 3;\n[строка вырезана: похожа на секрет]\nconst REGULAR_DISCOUNT = 0.15;";
+    save_report(&root, vec![place("code", CODE_PACKAGE, CODE, 1, cited)]);
+    let text = "const REGULAR_AFTER_ORDERS = 3;\nconst API_KEY = \"abcd1234abcd1234abcd1234\";\nconst REGULAR_DISCOUNT = 0.15;\n";
+
+    let found = problems_typed(&root, CODE, text);
+
+    assert_eq!(
+        underlined(&found, only(&found)),
+        "const REGULAR_AFTER_ORDERS = 3;\nconst API_KEY = \"abcd1234abcd1234abcd1234\";\nconst REGULAR_DISCOUNT = 0.15"
+    );
+}
+
+#[test]
+fn a_side_in_a_pdf_is_still_told_by_its_page_while_the_other_side_is_typed() {
+    const BRIEF: &str = "docs/client/originals/brief.pdf";
+    let (_dir, root) = project();
+    let brief = root.join(BRIEF);
+    std::fs::create_dir_all(brief.parent().unwrap()).unwrap();
+    std::fs::write(brief, pdf_fixture("cyrillic-two-pages.pdf")).unwrap();
+    let mut in_brief = place(
+        "client",
+        CLIENT_PACKAGE,
+        BRIEF,
+        3,
+        "Отчёт о несоответствиях пишется на русском",
+    );
+    in_brief["page"] = json!(2);
+    save_report(
+        &root,
+        vec![in_brief, place("code", CODE_PACKAGE, CODE, 3, CODE_QUOTE)],
+    );
+
+    let found = problems_typed(&root, CODE, &format!("\n{CODE_TEXT}"));
+
+    let sides: Vec<(&str, Option<u32>, bool)> = only(&found)
+        .sides
+        .iter()
+        .map(|side| (side.path.as_str(), side.page, side.found))
+        .collect();
+    assert_eq!(sides, [(CODE, None, true), (BRIEF, Some(2), true)]);
+}
+
+#[test]
+fn a_typed_text_of_a_file_the_window_cannot_open_is_refused() {
+    let (_dir, root) = project();
+
+    assert!(file_problems(&root, "../outside.ts", None, Some("f(1;\n"), &[]).is_err());
+    assert!(file_problems(&root, "src/gone.ts", None, Some("f(1;\n"), &[]).is_err());
 }

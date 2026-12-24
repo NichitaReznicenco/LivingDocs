@@ -124,9 +124,19 @@ function lineStarts(lines: string[]): number[] {
 /**
  * The lines of a draft or an edit compared in one column, as an editor shows a diff: each line with its number in the
  * file before and after (`numbered`, when the numbers count in the file), its sign and its text, highlighted by the
- * file's extension; the words a changed line changes are lit, what stays is folded.
+ * file's extension; the words a changed line changes are lit, what stays is folded, unless it is `unfolded`.
  */
-export function DiffView({ blocks, path, numbered = true }: { blocks: DiffBlock[]; path: string; numbered?: boolean }) {
+export function DiffView({
+  blocks,
+  path,
+  numbered = true,
+  unfolded = false,
+}: {
+  blocks: DiffBlock[];
+  path: string;
+  numbered?: boolean;
+  unfolded?: boolean;
+}) {
   const { groups, before, after } = rowsOf(blocks);
   const language = languageOf(path);
   const oldTokens = useTokens(before.join("\n"), language);
@@ -170,7 +180,7 @@ export function DiffView({ blocks, path, numbered = true }: { blocks: DiffBlock[
     <div className={numbered ? "diff" : "diff diff--plain"}>
       {groups.map(({ block, rows }, index) =>
         block.kind === "unchanged" ? (
-          <details key={index} className="diff-fold">
+          <details key={index} className="diff-fold" open={unfolded}>
             <summary>без изменений · {lineCount(rows.length)}</summary>
             {rows.map(line)}
           </details>

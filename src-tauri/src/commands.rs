@@ -26,6 +26,7 @@ use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_layer_model::FakeLayerModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::feed::{self, FeedFolder, FeedItem, FeedKind};
+use livingdocs_core::format_settings::{self, FormatSettings};
 use livingdocs_core::git;
 use livingdocs_core::keepalive::{self, KeepAliveStep};
 use livingdocs_core::layer_marking::{self, LayerModel};
@@ -38,11 +39,13 @@ use livingdocs_core::notebook_login::{
     RESTORE_LIMIT, Restore, login_runner,
 };
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
+use livingdocs_core::original_versions::{self, OriginalVersion};
 use livingdocs_core::problems::{self, FileLink, FileProblems};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 use livingdocs_core::report_comparison::{self, ReportComparison};
+use livingdocs_core::secrets;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
 };
@@ -2145,8 +2148,8 @@ impl AppState {
         document::open_file(root, path)
     }
 
-    /// The document whole, as it lies, for the window to edit: the window is local, so nothing is
-    /// cut out as a secret, and a save must not write cut lines back.
+    /// The file whole, as it lies, for the window to edit: the window is local, so nothing is cut
+    /// out as a secret, and a save must not write cut lines back.
     fn document_source(&self, root: &Path, path: &str) -> Result<DocumentSource, CommandError> {
         document_edit::read_source(root, path).map_err(CommandError::from)
     }
@@ -2172,6 +2175,19 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         document_edit::save_document(root, path, text, base).map_err(CommandError::from)
+    }
+
+    /// Writes to the project like a save.
+    fn restore_version(
+        &self,
+        root: &Path,
+        path: &str,
+        version: &str,
+        base: &str,
+    ) -> Result<SaveOutcome, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        document_edit::restore_version(root, path, version, base).map_err(CommandError::from)
     }
 
     fn open_citation(
@@ -3220,6 +3236,26 @@ pub async fn document_source(
         .map_err(CommandError::internal)?
 }
 
+/// The text typed in the window as its file is shown for reading: every line like a secret cut out,
+/// as out of a file being opened.
+#[tauri::command]
+pub async fn readable_text(text: String) -> Result<String, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || secrets::redact(&text))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// How the project asks the file at `path` to be aligned, for the window to align its text by.
+#[tauri::command]
+pub async fn format_settings(root: String, path: String) -> Result<FormatSettings, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        format_settings::format_settings(Path::new(&root), &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
 #[tauri::command]
 pub async fn document_changes(
     root: String,
@@ -3251,6 +3287,51 @@ pub async fn save_document(
     .map_err(CommandError::internal)?
 }
 
+/// The versions kept of the client's original at `path`; none for an original never edited and for
+/// a file that is no original.
+#[tauri::command]
+pub async fn original_versions(
+    root: String,
+    path: String,
+) -> Result<Vec<OriginalVersion>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        original_versions::original_versions(Path::new(&root), &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn version_changes(
+    root: String,
+    path: String,
+    version: String,
+) -> Result<Vec<DiffBlock>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        original_versions::version_changes(Path::new(&root), &path, &version)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn restore_version(
+    root: String,
+    path: String,
+    version: String,
+    base: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<SaveOutcome, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.restore_version(Path::new(&root), &path, &version, &base)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
 #[tauri::command]
 pub async fn open_citation(
     root: String,
@@ -3277,16 +3358,18 @@ pub async fn open_place(root: String, place: Place) -> Result<DocumentView, Comm
 }
 
 /// The problems of an opened file, asked for once the window shows it, so opening never waits for
-/// them; `links` are the file's own as the window parsed them.
+/// them, and again after a pause in the typing with the `text` typed; `links` are the file's own as
+/// the window parsed them.
 #[tauri::command]
 pub async fn file_problems(
     root: String,
     path: String,
     page: Option<u32>,
+    text: Option<String>,
     links: Vec<FileLink>,
 ) -> Result<FileProblems, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        problems::file_problems(Path::new(&root), &path, page, &links)
+        problems::file_problems(Path::new(&root), &path, page, text.as_deref(), &links)
     })
     .await
     .map_err(CommandError::internal)?
@@ -6335,6 +6418,114 @@ mod tests {
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
             "# Решение\n"
         );
+    }
+
+    #[test]
+    fn a_typed_text_is_read_with_the_same_lines_cut_out_as_an_opened_file() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let text = "# LivingDocs\n\npassword: hunter2!\n\nСм. [план](plan.md)\n";
+        fs::write(root.join("CONTEXT.md"), text).unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+        let source = state.document_source(&root, "CONTEXT.md").unwrap();
+        assert_eq!(source.text, text);
+
+        let readable = tauri::async_runtime::block_on(readable_text(source.text)).unwrap();
+
+        assert_eq!(
+            readable,
+            "# LivingDocs\n\n[строка вырезана: похожа на секрет]\n\nСм. [план](plan.md)\n"
+        );
+        assert_eq!(
+            readable,
+            state.open_file(&root, "CONTEXT.md").unwrap().before
+        );
+    }
+
+    #[test]
+    fn the_test_mode_saves_code_of_the_test_project_alone_until_a_reset() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let ours = state.open_test_project().unwrap();
+        let code = "src/discount.ts";
+        let given = fs::read_to_string(ours.join(code)).unwrap();
+        fs::create_dir_all(other.join("src")).unwrap();
+        fs::write(other.join(code), &given).unwrap();
+        let save = |root: &Path| {
+            let source = state.document_source(root, code).unwrap();
+            let edited = source.text.replace("0.15", "0.10");
+            assert_ne!(edited, source.text);
+            state.save_document(root, code, &edited, &source.sha256)
+        };
+
+        let refused = save(&other).unwrap_err();
+        let saved = save(&ours).unwrap();
+
+        assert!(
+            refused.message.contains("тестовом режиме"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(fs::read_to_string(other.join(code)).unwrap(), given);
+        assert_eq!(serde_json::to_value(&saved).unwrap()["state"], "saved");
+        assert!(
+            fs::read_to_string(ours.join(code))
+                .unwrap()
+                .contains("0.10")
+        );
+        state.reset_test_project().unwrap();
+        assert_eq!(fs::read_to_string(ours.join(code)).unwrap(), given);
+    }
+
+    /// A version is brought back in the test project alone, and a reset takes the versions away.
+    #[test]
+    fn the_versions_of_an_original_stay_in_the_test_project_until_a_reset() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let ours = state.open_test_project().unwrap();
+        let letter = "docs/client/originals/brief.md";
+        let versions = "docs/client/originals/.versions";
+        let given = fs::read(ours.join(letter)).unwrap();
+        fs::create_dir_all(other.join(versions).join("brief.md")).unwrap();
+        fs::write(other.join(letter), "# Письмо\n").unwrap();
+        fs::write(
+            other.join(versions).join("brief.md/as-came.md"),
+            "# Раньше\n",
+        )
+        .unwrap();
+        let bring_back = |root: &Path| {
+            let source = state.document_source(root, letter).unwrap();
+            state.restore_version(root, letter, "as-came", &source.sha256)
+        };
+
+        let refused = bring_back(&other).unwrap_err();
+        let source = state.document_source(&ours, letter).unwrap();
+        let edited = format!("{}\nДобавьте чай.\n", source.text);
+        state
+            .save_document(&ours, letter, &edited, &source.sha256)
+            .unwrap();
+        assert_ne!(fs::read(ours.join(letter)).unwrap(), given);
+        let kept = original_versions::original_versions(&ours, letter).unwrap();
+        let restored = bring_back(&ours).unwrap();
+
+        assert!(
+            refused.message.contains("тестовом режиме"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(
+            fs::read_to_string(other.join(letter)).unwrap(),
+            "# Письмо\n"
+        );
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(serde_json::to_value(&restored).unwrap()["state"], "saved");
+        assert_eq!(fs::read(ours.join(letter)).unwrap(), given);
+        assert!(ours.join(versions).exists());
+        state.reset_test_project().unwrap();
+        assert_eq!(fs::read(ours.join(letter)).unwrap(), given);
+        assert!(!ours.join(versions).exists());
     }
 
     #[test]

@@ -6,10 +6,13 @@
 //! character offsets match the file byte for byte. A Markdown link keeps only its text in that
 //! rendering, so in a Markdown file the link's address is not compared.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use chrono::DateTime;
 use regex::Regex;
@@ -19,11 +22,12 @@ use crate::analysis::Place;
 use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome,
     SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_markdown, is_pdf,
-    read_document,
+    packaged_files, read_document, read_pdf_once,
 };
 use crate::layers;
 use crate::package::{PackageKind, TECH_DOCS_PACKAGE_NAME};
 use crate::pdf::Page;
+use crate::secrets::{Redacted, redact_keeping_lines};
 use crate::sync::{SyncError, project_key};
 
 /// A quote longer than this is anchored by its start and end, so an edit in its middle still
@@ -106,9 +110,63 @@ pub(crate) struct Catalog<'a> {
     root: &'a Path,
     files: Vec<CatalogFile>,
     pdf_pages: BTreeMap<String, Vec<Page>>,
+    typed: Option<Typed<'a>>,
 }
 
+/// The text of a file as it is typed in the window, read instead of what lies on disk.
+struct Typed<'a> {
+    path: &'a str,
+    text: &'a str,
+    redacted: OnceCell<Rc<Redacted>>,
+}
+
+/// The package named for the files of `Catalog::listed`: which one sends a file is told only by
+/// composing them.
+const NOT_COMPOSED: &str = "";
+
 impl<'a> Catalog<'a> {
+    /// The project's files by their places and marks alone. Composing reads every one of them, too
+    /// long to wait for while a text is typed; here a file is read only when it is looked into, and
+    /// of the PDFs `pdfs` alone.
+    pub(crate) fn listed(root: &'a Path, pdfs: &[&str]) -> Result<Self, SyncError> {
+        project_key(root)?;
+        let files = packaged_files(root)
+            .into_iter()
+            .map(|path| CatalogFile {
+                package: NOT_COMPOSED.to_string(),
+                path,
+            })
+            .collect();
+        let deadline = Instant::now() + DEFAULT_MAX_PDF_READING;
+        let pdf_pages = pdfs
+            .iter()
+            .filter_map(|pdf| Some((pdf.to_string(), read_pdf_once(root, pdf, deadline).ok()?)))
+            .collect();
+        Ok(Self {
+            root,
+            files,
+            pdf_pages,
+            typed: None,
+        })
+    }
+
+    pub(crate) fn with_typed(self, path: &'a str, text: &'a str) -> Self {
+        let redacted = OnceCell::new();
+        Self {
+            typed: Some(Typed {
+                path,
+                text,
+                redacted,
+            }),
+            ..self
+        }
+    }
+
+    /// Whether the window opens the file at `path`, once it can be read.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.file(path).is_ok()
+    }
+
     pub(crate) fn load(root: &'a Path) -> Result<Self, SyncError> {
         project_key(root)?;
         let no_commit = |_: &[String]| String::new();
@@ -141,6 +199,7 @@ impl<'a> Catalog<'a> {
             root,
             files,
             pdf_pages,
+            typed: None,
         })
     }
 
@@ -193,20 +252,14 @@ impl<'a> Catalog<'a> {
         let mut pieces = self.read(file)?;
         pieces.sort_by_key(|piece| piece.page != place.page);
         for piece in pieces {
-            let spans = occurrences(&piece.text, piece.markdown, &place.cited_text);
+            let spans = occurrences(piece.searched(), piece.markdown, &place.cited_text);
             let nearest = spans.into_iter().min_by_key(|&(start, end)| {
-                line_span(&piece.text, start, end)
+                line_span(piece.searched(), start, end)
                     .0
                     .abs_diff(place.line_from)
             });
             if let Some((start, end)) = nearest {
-                return Ok(Some(Found {
-                    path: file.path.clone(),
-                    page: piece.page,
-                    file_text: piece.text,
-                    start,
-                    end,
-                }));
+                return Ok(Some(piece.found(&file.path, start..end)));
             }
         }
         self.find_in_file(package, &place.path, &place.cited_text)
@@ -214,7 +267,14 @@ impl<'a> Catalog<'a> {
 
     /// The file at `path` as the window shows it, whole or its PDF page `page` alone.
     pub(crate) fn shown(&self, path: &str, page: Option<u32>) -> Result<Shown, SyncError> {
-        let mut pieces = self.read(&self.file(path)?)?;
+        let file = self.file(path)?;
+        if let Some(typed) = self.typed.as_ref().filter(|typed| typed.path == path) {
+            return Ok(Shown {
+                pieces: vec![(None, 0..typed.text.len())],
+                text: typed.text.to_string(),
+            });
+        }
+        let mut pieces = self.read(&file)?;
         if page.is_none() {
             return Ok(joined(pieces));
         }
@@ -291,14 +351,8 @@ impl<'a> Catalog<'a> {
                 if part.page.is_some_and(|page| piece.page != Some(page)) {
                     continue;
                 }
-                if let Some((start, end)) = locate(&piece.text, piece.markdown, part.text) {
-                    return Ok(Some(Found {
-                        path: file.path.clone(),
-                        page: piece.page,
-                        file_text: piece.text,
-                        start,
-                        end,
-                    }));
+                if let Some((start, end)) = locate(piece.searched(), piece.markdown, part.text) {
+                    return Ok(Some(piece.found(&file.path, start..end)));
                 }
             }
         }
@@ -322,14 +376,26 @@ impl<'a> Catalog<'a> {
                     page: Some(page.number),
                     text: page.text.clone(),
                     markdown: false,
+                    redacted: None,
                 })
                 .collect());
         }
-        let text = read_document(self.root, &file.path).map_err(|_| not_in_notebook())?;
+        let (text, redacted) = match &self.typed {
+            Some(typed) if typed.path == file.path => {
+                let redact = || Rc::new(redact_keeping_lines(typed.text));
+                let redacted = typed.redacted.get_or_init(redact);
+                (typed.text.to_string(), Some(Rc::clone(redacted)))
+            }
+            _ => {
+                let read = read_document(self.root, &file.path);
+                (read.map_err(|_| not_in_notebook())?, None)
+            }
+        };
         Ok(vec![Piece {
             page: None,
             text,
             markdown: is_markdown(&file.path),
+            redacted,
         }])
     }
 }
@@ -352,11 +418,37 @@ impl Shown {
     }
 }
 
-/// Text searched for a citation as one unit: a whole text file, or one page of a PDF.
+/// Text searched for a citation as one unit: a whole text file, or one page of a PDF. A text typed
+/// in the window is shown with its secrets and searched without them, as the notebook quotes it.
 struct Piece {
     page: Option<u32>,
     text: String,
     markdown: bool,
+    redacted: Option<Rc<Redacted>>,
+}
+
+impl Piece {
+    fn searched(&self) -> &str {
+        match &self.redacted {
+            Some(redacted) => &redacted.text,
+            None => &self.text,
+        }
+    }
+
+    /// The fragment at `range` of the searched text, placed in the text as shown.
+    fn found(self, path: &str, range: Range<usize>) -> Found {
+        let Range { start, end } = match &self.redacted {
+            Some(redacted) => redacted.origin_of(range),
+            None => range,
+        };
+        Found {
+            path: path.to_string(),
+            page: self.page,
+            file_text: self.text,
+            start,
+            end,
+        }
+    }
 }
 
 /// An inline link or image of a Markdown text on one line: a badge, `[![caption](image)](address)`,

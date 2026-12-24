@@ -2,6 +2,8 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Instant;
 
 use common::write;
 use livingdocs_core::discussion::DiffKind;
@@ -155,25 +157,15 @@ fn a_crlf_file_with_a_byte_order_mark_keeps_both_after_a_save() {
 #[test]
 fn a_save_outside_the_documentation_is_refused_and_writes_nothing() {
     let (_dir, root) = project();
-    write(&root, "docs/client/originals/brief.md", "# Бриф\n");
     write(&root, "docs/notes.txt", "заметки\n");
-    let base = hash_of("# Бриф\n".as_bytes());
+    let base = hash_of("заметки\n".as_bytes());
 
-    for path in [
-        "../outside.md",
-        "docs/client/originals/brief.md",
-        "docs/notes.txt",
-        "src/app.md",
-    ] {
+    for path in ["../outside.md", "docs/notes.txt", "src/app.md"] {
         assert!(
             save_document(&root, path, "# Чужое\n", &base).is_err(),
             "{path} was not refused"
         );
     }
-    assert_eq!(
-        fs::read_to_string(root.join("docs/client/originals/brief.md")).unwrap(),
-        "# Бриф\n"
-    );
     assert_eq!(
         fs::read_to_string(root.join("docs/notes.txt")).unwrap(),
         "заметки\n"
@@ -241,4 +233,303 @@ fn a_linked_document_is_refused_and_its_target_left_alone() {
     assert!(read_source(&root, "docs/linked.md").is_err());
     assert!(save_document(&root, "docs/linked.md", "# Подмена\n", &base).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "# Чужой файл\n");
+}
+
+const CODE: &str = "src/discount.ts";
+
+#[test]
+fn a_code_file_is_read_compared_and_saved_with_its_line_ends_and_byte_order_mark() {
+    let (_dir, root) = project();
+    let before = "\u{feff}// Discount.\r\nconst DISCOUNT = 0.15;\r\n";
+    write_bytes(&root, CODE, before.as_bytes());
+
+    let source = read_source(&root, CODE).unwrap();
+    assert_eq!(source.path, CODE);
+    assert_eq!(source.text, "// Discount.\nconst DISCOUNT = 0.15;\n");
+    assert_eq!(source.sha256, hash_of(before.as_bytes()));
+
+    let edited = "// Discount.\nconst DISCOUNT = 0.10;\n";
+    let changed: Vec<Vec<String>> = document_changes(&root, CODE, edited)
+        .unwrap()
+        .into_iter()
+        .filter(|block| block.kind != DiffKind::Unchanged)
+        .map(|block| block.lines)
+        .collect();
+    assert_eq!(
+        changed,
+        [["const DISCOUNT = 0.15;"], ["const DISCOUNT = 0.10;"]]
+    );
+
+    let outcome = save_document(&root, CODE, edited, &source.sha256).unwrap();
+
+    let written = fs::read(root.join(CODE)).unwrap();
+    assert_eq!(
+        written,
+        "\u{feff}// Discount.\r\nconst DISCOUNT = 0.10;\r\n".as_bytes()
+    );
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap(),
+        serde_json::json!({ "state": "saved", "sha256": hash_of(&written) })
+    );
+}
+
+#[test]
+fn a_file_packaged_from_outside_the_documentation_folders_is_edited_too() {
+    let (_dir, root) = project();
+    let journal = "docs/journal/2026-12-24/session.md";
+    for path in ["README.md", journal, "package.json"] {
+        write(&root, path, "{}\n");
+        let base = read_source(&root, path).unwrap().sha256;
+
+        save_document(&root, path, "{ }\n", &base).unwrap();
+
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "{ }\n");
+    }
+}
+
+#[test]
+fn a_code_file_changed_or_deleted_since_it_was_read_is_left_as_it_is() {
+    let (_dir, root) = project();
+    write(&root, CODE, "const DISCOUNT = 0.15;\n");
+    let base = read_source(&root, CODE).unwrap().sha256;
+
+    write(&root, CODE, "const DISCOUNT = 0.2;\n");
+    let changed = save_document(&root, CODE, "const DISCOUNT = 0.1;\n", &base).unwrap();
+    assert_eq!(
+        serde_json::to_value(&changed).unwrap(),
+        serde_json::json!({ "state": "changed", "sha256": hash_of(b"const DISCOUNT = 0.2;\n") })
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(CODE)).unwrap(),
+        "const DISCOUNT = 0.2;\n"
+    );
+
+    fs::remove_file(root.join(CODE)).unwrap();
+    let missing = save_document(&root, CODE, "const DISCOUNT = 0.1;\n", &base).unwrap();
+    assert_eq!(
+        serde_json::to_value(&missing).unwrap(),
+        serde_json::json!({ "state": "missing" })
+    );
+    assert!(!root.join(CODE).exists());
+}
+
+#[test]
+fn what_is_not_edited_by_hand_is_refused_with_its_reason_and_left_alone() {
+    let (_dir, root) = project();
+    write(&root, CODE, "const DISCOUNT = 0.15;\n");
+    write(&root, "docs/client/originals/brief.md", "# Бриф\n");
+    let text = "# Текст\n";
+    let base = hash_of(text.as_bytes());
+    for (path, reason) in [
+        ("docs/client/Originals/letter.md", "«Файлов проекта»"),
+        ("docs/client/originals/letter.txt", "«Файлов проекта»"),
+        ("docs/client/brief.pdf", "PDF"),
+        ("docs/mismatches/2026-12-12-1200.md", "«Файлов проекта»"),
+        ("docs/summaries/2026-12-12-1200.md", "«Файлов проекта»"),
+        ("docs/notes.txt", "«Файлов проекта»"),
+        ("package-lock.json", "«Файлов проекта»"),
+        ("node_modules/a/index.js", "«Файлов проекта»"),
+        (".livingdocs.json", "точка в начале"),
+        ("../outside.ts", "нужен путь от корня проекта"),
+    ] {
+        write(&root, path, text);
+
+        let read = read_source(&root, path).unwrap_err().to_string();
+        let saved = save_document(&root, path, "# Подмена\n", &base).unwrap_err();
+
+        assert!(read.contains(reason), "{path}: {read}");
+        assert_eq!(saved.to_string(), read);
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_linked_code_file_is_refused_and_its_target_left_alone() {
+    let (dir, root) = project();
+    let outside = dir.path().join("outside.ts");
+    fs::write(&outside, "const OUTSIDE = 1;\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    if let Err(error) = link(&outside, &root.join("src/linked.ts")) {
+        eprintln!("SKIPPED a_linked_code_file_is_refused_and_its_target_left_alone: {error}");
+        return;
+    }
+    let base = hash_of(b"const OUTSIDE = 1;\n");
+
+    let refused = read_source(&root, "src/linked.ts").unwrap_err().to_string();
+
+    assert!(refused.contains("ссылка"), "{refused}");
+    assert!(save_document(&root, "src/linked.ts", "const OUTSIDE = 2;\n", &base).is_err());
+    assert_eq!(
+        fs::read_to_string(&outside).unwrap(),
+        "const OUTSIDE = 1;\n"
+    );
+}
+
+#[test]
+fn of_a_project_with_marked_layers_every_file_of_a_layer_is_edited_wherever_it_lies() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        ".livingdocs.json",
+        r#"{ "layers": { "claude_code": { "client": ["letters/2026/call.md"], "none": ["LICENSE.md"] } } }"#,
+    );
+    for path in ["letters/2026/call.md", "LICENSE.md", "notes/new.md"] {
+        write(&root, path, "# Созвон\n");
+    }
+
+    assert!(read_source(&root, "letters/2026/call.md").is_ok());
+    assert!(read_source(&root, "notes/new.md").is_ok());
+    let refused = read_source(&root, "LICENSE.md").unwrap_err().to_string();
+    assert!(refused.contains("«Файлов проекта»"), "{refused}");
+}
+
+#[test]
+fn a_save_that_changes_a_word_leaves_every_other_line_its_own_line_end() {
+    let (_dir, root) = project();
+    let line = |number: usize, end: &str| format!("const LINE_{number} = {number};{end}");
+    let crlf: String = (1..=60).map(|number| line(number, "\r\n")).collect();
+    let lf: String = (61..=99).map(|number| line(number, "\n")).collect();
+    let before = format!("{crlf}{lf}const LAST = 0;");
+    for (word, new) in [
+        ("LINE_10 ", "TENTH "),
+        ("LINE_70 ", "SEVENTIETH "),
+        ("LAST ", "END "),
+    ] {
+        write_bytes(&root, CODE, before.as_bytes());
+        let source = read_source(&root, CODE).unwrap();
+        let edited = source.text.replace(word, new);
+        assert_ne!(edited, source.text);
+
+        save_document(&root, CODE, &edited, &source.sha256).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join(CODE)).unwrap(),
+            before.replace(word, new)
+        );
+    }
+}
+
+#[test]
+fn a_new_line_ends_as_the_line_beside_it() {
+    let (_dir, root) = project();
+    for (before, edited, after) in [
+        (
+            "a\r\nb\r\nc\nd\ne\n",
+            "a\nb\nnew\nc\nd\ne\n",
+            "a\r\nb\r\nnew\r\nc\nd\ne\n",
+        ),
+        (
+            "a\r\nb\r\nc\nd\ne\n",
+            "a\nb\nc\nnew\nd\ne\n",
+            "a\r\nb\r\nc\nnew\nd\ne\n",
+        ),
+        (
+            "a\r\nb\nc\nd\n",
+            "new\na\nb\nc\nd\n",
+            "new\r\na\r\nb\nc\nd\n",
+        ),
+        ("a\r\nb\r\nc", "a\nb\nc\nnew\n", "a\r\nb\r\nc\r\nnew\r\n"),
+        ("a\r\nb\r\nc\n", "a\nb\nc", "a\r\nb\r\nc"),
+        ("a\r\nb\r\nc\n", "x\ny\n", "x\r\ny\r\n"),
+        ("", "a\nb\n", "a\nb\n"),
+    ] {
+        write(&root, CODE, before);
+        let base = hash_of(before.as_bytes());
+
+        save_document(&root, CODE, edited, &base).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join(CODE)).unwrap(),
+            after,
+            "{before:?} edited to {edited:?}"
+        );
+    }
+}
+
+/// Listing the project tells whether a file may be edited; what is written over has to be read
+/// after that, or a change made meanwhile is lost without a word.
+#[test]
+fn a_file_changed_while_the_project_is_listed_is_not_overwritten() {
+    let (_dir, root) = project();
+    for number in 0..1_500 {
+        write(
+            &root,
+            &format!("src/part{}/file{number}.ts", number % 30),
+            "",
+        );
+    }
+    let given = "const DISCOUNT = 0.15;\n";
+    write(&root, CODE, given);
+    let base = hash_of(given.as_bytes());
+    let started = Instant::now();
+    read_source(&root, CODE).unwrap();
+    let listing = started.elapsed();
+
+    let target = root.join(CODE);
+    let other = thread::spawn(move || {
+        thread::sleep(listing / 4);
+        fs::write(target, "const DISCOUNT = 0.2;\n").unwrap();
+    });
+    let outcome = save_document(&root, CODE, "const DISCOUNT = 0.1;\n", &base).unwrap();
+    other.join().unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join(CODE)).unwrap(),
+        "const DISCOUNT = 0.2;\n",
+        "listing took {listing:?}, the save ended as {outcome:?}"
+    );
+}
+
+#[test]
+fn a_file_deleted_outside_is_told_as_not_found_wherever_it_lay() {
+    let (_dir, root) = project();
+    for path in ["README.md", "CONTEXT.md"] {
+        write(&root, path, "# Обзор\n");
+        let base = read_source(&root, path).unwrap().sha256;
+        fs::remove_file(root.join(path)).unwrap();
+
+        let outcome = save_document(&root, path, "# Другой\n", &base).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({ "state": "missing" })
+        );
+    }
+    let journal = "docs/journal/2026-12-24/session.md";
+    write(&root, journal, "# Сессия\n");
+    let base = read_source(&root, journal).unwrap().sha256;
+    fs::remove_file(root.join(journal)).unwrap();
+
+    let refused = save_document(&root, journal, "# Другая\n", &base).unwrap_err();
+
+    assert_eq!(refused.to_string(), format!("{journal}: файл не найден"));
+}
+
+/// Windows finds a folder by its short name too, unless the volume keeps none; the versions of an
+/// original are kept by the one name the project lists it by.
+#[cfg(windows)]
+#[test]
+fn the_originals_are_not_edited_by_their_short_name() {
+    let (_dir, root) = project();
+    write(&root, "docs/client/originals/letter.md", "# Письмо\n");
+    write(&root, "docs/client/originals/2026/letter.md", "# Письмо\n");
+    if !root.join("docs/client/ORIGIN~1").exists() {
+        eprintln!(
+            "SKIPPED the_originals_are_not_edited_by_their_short_name: no short names on this volume"
+        );
+        return;
+    }
+    let base = hash_of("# Письмо\n".as_bytes());
+    for path in [
+        "docs/client/ORIGIN~1/letter.md",
+        "docs/client/ORIGIN~1/2026/letter.md",
+    ] {
+        let refused = save_document(&root, path, "# Подмена\n", &base).unwrap_err();
+
+        assert!(
+            refused.to_string().contains("«Файлов проекта»"),
+            "{refused}"
+        );
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "# Письмо\n");
+    }
 }

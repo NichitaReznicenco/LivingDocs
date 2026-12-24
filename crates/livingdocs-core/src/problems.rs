@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Item, Layer, MismatchKind, MismatchReport, PairState, Place};
 use crate::citing::without_footnotes;
-use crate::composer::{is_markdown, read_source, stays_inside};
+use crate::composer::{is_markdown, is_pdf, read_source, stays_inside};
 use crate::document::{Catalog, Found, Shown};
 use crate::draft_path::plain_relative;
 use crate::report_files::latest_report;
@@ -103,19 +103,31 @@ pub struct FileLink {
 }
 
 /// The problems of the file at `path`, whole or its PDF page `page` alone, as the window shows it,
-/// from top to bottom, those without a spot last. A report that cannot be read is noted, and the
-/// other problems are still found.
+/// from top to bottom, those without a spot last; with `typed`, of the text file as it is typed in
+/// the window, whatever lies on disk. A report that cannot be read is noted, and the other problems
+/// are still found.
 pub fn file_problems(
     root: &Path,
     path: &str,
     page: Option<u32>,
+    typed: Option<&str>,
     links: &[FileLink],
 ) -> Result<FileProblems, SyncError> {
-    let catalog = Catalog::load(root)?;
+    let latest = latest_report(root);
+    let catalog = match typed {
+        None => Catalog::load(root)?,
+        Some(text) => {
+            let pdfs = match &latest {
+                Ok(Some(saved)) => pdfs_against(&saved.report, path),
+                _ => Vec::new(),
+            };
+            Catalog::listed(root, &pdfs)?.with_typed(path, text)
+        }
+    };
     let shown = catalog.shown(path, page)?;
     let mut problems = Vec::new();
     let mut notes = Vec::new();
-    match latest_report(root) {
+    match latest {
         Ok(Some(saved)) => problems.extend(mismatches(&catalog, &shown, path, page, &saved.report)),
         Ok(None) => {}
         Err(error) => notes.push(Note::ReportUnreadable {
@@ -125,7 +137,7 @@ pub fn file_problems(
     if is_markdown(path) {
         problems.extend(dead_links(root, path, &shown.text, links));
     } else {
-        problems.extend(syntax_errors(root, path, &shown.text, &mut notes));
+        problems.extend(syntax_errors(root, path, typed, &shown.text, &mut notes));
     }
     problems.sort_by_key(|problem| {
         let spot = problem.spots.first();
@@ -136,6 +148,27 @@ pub fn file_problems(
         problems,
         notes,
     })
+}
+
+/// The mismatches of the report, pair by pair.
+fn items(report: &MismatchReport) -> impl Iterator<Item = &Item> {
+    report.pairs.iter().flat_map(|pair| match &pair.state {
+        PairState::Checked { items } => items.as_slice(),
+        _ => &[],
+    })
+}
+
+/// The PDFs the mismatches of the file at `path` have a side in, each once.
+fn pdfs_against<'r>(report: &'r MismatchReport, path: &str) -> Vec<&'r str> {
+    let mut pdfs: Vec<&str> = items(report)
+        .filter(|item| item.places.iter().any(|place| place.path == path))
+        .flat_map(|item| &item.places)
+        .map(|place| place.path.as_str())
+        .filter(|place| is_pdf(place))
+        .collect();
+    pdfs.sort_unstable();
+    pdfs.dedup();
+    pdfs
 }
 
 /// One problem for each mismatch of the report with places in the file at `path`, holding them all,
@@ -149,22 +182,17 @@ fn mismatches(
     report: &MismatchReport,
 ) -> Vec<Problem> {
     let mut problems = Vec::new();
-    for pair in &report.pairs {
-        let PairState::Checked { items } = &pair.state else {
-            continue;
-        };
-        for item in items {
-            let mut spots = Vec::new();
-            for place in item.places.iter().filter(|place| place.path == path) {
-                match catalog.place_now(place) {
-                    Some(found) => spots.extend(spot_in(shown, &found)),
-                    None if page.is_none() || place.page == page => problems.push(changed(place)),
-                    None => {}
-                }
+    for item in items(report) {
+        let mut spots = Vec::new();
+        for place in item.places.iter().filter(|place| place.path == path) {
+            match catalog.place_now(place) {
+                Some(found) => spots.extend(spot_in(shown, &found)),
+                None if page.is_none() || place.page == page => problems.push(changed(place)),
+                None => {}
             }
-            if !spots.is_empty() {
-                problems.push(mismatch(catalog, path, item, spots));
-            }
+        }
+        if !spots.is_empty() {
+            problems.push(mismatch(catalog, path, item, spots));
         }
     }
     problems
@@ -238,9 +266,16 @@ fn side(catalog: &Catalog, place: &Place) -> Side {
     }
 }
 
-/// The syntax errors of the code file at `path`, checked as it lies and placed in `shown`, its text
-/// with secrets cut out: an error on a line cut out is dropped, since that line is not shown.
-fn syntax_errors(root: &Path, path: &str, shown: &str, notes: &mut Vec<Note>) -> Vec<Problem> {
+/// The syntax errors of the code file at `path`, placed in `shown`: of the text typed in the window,
+/// or of the file as it lies, shown with secrets cut out. An error on a line cut out is dropped,
+/// since that line is not shown.
+fn syntax_errors(
+    root: &Path,
+    path: &str,
+    typed: Option<&str>,
+    shown: &str,
+    notes: &mut Vec<Note>,
+) -> Vec<Problem> {
     if !syntax::is_checked(path) {
         return Vec::new();
     }
@@ -250,6 +285,12 @@ fn syntax_errors(root: &Path, path: &str, shown: &str, notes: &mut Vec<Note>) ->
     }
     if syntax::is_script_only(path) {
         notes.push(Note::ScriptOnly);
+    }
+    if let Some(text) = typed {
+        return syntax::errors_of(path, text)
+            .into_iter()
+            .map(|error| syntax_error(shown, error.range.clone(), error))
+            .collect();
     }
     let Ok(source) = read_source(root, path) else {
         return Vec::new();

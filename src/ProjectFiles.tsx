@@ -11,7 +11,7 @@ import {
   projectFiles,
   projectLayers,
 } from "./api";
-import { DocumentModal, Opened } from "./DocumentModal";
+import { useFileWindow } from "./fileWindow";
 
 /** Typing a path fires a change per keystroke; each lookup reads every document of the project. */
 const TYPING_PAUSE_MS = 250;
@@ -344,12 +344,11 @@ export function ProjectFiles({
 }) {
   const requestedRoot = root.trim();
   const [listing, setListing] = useState<Listing | null>(null);
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const { open: openWindow, fileWindow } = useFileWindow();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [hiddenLayers, setHiddenLayers] = useState<Set<PackageKind>>(new Set());
   const [highlight, setHighlight] = useStoredHighlight();
-  const lastOpen = useRef(0);
   const tree = useRef<HTMLDivElement>(null);
   const shownFocus = useRef<FocusRequest | null>(null);
   const outsideTree = useRef<HTMLDivElement>(null);
@@ -381,21 +380,8 @@ export function ProjectFiles({
     };
   }, [requestedRoot, provider, refresh]);
 
-  async function open(path: string) {
-    const id = ++lastOpen.current;
-    setOpened({ state: "loading", title: path, cited: null });
-    try {
-      const view = await openFile(requestedRoot, path);
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited: null, root: requestedRoot });
-    } catch (failure) {
-      if (id === lastOpen.current) setOpened({ state: "failed", title: path, message: errorMessage(failure) });
-    }
-  }
-
-  function close() {
-    lastOpen.current++;
-    setOpened(null);
-  }
+  const open = (path: string) =>
+    openWindow({ title: path, cited: null, root: requestedRoot, read: () => openFile(requestedRoot, path) });
 
   const answer =
     listing !== null && listing.root === requestedRoot && listing.provider === provider ? listing.answer : null;
@@ -581,7 +567,7 @@ export function ProjectFiles({
           ))}
         </ul>
       )}
-      {opened && <DocumentModal opened={opened} onClose={close} />}
+      {fileWindow}
     </section>
   );
 }
