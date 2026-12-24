@@ -20,7 +20,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-CI (`.github/workflows/ci.yml`) на каждый push в `main` и каждый PR гоняет то же самое на `windows-latest`: задача Rust (fmt, clippy, test) и задача UI (tsc, vitest).
+CI (`.github/workflows/ci.yml`) гоняет то же самое только на PR в `main`, то есть перед выпуском, на `windows-latest`: задача Rust (fmt, clippy, test) и задача UI (tsc, vitest). На PR в `develop` тесты в CI не идут: прогони их локально. Номера тикетов и ADR (`docs.yml`) проверяются на каждом PR и после слияния в обе ветки.
 
 ### Где какие тесты
 

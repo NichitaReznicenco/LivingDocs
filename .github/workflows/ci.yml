@@ -1,10 +1,10 @@
-# Same checks as a local run on every push to main and every pull request; no release build.
+# Same checks as a local run, only on pull requests into main, that is before a release; no release build.
+# Pull requests into develop rely on the local run, so never make these jobs required there.
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read

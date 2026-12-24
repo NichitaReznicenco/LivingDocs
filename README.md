@@ -1,6 +1,6 @@
 # LivingDocs
 
-[![CI](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml)
+[![CI](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml)
 
 **A Windows desktop app that keeps client requirements, technical documentation and code in agreement.**
 
