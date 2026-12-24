@@ -156,7 +156,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const [next, setNext] = useState<{ then: () => void } | null>(null);
   const asking = next !== null && view !== null;
   const { open } = problems;
-  const leave: Leaving = (then) => (edit.dirty ? setNext({ then }) : then());
+  const leave: Leaving = (then) => (edit.unsaved() ? setNext({ then }) : then());
   const leaveNow = useRef(leave);
   leaveNow.current = leave;
   useImperativeHandle(leaving, () => (then) => leaveNow.current(then), []);

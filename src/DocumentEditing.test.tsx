@@ -315,6 +315,29 @@ describe("DocumentModal — closing with edits not saved", () => {
     expect(textIn(dialog)).toContain("0.10");
   });
 
+  it("saves the very last key, though the window has not drawn it yet", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.1");
+
+    editorIn(dialog).dispatch({ changes: { from: 0, insert: "/" } });
+    ctrlS();
+
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0].text).toBe("/// Discount.\n\nconst REGULAR_AFTER = 3;\nconst DISCOUNT = 0.1;\nf(1);\n");
+  });
+
+  it("asks about the very first key, though the window has not drawn it yet", async () => {
+    const { dialog, onClose } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+
+    editorIn(dialog).dispatch({ changes: { from: 0, insert: "/" } });
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(question()).not.toBeNull();
+  });
+
   it("leaves Ctrl+S alone while it asks: the answer decides", async () => {
     const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT));
     await editing(dialog);

@@ -69,6 +69,12 @@ export function useFileEdit(
   const read: Read = view !== null && kept.of === view ? kept.read : { state: "reading" };
   const source = read.state === "open" ? read.source : null;
   const dirty = source !== null && draft.text !== source.text;
+  /**
+   * The text of the last key: React draws it a moment later, as it takes no event of the editor's shadow root for one that
+   * cannot wait, and Ctrl+S or Esc may come sooner.
+   */
+  const typed = useRef("");
+  const unsaved = () => source !== null && typed.current !== source.text;
 
   const dirtyNow = useRef(dirty);
   dirtyNow.current = dirty;
@@ -88,6 +94,7 @@ export function useFileEdit(
       .then((source) => {
         if (!live) return;
         tell({ state: "open", source, reads: rereads });
+        typed.current = source.text;
         setDraft({ text: source.text, quote: quoteIn(source.text, view) });
         const shown = withLf(view.before + (view.marked ?? "") + view.after);
         setReadable((before) => (askedAgain ? { ...before, of: null } : { of: shown === source.text ? shown : null, text: shown }));
@@ -129,10 +136,10 @@ export function useFileEdit(
 
   /** Writes the text while the file still hashes to `base`; true once it is on disk. What is typed meanwhile stays. */
   async function save(base = source?.sha256): Promise<boolean> {
-    if (!dirty) return true;
+    if (!unsaved()) return true;
     wanted.current = saving;
     if (saving || held || root === null || view === null || base === undefined) return false;
-    const sent = draft.text;
+    const sent = typed.current;
     setSaving(true);
     setNotice(null);
     try {
@@ -168,10 +175,12 @@ export function useFileEdit(
     readable: readable.text,
     readableQuote: view === null || readable.text === draft.text ? draft.quote : quoteIn(readable.text, view),
     dirty,
+    unsaved,
     saving,
     notice,
     save,
     type: (text: string, shift: Shift) => {
+      typed.current = text;
       setDraft(({ quote }) => ({ text, quote: quote && shifted(quote, shift) }));
       setNotice((now) => (now?.kind === "saved" ? null : now));
     },
