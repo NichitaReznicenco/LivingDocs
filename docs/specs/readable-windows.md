@@ -1,8 +1,7 @@
 # Бриф: Окна, которые легко читать (F-012)
 
-- **Status:** approved
+- **Status:** done — PR #141
 - **Type:** фича
-- **Triage:** ready-for-agent
 - **Client:** F-012 — REQ-055…059, ACC-40…44
 
 # Зачем
