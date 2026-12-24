@@ -371,6 +371,53 @@ fn secrets_are_cut_out_of_the_comparison_line_by_line() {
     assert_eq!((list[0].added, list[0].removed), (1, 0));
 }
 
+/// The body of a key is known for a secret by the line it begins with, so an edit that takes that
+/// line away leaves the body an ordinary text.
+#[test]
+fn a_line_secret_in_either_text_is_cut_out_of_the_comparison() {
+    let cafe = Cafe::new();
+    let begin = format!("-----BEGIN RSA {} KEY-----", "PRIVATE");
+    let end = format!("-----END RSA {} KEY-----", "PRIVATE");
+    common::write(
+        &cafe.root,
+        LETTER,
+        &format!("# Письмо\n{begin}\nMIIEowIBAAKCAQEA\n{end}\nСкидка 10%.\n"),
+    );
+    cafe.save(&format!("# Письмо\nMIIEowIBAAKCAQEA\n{end}\nСкидка 10%.\n"));
+
+    let without_begin = version_changes(&cafe.root, LETTER, "now").unwrap();
+    assert!(!format!("{without_begin:?}").contains("MIIEow"));
+    assert!(format!("{without_begin:?}").contains("Скидка 10%."));
+
+    cafe.restore("as-came");
+    let as_came = version_changes(&cafe.root, LETTER, "now").unwrap();
+    assert!(!format!("{as_came:?}").contains("MIIEow"));
+}
+
+/// A colleague who did not commit the letter as it came leaves only the edits of it: none of them may
+/// be taken for what the client wrote.
+#[test]
+fn versions_without_the_letter_as_it_came_are_told_so_and_still_kept() {
+    let cafe = Cafe::new();
+    cafe.save(TWELVE);
+    fs::remove_file(cafe.root.join(VERSIONS).join("as-came.md")).unwrap();
+    let edit = cafe.kept().remove(0);
+    let name = edit.strip_suffix(".md").unwrap();
+
+    let listed = original_versions(&cafe.root, LETTER).unwrap_err();
+    let compared = version_changes(&cafe.root, LETTER, name).unwrap_err();
+
+    for refused in [listed, compared] {
+        let told = refused.to_string();
+        assert!(told.contains("нет письма, как оно пришло"), "{told}");
+        assert!(told.contains("as-came.md"), "{told}");
+    }
+    assert!(is_saved(&cafe.save(DISCOUNT)));
+    let kept = cafe.kept();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(!kept.contains(&"as-came.md".to_string()), "{kept:?}");
+}
+
 #[test]
 fn a_restored_version_is_a_new_one_and_the_others_stay() {
     let cafe = Cafe::new();

@@ -110,14 +110,18 @@ pub fn version_changes(root: &Path, path: &str, name: &str) -> Result<Vec<DiffBl
         &history.version(path, name)?.text
     };
     let (old_secrets, new_secrets) = (lines_cut_out(&history.came), lines_cut_out(text));
+    let secret = |lines: &[bool], start: usize, at: usize| {
+        let line = lines.get(start - 1 + at);
+        line.copied().unwrap_or(false)
+    };
     let mut blocks = line_diff(&history.came, text);
     for block in &mut blocks {
-        let (secrets, start) = match block.kind {
-            DiffKind::Removed => (&old_secrets, block.old_start),
-            DiffKind::Unchanged | DiffKind::Added => (&new_secrets, block.new_start),
-        };
-        for (line, number) in block.lines.iter_mut().zip(start - 1..) {
-            if secrets.get(number).copied().unwrap_or(false) {
+        for (at, line) in block.lines.iter_mut().enumerate() {
+            /* The same line may be a secret in one text alone: a key is known by how it begins. */
+            let of_old = block.kind != DiffKind::Added && secret(&old_secrets, block.old_start, at);
+            let of_new =
+                block.kind != DiffKind::Removed && secret(&new_secrets, block.new_start, at);
+            if of_old || of_new {
                 *line = REDACTED_LINE.to_string();
             }
         }
@@ -178,10 +182,10 @@ pub(crate) fn keep(
 
 /// An original with everything kept of it.
 struct History {
-    /// The first version, which the others are compared with: the original as it came.
+    /// The original as it came, which the others are compared with.
     came: String,
     now: String,
-    /// From the first to the last; never empty.
+    /// From the first to the last: the original as it came is the first one.
     kept: Vec<Version>,
 }
 
@@ -194,7 +198,8 @@ struct Version {
 }
 
 impl History {
-    /// `None` for a file that is no original, or an original nothing is kept of.
+    /// `None` for a file that is no original, or an original nothing is kept of. Edits without the
+    /// original as it came are refused: the first of them would pass for what the client wrote.
     fn open(root: &Path, path: &str) -> Result<Option<Self>, SyncError> {
         project_key(root)?;
         let (checked, original) = draft_path::check_by_hand(root, path)
@@ -202,12 +207,21 @@ impl History {
         if !original || is_pdf(&checked) {
             return Ok(None);
         }
-        let kept = Folder::of(root, &checked)
+        let folder = Folder::of(root, &checked);
+        let kept = folder
             .versions()
             .map_err(|error| draft_path::refusal(path, &error.to_string()))?;
         let Some(first) = kept.first() else {
             return Ok(None);
         };
+        if first.at.is_some() {
+            let reason = format!(
+                "в папке версий нет письма, как оно пришло ({AS_CAME}.{}) — верните этот файл, \
+                 например из git",
+                folder.extension
+            );
+            return Err(draft_path::refusal(path, &reason));
+        }
         let came = first.text.clone();
         let now = document_file::read(&root.join(&checked), path)?;
         Ok(Some(Self {
