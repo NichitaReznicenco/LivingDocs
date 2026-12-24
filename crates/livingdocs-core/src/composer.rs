@@ -11,7 +11,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
@@ -20,7 +21,7 @@ use crate::code_files::{by_module, code_modules};
 use crate::layers::{self, FilesByLayer};
 use crate::package::{
     CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, HISTORY_NAME, Header, PART_SUFFIX_START, Package,
-    TECH_DOCS_PACKAGE_NAME, content_hash, format_built_at, render,
+    TECH_DOCS_PACKAGE_NAME, content_hash, format_built_at, hex_sha256, render,
 };
 use crate::pdf::{self, MAX_PDF_BYTES, Page, PdfProblem};
 use crate::secrets::redact;
@@ -858,6 +859,32 @@ pub(crate) fn read_pdf(
     relative: &str,
     deadline: Instant,
 ) -> Result<Vec<Page>, PdfProblem> {
+    pdf_pages(&pdf_bytes(root, relative)?, deadline)
+}
+
+/// As `read_pdf`, for a PDF asked for at every pause in the typing: reading one takes a child
+/// process, so its pages are kept until its bytes change.
+pub(crate) fn read_pdf_once(
+    root: &Path,
+    relative: &str,
+    deadline: Instant,
+) -> Result<Vec<Page>, PdfProblem> {
+    static KEPT: Mutex<BTreeMap<PathBuf, (String, Vec<Page>)>> = Mutex::new(BTreeMap::new());
+    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = root.join(relative);
+    let bytes = pdf_bytes(root, relative)?;
+    let hash = hex_sha256(&bytes);
+    if let Some((of, pages)) = kept().get(&path)
+        && *of == hash
+    {
+        return Ok(pages.clone());
+    }
+    let pages = pdf_pages(&bytes, deadline)?;
+    kept().insert(path, (hash, pages.clone()));
+    Ok(pages)
+}
+
+fn pdf_bytes(root: &Path, relative: &str) -> Result<Vec<u8>, PdfProblem> {
     if !stays_inside(root, relative) {
         return Err(PdfProblem::Unreadable);
     }
@@ -875,7 +902,11 @@ pub(crate) fn read_pdf(
     if bytes.len() as u64 > MAX_PDF_BYTES {
         return Err(PdfProblem::TooLarge);
     }
-    Ok(pdf::read(&bytes, deadline)?
+    Ok(bytes)
+}
+
+fn pdf_pages(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, PdfProblem> {
+    Ok(pdf::read(bytes, deadline)?
         .into_iter()
         .map(|page| Page {
             number: page.number,

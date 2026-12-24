@@ -22,7 +22,7 @@ use crate::analysis::Place;
 use crate::composer::{
     BuildContext, DEFAULT_MAX_PACKAGE_BYTES, DEFAULT_MAX_PDF_READING, PackageOutcome,
     SEPARATOR_CLOSE, SEPARATOR_OPEN, SEPARATOR_PAGE, compose_with_pdf_pages, is_markdown, is_pdf,
-    packaged_files, read_document, read_pdf,
+    packaged_files, read_document, read_pdf_once,
 };
 use crate::layers;
 use crate::package::{PackageKind, TECH_DOCS_PACKAGE_NAME};
@@ -140,7 +140,7 @@ impl<'a> Catalog<'a> {
         let deadline = Instant::now() + DEFAULT_MAX_PDF_READING;
         let pdf_pages = pdfs
             .iter()
-            .filter_map(|pdf| Some((pdf.to_string(), read_pdf(root, pdf, deadline).ok()?)))
+            .filter_map(|pdf| Some((pdf.to_string(), read_pdf_once(root, pdf, deadline).ok()?)))
             .collect();
         Ok(Self {
             root,
