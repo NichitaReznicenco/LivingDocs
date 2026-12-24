@@ -341,6 +341,44 @@ describe("«Сверка»", () => {
       expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "own", text: "Скидка 12% с пятого заказа" } }]);
     });
 
+    it("sends one's own answer typed but not confirmed, not the layer picked before it", async () => {
+      const { user, view, send, onSend } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+      await user.click(right(discount, "документация заказчика"));
+
+      await user.click(own(discount));
+      await user.keyboard("Скидка 12%");
+      await user.click(send);
+
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "own", text: "Скидка 12%" } }]);
+    });
+
+    it("brings the earlier choice back when one's own answer is left empty", async () => {
+      const { user, view, send, onSend } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+      await user.click(right(discount, "код"));
+
+      await user.click(own(discount));
+      await user.click(send);
+
+      expect(within(discount).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "layer", layer: "code" } }]);
+    });
+
+    it("leaves a decision sent already as it is when its row is clicked again", async () => {
+      const [first, ...rest] = COMPARISON.mismatches;
+      const { user, view, send } = await openKept({}, { ...COMPARISON, mismatches: [{ ...first, verdict: CLIENT_RIGHT }, ...rest] });
+      const discount = mismatchOf(view, DISCOUNT);
+
+      await user.click(within(discount).getByRole("region", { name: "документация заказчика" }));
+      expect(discount).toHaveTextContent("Решено: верно у заказчика");
+
+      await user.click(own(discount));
+      await user.click(right(discount, "документация заказчика"));
+      expect(discount).toHaveTextContent("Решено: верно у заказчика");
+      expect(send).toBeDisabled();
+    });
+
     it("lets a layer be picked while one's own answer is typed", async () => {
       const { user, view } = await openKept();
       const discount = mismatchOf(view, DISCOUNT);

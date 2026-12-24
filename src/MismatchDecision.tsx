@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
+import { FocusEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { errorMessage } from "./api";
 import type { Decided, Layer, Place, Verdict } from "./api";
@@ -34,8 +34,8 @@ function onEscape(event: KeyboardEvent, fold: () => void) {
 
 /**
  * «Кто прав?» as one list of choices: a row for each layer, then «Свой ответ» for when none is right. The answer is
- * typed in its own row; while it is, the choice stands there and no layer shows as picked, and Esc brings back the one
- * that stood before.
+ * typed in its own row; while it is, the choice stands there and no layer shows as picked. Leaving the field keeps what
+ * is typed, so what the row shows is what is sent; Esc, or a field left empty, brings back the choice that stood before.
  */
 export function VerdictRows<T extends Located>({
   groups,
@@ -55,6 +55,8 @@ export function VerdictRows<T extends Located>({
   const radio = useId();
   const [typed, setTyped] = useState<string | null>(null);
   const ownChoice = useRef<HTMLInputElement>(null);
+  /** The field is being folded by a key or a button, so its loss of focus keeps nothing. */
+  const folding = useRef(false);
   const own = verdict?.by === "own" ? verdict.text : null;
   const layers = layerChoice(verdict, onDecide, held);
   const choice: LayerChoice = {
@@ -62,21 +64,34 @@ export function VerdictRows<T extends Located>({
     picked: typed === null ? layers.picked : null,
     pick: (layer) => {
       setTyped(null);
-      layers.pick(layer);
+      if (layers.picked !== layer) layers.pick(layer);
     },
   };
   const ownPicked = own !== null || typed !== null;
 
   function fold() {
+    folding.current = true;
     setTyped(null);
     ownChoice.current?.focus();
+    folding.current = false;
+  }
+
+  function keepTyped() {
+    const text = typed?.trim() ?? "";
+    if (text !== "" && text !== own) onDecide({ by: "own", text });
   }
 
   function keep(event: FormEvent) {
     event.preventDefault();
-    if (typed === null || typed.trim() === "") return;
-    onDecide({ by: "own", text: typed.trim() });
+    keepTyped();
     fold();
+  }
+
+  /** The focus went elsewhere in the window, not to «Готово» and not to another program. */
+  function leave(event: FocusEvent<HTMLFormElement>) {
+    if (folding.current || event.currentTarget.contains(event.relatedTarget) || document.activeElement === event.target) return;
+    keepTyped();
+    setTyped(null);
   }
 
   return (
@@ -105,7 +120,7 @@ export function VerdictRows<T extends Located>({
               {own ?? "Никто не прав: напишу, как должно быть"}
             </button>
           ) : (
-            <form className="verdict-own-form" onSubmit={keep} onKeyDown={(event) => onEscape(event, fold)}>
+            <form className="verdict-own-form" onSubmit={keep} onBlur={leave} onKeyDown={(event) => onEscape(event, fold)}>
               <input autoFocus aria-label="Как должно быть?" placeholder="Как должно быть?" value={typed} onChange={(event) => setTyped(event.currentTarget.value)} />
               <button type="submit" className="button-primary" disabled={held || typed.trim() === ""}>
                 Готово

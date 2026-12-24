@@ -25,10 +25,10 @@ export function parseMarkdown(text: string): Root {
 /** A heading of the file as an outline lists it: its Markdown level, its visible text, its 0-based line. */
 export type Heading = { level: number; text: string; line: number };
 
-/** The visible text of a node, its markup dropped. */
-function plainText(node: Nodes): string {
-  if ("value" in node && typeof node.value === "string" && node.type !== "html") return node.value;
-  return "children" in node ? (node.children as Nodes[]).map(plainText).join("") : "";
+/** The visible text of a node, its markup dropped; with `tags` an HTML tag stays as it was written. */
+function plainText(node: Nodes, tags = false): string {
+  if ("value" in node && typeof node.value === "string" && (tags || node.type !== "html")) return node.value;
+  return "children" in node ? (node.children as Nodes[]).map((child) => plainText(child, tags)).join("") : "";
 }
 
 /**
@@ -43,14 +43,14 @@ function outlined(node: Nodes, text: string): node is HeadingNode {
 
 type HeadingNode = Extract<Nodes, { type: "heading" }>;
 
-/** The words of the text's first paragraph or list item, markup dropped; `all` when the text says nothing else. */
+/** The words of the text's first paragraph or list item, Markdown dropped; `all` when the text says nothing else. */
 export function firstWords(text: string): { words: string; all: boolean } {
   const [first, ...rest] = parseMarkdown(text).children;
   if (first === undefined) return { words: "", all: true };
-  if (first.type !== "list") return { words: plainText(first), all: rest.length === 0 };
+  if (first.type !== "list") return { words: plainText(first, true), all: rest.length === 0 };
   const [item, ...items] = first.children;
   const [paragraph, ...nested] = item.children;
-  return { words: paragraph === undefined ? "" : plainText(paragraph), all: rest.length + items.length + nested.length === 0 };
+  return { words: paragraph === undefined ? "" : plainText(paragraph, true), all: rest.length + items.length + nested.length === 0 };
 }
 
 /** The file's headings in order, those `outlined`. */

@@ -2629,8 +2629,11 @@ describe("ChatPanel mismatches and decisions", () => {
     expect(within(card).getByText("Первым делом запустить «Сверка».")).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /подробнее/ })).not.toBeInTheDocument();
 
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={step("- Заменить <Button> на <Link>.")} />);
+    expect(await within(card).findByText("Заменить <Button> на <Link>.")).toBeInTheDocument();
+
     rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={step("- Согласовать скидку.\n- Добавить оплату картой.")} />);
-    await vi.waitFor(() => expect(within(card).getAllByRole("listitem")).toHaveLength(2));
+    await vi.waitFor(() => expect(within(card).getAllByRole("listitem")).toHaveLength(3));
     expect(within(card).getByText("Согласовать скидку.")).toBeInTheDocument();
     expect(card).not.toHaveTextContent("Добавить оплату картой.");
     expect(within(card).getByRole("button", { name: /подробнее/ })).toBeInTheDocument();
