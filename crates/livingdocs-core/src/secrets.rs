@@ -87,6 +87,20 @@ pub fn redact(text: &str) -> String {
     redact_keeping_lines(text).text
 }
 
+/// Which lines of `text` are cut out as secrets, from the first one on.
+pub(crate) fn lines_cut_out(text: &str) -> Vec<bool> {
+    let kept = redact_keeping_lines(text).kept;
+    let mut at = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let start = at;
+            at += line.len();
+            kept.binary_search_by_key(&start, |(line, _)| line.start)
+                .is_err()
+        })
+        .collect()
+}
+
 pub(crate) fn redact_keeping_lines(text: &str) -> Redacted {
     let mut redacted = String::with_capacity(text.len());
     let mut kept = Vec::new();

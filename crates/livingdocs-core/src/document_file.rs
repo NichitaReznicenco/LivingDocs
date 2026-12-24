@@ -73,6 +73,14 @@ pub(crate) struct DocumentFile {
     pub(crate) byte_order_mark: bool,
 }
 
+impl DocumentFile {
+    /// The text as it lies, its byte order mark included.
+    pub(crate) fn whole(&self) -> String {
+        let mark = if self.byte_order_mark { "\u{FEFF}" } else { "" };
+        format!("{mark}{}", self.text)
+    }
+}
+
 /// `None` when nothing lies at `target`. The path is checked already, so it is no link and no
 /// folder on the way is one; a folder or a file not in UTF-8 is refused.
 pub(crate) fn read(target: &Path, typed: &str) -> Result<Option<DocumentFile>, SyncError> {

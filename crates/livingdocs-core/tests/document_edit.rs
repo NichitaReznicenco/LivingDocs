@@ -157,25 +157,15 @@ fn a_crlf_file_with_a_byte_order_mark_keeps_both_after_a_save() {
 #[test]
 fn a_save_outside_the_documentation_is_refused_and_writes_nothing() {
     let (_dir, root) = project();
-    write(&root, "docs/client/originals/brief.md", "# Бриф\n");
     write(&root, "docs/notes.txt", "заметки\n");
-    let base = hash_of("# Бриф\n".as_bytes());
+    let base = hash_of("заметки\n".as_bytes());
 
-    for path in [
-        "../outside.md",
-        "docs/client/originals/brief.md",
-        "docs/notes.txt",
-        "src/app.md",
-    ] {
+    for path in ["../outside.md", "docs/notes.txt", "src/app.md"] {
         assert!(
             save_document(&root, path, "# Чужое\n", &base).is_err(),
             "{path} was not refused"
         );
     }
-    assert_eq!(
-        fs::read_to_string(root.join("docs/client/originals/brief.md")).unwrap(),
-        "# Бриф\n"
-    );
     assert_eq!(
         fs::read_to_string(root.join("docs/notes.txt")).unwrap(),
         "заметки\n"
@@ -327,11 +317,12 @@ fn a_code_file_changed_or_deleted_since_it_was_read_is_left_as_it_is() {
 fn what_is_not_edited_by_hand_is_refused_with_its_reason_and_left_alone() {
     let (_dir, root) = project();
     write(&root, CODE, "const DISCOUNT = 0.15;\n");
+    write(&root, "docs/client/originals/brief.md", "# Бриф\n");
     let text = "# Текст\n";
     let base = hash_of(text.as_bytes());
     for (path, reason) in [
-        ("docs/client/originals/brief.md", "верси"),
-        ("docs/client/Originals/letter.md", "верси"),
+        ("docs/client/Originals/letter.md", "«Файлов проекта»"),
+        ("docs/client/originals/letter.txt", "«Файлов проекта»"),
         ("docs/client/brief.pdf", "PDF"),
         ("docs/mismatches/2026-12-12-1200.md", "«Файлов проекта»"),
         ("docs/summaries/2026-12-12-1200.md", "«Файлов проекта»"),
@@ -514,16 +505,17 @@ fn a_file_deleted_outside_is_told_as_not_found_wherever_it_lay() {
     assert_eq!(refused.to_string(), format!("{journal}: файл не найден"));
 }
 
-/// Windows finds a folder by its short name too, unless the volume keeps none.
+/// Windows finds a folder by its short name too, unless the volume keeps none; the versions of an
+/// original are kept by the one name the project lists it by.
 #[cfg(windows)]
 #[test]
-fn the_originals_called_by_their_short_name_are_still_not_edited() {
+fn the_originals_are_not_edited_by_their_short_name() {
     let (_dir, root) = project();
     write(&root, "docs/client/originals/letter.md", "# Письмо\n");
     write(&root, "docs/client/originals/2026/letter.md", "# Письмо\n");
     if !root.join("docs/client/ORIGIN~1").exists() {
         eprintln!(
-            "SKIPPED the_originals_called_by_their_short_name: no short names on this volume"
+            "SKIPPED the_originals_are_not_edited_by_their_short_name: no short names on this volume"
         );
         return;
     }
@@ -534,7 +526,10 @@ fn the_originals_called_by_their_short_name_are_still_not_edited() {
     ] {
         let refused = save_document(&root, path, "# Подмена\n", &base).unwrap_err();
 
-        assert!(refused.to_string().contains("верси"), "{refused}");
+        assert!(
+            refused.to_string().contains("«Файлов проекта»"),
+            "{refused}"
+        );
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "# Письмо\n");
     }
 }

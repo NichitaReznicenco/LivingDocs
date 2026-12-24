@@ -33,6 +33,7 @@ mod mirror;
 pub mod mismatches;
 pub mod notebook_login;
 pub mod notebooklm_provider;
+pub mod original_versions;
 pub mod package;
 pub mod pdf;
 mod pdf_child;

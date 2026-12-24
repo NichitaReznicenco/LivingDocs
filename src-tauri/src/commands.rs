@@ -39,6 +39,7 @@ use livingdocs_core::notebook_login::{
     RESTORE_LIMIT, Restore, login_runner,
 };
 use livingdocs_core::notebooklm_provider::{NotebookLmProvider, ProcessRunner};
+use livingdocs_core::original_versions::{self, OriginalVersion};
 use livingdocs_core::problems::{self, FileLink, FileProblems};
 use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
@@ -2176,6 +2177,19 @@ impl AppState {
         document_edit::save_document(root, path, text, base).map_err(CommandError::from)
     }
 
+    /// Writes to the project like a save.
+    fn restore_version(
+        &self,
+        root: &Path,
+        path: &str,
+        version: &str,
+        base: &str,
+    ) -> Result<SaveOutcome, CommandError> {
+        let _stay = self.stay()?;
+        self.require_folder_of_mode(root)?;
+        document_edit::restore_version(root, path, version, base).map_err(CommandError::from)
+    }
+
     fn open_citation(
         &self,
         root: &Path,
@@ -3268,6 +3282,51 @@ pub async fn save_document(
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         state.save_document(Path::new(&root), &path, &text, &base)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// The versions kept of the client's original at `path`; none for an original never edited and for
+/// a file that is no original.
+#[tauri::command]
+pub async fn original_versions(
+    root: String,
+    path: String,
+) -> Result<Vec<OriginalVersion>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        original_versions::original_versions(Path::new(&root), &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn version_changes(
+    root: String,
+    path: String,
+    version: String,
+) -> Result<Vec<DiffBlock>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        original_versions::version_changes(Path::new(&root), &path, &version)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn restore_version(
+    root: String,
+    path: String,
+    version: String,
+    base: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<SaveOutcome, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.restore_version(Path::new(&root), &path, &version, &base)
     })
     .await
     .map_err(CommandError::internal)?
@@ -6417,6 +6476,56 @@ mod tests {
         );
         state.reset_test_project().unwrap();
         assert_eq!(fs::read_to_string(ours.join(code)).unwrap(), given);
+    }
+
+    /// A version is brought back in the test project alone, and a reset takes the versions away.
+    #[test]
+    fn the_versions_of_an_original_stay_in_the_test_project_until_a_reset() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let ours = state.open_test_project().unwrap();
+        let letter = "docs/client/originals/brief.md";
+        let versions = "docs/client/originals/.versions";
+        let given = fs::read(ours.join(letter)).unwrap();
+        fs::create_dir_all(other.join(versions).join("brief.md")).unwrap();
+        fs::write(other.join(letter), "# Письмо\n").unwrap();
+        fs::write(
+            other.join(versions).join("brief.md/as-came.md"),
+            "# Раньше\n",
+        )
+        .unwrap();
+        let bring_back = |root: &Path| {
+            let source = state.document_source(root, letter).unwrap();
+            state.restore_version(root, letter, "as-came", &source.sha256)
+        };
+
+        let refused = bring_back(&other).unwrap_err();
+        let source = state.document_source(&ours, letter).unwrap();
+        let edited = format!("{}\nДобавьте чай.\n", source.text);
+        state
+            .save_document(&ours, letter, &edited, &source.sha256)
+            .unwrap();
+        assert_ne!(fs::read(ours.join(letter)).unwrap(), given);
+        let kept = original_versions::original_versions(&ours, letter).unwrap();
+        let restored = bring_back(&ours).unwrap();
+
+        assert!(
+            refused.message.contains("тестовом режиме"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(
+            fs::read_to_string(other.join(letter)).unwrap(),
+            "# Письмо\n"
+        );
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(serde_json::to_value(&restored).unwrap()["state"], "saved");
+        assert_eq!(fs::read(ours.join(letter)).unwrap(), given);
+        assert!(ours.join(versions).exists());
+        state.reset_test_project().unwrap();
+        assert_eq!(fs::read(ours.join(letter)).unwrap(), given);
+        assert!(!ours.join(versions).exists());
     }
 
     #[test]

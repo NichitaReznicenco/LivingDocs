@@ -141,6 +141,9 @@ fn normal_parts(relative: &Path) -> Option<Vec<&str>> {
 }
 
 fn is_document(parts: &[&str]) -> bool {
+    if parts.iter().any(|part| is_hidden_name(part)) {
+        return false;
+    }
     let name = parts[parts.len() - 1];
     let markdown = name.ends_with(".md");
     match parts {

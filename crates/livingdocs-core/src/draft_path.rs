@@ -16,7 +16,7 @@ const MARKDOWN_EXTENSION: &str = ".md";
 const TECH_DOCS_DIRS: [&str; 4] = ["docs", "docs/adr", "docs/specs", "docs/issues"];
 /// Packaged with every subfolder as the client's documentation.
 const CLIENT_DIR: &str = "docs/client";
-/// The client's originals stay as they came (OUT-02).
+/// The app itself never writes into the client's originals; the client may (OUT-02).
 const ORIGINALS_DIR: &str = "docs/client/originals";
 
 /// Why a path is no place for a document.
@@ -99,6 +99,18 @@ pub(crate) fn check_edit(root: &Path, path: &str) -> Result<String, PathProblem>
         return Err(PathProblem::Originals);
     }
     Ok(relative)
+}
+
+/// `path` as typed, with `/` between its parts, once it names a file a person may edit by hand, and
+/// whether it is one of the client's originals: a person may edit those too, for their versions are
+/// kept. The app's own drafts and the edits of a model go by `check` and `check_edit`.
+pub(crate) fn check_by_hand(root: &Path, path: &str) -> Result<(String, bool), PathProblem> {
+    let relative = plain_relative(path)?;
+    if !stays_inside(root, &relative) {
+        return Err(PathProblem::Linked);
+    }
+    let original = in_originals(&relative) || lies_in_originals(root, &relative);
+    Ok((relative, original))
 }
 
 pub(crate) fn plain_relative(path: &str) -> Result<String, PathProblem> {

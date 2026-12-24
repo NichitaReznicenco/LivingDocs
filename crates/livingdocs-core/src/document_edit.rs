@@ -1,7 +1,8 @@
 //! A text file of the project edited by hand in the window: read as it lies on disk, compared with
 //! the text being edited, and written back only while the file is still the one that was read. A
 //! person may edit any text file the window opens, unlike a draft of the discussion, kept to the
-//! documentation, and the edits of a model; the client's originals are not edited yet.
+//! documentation, and the edits of a model. The client's originals may be edited by a person alone,
+//! and each edit of one is kept beside it as a version (see `original_versions`).
 
 use std::fs;
 use std::path::Path;
@@ -9,19 +10,18 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::code_files::is_code;
-use crate::composer::{is_pdf, is_root_document};
+use crate::composer::{is_markdown_file, is_pdf, is_root_document};
 use crate::document::Catalog;
 use crate::document_file::{
     self, BYTE_ORDER_MARK, DiffBlock, DocumentFile, line_diff, with_lf, with_line_ends_of,
 };
-use crate::draft_path::{self, PathProblem};
+use crate::draft_path;
+use crate::original_versions;
 use crate::package::hex_sha256;
 use crate::sync::{SyncError, project_key};
 
 const NOT_FOUND: &str = "файл не найден";
 const PDF: &str = "это PDF — его правят в программе, в которой он сделан";
-const ORIGINAL: &str = "оригиналы заказчика пока не правятся — без сохранённых версий пропал бы \
-                        исходный текст";
 const NOT_OF_THE_PROJECT: &str = "правятся только документы и код из «Файлов проекта»";
 
 /// The file's text as it lies on disk, with LF line ends and without a byte order mark, and the
@@ -70,8 +70,39 @@ pub fn save_document(
     text: &str,
     base: &str,
 ) -> Result<SaveOutcome, SyncError> {
-    let (checked, file) = on_disk(root, path)?;
-    let Some(current) = file else {
+    write_over(root, path, base, |current| {
+        let mut content = String::new();
+        if current.byte_order_mark {
+            content.push(BYTE_ORDER_MARK);
+        }
+        content.push_str(&with_line_ends_of(&current.text, text));
+        content
+    })
+}
+
+/// Writes the original at `path` as its `version` had it, byte for byte, while it still hashes to
+/// `base`: one more version, the others stay.
+pub fn restore_version(
+    root: &Path,
+    path: &str,
+    version: &str,
+    base: &str,
+) -> Result<SaveOutcome, SyncError> {
+    let text = original_versions::version_text(root, path, version)?;
+    write_over(root, path, base, |_| text.clone())
+}
+
+/// Writes what `next` makes of the file on disk over it, once it is the one that hashes to `base`.
+/// An original has its versions kept first: with no version there is no edit of it.
+fn write_over(
+    root: &Path,
+    path: &str,
+    base: &str,
+    next: impl Fn(&DocumentFile) -> String,
+) -> Result<SaveOutcome, SyncError> {
+    let place = editable(root, path)?;
+    let target = root.join(&place.path);
+    let Some(current) = document_file::read(&target, path)? else {
         return Ok(SaveOutcome::Missing);
     };
     if current.hash != base {
@@ -79,14 +110,35 @@ pub fn save_document(
             sha256: current.hash,
         });
     }
-    let mut content = String::new();
-    if current.byte_order_mark {
-        content.push(BYTE_ORDER_MARK);
+    let content = next(&current);
+    let kept = if place.original {
+        original_versions::keep(root, &place.path, &current.whole(), &content)?
+    } else {
+        None
+    };
+    let let_go = || {
+        if let Some(version) = &kept {
+            let _ = fs::remove_file(version);
+        }
+    };
+    if kept.is_some() {
+        /* Keeping the versions took a while, and what is written over has to be the latest. */
+        let now = document_file::read(&target, path)
+            .inspect_err(|_| let_go())?
+            .map(|file| file.hash);
+        if now.as_ref() != Some(&current.hash) {
+            let_go();
+            return Ok(
+                now.map_or(SaveOutcome::Missing, |sha256| SaveOutcome::Changed {
+                    sha256,
+                }),
+            );
+        }
     }
-    content.push_str(&with_line_ends_of(&current.text, text));
-    document_file::write(&root.join(&checked), content.as_bytes(), false).map_err(|error| {
+    document_file::write(&target, content.as_bytes(), false).map_err(|error| {
+        let_go();
         SyncError::DocumentNotWritten {
-            path: checked.clone(),
+            path: place.path.clone(),
             reason: error.to_string(),
         }
     })?;
@@ -98,35 +150,39 @@ pub fn save_document(
 /// The path checked by the rules of an edit by hand, and the file there, if any. It is read last,
 /// for listing the project takes a while: what is about to be written over has to be the latest.
 fn on_disk(root: &Path, path: &str) -> Result<(String, Option<DocumentFile>), SyncError> {
-    let checked = editable(root, path)?;
+    let checked = editable(root, path)?.path;
     let file = document_file::read(&root.join(&checked), path)?;
     Ok((checked, file))
+}
+
+/// A file a person may edit by hand, and whether it is one of the client's originals.
+struct Place {
+    path: String,
+    original: bool,
 }
 
 /// `path` once a person may edit it by hand. The documentation is known by its folders, whatever its
 /// layers are; any other file has to be one the window opens, and one that is gone, of a name it
 /// could have opened.
-fn editable(root: &Path, path: &str) -> Result<String, SyncError> {
+fn editable(root: &Path, path: &str) -> Result<Place, SyncError> {
     project_key(root)?;
-    let checked = draft_path::check_edit(root, path).map_err(|problem| match problem {
-        PathProblem::Originals => draft_path::refusal(path, ORIGINAL),
-        problem => draft_path::refusal(path, &problem.reason()),
-    })?;
-    if is_pdf(&checked) {
-        return Err(draft_path::refusal(path, PDF));
+    let (path, original) = draft_path::check_by_hand(root, path)
+        .map_err(|problem| draft_path::refusal(path, &problem.reason()))?;
+    let refused = |reason| Err(draft_path::refusal(&path, reason));
+    if is_pdf(&path) {
+        return refused(PDF);
     }
-    if draft_path::check(root, &checked).is_ok() {
-        return Ok(checked);
-    }
-    if fs::symlink_metadata(root.join(&checked)).is_err() {
-        let name = checked.rsplit('/').next().unwrap_or(&checked);
-        if is_code(name) || is_root_document(&checked) {
-            return Ok(checked);
+    if draft_path::check(root, &path).is_err() {
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        if fs::symlink_metadata(root.join(&path)).is_err() {
+            let was_editable =
+                is_code(name) || is_root_document(&path) || (original && is_markdown_file(name));
+            if !was_editable {
+                return refused(NOT_FOUND);
+            }
+        } else if !Catalog::listed(root, &[])?.holds(&path) {
+            return refused(NOT_OF_THE_PROJECT);
         }
-        return Err(draft_path::refusal(path, NOT_FOUND));
     }
-    if Catalog::listed(root, &[])?.holds(&checked) {
-        return Ok(checked);
-    }
-    Err(draft_path::refusal(path, NOT_OF_THE_PROJECT))
+    Ok(Place { path, original })
 }
