@@ -1,6 +1,6 @@
 # 101: Правка файла на месте
 
-- **Status:** done — PR #142, вопрос при закрытии программы — ветка `feat/ask-before-closing`
+- **Status:** done — PR #142, вопрос при закрытии программы — PR #145
 - **Type:** AFK
 - **Spec:** ../specs/edit-in-place.md
 - **Blocked by:** —
