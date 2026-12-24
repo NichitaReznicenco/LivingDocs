@@ -14,6 +14,7 @@ import {
   listChats,
 } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { keepFocusInside } from "./focus";
 import { LayersSettings } from "./LayersSettings";
 
 /** One of the project's upload consents as the window holds it: null while it is read or could not be. */
@@ -402,8 +403,6 @@ const SECTIONS: { group: string; items: { id: SettingsTab; label: string; icon: 
   },
 ];
 
-const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])';
-
 const LABELS =Object.fromEntries(SECTIONS.flatMap((section) => section.items.map((item) => [item.id, item.label]))) as Record<
   SettingsTab,
   string
@@ -485,25 +484,6 @@ export function SettingsPopover({
   const marker = useRef<HTMLSpanElement>(null);
   const windowRef = useRef<HTMLDivElement>(null);
 
-  /** Wraps Tab from the window's last control to its first and Shift+Tab back, so focus never leaves the modal. */
-  function keepFocusInside(event: KeyboardEvent) {
-    const box = windowRef.current;
-    if (!box) return;
-    const controls = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => !element.closest("[hidden]"));
-    if (controls.length === 0) return;
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    const active = document.activeElement;
-    const outside = !box.contains(active);
-    if (event.shiftKey && (active === first || outside)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (active === last || outside)) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
   /** Puts the marker under the chosen section; after the first placement it slides there (see .settings-marker). */
   useLayoutEffect(() => {
     const mark = marker.current;
@@ -523,7 +503,7 @@ export function SettingsPopover({
     const onKey = (event: KeyboardEvent) => {
       if (document.querySelector('[role="alertdialog"]')) return;
       if (event.key === "Escape") onCloseRef.current();
-      if (event.key === "Tab") keepFocusInside(event);
+      keepFocusInside(event, windowRef.current);
     };
     document.addEventListener("keydown", onKey);
     return () => {
