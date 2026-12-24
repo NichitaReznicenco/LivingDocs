@@ -233,6 +233,22 @@ pub(crate) fn catalog_documents(repo: &Path) -> Vec<String> {
     files
 }
 
+/// The files the packages are made of, told by their places and marks alone. None is read, so one
+/// that cannot be is still among them, though its package would go without it.
+pub(crate) fn packaged_files(repo: &Path) -> Vec<String> {
+    let mut files = match layers::files_by_layer(repo) {
+        Some(marked) => [marked.client, marked.docs, marked.code].concat(),
+        None => {
+            let mut files = catalog_documents(repo);
+            files.extend(code_modules(repo).into_values().flatten());
+            files
+        }
+    };
+    let days = journal_days(repo).into_iter();
+    files.extend(days.flat_map(|day| journal_files(repo, day)));
+    files
+}
+
 /// One package per code module. A project without code gets none, not a skipped one. A file
 /// that is a link, is not UTF-8 or cannot be read is left out with a warning instead of
 /// failing the whole module; a module of only such files is skipped with them. A file that
@@ -345,8 +361,7 @@ fn decisions(ctx: &BuildContext, mut files: Vec<String>) -> Vec<PackageOutcome> 
 fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
     let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for day in journal_days(ctx.repo) {
-        let folder = day.format(JOURNAL_DAY_FORMAT);
-        let files = markdown_files(ctx.repo, &format!("{HISTORY_DIR}/{folder}"));
+        let files = journal_files(ctx.repo, day);
         if !files.is_empty() {
             let month = day.format(JOURNAL_MONTH_FORMAT).to_string();
             months.entry(month).or_default().extend(files);
@@ -363,6 +378,11 @@ fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
             read_and_assemble(ctx, &PackagePlan::marked(&name, &contents), files)
         })
         .collect()
+}
+
+fn journal_files(repo: &Path, day: NaiveDate) -> Vec<String> {
+    let folder = day.format(JOURNAL_DAY_FORMAT);
+    markdown_files(repo, &format!("{HISTORY_DIR}/{folder}"))
 }
 
 /// Day folders of the journal named exactly `YYYY-MM-DD` with a real date, oldest first;

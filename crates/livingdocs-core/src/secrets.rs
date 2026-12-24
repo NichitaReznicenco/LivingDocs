@@ -43,10 +43,12 @@ static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A redacted text and the lines it kept, in order: each one's byte range in the original, its line
-/// break included, and where it starts in the redacted text.
+/// break included, and where it starts in the redacted text; `end` is where the last line of the
+/// original ends.
 pub(crate) struct Redacted {
     pub text: String,
     kept: Vec<(Range<usize>, usize)>,
+    end: usize,
 }
 
 impl Redacted {
@@ -59,6 +61,25 @@ impl Redacted {
         let (line, start) = self.kept.get(after.checked_sub(1)?)?;
         let inside = range.start < line.end && range.end <= line.end;
         inside.then(|| start + range.start - line.start..start + range.end - line.start)
+    }
+
+    /// What `range` of the redacted text stands for in the original: one that begins or ends inside
+    /// a mark of cut out lines takes in all of them.
+    pub(crate) fn origin_of(&self, range: Range<usize>) -> Range<usize> {
+        let lines_to = |at: usize| self.kept.partition_point(|(_, start)| *start <= at);
+        let kept = |at: usize| {
+            let (line, start) = &self.kept[lines_to(at).checked_sub(1)?];
+            (at - start <= line.len()).then(|| line.start + at - start)
+        };
+        let start = kept(range.start).unwrap_or_else(|| {
+            let before = lines_to(range.start).checked_sub(1);
+            before.map_or(0, |line| self.kept[line].0.end)
+        });
+        let end = kept(range.end).unwrap_or_else(|| {
+            let after = self.kept.get(lines_to(range.end));
+            after.map_or(self.end, |(line, _)| line.start.saturating_sub(1))
+        });
+        start..end
     }
 }
 
@@ -92,6 +113,7 @@ pub(crate) fn redact_keeping_lines(text: &str) -> Redacted {
     Redacted {
         text: redacted,
         kept,
+        end: split_line_ending(text).0.len(),
     }
 }
 

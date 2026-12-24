@@ -2145,8 +2145,8 @@ impl AppState {
         document::open_file(root, path)
     }
 
-    /// The document whole, as it lies, for the window to edit: the window is local, so nothing is
-    /// cut out as a secret, and a save must not write cut lines back.
+    /// The file whole, as it lies, for the window to edit: the window is local, so nothing is cut
+    /// out as a secret, and a save must not write cut lines back.
     fn document_source(&self, root: &Path, path: &str) -> Result<DocumentSource, CommandError> {
         document_edit::read_source(root, path).map_err(CommandError::from)
     }
@@ -3277,16 +3277,18 @@ pub async fn open_place(root: String, place: Place) -> Result<DocumentView, Comm
 }
 
 /// The problems of an opened file, asked for once the window shows it, so opening never waits for
-/// them; `links` are the file's own as the window parsed them.
+/// them, and again after a pause in the typing with the `text` typed; `links` are the file's own as
+/// the window parsed them.
 #[tauri::command]
 pub async fn file_problems(
     root: String,
     path: String,
     page: Option<u32>,
+    text: Option<String>,
     links: Vec<FileLink>,
 ) -> Result<FileProblems, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        problems::file_problems(Path::new(&root), &path, page, &links)
+        problems::file_problems(Path::new(&root), &path, page, text.as_deref(), &links)
     })
     .await
     .map_err(CommandError::internal)?
