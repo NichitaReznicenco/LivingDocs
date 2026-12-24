@@ -33,6 +33,7 @@ import {
   startChatsOver,
 } from "./api";
 import { ChatList } from "./ChatList";
+import { UnsavedContext, useClosing } from "./closing";
 import { AttachRequest, ChatPanel, EditModelConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTabsContext } from "./DocumentModal";
@@ -743,6 +744,17 @@ export function Shell() {
   const documentTabs = useMemo(() => ({ edited: dirtyDocuments, reread: rereadDocument }), [dirtyDocuments, rereadDocument]);
   /** Each open document's own save, by path, for «Сохранить и закрыть». */
   const documentSavers = useRef(new Map<string, () => Promise<boolean>>());
+  const { show: showDocument } = documents;
+  const closing = useClosing(
+    unsavedDocuments.map((path) => ({
+      path,
+      save: async () => {
+        const saved = await (documentSavers.current.get(path)?.() ?? Promise.resolve(true));
+        if (!saved) showDocument(path);
+        return saved;
+      },
+    })),
+  );
   /** Documents with edits the window asked about before it goes on with `then`. */
   const [leaving, setLeaving] = useState<{ paths: string[]; then: () => void } | null>(null);
 
@@ -950,6 +962,7 @@ export function Shell() {
 
   return (
     <DocumentTabsContext value={documentTabs}>
+    <UnsavedContext value={closing.context}>
     <div className={`shell${openPodcast !== null && !openPodcast.expanded ? " shell--with-bar" : ""}`}>
       {over !== null && <div className="pane-scrim" data-testid="pane-scrim" onMouseDown={() => setOver(null)} />}
       {folded("left") && over === "left" && <div aria-hidden="true" className="pane-spacer" />}
@@ -1389,7 +1402,9 @@ export function Shell() {
           <Startup provider={provider} reopened={loginAgain} onDone={loginDone} />
         </div>
       )}
+      {closing.question}
     </div>
+    </UnsavedContext>
     </DocumentTabsContext>
   );
 }

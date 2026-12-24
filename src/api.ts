@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export type PackageStatus =
   | { status: "added"; source_id: string }
@@ -955,6 +956,27 @@ export function hideToTray(podcast: TrayPodcast): Promise<void> {
 /** How the podcast stands now; the app drops it while the window is not in the tray. */
 export function trayPodcastState(podcast: TrayPodcast): Promise<void> {
   return invoke<void>("tray_podcast_state", { podcast });
+}
+
+/**
+ * Hears that the app is about to close, by its cross or from the tray, and keeps it open: only `closeApp` closes it then.
+ * Resolves to the function that stops hearing it, after which the app closes by itself again.
+ */
+export async function onAppClosing(handler: () => void): Promise<() => void> {
+  return getCurrentWindow().onCloseRequested((event) => {
+    event.preventDefault();
+    handler();
+  });
+}
+
+/** Closes the app at once, asking nothing. */
+export function closeApp(): Promise<void> {
+  return getCurrentWindow().destroy();
+}
+
+/** Brings the window back to the person, from the tray too. */
+export function showWindow(): Promise<void> {
+  return invoke<void>("show_window");
 }
 
 /** Hears the tray's menu; resolves to the function that stops hearing it. */

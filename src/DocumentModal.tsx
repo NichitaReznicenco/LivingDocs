@@ -2,6 +2,7 @@ import { createContext, Ref, RefObject, useContext, useEffect, useImperativeHand
 import { createPortal } from "react-dom";
 
 import { DocumentView, OriginalVersion } from "./api";
+import { UnsavedContext } from "./closing";
 import { CodeEditor, EditorHandle } from "./CodeEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HELD_IN_TAB, SaveNotice, useFileEdit } from "./fileEdit";
@@ -167,7 +168,10 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const [listOpen, setListOpen] = useState(false);
   /** What goes on once the question of edits not saved is answered; null while it is not asked. */
   const [next, setNext] = useState<{ then: () => void } | null>(null);
-  const asking = next !== null && view !== null;
+  /** The app asks of edits not saved before it closes: over this window, whose own question gives way. */
+  const { asked: closing, keep } = useContext(UnsavedContext);
+  if (closing && next !== null) setNext(null);
+  const asking = closing || (next !== null && view !== null);
   const { open } = problems;
   const leave: Leaving = (then) => (edit.unsaved() ? setNext({ then }) : then());
   const leaveNow = useRef(leave);
@@ -180,6 +184,13 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   /** Ctrl+S; the question of edits not saved is answered by its own buttons. */
   const saveNow = useRef<() => unknown>(() => {});
   saveNow.current = asking ? () => {} : () => edit.save();
+
+  const saveLatest = useRef(edit.save);
+  saveLatest.current = edit.save;
+  const unsavedPath = edit.dirty && view !== null ? view.path : null;
+  useEffect(() => {
+    if (unsavedPath !== null) return keep({ path: unsavedPath, save: () => saveLatest.current() });
+  }, [unsavedPath, keep]);
 
   function restore(version: OriginalVersion) {
     leave(async () => {
@@ -447,7 +458,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
           </ProblemsContext>
         )}
       </div>
-      {asking && view !== null && (
+      {next !== null && view !== null && (
         <ConfirmDialog
           title="Сохранить правки?"
           message={`В ${view.path.slice(view.path.lastIndexOf("/") + 1)} есть несохранённые правки.`}

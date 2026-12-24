@@ -5,7 +5,8 @@ import { keepFocusInside } from "./focus";
 /**
  * «Вы точно уверены?» (or another `title`) over the window before something that cannot be undone; `note` is a second
  * line under the message, `safe` a way to go on that loses nothing, offered beside the one that does. Focus starts on
- * «Отмена» and stays inside; Escape and a click on the backdrop cancel; focus goes back where it was.
+ * «Отмена» and stays inside; Escape and a click on the backdrop cancel; focus goes back where it was. A window under it
+ * hears neither Escape nor Tab meanwhile, or it would close or take the focus.
  */
 export function ConfirmDialog({
   title = "Вы точно уверены?",
@@ -40,12 +41,14 @@ export function ConfirmDialog({
     const returnTo = document.activeElement as HTMLElement | null;
     cancelButton.current?.focus();
     const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      event.stopPropagation();
       if (event.key === "Escape") onCancelRef.current();
       keepFocusInside(event, box.current);
     };
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     return () => {
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       returnTo?.focus?.();
     };
   }, []);

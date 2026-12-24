@@ -1,14 +1,14 @@
 # Правка файла на месте: редактор, «Оформить», версии писем
 
-**Дата:** 2026-12-24 · **Проект:** LivingDocs-edit-in-place · feat/edit-in-place · F-013 — ждёт приёмки · тикет 101
+**Дата:** 2026-12-24 · **Проект:** LivingDocs-edit-in-place · feat/ask-before-closing · F-013 — ждёт приёмки · тикет 101 · вопрос при закрытии — отдельный PR в develop
 
-- **Коммиты:** 33 (с 1965562)
-- **Файлы:** 61
-- **Строки:** +7205 −403
-- **Тесты окна:** 634 → 730 (vitest)
+- **Коммиты:** 38 (с 1965562 · без 5 чужих)
+- **Файлы:** 67
+- **Строки:** +7865 −410
+- **Тесты окна:** 634 → 737 (vitest)
 - **Тесты ядра:** 839 (cargo test -p livingdocs-core)
-- **Готовая программа:** 21 из 21 («Оформить» и версии под политикой релиза)
-- **Находки ревью:** 11 (10 исправлены, 1 ждёт решения заказчика)
+- **Готовая программа:** 28 из 28 («Оформить», версии и закрытие в собранной программе)
+- **Находки ревью:** 11 (все исправлены)
 
 ## Итог
 
@@ -17,6 +17,7 @@
 - «Оформить» выравнивает Markdown, TypeScript, JavaScript, JSON, CSS и Vue одним шагом отмены.
 - Письма заказчика правятся с версиями: справа «Сейчас», прежние правки и «Как пришло», любую можно вернуть.
 - Версии лежат в проекте, в `.versions` рядом с письмом; в блокнот и «Файлы проекта» они не уходят.
+- При закрытии всей программы крестиком или через «Выйти» в трее — один вопрос обо всём несохранённом.
 
 ## Гайд
 
@@ -34,6 +35,7 @@ npm run tauri dev
 4. Нажми «Оформить» или Shift+Alt+F, затем Ctrl+Z.
 5. Открой `docs/client/originals/brief.md` → «Исходник», поправь и сохрани: справа появился список версий.
 6. Выбери «Как пришло» → «Вернуть эту версию»: письмо прежнее, правки остались в списке.
+7. Набери что-нибудь и закрой программу крестиком: «Сохранить», «Не сохранять», «Вернуться».
 
 ### Что изменилось в поведении
 
@@ -46,7 +48,6 @@ npm run tauri dev
 
 ### Ограничения
 
-- Закрытие всей программы о несохранённом не спрашивает: ждёт решения заказчика.
 - Между последним чтением и записью остаётся доля секунды, в которую чужая запись потеряется.
 - Настройки Prettier читаются только в JSON; `.editorconfig` и `.prettierignore` не учитываются.
 - Переименовали письмо — папку версий нужно переименовать вслед.
@@ -75,6 +76,14 @@ npm run tauri dev
 Редактор живёт в shadow root, потому что политика релиза режет теги `<style>`. Отсюда главное неочевидное: React узнаёт о наборе с задержкой, поэтому Ctrl+S, Esc и «Оформить» берут текст у самого редактора.
 
 Для письма заказчика запись идёт через `original_versions::keep`: сначала `as-came`, затем чужая правка, если она была, затем новая версия и только потом письмо. Не записалось письмо — убирается последняя версия.
+
+#### хук `useClosing` — `src/closing.tsx`
+
+```
+export function useClosing(documents: Unsaved[])
+```
+
+Собирает несохранённое из вкладок и окна файла и спрашивает один раз. Закрытие слушается, только пока есть что сохранять: при слушателе Tauri сам окно не закрывает, и зависшее окно осталось бы на экране.
 
 #### функция `write_over` — `crates/livingdocs-core/src/document_edit.rs`
 
@@ -164,34 +173,42 @@ sequenceDiagram
 | `crates/livingdocs-core/tests/format_settings.rs` (новый) | +146 −0 | поиск настроек и `overrides` |
 | `crates/livingdocs-core/tests/original_versions.rs` (новый) | +565 −0 | версии: байты, часы, отказы, секреты |
 | `crates/livingdocs-core/tests/typed_pdf_reads.rs` (новый) | +83 −0 | PDF читается один раз |
-| `docs/architecture.md` | +9 −0 | новые модули ядра и окна |
+| `docs/adr/0013-editor-in-shadow-root.md` (новый) | +24 −0 | почему редактор изолирован |
+| `docs/adr/0014-original-versions-in-project.md` (новый) | +26 −0 | почему версии в проекте |
+| `docs/architecture.md` | +10 −0 | новые модули ядра и окна |
 | `docs/client/README.md` | +1 −0 | строка F-013 |
-| `docs/client/features/F-013-edit-in-place.md` (новый) | +43 −0 | заявка |
+| `docs/client/features/F-013-edit-in-place.md` (новый) | +45 −0 | заявка |
 | `docs/client/features/F-013-edit-in-place.pdf` (новый) | +0 −0 | PDF заявки |
 | `docs/client/project.md` | +2 −1 | OUT-02: оригиналы правит заказчик |
 | `docs/client/project.pdf` | +0 −0 | пересобран |
-| `docs/specs/edit-in-place.md` (новый) | +145 −0 | бриф и spec |
-| `docs/user-guide.md` | +25 −0 | правка, «Оформить», версии |
+| `docs/issues/101-edit-in-place.md` (новый) | +132 −0 | тикет, планы, уроки |
+| `docs/journal/2026-12-24/2026-12-24-edit-in-place.md` (новый) | +333 −0 |  |
+| `docs/specs/edit-in-place.md` (новый) | +151 −0 | бриф и spec |
+| `docs/user-guide.md` | +26 −0 | правка, «Оформить», версии |
 | `package-lock.json` | +420 −0 | зависимости |
 | `package.json` | +19 −0 | CodeMirror 6 и Prettier, всё MIT |
+| `src-tauri/capabilities/default.json` | +1 −1 | право окну закрыть себя |
 | `src-tauri/src/commands.rs` | +195 −4 | команды правки, версий и настроек |
-| `src-tauri/src/lib.rs` | +5 −0 | регистрация команд |
-| `src/App.css` | +261 −19 | редактор, список версий |
+| `src-tauri/src/lib.rs` | +7 −1 | регистрация команд |
+| `src-tauri/src/tray.rs` | +16 −1 | «Выйти» закрывает окно, а не гасит программу |
+| `src/App.css` | +267 −19 | редактор, список версий |
 | `src/ChatPanel.tsx` | +5 −27 | окно файла через `useFileWindow` |
 | `src/CodeEditor.test.tsx` (новый) | +116 −0 | место под карточку |
 | `src/CodeEditor.tsx` (новый) | +414 −0 | редактор |
-| `src/ConfirmDialog.tsx` | +14 −2 | третий, безопасный ответ |
+| `src/ConfirmDialog.test.tsx` | +13 −0 | Esc и Tab не слышит окно под вопросом |
+| `src/ConfirmDialog.tsx` | +19 −4 | третий, безопасный ответ |
 | `src/DocumentEditing.test.tsx` (новый) | +1022 −0 | правка и «Оформить» в окне |
-| `src/DocumentModal.tsx` | +303 −44 | окно файла: правка, вопрос, версии |
+| `src/DocumentModal.tsx` | +314 −44 | окно файла: правка, вопрос, версии |
 | `src/DocumentVersions.test.tsx` (новый) | +323 −0 | список и возврат версий |
 | `src/ProjectFiles.tsx` | +5 −19 | окно файла через `useFileWindow` |
 | `src/ReportDiffView.tsx` | +59 −69 | «Сверка» вне панели |
 | `src/SettingsPopover.tsx` | +2 −22 | удержание фокуса вынесено |
-| `src/Shell.test.tsx` | +100 −0 | вкладка и окно одного файла, узкий экран |
-| `src/Shell.tsx` | +12 −0 | окно знает о правках во вкладках |
+| `src/Shell.test.tsx` | +231 −0 | вкладка и окно одного файла, узкий экран |
+| `src/Shell.tsx` | +27 −0 | окно знает о правках во вкладках |
 | `src/align.ts` (новый) | +140 −0 | Prettier |
-| `src/api.ts` | +57 −6 | типы и команды |
-| `src/dev/browserBackend.ts` | +156 −40 | правка и версии в браузерном режиме |
+| `src/api.ts` | +79 −6 | типы и команды |
+| `src/closing.tsx` (новый) | +87 −0 | вопрос перед закрытием программы |
+| `src/dev/browserBackend.ts` | +160 −41 | правка и версии в браузерном режиме |
 | `src/diffView.tsx` | +13 −3 | сравнение без свёрнутого |
 | `src/editorLanguages.ts` (новый) | +55 −0 | языки и цвета редактора |
 | `src/fileEdit.ts` (новый) | +240 −0 | чтение, набор и запись файла |
@@ -201,13 +218,11 @@ sequenceDiagram
 | `src/highlight.ts` | +1 −1 | предел размера доступен окну |
 | `src/marks.tsx` | +30 −6 | сдвиг мест вместе с набором |
 | `src/problems.tsx` | +167 −43 | проверка после паузы, «Вставить» |
+| `src/test-backend.ts` | +2 −1 | подмена окна Tauri |
 | `src/test-editor.ts` (новый) | +45 −0 | набор в тестах |
 | `src/test-setup.ts` | +4 −0 | то, чего нет в jsdom |
 | `src/useAlign.ts` (новый) | +65 −0 | кнопка «Оформить» и её ответы |
 | `src/versions.tsx` (новый) | +119 −0 | список версий и «Изменения» |
-| `docs/adr/0013-editor-in-shadow-root.md` (новый) | +24 −0 | почему редактор изолирован |
-| `docs/adr/0014-original-versions-in-project.md` (новый) | +26 −0 | почему версии в проекте |
-| `docs/issues/101-edit-in-place.md` (новый) | +130 −0 | тикет, планы, уроки |
 
 ### Решения
 
@@ -249,9 +264,10 @@ sequenceDiagram
 
 - cargo test -p livingdocs-core: 839 / 839
 - cargo test -p livingdocs --lib: 212 / 212
-- vitest: 730 / 730
+- vitest: 737 / 737
 - tsc, fmt, clippy: чисто
-- Готовая программа (`03fead6`): 21 / 21
+- Готовая программа: «Оформить» и версии (`2293c7b`): 21 / 21
+- Готовая программа: закрытие (`2293c7b`): 7 / 7
 
 ### Коммиты
 
@@ -288,21 +304,32 @@ sequenceDiagram
 - `9cdce1a` 🐛 [#edit-in-place] Compare a letter only with what the client wrote
 - `fcda714` 🐛 [#edit-in-place] Take no typing while another text is on its way
 - `e356edd` 📝 [#edit-in-place] Tell what the review of the versions changed
+- `26f7e1e` 📝 [#edit-in-place] Number the ticket and the decisions
+- `e70e0c6` 📝 [#edit-in-place] Record the session in the journal
+- `4b7037f` 🔧 [#protected-main-and-develop] Run tests only on pull requests into main — влито из main
+- `b5110b5` 🔀 Merge pull request #143 from NichitaReznicenco/chore/protected-main-and-develop — влито из main
+- `df03b1b` 📝 [#protected-main-and-develop] Renumber the ticket and record the branch rules — влито из main
+- `172795b` 🔀 Merge pull request #144 from NichitaReznicenco/docs/protected-branches-ticket — влито из main
+- `9b91fd5` 🔀 Merge pull request #142 from NichitaReznicenco/feat/edit-in-place — влито из main
+- `2293c7b` ✨ [#edit-in-place] Ask about unsaved edits before the app closes
+- `8385925` 📝 [#edit-in-place] Ask for the question when the whole app closes
+- `e7ca058` 📝 [#edit-in-place] Record the question at the closing in the journal
 
 ### Ход сессии
 
 1. **Замысел.** бриф, прототип списка версий, решения заказчика
 2. **Пробы.** CodeMirror и Prettier под политикой релиза, место под карточку
-3. **Часть 1.** правка и сохранение; ревью нашло 8 мест, 7 исправлены
+3. **Часть 1.** правка и сохранение; ревью нашло 8 мест
 4. **Части 2 и 3.** «Оформить» и версии; ревью нашло 3 места, исправлены
 5. **Проверка.** собранная программа с отдельными данными
+6. **Закрытие программы.** решение заказчика, вопрос обо всём несохранённом
 
 ## Дальше
 
 ### Открытые вопросы
 
-- **Вопрос о несохранённом при закрытии всей программы.** Окно файла спрашивает, программа — нет. Ждёт решения заказчика.
-- **Приёмка F-013.** ACC-45…50 проверяет заказчик.
+- **Приёмка F-013.** ACC-45…51 проверяет заказчик.
+- **Перезагрузка окна по F5.** WebView2 по умолчанию перезагружает страницу по F5; с несохранённым это та же потеря текста. В собранной программе не проверено.
 
 ### Ссылки
 

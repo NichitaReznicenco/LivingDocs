@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1985,6 +1986,136 @@ describe("Shell", () => {
 
           expect(await within(decisionPanel()).findByText("Берём Go.")).toBeInTheDocument();
           expect(decisionTab()).toHaveAttribute("aria-selected", "true");
+        });
+      });
+
+      describe("and the app closed by its cross or from the tray", () => {
+        const CODE = "src/tips.ts";
+        const CODE_TEXT = "const TIPS = 5;\n";
+        const backend = {
+          project_feed: () => [DECISION],
+          project_files: (): PackageFiles[] => [{ name: "Код: src", kind: "code", files: [CODE], state: "in_notebook" }],
+          open_file: () => ({ path: CODE, kind: "code", page: null, before: CODE_TEXT, marked: null, after: "" }),
+          document_source: ({ path }: Record<string, unknown>) =>
+            path === CODE ? { path: CODE, text: CODE_TEXT, sha256: "sha-code" } : decisionView(path as string),
+          file_problems: ({ text }: Record<string, unknown>) => ({ text, problems: [], notes: [] }),
+          save_document: () => ({ state: "saved", sha256: "sha-saved" }),
+          show_window: () => null,
+          "plugin:window|destroy": () => null,
+        };
+        /** What the app tells the window when it is about to be closed. */
+        const close = () => act(() => emit("tauri://close-requested"));
+        const question = () => screen.queryByRole("alertdialog", { name: "Сохранить правки?" });
+        const answer = (user: ReturnType<typeof userEvent.setup>, name: string) =>
+          user.click(within(question()!).getByRole("button", { name }));
+        const closed = (calls: Parameters<typeof callsOf>[0]) => callsOf(calls, "plugin:window|destroy").length;
+
+        /** Opens the code from «Файлы» and types in it. */
+        async function editCode(user: ReturnType<typeof userEvent.setup>) {
+          await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+          await user.click(within(await within(leftPane()).findByRole("treeitem", { name: CODE })).getByRole("button"));
+          const dialog = await screen.findByRole("dialog", { name: CODE });
+          await waitFor(() => expect(editorRoot(dialog)).not.toBeNull());
+          typeOver(dialog, "5", "10");
+          return dialog;
+        }
+
+        it("asks nothing while there is nothing to save, the closing left to the app", async () => {
+          const calls = mockWindow(backend);
+          const { user } = await renderShell();
+          await openDecision(user);
+
+          await close();
+
+          expect(question()).toBeNull();
+          expect(closed(calls)).toBe(0);
+          expect(callsOf(calls, "show_window")).toEqual([]);
+        });
+
+        it("asks about the edits of a tab: «Вернуться» keeps them, «Не сохранять» closes the app without them", async () => {
+          const calls = mockWindow(backend);
+          const { user } = await renderShell();
+          await editDecision(user, " Ещё.");
+
+          await close();
+          expect(question()).toHaveTextContent("В decision.md есть несохранённые правки");
+          expect(callsOf(calls, "show_window")).toHaveLength(1);
+          await answer(user, "Вернуться");
+          expect(question()).toBeNull();
+          expect(decisionTab()).toHaveTextContent("decision.md ●");
+          expect(closed(calls)).toBe(0);
+
+          await close();
+          await answer(user, "Не сохранять");
+          await waitFor(() => expect(closed(calls)).toBe(1));
+          expect(callsOf(calls, "save_document")).toEqual([]);
+        });
+
+        it("saves the edits of the tabs and of the opened file, each under its own name, and only then closes", async () => {
+          const calls = mockWindow(backend);
+          const { user } = await renderShell();
+          await editDecision(user, " Ещё.");
+          await editCode(user);
+
+          await close();
+          expect(question()).toHaveTextContent("Несохранённые правки в decision.md, tips.ts");
+          await answer(user, "Сохранить");
+
+          await waitFor(() => expect(closed(calls)).toBe(1));
+          expect(callsOf(calls, "save_document")).toEqual([
+            { root: PROJECT, path: "docs/decision.md", text: `${DECISION_TEXT} Ещё.`, base: "sha-decision" },
+            { root: PROJECT, path: CODE, text: "const TIPS = 10;\n", base: "sha-code" },
+          ]);
+          const order = calls.map(({ cmd }) => cmd);
+          expect(order.lastIndexOf("save_document")).toBeLessThan(order.indexOf("plugin:window|destroy"));
+        });
+
+        it("does not close over a file that could not be saved, and shows why", async () => {
+          const calls = mockWindow({ ...backend, save_document: () => ({ state: "changed", sha256: "sha-theirs" }) });
+          const { user } = await renderShell();
+          await editDecision(user, " Ещё.");
+          await user.click(within(tabRow()).getByRole("tab", { name: /^Чат/ }));
+
+          await close();
+          await answer(user, "Сохранить");
+
+          expect(await within(decisionPanel()).findByRole("alert")).toHaveTextContent("Файл изменился на диске — правки не сохранены");
+          expect(decisionTab()).toHaveAttribute("aria-selected", "true");
+          expect(question()).toBeNull();
+          expect(closed(calls)).toBe(0);
+        });
+
+        it("asks once: the file's own question gives way, and Esc answers this one alone", async () => {
+          const calls = mockWindow(backend);
+          const { user } = await renderShell();
+          const dialog = await editCode(user);
+          await user.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+          expect(question()).toBeInTheDocument();
+
+          await close();
+          await close();
+          expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+          await user.keyboard("{Control>}s{/Control}");
+          expect(callsOf(calls, "save_document")).toEqual([]);
+          await user.keyboard("{Escape}");
+
+          expect(question()).toBeNull();
+          expect(screen.getByRole("dialog", { name: CODE })).toBeInTheDocument();
+          expect(textIn(dialog)).toBe("const TIPS = 10;\n");
+          expect(closed(calls)).toBe(0);
+        });
+
+        it("asks nothing more once the edits are saved", async () => {
+          const calls = mockWindow(backend);
+          const { user } = await renderShell();
+          const dialog = await editCode(user);
+          await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+          await waitFor(() => expect(within(dialog).getByRole("status", { name: "Правки" })).toHaveTextContent("Сохранено"));
+
+          await close();
+
+          expect(question()).toBeNull();
+          expect(closed(calls)).toBe(0);
         });
       });
 
