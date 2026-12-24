@@ -68,6 +68,7 @@ type KindInfo = {
 
 const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
 const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
+const SUMMARY_WAITS_FOR_DOCUMENT_TEXT = "Сводка недоступна, пока пишется документ.";
 const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
 const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
 const RESUMED_POLL_MS = 3000;
@@ -346,6 +347,9 @@ export function FeedPanel({
   const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun);
   const runsHeld =
     asking || blocked || syncing || consentMissing || provider === null || requestedRoot === "" || summary.run !== null || analysis.run !== null;
+  /** The summary and a document stand on one source of the notebook, the discussion materials, so the summary waits. */
+  const writingDocument = chatActions.creating.some(({ kind }) => kind === "doc");
+  const summaryHeld = runsHeld || writingDocument;
 
   useEffect(() => {
     setItems(NO_ITEMS);
@@ -653,8 +657,11 @@ export function FeedPanel({
         kind: "sum",
         caption: CREATING_NAMES.sum,
         label: CREATING_NAMES.sum,
-        hints: consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : [],
-        disabled: runsHeld,
+        hints: [
+          ...(consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : []),
+          ...(writingDocument ? [SUMMARY_WAITS_FOR_DOCUMENT_TEXT] : []),
+        ],
+        disabled: summaryHeld,
         run: () => void runNow.current.summary.start(),
       },
       {
@@ -666,7 +673,7 @@ export function FeedPanel({
         run: () => void runNow.current.analysis.start(),
       },
     ],
-    [consentMissing, runsHeld],
+    [consentMissing, runsHeld, writingDocument, summaryHeld],
   );
   const runsCreating = useMemo((): Creating[] => {
     const of = (kind: "sum" | "report", run: typeof summary.run, stop: () => void): Creating[] =>
@@ -745,7 +752,7 @@ export function FeedPanel({
         ))}
       </div>
       <div className="feed-body">
-        {summary.end !== null && <RunNotice kind="sum" end={summary.end} held={runsHeld} onAgain={() => void summary.start()} />}
+        {summary.end !== null && <RunNotice kind="sum" end={summary.end} held={summaryHeld} onAgain={() => void summary.start()} />}
         {analysis.end !== null && <RunNotice kind="report" end={analysis.end} held={runsHeld} onAgain={() => void analysis.start()} />}
         {run.state === "failed" &&
           (run.notSynced ? (

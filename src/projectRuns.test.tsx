@@ -3,6 +3,8 @@ import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AnalysisState, CommandError, CreationKind, DiscussionStep, FeedItem, ProjectSummary, SavedReport } from "./api";
+import { NO_ACTIONS } from "./feedActions";
+import type { ActionSet } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { callsOf, Handlers, mockWindow } from "./test-backend";
 
@@ -29,6 +31,8 @@ const made = (kind: "summary" | "report", path: string): FeedItem => ({
 
 type Props = Partial<Parameters<typeof FeedPanel>[0]>;
 type Name = "Сводка" | "Сверка";
+
+const WRITING_A_DOCUMENT: ActionSet = { actions: [], creating: [{ kind: "doc", stage: "generating", startedAt: null }] };
 
 /** A command left hanging until the test ends it. */
 function hanging<T>() {
@@ -170,6 +174,18 @@ describe("a summary or an analysis run from the feed (С1)", () => {
     expect(button("Сверка")).toBeDisabled();
   });
 
+  it("holds the summary while the chat writes a document, says why, and leaves the analysis free", async () => {
+    const { show } = await openFeed({}, { chatActions: WRITING_A_DOCUMENT });
+
+    expect(button("Сводка")).toBeDisabled();
+    expect(button("Сводка")).toHaveAccessibleDescription("Сводка недоступна, пока пишется документ.");
+    expect(button("Сверка")).toBeEnabled();
+
+    show({ chatActions: NO_ACTIONS });
+    expect(button("Сводка")).toBeEnabled();
+    expect(button("Сводка")).not.toHaveAccessibleDescription(expect.stringContaining("пишется документ"));
+  });
+
   it("shows how far the notebook is behind the project once the summary is made", async () => {
     const behind = "Блокнот отстаёт от проекта на 2 коммита: сводка не знает о последних изменениях";
     const onRunTold = vi.fn();
@@ -247,6 +263,25 @@ describe("a run that failed or was stopped (С1а)", () => {
       vi.advanceTimersByTime(8_100);
     });
     expectNoNotice(name);
+  });
+});
+
+describe("a failed run beside a document being written", () => {
+  it("holds «Запустить снова» of the summary until the document is done, and never that of the analysis", async () => {
+    const refuse = () => {
+      throw BUSY;
+    };
+    const { show } = await openFeed({ summarize_project: refuse, analyze: refuse });
+    await press("Сводка");
+    await press("Сверка");
+    const again = (name: Name) => within(notice(name)).getByRole("button", { name: "Запустить снова" });
+
+    show({ chatActions: WRITING_A_DOCUMENT });
+    expect(again("Сводка")).toBeDisabled();
+    expect(again("Сверка")).toBeEnabled();
+
+    show({ chatActions: NO_ACTIONS });
+    expect(again("Сводка")).toBeEnabled();
   });
 });
 
