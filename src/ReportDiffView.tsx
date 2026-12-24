@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { compareReport, errorMessage, openPlace } from "./api";
 import type { Attachment, Decision, Mismatch, PairReport, Place, PlaceNow, ReportComparison, Verdict } from "./api";
-import { DocumentModal, Opened } from "./DocumentModal";
+import { useFileWindow } from "./fileWindow";
 import { LAYER_MISSING, LAYER_NAMES } from "./kinds";
 import { counted, kindTitle, layersOf, placeLines, QuotedLine, Told } from "./mismatch";
 import { verdictLabel, VerdictRows } from "./MismatchDecision";
@@ -60,14 +60,13 @@ export function ReportDiffView({
   verdict?: ReportVerdict;
 }) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const { open: openWindow, isOpen, fileWindow } = useFileWindow();
   const [sending, setSending] = useState(false);
   const [sendFailure, setSendFailure] = useState<string | null>(null);
-  const openings = useRef(0);
   const closeButton = useRef<HTMLButtonElement>(null);
   /** Esc belongs to the file while one is open over the window. */
   const onEscape = useRef(() => {});
-  onEscape.current = opened === null ? onClose : () => {};
+  onEscape.current = isOpen ? () => {} : onClose;
   const onFailedRef = useRef(onFailed);
   onFailedRef.current = onFailed;
 
@@ -101,22 +100,8 @@ export function ReportDiffView({
     };
   }, [root, path, chat]);
 
-  async function openFile(place: Place) {
-    const opening = ++openings.current;
-    const current = () => openings.current === opening;
-    setOpened({ state: "loading", title: place.path, cited: place.cited_text });
-    try {
-      const view = await openPlace(root, place);
-      if (current()) setOpened({ state: "shown", view, cited: place.cited_text, root });
-    } catch (failure) {
-      if (current()) setOpened({ state: "failed", title: place.path, message: errorMessage(failure) });
-    }
-  }
-
-  function closeFile() {
-    openings.current += 1;
-    setOpened(null);
-  }
+  const openFile = (place: Place) =>
+    openWindow({ title: place.path, cited: place.cited_text, root, read: () => openPlace(root, place) });
 
   const comparison = shown.state === "shown" ? shown.comparison : null;
   const mismatches = comparison?.mismatches ?? [];
@@ -164,7 +149,7 @@ export function ReportDiffView({
                 unsent={picks[index] !== undefined}
                 held={sending}
                 onDecide={(next) => onPick(index, next)}
-                onOpen={(place) => void openFile(place)}
+                onOpen={openFile}
                 onDiscuss={() => onDiscuss({ kind: "mismatch", mismatch })}
               />
             ))}
@@ -187,7 +172,7 @@ export function ReportDiffView({
           )}
         </div>
       </div>
-      {opened && <DocumentModal opened={opened} onClose={closeFile} />}
+      {fileWindow}
     </>
   );
 }

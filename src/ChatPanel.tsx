@@ -17,7 +17,6 @@ import {
   Decision,
   discussionStep,
   DiscussionStep,
-  DocumentView,
   draftDocument,
   draftableDocuments,
   EditProposal,
@@ -38,7 +37,7 @@ import {
   Verdict,
 } from "./api";
 import { AttachmentCards } from "./AttachmentCard";
-import { DocumentModal, Opened } from "./DocumentModal";
+import { useFileWindow } from "./fileWindow";
 import { DocStep, DocWindow, Draftable, ShownDraft } from "./DocWindow";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
@@ -715,7 +714,7 @@ export function ChatPanel({
 
   useEffect(() => setTask(null), [root, chat]);
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const { open: openWindow, fileWindow } = useFileWindow();
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [choosing, setChoosing] = useState<Choosing | null>(null);
@@ -748,7 +747,6 @@ export function ChatPanel({
   /** The path «Док» starts from next: of a draft sent back for rework, or of one stopped. */
   const nextPath = useRef("");
   const lastId = useRef(0);
-  const lastOpen = useRef(0);
   /** Drafts this panel started, so the app's answer of what runs is not taken for another's. */
   const draftStarts = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
@@ -1375,27 +1373,12 @@ export function ChatPanel({
     });
   }
 
-  /**
-   * Shows what `open` reads, titled `title` until it is read; a reply to an earlier opening is dropped. `root` is given
-   * for a file of the project, whose problems are then shown too.
-   */
-  async function openView(title: string, cited: string | null, open: () => Promise<DocumentView>, root?: string) {
-    const id = ++lastOpen.current;
-    setOpened({ state: "loading", title, cited });
-    try {
-      const view = await open();
-      if (id === lastOpen.current) setOpened({ state: "shown", view, cited, root });
-    } catch (failure) {
-      if (id === lastOpen.current) setOpened({ state: "failed", title, message: errorMessage(failure) });
-    }
-  }
-
   function openCited({ package: pkg, cited_text: cited }: Citation) {
-    if (pkg !== null) void openView(pkg, cited, () => openCitation(project, pkg, cited), project);
+    if (pkg !== null) openWindow({ title: pkg, cited, root: project, read: () => openCitation(project, pkg, cited) });
   }
 
   function openQuoted(place: Place) {
-    void openView(place.path, place.cited_text, () => openPlace(project, place), project);
+    openWindow({ title: place.path, cited: place.cited_text, root: project, read: () => openPlace(project, place) });
   }
 
   /** Kept in the chat, it is read again: the word shows as a remark and on every card of the same mismatch. */
@@ -1414,11 +1397,6 @@ export function ChatPanel({
     onDecide: decide,
     onDiscuss: (attachment) => attachNow.current(attachment),
   };
-
-  function closeDocument() {
-    lastOpen.current++;
-    setOpened(null);
-  }
 
   const draft = (
     <>
@@ -1588,7 +1566,7 @@ export function ChatPanel({
           </button>
         </div>
       </form>
-      {opened && <DocumentModal opened={opened} onClose={closeDocument} />}
+      {fileWindow}
       {docStep && (
         <DocWindow step={docStep} draftable={draftable} mentioned={mentionedIn(shownTurns)} onDraft={(path) => void draftAt(path)} onClose={closeDoc} />
       )}
