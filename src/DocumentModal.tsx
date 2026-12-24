@@ -1,4 +1,5 @@
 import { createContext, RefObject, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { DocumentView } from "./api";
 import { CodeEditor, EditorHandle } from "./CodeEditor";
@@ -234,7 +235,8 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
   const plain = useMemo(() => edit.source !== null && tooLarge(edit.source.text), [edit.source]);
   const readOnly = edit.read.state === "refused" ? edit.read.reason : null;
 
-  return (
+  /* Out of the panel it is opened from: a narrow window hides the panel, and the typed text would go with it. */
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && leave()}>
       <div
         ref={dialog}
@@ -379,6 +381,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
           onCancel={() => setAsking(false)}
         />
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

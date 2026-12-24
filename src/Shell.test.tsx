@@ -32,7 +32,7 @@ import {
   mockWindow,
   stubPlayback,
 } from "./test-backend";
-import { editorRoot, typeOver } from "./test-editor";
+import { editorRoot, textIn, typeOver } from "./test-editor";
 
 const KEPT: Discussion = {
   remarks: [
@@ -538,6 +538,48 @@ describe("Shell", () => {
       afterEach(() => {
         window.innerWidth = wide;
         localStorage.clear();
+      });
+
+      it("keeps an open file, its typed text and «Сверка» in sight when the panel they came from folds", async () => {
+        const path = "src/discount.ts";
+        const text = "const DISCOUNT = 0.15;\n";
+        mockWindow({
+          project_files: () => [{ name: "Код: src", kind: "code", files: [path], state: "in_notebook" }],
+          open_file: () => ({ path, kind: "code", page: null, before: text, marked: null, after: "" }),
+          document_source: () => ({ path, text, sha256: "sha" }),
+          file_problems: ({ text }) => ({ text, problems: [], notes: [] }),
+          project_feed: () => [{ kind: "report", path: "docs/mismatches/a.md", at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true }],
+          compare_report: (): ReportComparison => ({
+            path: "docs/mismatches/a.md",
+            report: { started_at: "2026-12-09T09:30:00+02:00", commit: null, pairs: [] },
+            files: [],
+            places_now: [],
+            mismatches: [],
+          }),
+        });
+        const { user } = await renderShell();
+        await user.click(within(leftPane()).getByRole("tab", { name: "Файлы" }));
+        await user.click(within(await within(leftPane()).findByRole("treeitem", { name: path })).getByRole("button"));
+        const file = await screen.findByRole("dialog", { name: path });
+        await waitFor(() => expect(editorRoot(file)).not.toBeNull());
+        typeOver(file, "0.15", "0.10");
+
+        resize(500);
+
+        expect(within(leftPane()).queryByRole("tablist")).not.toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: path })).toBeVisible();
+        expect(textIn(file)).toBe("const DISCOUNT = 0.10;\n");
+        await user.click(within(file).getByRole("button", { name: "Закрыть" }));
+        await user.click(screen.getByRole("button", { name: "Не сохранять" }));
+
+        resize(1300);
+        await user.click(await within(rightPane()).findByRole("button", { name: /^Открыть: Сверка/ }));
+        const report = await screen.findByRole("dialog", { name: "Сверка" });
+        resize(900);
+        expect(within(rightPane()).queryByRole("region", { name: "Лента" })).not.toBeInTheDocument();
+        expect(report).toBeVisible();
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       });
 
       it("folds «Создать» into its rail in a middle window and opens it over the chat, keeping the choice", async () => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { compareReport, errorMessage, openPlace } from "./api";
 import type { Attachment, Decision, Mismatch, PairReport, Place, PlaceNow, ReportComparison, Verdict } from "./api";
@@ -119,59 +120,63 @@ export function ReportDiffView({
     }
   }
 
-  return (
-    <>
-      <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-        <div role="dialog" aria-modal="true" aria-label={TITLE} className="modal report-window">
-          <header className="report-window-head">
-            <h2 className="report-window-title">{TITLE}</h2>
-            <p className="report-window-when" title={comparison === null ? undefined : commitLabel(comparison)}>
-              {mismatches.length === 0 ? when : `${when}, ${counted(mismatches.length, MISMATCH_FORMS)}`}
+  const report = (
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={TITLE} className="modal report-window">
+        <header className="report-window-head">
+          <h2 className="report-window-title">{TITLE}</h2>
+          <p className="report-window-when" title={comparison === null ? undefined : commitLabel(comparison)}>
+            {mismatches.length === 0 ? when : `${when}, ${counted(mismatches.length, MISMATCH_FORMS)}`}
+          </p>
+          <button ref={closeButton} type="button" className="icon-button" aria-label="Закрыть" title="Закрыть" onClick={onClose}>
+            ×
+          </button>
+        </header>
+        <div className="report-window-body">
+          {(shown.state === "loading" || (shown.state === "failed" && verdict === undefined)) && <p className="modal-note">Открываю…</p>}
+          {shown.state === "failed" && verdict !== undefined && (
+            <p role="alert" className="error">
+              {verdict === "missing" ? "Файл не найден" : shown.message}
             </p>
-            <button ref={closeButton} type="button" className="icon-button" aria-label="Закрыть" title="Закрыть" onClick={onClose}>
-              ×
-            </button>
-          </header>
-          <div className="report-window-body">
-            {(shown.state === "loading" || (shown.state === "failed" && verdict === undefined)) && <p className="modal-note">Открываю…</p>}
-            {shown.state === "failed" && verdict !== undefined && (
+          )}
+          {comparison !== null && mismatches.length === 0 && <p className="modal-note">{NOTHING_FOUND}</p>}
+          {mismatches.map(({ mismatch, places_now, verdict }, index) => (
+            <MismatchView
+              key={index}
+              mismatch={mismatch}
+              now={places_now}
+              verdict={picks[index] ?? verdict}
+              unsent={picks[index] !== undefined}
+              held={sending}
+              onDecide={(next) => onPick(index, next)}
+              onOpen={openFile}
+              onDiscuss={() => onDiscuss({ kind: "mismatch", mismatch })}
+            />
+          ))}
+          {comparison !== null && <Notes comparison={comparison} />}
+        </div>
+        {mismatches.length > 0 && (
+          <footer className="report-window-foot">
+            <p>
+              Решено {settled} из {mismatches.length}.{settled < mismatches.length && " Остальные можно оставить на потом."}
+            </p>
+            {sendFailure !== null && (
               <p role="alert" className="error">
-                {verdict === "missing" ? "Файл не найден" : shown.message}
+                {sendFailure}
               </p>
             )}
-            {comparison !== null && mismatches.length === 0 && <p className="modal-note">{NOTHING_FOUND}</p>}
-            {mismatches.map(({ mismatch, places_now, verdict }, index) => (
-              <MismatchView
-                key={index}
-                mismatch={mismatch}
-                now={places_now}
-                verdict={picks[index] ?? verdict}
-                unsent={picks[index] !== undefined}
-                held={sending}
-                onDecide={(next) => onPick(index, next)}
-                onOpen={openFile}
-                onDiscuss={() => onDiscuss({ kind: "mismatch", mismatch })}
-              />
-            ))}
-            {comparison !== null && <Notes comparison={comparison} />}
-          </div>
-          {mismatches.length > 0 && (
-            <footer className="report-window-foot">
-              <p>
-                Решено {settled} из {mismatches.length}.{settled < mismatches.length && " Остальные можно оставить на потом."}
-              </p>
-              {sendFailure !== null && (
-                <p role="alert" className="error">
-                  {sendFailure}
-                </p>
-              )}
-              <button type="button" className="button-primary" disabled={picked.length === 0 || chat === null || sending} onClick={() => void send()}>
-                Отправить решение в чат
-              </button>
-            </footer>
-          )}
-        </div>
+            <button type="button" className="button-primary" disabled={picked.length === 0 || chat === null || sending} onClick={() => void send()}>
+              Отправить решение в чат
+            </button>
+          </footer>
+        )}
       </div>
+    </div>
+  );
+  /* Out of the feed's panel, which a narrower window hides with all that is in it. */
+  return (
+    <>
+      {createPortal(report, document.body)}
       {fileWindow}
     </>
   );
