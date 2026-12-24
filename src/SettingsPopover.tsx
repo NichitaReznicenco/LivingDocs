@@ -138,7 +138,7 @@ function ModeSettings({
 }
 
 /**
- * The open project as a card: its name, the mode it is open in, its folder and, on the right, how to open another. In
+ * The open project as a card: its name, the mode it is open in, its folder and, under them, how to open another. In
  * the normal mode that is the system picker; in the test mode it is an own folder, which takes the app to the normal
  * mode, and the test project's reset, after «Вы точно уверены?». Both hold while something runs, and the change of
  * folder also while the settings are written or the test project is reset. `problem` is why the last pick or change of
@@ -207,6 +207,8 @@ function FolderCard({
         </p>
         {root !== "" && <p className="settings-path">{root}</p>}
       </div>
+      <p className="settings-sub folder-card-note">{about}</p>
+      {held && <p className="settings-sub folder-card-note">{running} — сменить папку можно после неё</p>}
       <div className="folder-card-actions">
         <button type="button" className="button-primary" disabled={held || saving || resetting} onClick={test ? onOpenOwnFolder : onPickFolder}>
           {pick}
@@ -217,8 +219,6 @@ function FolderCard({
           </button>
         )}
       </div>
-      <p className="settings-sub folder-card-note">{about}</p>
-      {held && <p className="settings-sub folder-card-note">{running} — сменить папку можно после неё</p>}
       {(failure ?? problem) && (
         <p role="alert" className="error folder-card-note">
           {failure ?? problem}
@@ -409,6 +409,17 @@ const LABELS =Object.fromEntries(SECTIONS.flatMap((section) => section.items.map
   string
 >;
 
+/** What each section is for, told under its title. */
+const ABOUT: Record<SettingsTab, string> = {
+  profile: "Кто подключён к приложению и как оно выглядит.",
+  mode: "С чем работает приложение: с вашими проектами или со встроенным примером.",
+  folder: "Проект, который открыт сейчас.",
+  layers:
+    "Приложение сверяет три части проекта: что просил заказчик, что записала команда и что сделано в коде. Это и есть слои. Здесь видно, к какому слою отнесён каждый файл, и слой можно сменить.",
+  consents: "Куда можно отправлять файлы этого проекта. Пока разрешения нет, они остаются на этом компьютере.",
+  archive: "Чаты, убранные из списка. Их можно вернуть или удалить навсегда.",
+};
+
 const THEMES: [Theme, string][] = [
   ["light", "Светлая"],
   ["dark", "Тёмная"],
@@ -523,6 +534,7 @@ export function SettingsPopover({
 
   const tabId = (name: SettingsTab) => `${ids}-tab-${name}`;
   const panelId = `${ids}-panel`;
+  const aboutId = `${ids}-about`;
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -556,7 +568,7 @@ export function SettingsPopover({
           ))}
         </div>
 
-        <div key={tab} role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} className="settings-panel">
+        <div key={tab} role="tabpanel" id={panelId} aria-labelledby={tabId(tab)} aria-describedby={aboutId} className="settings-panel">
           <div className="settings-head">
             <h2 className="settings-title">
               {LABELS[tab]}
@@ -567,6 +579,9 @@ export function SettingsPopover({
               </svg>
             </button>
           </div>
+          <p id={aboutId} className="settings-about">
+            {ABOUT[tab]}
+          </p>
 
           {tab === "profile" && (
             <>
@@ -677,7 +692,6 @@ export function SettingsPopover({
 
           {tab === "consents" && (
             <section className="settings-section">
-              <p className="settings-sub">Можно отправлять файлы проекта</p>
               {notebookConsent && editModelConsent ? (
                 <ul className="consents">
                   <ConsentSwitch name="Gemini Notebook" sub="Ответы, сводка, сверка, документ, медиа" control={notebookConsent} />

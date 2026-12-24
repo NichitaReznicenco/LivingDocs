@@ -1,8 +1,8 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FocusEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { errorMessage } from "./api";
 import type { Decided, Layer, Place, Verdict } from "./api";
-import { kindTitle, layersOf, LayerChoice, MismatchCard, MismatchSides, placeLines, QuotedLine, Told } from "./mismatch";
+import { kindTitle, LayerChoice, LayerGroup, LayerRow, layersOf, Located, MismatchCard, MismatchSides, placeLines, QuotedLine, Told } from "./mismatch";
 
 const RIGHT_LAYER: Record<Layer, string> = {
   client: "верно у заказчика",
@@ -24,13 +24,122 @@ export function layerChoice(verdict: Verdict | null, onDecide: (verdict: Verdict
   };
 }
 
-/** «Иначе…»: unfolds a field for how it is to be when no layer has it right. */
+/** Esc folds the field of one's own answer, not the window it stands in. */
+function onEscape(event: KeyboardEvent, fold: () => void) {
+  if (event.key !== "Escape") return;
+  event.nativeEvent.stopImmediatePropagation();
+  event.stopPropagation();
+  fold();
+}
+
+/**
+ * «Кто прав?» as one list of choices: a row for each layer, then «Свой ответ» for when none is right. The answer is
+ * typed in its own row; while it is, the choice stands there and no layer shows as picked. Leaving the field keeps what
+ * is typed, so what the row shows is what is sent; Esc, or a field left empty, brings back the choice that stood before.
+ */
+export function VerdictRows<T extends Located>({
+  groups,
+  render,
+  onOpenFile,
+  verdict,
+  held = false,
+  onDecide,
+}: {
+  groups: LayerGroup<T>[];
+  render: (places: T[]) => ReactNode;
+  onOpenFile: (first: T) => void;
+  verdict: Verdict | null;
+  held?: boolean;
+  onDecide: (verdict: Verdict) => void;
+}) {
+  const radio = useId();
+  const [typed, setTyped] = useState<string | null>(null);
+  const ownChoice = useRef<HTMLInputElement>(null);
+  /** The field is being folded by a key or a button, so its loss of focus keeps nothing. */
+  const folding = useRef(false);
+  const own = verdict?.by === "own" ? verdict.text : null;
+  const layers = layerChoice(verdict, onDecide, held);
+  const choice: LayerChoice = {
+    ...layers,
+    picked: typed === null ? layers.picked : null,
+    pick: (layer) => {
+      setTyped(null);
+      if (layers.picked !== layer) layers.pick(layer);
+    },
+  };
+  const ownPicked = own !== null || typed !== null;
+
+  function fold() {
+    folding.current = true;
+    setTyped(null);
+    ownChoice.current?.focus();
+    folding.current = false;
+  }
+
+  function keepTyped() {
+    const text = typed?.trim() ?? "";
+    if (text !== "" && text !== own) onDecide({ by: "own", text });
+  }
+
+  function keep(event: FormEvent) {
+    event.preventDefault();
+    keepTyped();
+    fold();
+  }
+
+  /** The focus went elsewhere in the window, not to «Готово» and not to another program. */
+  function leave(event: FocusEvent<HTMLFormElement>) {
+    if (folding.current || event.currentTarget.contains(event.relatedTarget) || document.activeElement === event.target) return;
+    keepTyped();
+    setTyped(null);
+  }
+
+  return (
+    <>
+      {groups.length === 0 && <p className="problem-absent">без точных строк</p>}
+      <div role="radiogroup" aria-label="Кто прав?" className="verdict-rows">
+        {groups.map((group) => (
+          <LayerRow key={group.layer} group={group} render={render} onOpenFile={onOpenFile} choice={choice} radio={radio} />
+        ))}
+        <div className={`verdict-row verdict-row--own${ownPicked ? " verdict-row--picked" : ""}`}>
+          <label className="verdict-name">
+            <input
+              ref={ownChoice}
+              type="radio"
+              name={radio}
+              aria-label="Свой ответ"
+              checked={ownPicked}
+              disabled={held}
+              onChange={() => setTyped(own ?? "")}
+              onClick={() => typed === null && own !== null && setTyped(own)}
+            />
+            <span>свой ответ</span>
+          </label>
+          {typed === null ? (
+            <button type="button" tabIndex={-1} className="verdict-own" disabled={held} onClick={() => setTyped(own ?? "")}>
+              {own ?? "Никто не прав: напишу, как должно быть"}
+            </button>
+          ) : (
+            <form className="verdict-own-form" onSubmit={keep} onBlur={leave} onKeyDown={(event) => onEscape(event, fold)}>
+              <input autoFocus aria-label="Как должно быть?" placeholder="Как должно быть?" value={typed} onChange={(event) => setTyped(event.currentTarget.value)} />
+              <button type="submit" className="button-primary" disabled={held || typed.trim() === ""}>
+                Готово
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** «Свой ответ…»: unfolds a field for how it is to be when no layer has it right. */
 export function OwnVerdict({ verdict, held = false, onDecide }: { verdict: Verdict | null; held?: boolean; onDecide: (verdict: Verdict) => void }) {
   const [text, setText] = useState<string | null>(null);
   if (text === null) {
     return (
       <button type="button" className="button-quiet" disabled={held} onClick={() => setText(verdict?.by === "own" ? verdict.text : "")}>
-        Иначе…
+        Свой ответ…
       </button>
     );
   }
@@ -44,13 +153,7 @@ export function OwnVerdict({ verdict, held = false, onDecide }: { verdict: Verdi
     <form
       className="own-verdict"
       onSubmit={save}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        /* Esc folds the field, not the window it stands in. */
-        event.nativeEvent.stopImmediatePropagation();
-        event.stopPropagation();
-        setText(null);
-      }}
+      onKeyDown={(event) => onEscape(event, () => setText(null))}
     >
       <input autoFocus aria-label="Как должно быть?" placeholder="Как должно быть?" value={text} onChange={(event) => setText(event.currentTarget.value)} />
       <button type="submit" className="button-primary" disabled={held || text.trim() === ""}>

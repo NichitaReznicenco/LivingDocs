@@ -37,13 +37,13 @@ import {
   writeEdits,
   Verdict,
 } from "./api";
+import { AttachmentCards } from "./AttachmentCard";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { DocStep, DocWindow, Draftable, ShownDraft } from "./DocWindow";
 import { formatElapsed, useElapsedSeconds } from "./elapsed";
 import { EditsModal } from "./EditsModal";
 import { ActionSet, CANCELLED_TEXT, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
 import { KIND_NAMES } from "./kinds";
-import { kindTitle } from "./mismatch";
 import { DecisionCard } from "./MismatchDecision";
 import { dayAndTime } from "./moments";
 
@@ -331,32 +331,11 @@ function ChatMismatch({ decided, actions }: { decided: Decided; actions: Mismatc
   );
 }
 
-/** «Слои говорят разное: Заказчик просил…» or «Шаг: Согласовать скидку». */
-function attachmentLabel(attachment: Attachment): string {
-  if (attachment.kind === "mismatch") return `${kindTitle(attachment.mismatch.kind)}: ${attachment.mismatch.text}`;
-  return `Шаг сводки: ${attachment.title ?? attachment.text}`;
-}
-
-/** What is attached to a question; with `onRemove`, each can be taken off before it is asked. */
-function Attached({ attached, onRemove }: { attached: Attachment[]; onRemove?: (index: number) => void }) {
-  if (attached.length === 0) return null;
-  return (
-    <ul aria-label="Прикреплено к вопросу" className="chat-attached">
-      {attached.map((attachment, index) => {
-        const label = attachmentLabel(attachment);
-        return (
-          <li key={index} className="chat-attachment">
-            <span title={label}>{label}</span>
-            {onRemove !== undefined && (
-              <button type="button" aria-label={`Открепить: ${label}`} title="Открепить" onClick={() => onRemove(index)}>
-                ×
-              </button>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
+/** What the field asks for: about what was taken last, or any question of the project. */
+function questionHint(attached: Attachment[]): string {
+  const last = attached[attached.length - 1];
+  if (last === undefined) return "Почему ядро на Rust?";
+  return last.kind === "step" ? "Что спросить об этом шаге?" : "Что спросить об этом несоответствии?";
 }
 
 function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: OpenCitation; actions: MismatchActions }) {
@@ -501,7 +480,7 @@ function TurnView({
     <li className="chat-turn">
       <div className="chat-mine">
         <p className="chat-asked-of">{turn.askedOf}</p>
-        <Attached attached={turn.attached ?? NO_ATTACHED} />
+        <AttachmentCards attached={turn.attached ?? NO_ATTACHED} />
         <p className="chat-question">{turn.question}</p>
       </div>
       <div
@@ -1054,6 +1033,12 @@ export function ChatPanel({
     staysPut.current = false;
   }, [turns]);
 
+  /** What was just taken to discuss stands at the end of the chat: it is brought into view. */
+  useEffect(() => {
+    const history = scroller.current;
+    if (history && attached.length > 0) history.scrollTop = history.scrollHeight;
+  }, [attached.length]);
+
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
@@ -1469,7 +1454,8 @@ export function ChatPanel({
           </p>
         )}
         {shownTurns.length === 0 ? (
-          discussionError === null && (
+          discussionError === null &&
+          attached.length === 0 && (
             <div className="chat-empty">
               <p className="chat-empty-title">Спросите о проекте</p>
               <p className="chat-empty-sub">Ответ придёт со сносками на документацию и код.</p>
@@ -1490,6 +1476,7 @@ export function ChatPanel({
             ))}
           </ol>
         )}
+        <AttachmentCards attached={attached} onRemove={(index) => setAttached((now) => now.filter((_, at) => at !== index))} />
       </div>
       <div className="chat-prepared">
         {!inRow && draft}
@@ -1586,7 +1573,6 @@ export function ChatPanel({
         )}
       </div>
       <form className="chat-form" onSubmit={handleSubmit}>
-        <Attached attached={attached} onRemove={(index) => setAttached((now) => now.filter((_, at) => at !== index))} />
         <label htmlFor="chat-question" className="visually-hidden">
           Вопрос
         </label>
@@ -1595,7 +1581,7 @@ export function ChatPanel({
             id="chat-question"
             value={question}
             onChange={(event) => setQuestion(event.currentTarget.value)}
-            placeholder="Почему ядро на Rust?"
+            placeholder={questionHint(attached)}
           />
           <button type="submit" disabled={!canAsk || question.trim() === ""} title={notebookBusy ? NOTEBOOK_BUSY : undefined}>
             Спросить

@@ -30,8 +30,8 @@ export function Told({ text }: { text: string }) {
   });
 }
 
-type Located = { layer: Layer; path: string };
-type LayerGroup<T> = { layer: Layer; files: { path: string; places: T[] }[] };
+export type Located = { layer: Layer; path: string };
+export type LayerGroup<T> = { layer: Layer; files: { path: string; places: T[] }[] };
 
 /** The places by layer and file, each named once, in the order they come; `first` layers lead, with places or without. */
 export function byLayer<T extends Located>(places: T[], first: Layer[] = []): LayerGroup<T>[] {
@@ -121,6 +121,23 @@ export type LayerChoice = { picked: Layer | null; pick: (layer: Layer) => void; 
 /** What a layer's block can do beside showing its quotes: open a file at its first place, and be picked as right. */
 type SideActions<T> = { onOpenFile?: (first: T) => void; choice?: LayerChoice };
 
+/** A file's name by its path; with `onOpen` it opens the file. */
+function FileName({ path, onOpen }: { path: string; onOpen?: () => void }) {
+  const file = path.split("/").pop();
+  if (onOpen === undefined) {
+    return (
+      <span className="problem-at" title={path}>
+        {file}
+      </span>
+    );
+  }
+  return (
+    <button type="button" className="problem-at problem-at--open" title={`${path} — открыть`} onClick={onOpen}>
+      {file}
+    </button>
+  );
+}
+
 /** A layer's block: its name and its files once, `render` drawing a file's places. */
 function LayerSide<T extends Located>({
   group,
@@ -135,23 +152,12 @@ function LayerSide<T extends Located>({
     <section aria-label={name} className={`problem-side${picked ? " problem-side--picked" : ""}`}>
       <span className={`problem-layer problem-layer--${group.layer}`}>{name}</span>
       {group.files.length === 0 && <p className="problem-absent">Об этом ничего не сказано</p>}
-      {group.files.map(({ path, places }) => {
-        const file = path.split("/").pop();
-        return (
-          <Fragment key={path}>
-            {onOpenFile === undefined ? (
-              <span className="problem-at" title={path}>
-                {file}
-              </span>
-            ) : (
-              <button type="button" className="problem-at problem-at--open" title={`${path} — открыть`} onClick={() => onOpenFile(places[0])}>
-                {file}
-              </button>
-            )}
-            {render(places)}
-          </Fragment>
-        );
-      })}
+      {group.files.map(({ path, places }) => (
+        <Fragment key={path}>
+          <FileName path={path} onOpen={onOpenFile && (() => onOpenFile(places[0]))} />
+          {render(places)}
+        </Fragment>
+      ))}
       {choice !== undefined && (
         <label className="problem-pick">
           <input
@@ -194,20 +200,50 @@ export function MismatchSides<T extends Located>({
   );
 }
 
-/** The layers side by side, a column for each. */
-export function MismatchColumns<T extends Located>({
-  groups,
+/** What has a click of its own in a layer's row; anywhere else a click picks the layer. */
+const OWN_CLICK = "button, label, input";
+
+/**
+ * A layer as a row of «Кто прав?»: its name with the choice, its quotes one under another and their file at the end.
+ * `radio` names the group the choice belongs to.
+ */
+export function LayerRow<T extends Located>({
+  group: { layer, files },
   render,
-  ...actions
-}: { groups: LayerGroup<T>[]; render: (places: T[]) => ReactNode } & SideActions<T>) {
-  const radio = useId();
-  if (groups.length === 0) return <p className="problem-absent">без точных строк</p>;
+  onOpenFile,
+  choice,
+  radio,
+}: {
+  group: LayerGroup<T>;
+  render: (places: T[]) => ReactNode;
+  onOpenFile: (first: T) => void;
+  choice: LayerChoice;
+  radio: string;
+}) {
+  const name = LAYER_NAMES[layer];
+  const picked = choice.picked === layer;
   return (
-    <div className="problem-columns">
-      {groups.map((group) => (
-        <LayerSide key={group.layer} group={group} render={render} radio={radio} {...actions} />
-      ))}
-    </div>
+    <section
+      aria-label={name}
+      className={`verdict-row${picked ? " verdict-row--picked" : ""}`}
+      onClick={(event) => {
+        if (!choice.held && !(event.target as Element).closest(OWN_CLICK)) choice.pick(layer);
+      }}
+    >
+      <label className="verdict-name">
+        <input type="radio" name={radio} aria-label={`Верно: ${name}`} checked={picked} disabled={choice.held} onChange={() => choice.pick(layer)} />
+        <span className={`problem-layer problem-layer--${layer}`}>{name}</span>
+      </label>
+      <div className="verdict-files">
+        {files.length === 0 && <p className="problem-absent">Об этом ничего не сказано</p>}
+        {files.map(({ path, places }) => (
+          <div key={path} className="verdict-file">
+            <div>{render(places)}</div>
+            <FileName path={path} onOpen={() => onOpenFile(places[0])} />
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 

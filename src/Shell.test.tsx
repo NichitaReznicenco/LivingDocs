@@ -134,7 +134,7 @@ describe("Shell", () => {
         ],
       };
 
-      const ATTACHED = "Слои говорят разное: Язык отчёта расходится.";
+      const ATTACHED = "Язык отчёта расходится.";
       const attached = () => screen.queryByRole("list", { name: "Прикреплено к вопросу" });
       const feedWithReport = () => [
         { kind: "report" as const, path: REPORT_FILE, at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true },
@@ -2174,7 +2174,7 @@ describe("Shell", () => {
 
       await waitFor(() => expect(bar()).not.toBeInTheDocument());
       expect(document.querySelector("audio")).toBeNull();
-      expect(pause).toHaveBeenCalled();
+      await waitFor(() => expect(pause).toHaveBeenCalled());
       expect(document.querySelector(".shell")).not.toHaveClass("shell--with-bar");
     });
 

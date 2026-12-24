@@ -4,8 +4,8 @@ import { compareReport, errorMessage, openPlace } from "./api";
 import type { Attachment, Decision, Mismatch, PairReport, Place, PlaceNow, ReportComparison, Verdict } from "./api";
 import { DocumentModal, Opened } from "./DocumentModal";
 import { LAYER_MISSING, LAYER_NAMES } from "./kinds";
-import { counted, kindTitle, layersOf, MismatchColumns, placeLines, QuotedLine, Told } from "./mismatch";
-import { layerChoice, OwnVerdict, verdictLabel } from "./MismatchDecision";
+import { counted, kindTitle, layersOf, placeLines, QuotedLine, Told } from "./mismatch";
+import { verdictLabel, VerdictRows } from "./MismatchDecision";
 
 /** Who is right in the mismatches of one report, by their place in it, picked and not sent to a chat yet. */
 export type Picks = Readonly<Record<number, Verdict>>;
@@ -27,11 +27,11 @@ function commitLabel({ report }: ReportComparison): string {
 }
 
 /**
- * The mismatch report of the feed in a window over the app: each mismatch with its layers side by side, then what was
- * not checked. Who is right is picked under each; `picks` wait, marked «не отправлено», until «Отправить решение в чат»
- * hands them to `onSend`. A file's name and a quoted line open the file over it at the quote; Esc closes the two one by one. A
- * report that cannot be read is told by `onFailed`, and the window waits for `verdict`, the feed read again, to tell a
- * deleted file from another refusal.
+ * The mismatch report of the feed in a window over the app: each mismatch with its layers one under another, then what
+ * was not checked. Who is right is picked by a layer's row or told in one's own words; `picks` wait, marked «не
+ * отправлено», until «Отправить решение в чат» hands them to `onSend`. A file's name and a quoted line open the file
+ * over it at the quote; Esc closes the two one by one. A report that cannot be read is told by `onFailed`, and the
+ * window waits for `verdict`, the feed read again, to tell a deleted file from another refusal.
  */
 export function ReportDiffView({
   root,
@@ -218,25 +218,32 @@ function MismatchView({
   const open = ({ now: _, ...place }: PlaceSeen) => onOpen(place);
   return (
     <article aria-label={mismatch.text} className="report-mismatch">
-      <h3>
-        <Told text={mismatch.text} />
-      </h3>
-      <p className="report-mismatch-kind">{kindTitle(mismatch.kind)}. Кто прав?</p>
-      <MismatchColumns
-        groups={layersOf(mismatch, places)}
-        onOpenFile={open}
-        choice={layerChoice(verdict, onDecide, held)}
-        render={(own) => own.map((place, index) => <PlaceView key={index} place={place} onOpen={() => open(place)} />)}
-      />
-      <div className="problem-foot decision-foot">
-        <span className="decision-word">
-          {verdict !== null && `${unsent ? "Не отправлено" : "Решено"}: ${verdictLabel(verdict)}`}
-        </span>
-        <OwnVerdict verdict={verdict} held={held} onDecide={onDecide} />
+      <header className="report-mismatch-head">
+        <div>
+          <h3>
+            <Told text={mismatch.text} />
+          </h3>
+          <p className="report-mismatch-kind">
+            <span>{kindTitle(mismatch.kind)}. Кто прав?</span>
+            {verdict !== null && (
+              <span className={unsent ? "report-mismatch-word report-mismatch-word--unsent" : "report-mismatch-word"}>
+                {unsent ? "Не отправлено" : "Решено"}: {verdictLabel(verdict)}
+              </span>
+            )}
+          </p>
+        </div>
         <button type="button" className="button-quiet" onClick={onDiscuss}>
           Обсудить
         </button>
-      </div>
+      </header>
+      <VerdictRows
+        groups={layersOf(mismatch, places)}
+        onOpenFile={open}
+        verdict={verdict}
+        held={held}
+        onDecide={onDecide}
+        render={(own) => own.map((place, index) => <PlaceView key={index} place={place} onOpen={() => open(place)} />)}
+      />
     </article>
   );
 }
