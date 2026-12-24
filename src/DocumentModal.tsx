@@ -155,8 +155,9 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     if (saved) tabs.reread(view.path);
     return saved;
   }
+  /** Ctrl+S; the question of edits not saved is answered by its own buttons. */
   const saveNow = useRef(save);
-  saveNow.current = save;
+  saveNow.current = asking ? async () => false : save;
 
   async function saveAndClose() {
     const saved = await save();

@@ -118,7 +118,6 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
     }
   }
 
-
   /** The text with the lines cut out of the opened file cut out again, where it is only read; with none, as it is typed. */
   const readable = cutOut.size === 0 ? draft.text : draft.text.split("\n").map((line) => (cutOut.has(line) ? CUT_LINE : line)).join("\n");
 

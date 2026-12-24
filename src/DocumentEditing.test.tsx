@@ -268,6 +268,18 @@ describe("DocumentModal — closing with edits not saved", () => {
     expect(textIn(dialog)).toContain("0.10");
   });
 
+  it("leaves Ctrl+S alone while it asks: the answer decides", async () => {
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    fireEvent.click(button(dialog, "Закрыть"));
+
+    ctrlS();
+
+    expect(saves).toEqual([]);
+    expect(question()).not.toBeNull();
+  });
+
   it("closes without a save, or saves first", async () => {
     const without = await open(viewOf(CODE, CODE_TEXT));
     await editing(without.dialog);
