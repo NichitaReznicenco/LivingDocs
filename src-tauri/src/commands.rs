@@ -26,6 +26,7 @@ use livingdocs_core::fake_edit_model::FakeEditModel;
 use livingdocs_core::fake_layer_model::FakeLayerModel;
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::feed::{self, FeedFolder, FeedItem, FeedKind};
+use livingdocs_core::format_settings::{self, FormatSettings};
 use livingdocs_core::git;
 use livingdocs_core::keepalive::{self, KeepAliveStep};
 use livingdocs_core::layer_marking::{self, LayerModel};
@@ -3228,6 +3229,17 @@ pub async fn readable_text(text: String) -> Result<String, CommandError> {
     tauri::async_runtime::spawn_blocking(move || secrets::redact(&text))
         .await
         .map_err(CommandError::internal)
+}
+
+/// How the project asks the file at `path` to be aligned, for the window to align its text by.
+#[tauri::command]
+pub async fn format_settings(root: String, path: String) -> Result<FormatSettings, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        format_settings::format_settings(Path::new(&root), &path)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]

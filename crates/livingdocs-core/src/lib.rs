@@ -20,6 +20,7 @@ pub mod fake_edit_model;
 pub mod fake_layer_model;
 pub mod fake_provider;
 pub mod feed;
+pub mod format_settings;
 pub mod git;
 mod job;
 pub mod keepalive;
