@@ -49,9 +49,15 @@ function quoteIn(text: string, { before, marked }: DocumentView): Mark | null {
  * The file of an opened window as it is typed there: read whole from disk, edited in the window alone, and written back
  * only while the disk holds what was read. `root` is null for what is no file of the project. `held` tells that the same
  * document has edits not saved in its tab: it is only read here then, but what was typed here before stays, unsaved.
- * `laidOut` tells whether the text is shown to be read now, null for a file never shown so.
+ * `laidOut` tells whether the text is shown to be read now, null for a file never shown so. `onSaved` hears of each save.
  */
-export function useFileEdit(root: string | null, view: DocumentView | null, held: boolean, laidOut: boolean | null) {
+export function useFileEdit(
+  root: string | null,
+  view: DocumentView | null,
+  held: boolean,
+  laidOut: boolean | null,
+  onSaved: () => void,
+) {
   /** What was read, and of which opened file: it tells nothing of another one. */
   const [kept, setKept] = useState<{ of: DocumentView | null; read: Read }>({ of: null, read: { state: "reading" } });
   const [draft, setDraft] = useState<Draft>({ text: "", quote: null });
@@ -118,9 +124,13 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
     };
   }, [toCut, laidOut]);
 
+  /** A save asked for while another goes waits for it, and is made if that one went through. */
+  const wanted = useRef(false);
+
   /** Writes the text while the file still hashes to `base`; true once it is on disk. What is typed meanwhile stays. */
   async function save(base = source?.sha256): Promise<boolean> {
     if (!dirty) return true;
+    wanted.current = saving;
     if (saving || held || root === null || view === null || base === undefined) return false;
     const sent = draft.text;
     setSaving(true);
@@ -134,6 +144,7 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
       const written = { path: view.path, text: sent, sha256: outcome.sha256 };
       setKept((now) => (now.of === view && now.read.state === "open" ? { of: view, read: { ...now.read, source: written } } : now));
       setNotice({ kind: "saved" });
+      onSaved();
       return true;
     } catch (failure) {
       setNotice({ kind: "failed", message: errorMessage(failure) });
@@ -142,6 +153,12 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
       setSaving(false);
     }
   }
+
+  useEffect(() => {
+    if (saving || !wanted.current) return;
+    wanted.current = false;
+    if (notice?.kind === "saved") void save();
+  }, [saving]);
 
   return {
     read,

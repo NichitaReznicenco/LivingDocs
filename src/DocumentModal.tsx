@@ -123,7 +123,10 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const tabs = useContext(DocumentTabsContext);
   const laidOut = view !== null && isMarkdown(view) && look === "laid-out";
   const held = view !== null && tabs.edited.has(view.path);
-  const edit = useFileEdit(root ?? null, view, held, view !== null && isMarkdown(view) ? laidOut : null);
+  /** A tab of the same document reads it too once it is on disk. */
+  const edit = useFileEdit(root ?? null, view, held, view !== null && isMarkdown(view) ? laidOut : null, () => {
+    if (view !== null) tabs.reread(view.path);
+  });
   const editable = edit.read.state === "open";
   /** The editor is made once its look is chosen and kept from then on, so a look at the document loses no undo. */
   const [typedIn, setTypedIn] = useState(false);
@@ -160,19 +163,12 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const escape = useRef(() => {});
   escape.current = asking ? () => {} : listOpen ? () => setListOpen(false) : open.size > 0 ? problems.foldAll : () => leave(onClose);
 
-  /** Saves the typed text; true once it is on disk, so a tab of the same document reads it too. */
-  async function save(base?: string): Promise<boolean> {
-    if (!edit.dirty || view === null) return true;
-    const saved = await edit.save(base);
-    if (saved) tabs.reread(view.path);
-    return saved;
-  }
   /** Ctrl+S; the question of edits not saved is answered by its own buttons. */
-  const saveNow = useRef(save);
-  saveNow.current = asking ? async () => false : save;
+  const saveNow = useRef<() => unknown>(() => {});
+  saveNow.current = asking ? () => {} : () => edit.save();
 
   async function saveAndLeave(then: () => void) {
-    const saved = await save();
+    const saved = await edit.save();
     setNext(null);
     if (saved) then();
   }
@@ -188,7 +184,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
       if (event.key === "Escape" && !event.defaultPrevented) escape.current();
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === "KeyS" || event.key === "s")) {
         event.preventDefault();
-        void saveNow.current();
+        saveNow.current();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -299,7 +295,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   "Сохранено"
                 ) : null}
               </span>
-              <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || held || edit.saving} onClick={() => void save()}>
+              <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || held || edit.saving} onClick={() => void edit.save()}>
                 Сохранить
               </button>
             </>
@@ -331,7 +327,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
               notice={edit.notice}
               saving={edit.saving}
               onReadAgain={edit.readAgain}
-              onSaveAnyway={(base) => void save(base)}
+              onSaveAnyway={(base) => void edit.save(base)}
             />
             {readOnly !== null && !laidOut && <p className="modal-hint">Только чтение: {readOnly}</p>}
             {held && edit.dirty && <p className="modal-hint">Сохранить нельзя: {HELD_IN_TAB}</p>}

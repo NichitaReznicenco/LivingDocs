@@ -153,6 +153,39 @@ describe("DocumentModal — typing in the source", () => {
     expect(saves).toEqual([]);
   });
 
+  it("saves again what was typed and saved while the first save was going", async () => {
+    const ends: ((outcome: SaveOutcome) => void)[] = [];
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT), { save: () => new Promise((resolve) => ends.push(resolve)) });
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    ctrlS();
+    await waitFor(() => expect(saves).toHaveLength(1));
+
+    typeOver(dialog, "0.10", "0.05");
+    ctrlS();
+    await act(async () => ends[0]({ state: "saved", sha256: "first" }));
+
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(saves[1].text).toContain("0.05");
+    expect(saves[1].base).toBe("first");
+    await act(async () => ends[1]({ state: "saved", sha256: "second" }));
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+  });
+
+  it("does not try again by itself when the save it waited for did not go through", async () => {
+    const ends: ((outcome: SaveOutcome) => void)[] = [];
+    const { dialog, saves } = await open(viewOf(CODE, CODE_TEXT), { save: () => new Promise((resolve) => ends.push(resolve)) });
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    ctrlS();
+    await waitFor(() => expect(saves).toHaveLength(1));
+    ctrlS();
+    await act(async () => ends[0]({ state: "changed", sha256: "now" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Файл изменился на диске");
+    expect(saves).toHaveLength(1);
+  });
+
   it("tells the tab of the same document to read it again once it is saved", async () => {
     const { dialog, reread } = await open(viewOf(CODE, CODE_TEXT));
     await editing(dialog);
