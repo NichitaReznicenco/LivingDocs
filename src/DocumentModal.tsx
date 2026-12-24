@@ -116,9 +116,14 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
   const view = opened.state === "shown" ? opened.view : null;
   const root = opened.state === "shown" ? opened.root : undefined;
   const tabs = useContext(DocumentTabsContext);
-  const edit = useFileEdit(root ?? null, view, view !== null && tabs.edited.has(view.path));
-  const editable = edit.read.state === "open";
   const laidOut = view !== null && isMarkdown(view) && look === "laid-out";
+  const edit = useFileEdit(
+    root ?? null,
+    view,
+    view !== null && tabs.edited.has(view.path),
+    view !== null && isMarkdown(view) ? laidOut : null,
+  );
+  const editable = edit.read.state === "open";
   /** The editor is made once its look is chosen and kept from then on, so a look at the document loses no undo. */
   const [typedIn, setTypedIn] = useState(false);
   if (editable && !laidOut && !typedIn) setTypedIn(true);

@@ -507,6 +507,49 @@ describe("DocumentModal — a Markdown file", () => {
     expect(text).not.toHaveTextContent("abcd1234");
     expect(text.querySelector("mark")).toHaveTextContent("Скидка 10%");
   });
+
+  it("cuts out of the laid-out text what is a secret now, not what was one when it was opened", async () => {
+    const real = `# Доступ\n\n${SECRET}\n\nСрок неделя.\n`;
+    const { dialog } = await open(viewOf(CLIENT, real.replace(SECRET, CUT), null, { kind: "client" }), { disk: [real] });
+    look(dialog, "Исходник");
+    await editing(dialog);
+    typeOver(dialog, "abcd1234abcd1234abcd1234", "abcd1234abcd1234abcd9999");
+    typeOver(dialog, "Срок неделя.", "password: hunter2!");
+    look(dialog, "Оформлено");
+
+    const text = dialog.querySelector(".modal-text--laid-out")!;
+    const secret = /abcd1234|hunter2/;
+    expect(text).not.toHaveTextContent(secret);
+    await waitFor(() => expect(text.textContent!.split(CUT)).toHaveLength(3));
+    expect(text).not.toHaveTextContent(secret);
+  });
+
+  it("shows lines read again from disk as they are, and no new text until it is cut", async () => {
+    const real = `# Доступ\n\n${SECRET}\n`;
+    const theirs = "# Доступ\n\nСрок месяц.\n\npassword: hunter2!\n";
+    const answers: (() => void)[] = [];
+    const { dialog } = await open(viewOf(CLIENT, real.replace(SECRET, CUT), null, { kind: "client" }), {
+      disk: [real, theirs],
+      save: () => ({ state: "changed", sha256: "now" }),
+      readable: (text) => new Promise((resolve) => answers.push(() => resolve(cutSecrets(text)))),
+    });
+    look(dialog, "Исходник");
+    await editing(dialog);
+    typeOver(dialog, "# Доступ", "# Доступ гостя");
+    ctrlS();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Перечитать" }));
+    await waitFor(() => expect(textIn(dialog)).toBe(theirs));
+    look(dialog, "Оформлено");
+
+    const text = dialog.querySelector(".modal-text--laid-out")!;
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    expect(text).not.toHaveTextContent("hunter2");
+    await act(async () => answers.forEach((answer) => answer()));
+
+    await waitFor(() => expect(text).toHaveTextContent("Срок месяц."));
+    expect(text.textContent!.split(CUT)).toHaveLength(2);
+    expect(text).not.toHaveTextContent("hunter2");
+  });
 });
 
 describe("DocumentModal — problems of a Markdown file with a line like a secret", () => {

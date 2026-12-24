@@ -397,6 +397,11 @@ export function documentSource(root: string, path: string): Promise<DocumentSour
   return invoke<DocumentSource>("document_source", { root, path });
 }
 
+/** `text` with every line like a secret cut out, as out of a file the app opens: to be shown where it is only read. */
+export function readableText(text: string): Promise<string> {
+  return invoke<string>("readable_text", { text });
+}
+
 /** What `text` drops from the document on disk and brings to it, line by line; line ends do not count. */
 export function documentChanges(root: string, path: string, text: string): Promise<DiffBlock[]> {
   return invoke<DiffBlock[]>("document_changes", { root, path, text });

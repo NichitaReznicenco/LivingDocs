@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 
-import { DocumentSource, documentSource, DocumentView, errorMessage, saveDocument } from "./api";
+import { DocumentSource, documentSource, DocumentView, errorMessage, readableText, saveDocument } from "./api";
 import { Mark, Shift, shifted } from "./marks";
 
 /** What a line that looks like a secret is shown as, the way the app cuts it out of a file it opens. */
 const CUT_LINE = "[строка вырезана: похожа на секрет]";
 const HELD_IN_TAB = "файл открыт с несохранёнными правками во вкладке. Сохраните или отмените их там";
+/** The pause after typing before the text is made ready to be read. */
+const READ_PAUSE_MS = 300;
 
 /**
  * Whether the file may be typed in: while it is read, not known; refused with the reason, which is null for what is no
@@ -43,24 +45,18 @@ function quoteIn(text: string, { before, marked }: DocumentView): Mark | null {
   return nearest < 0 ? null : { start: nearest, end: nearest + quote.length };
 }
 
-/** The lines of the source the opened file does not have: those cut out of it as secrets. */
-function linesCutOut(source: string, { before, marked, after }: DocumentView): ReadonlySet<string> {
-  const shown = withLf(before + (marked ?? "") + after);
-  if (shown === source) return new Set();
-  const kept = new Set(shown.split("\n"));
-  return kept.has(CUT_LINE) ? new Set(source.split("\n").filter((line) => !kept.has(line))) : new Set();
-}
-
 /**
  * The file of an opened window as it is typed there: read whole from disk, edited in the window alone, and written back
  * only while the disk holds what was read. `root` is null for what is no file of the project, `held` tells that the
- * same document has edits not saved in its tab.
+ * same document has edits not saved in its tab, `laidOut` whether the text is shown to be read now, null for a file
+ * never shown so.
  */
-export function useFileEdit(root: string | null, view: DocumentView | null, held: boolean) {
+export function useFileEdit(root: string | null, view: DocumentView | null, held: boolean, laidOut: boolean | null) {
   const path = view?.path ?? null;
   const [read, setRead] = useState<Read>({ state: "reading" });
   const [draft, setDraft] = useState<Draft>({ text: "", quote: null });
-  const [cutOut, setCutOut] = useState<ReadonlySet<string>>(new Set());
+  /** The text as it is shown to be read, its secrets cut out by the app, and the typed text it was made of. */
+  const [readable, setReadable] = useState<{ of: string | null; text: string }>({ of: null, text: "" });
   const [notice, setNotice] = useState<SaveNotice | null>(null);
   const [saving, setSaving] = useState(false);
   const [rereads, setRereads] = useState(0);
@@ -77,7 +73,8 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
         if (!live) return;
         setRead({ state: "open", source, reads: rereads });
         setDraft({ text: source.text, quote: quoteIn(source.text, view) });
-        setCutOut(linesCutOut(source.text, view));
+        const shown = withLf(view.before + (view.marked ?? "") + view.after);
+        setReadable((before) => (rereads > 0 ? { ...before, of: null } : { of: shown === source.text ? shown : null, text: shown }));
         setNotice(null);
       })
       .catch((failure) => {
@@ -93,6 +90,25 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
 
   const source = read.state === "open" ? read.source : null;
   const dirty = source !== null && draft.text !== source.text;
+
+  /** Until the app has cut the secrets out of the typed text, the text it cut before stays: a new secret is never shown. */
+  const toCut = source !== null && laidOut !== null && readable.of !== draft.text ? draft.text : null;
+  useEffect(() => {
+    if (toCut === null) return;
+    let live = true;
+    const pause = window.setTimeout(
+      () => {
+        readableText(toCut)
+          .then((text) => live && setReadable({ of: toCut, text }))
+          .catch((failure) => live && setNotice({ kind: "failed", message: errorMessage(failure) }));
+      },
+      laidOut ? 0 : READ_PAUSE_MS,
+    );
+    return () => {
+      live = false;
+      window.clearTimeout(pause);
+    };
+  }, [toCut, laidOut]);
 
   /** Writes the text while the file still hashes to `base`; true once it is on disk. What is typed meanwhile stays. */
   async function save(base = source?.sha256): Promise<boolean> {
@@ -118,16 +134,13 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
     }
   }
 
-  /** The text with the lines cut out of the opened file cut out again, where it is only read; with none, as it is typed. */
-  const readable = cutOut.size === 0 ? draft.text : draft.text.split("\n").map((line) => (cutOut.has(line) ? CUT_LINE : line)).join("\n");
-
   return {
     read,
     source,
     text: draft.text,
     quote: draft.quote,
-    readable,
-    readableQuote: cutOut.size === 0 || view === null ? draft.quote : quoteIn(readable, view),
+    readable: readable.text,
+    readableQuote: view === null || readable.text === draft.text ? draft.quote : quoteIn(readable.text, view),
     dirty,
     saving,
     notice,

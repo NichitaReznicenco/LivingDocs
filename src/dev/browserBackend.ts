@@ -103,6 +103,12 @@ const DEMO_SYNC = [
 const DEMO_BRIEF_PATH = "docs/client/originals/brief.md";
 const DEMO_BRIEF = "# Бриф\n\nПостоянным гостям — скидка 10% на весь заказ.\n";
 
+const DEMO_ACCESS_PATH = "docs/access.md";
+const DEMO_ACCESS = "# Доступ к кассе\n\npassword: hunter2!\n\nПароль меняем каждый месяц. Смотрите [план](plan.md).\n";
+
+/** Stands in for the app's cutting of lines like a secret out of what is only read. */
+const cutSecrets = (text: string) => text.replace(/^.*(?:password|api_key|token)\s*[:=].*$/gim, "[строка вырезана: похожа на секрет]");
+
 /** Lines of the demo's code whose bracket is not closed, told as the parser tells a missing symbol; checked by itself alone. */
 function demoBrackets(text: string): FileProblem[] {
   let start = 0;
@@ -202,6 +208,18 @@ function demoProblems(path: string, text: string): FileProblems {
   if (path === DEMO_DISCOUNT_PATH) {
     const quotes = ["const REGULAR_AFTER_ORDERS = 3;", "const REGULAR_DISCOUNT = 0.15;"];
     return { text, notes: [], problems: [...told([mismatch(quotes, toldOrders, [...orders].reverse())], quotes), ...demoBrackets(text)] };
+  }
+  if (path === DEMO_ACCESS_PATH) {
+    const dead = spots("[план](plan.md)").map((spot): FileProblem => ({
+      source: "link",
+      severity: "warning",
+      title: "Ссылка ведёт в никуда",
+      text: "Файла «plan.md» нет в проекте.",
+      spots: [spot],
+      sides: [],
+      missing: null,
+    }));
+    return { text, problems: dead, notes: [] };
   }
   return { text, problems: /\.(ts|tsx|rs)$/.test(path) ? demoBrackets(text) : [], notes: [] };
 }
@@ -333,7 +351,7 @@ const SUMMARY: SyncSummary = {
 };
 
 const FILES: PackageFiles[] = [
-  { name: "Обзор проекта", kind: "docs", state: "in_notebook", files: ["README.md", "docs/architecture.md"] },
+  { name: "Обзор проекта", kind: "docs", state: "in_notebook", files: ["README.md", "docs/architecture.md", DEMO_ACCESS_PATH] },
   { name: "Глоссарий домена", kind: "docs", state: "in_notebook", files: ["CONTEXT.md"] },
   {
     name: "Архитектурные решения",
@@ -590,6 +608,7 @@ const DEMO_TEXTS: Record<string, string> = {
   "docs/decision.md": DECISION_DEMO,
   [DEMO_REQUEST_PATH]: DEMO_REQUEST,
   [DEMO_DISCOUNT_PATH]: DEMO_DISCOUNT,
+  [DEMO_ACCESS_PATH]: DEMO_ACCESS,
   [DEMO_SYNC_PATH]: DEMO_SYNC,
   [DEMO_BRIEF_PATH]: DEMO_BRIEF,
 };
@@ -925,7 +944,7 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   /** The file at `path` as it lies now, a save in the window told, with `cited` marked when it holds it. */
   function openFile(path: string, cited: string | null = null): DocumentView {
-    const text = editedDocuments.get(path) ?? DEMO_TEXTS[path] ?? `# ${path}\n\nДемонстрационный файл браузерного режима.\n`;
+    const text = cutSecrets(documentText(path));
     const at = cited === null ? -1 : text.indexOf(cited);
     return {
       path,
@@ -939,7 +958,8 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   /** Files edited in the window, by path; the rest read as the demo has them. */
   const editedDocuments = new Map<string, string>();
-  const documentText = (path: string) => openFile(path).before;
+  const documentText = (path: string) =>
+    editedDocuments.get(path) ?? DEMO_TEXTS[path] ?? `# ${path}\n\nДемонстрационный файл браузерного режима.\n`;
 
   function documentSource(path: string): DocumentSource {
     if (path.startsWith("docs/client/originals/")) {
@@ -1008,8 +1028,9 @@ export function installBrowserBackend(params: URLSearchParams) {
     open_file: ({ path }) => openFile(path as string),
     file_problems: async ({ path, text }): Promise<FileProblems> => {
       await new Promise((resolve) => setTimeout(resolve, 400));
-      return demoProblems(path as string, (text as string | null) ?? documentText(path as string));
+      return demoProblems(path as string, (text as string | null) ?? openFile(path as string).before);
     },
+    readable_text: ({ text }) => cutSecrets(text as string),
     document_source: ({ path }) => documentSource(path as string),
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),

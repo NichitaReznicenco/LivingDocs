@@ -43,6 +43,7 @@ use livingdocs_core::project_files::{self as core_project_files, PackageFiles};
 use livingdocs_core::provider::{CreationStage, MediaKind, NotebookProvider, ProviderError};
 use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 use livingdocs_core::report_comparison::{self, ReportComparison};
+use livingdocs_core::secrets;
 use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
 };
@@ -3220,6 +3221,15 @@ pub async fn document_source(
         .map_err(CommandError::internal)?
 }
 
+/// The text typed in the window as its file is shown for reading: every line like a secret cut out,
+/// as out of a file being opened.
+#[tauri::command]
+pub async fn readable_text(text: String) -> Result<String, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || secrets::redact(&text))
+        .await
+        .map_err(CommandError::internal)
+}
+
 #[tauri::command]
 pub async fn document_changes(
     root: String,
@@ -6336,6 +6346,28 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("docs/decision.md")).unwrap(),
             "# Решение\n"
+        );
+    }
+
+    #[test]
+    fn a_typed_text_is_read_with_the_same_lines_cut_out_as_an_opened_file() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let text = "# LivingDocs\n\npassword: hunter2!\n\nСм. [план](plan.md)\n";
+        fs::write(root.join("CONTEXT.md"), text).unwrap();
+        let state = AppState::new(data.path()).with_any_folder();
+        let source = state.document_source(&root, "CONTEXT.md").unwrap();
+        assert_eq!(source.text, text);
+
+        let readable = tauri::async_runtime::block_on(readable_text(source.text)).unwrap();
+
+        assert_eq!(
+            readable,
+            "# LivingDocs\n\n[строка вырезана: похожа на секрет]\n\nСм. [план](plan.md)\n"
+        );
+        assert_eq!(
+            readable,
+            state.open_file(&root, "CONTEXT.md").unwrap().before
         );
     }
 

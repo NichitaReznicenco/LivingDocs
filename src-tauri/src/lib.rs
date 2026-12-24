@@ -102,6 +102,7 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::project_files,
             commands::open_file,
             commands::document_source,
+            commands::readable_text,
             commands::document_changes,
             commands::save_document,
             commands::open_citation,
