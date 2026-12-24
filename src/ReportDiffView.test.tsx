@@ -223,6 +223,7 @@ describe("«Сверка»", () => {
   describe("«Кто прав?»", () => {
     const CLIENT_RIGHT: Verdict = { by: "layer", layer: "client" };
     const right = (article: HTMLElement, layer: string) => within(article).getByRole("radio", { name: `Верно: ${layer}` });
+    const own = (article: HTMLElement) => within(article).getByRole("radio", { name: "Свой ответ" });
 
     /** The window with its picks kept as the feed keeps them. */
     function Kept({ onSend, start = {}, chat = "1" }: { onSend: (decisions: Decision[]) => Promise<void>; start?: Picks; chat?: string | null }) {
@@ -244,7 +245,11 @@ describe("«Сверка»", () => {
     }
 
     async function openKept(props: Partial<Parameters<typeof Kept>[0]> = {}, comparison = COMPARISON) {
-      const calls = mockWindow({ compare_report: () => comparison });
+      const calls = mockWindow({
+        compare_report: () => comparison,
+        open_place: () => ({ path: CODE, kind: "code", page: null, before: "", marked: null, after: "" }),
+        file_problems: () => ({ text: "", problems: [], notes: [] }),
+      });
       const onSend = props.onSend ?? vi.fn(() => Promise.resolve());
       const user = userEvent.setup();
       render(<Kept onSend={onSend} {...props} />);
@@ -279,20 +284,73 @@ describe("«Сверка»", () => {
       expect(onSend).toHaveBeenCalledWith([{ mismatch: TIPS, verdict: CLIENT_RIGHT }]);
     });
 
-    it("takes words of one's own on «Иначе…», and Esc folds their field, not the window (С3а)", async () => {
+    it("picks a layer by a click anywhere on its row, but not on a quote, which opens its file", async () => {
+      const { user, view, calls } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+      const code = within(discount).getByRole("region", { name: "код" });
+
+      await user.click(within(code).getByRole("button", { name: `${CODE}:4 — открыть` }));
+      expect(callsOf(calls, "open_place")).toEqual([{ root: ROOT, place: DISCOUNT.places[3] }]);
+      expect(right(discount, "код")).not.toBeChecked();
+
+      await user.click(within(code).getByText("код"));
+      expect(right(discount, "код")).toBeChecked();
+      await user.click(within(discount).getByRole("region", { name: "техническая документация" }));
+      expect(right(discount, "техническая документация")).toBeChecked();
+      expect(discount).toHaveTextContent("Не отправлено: верно в технической документации");
+    });
+
+    it("offers one's own answer as the last choice, and Esc there brings the earlier one back (С3а)", async () => {
+      const { user, view } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+      const choices = within(within(discount).getByRole("radiogroup", { name: "Кто прав?" })).getAllByRole("radio");
+      expect(choices.map((choice) => choice.getAttribute("aria-label"))).toEqual([
+        "Верно: документация заказчика",
+        "Верно: техническая документация",
+        "Верно: код",
+        "Свой ответ",
+      ]);
+      await user.click(right(discount, "код"));
+
+      await user.click(within(discount).getByText("Никто не прав: напишу, как должно быть"));
+
+      expect(within(discount).getByRole("textbox", { name: "Как должно быть?" })).toHaveFocus();
+      expect(own(discount)).toBeChecked();
+      expect(right(discount, "код")).not.toBeChecked();
+      await user.keyboard("Скидка{Escape}");
+      expect(within(discount).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(right(discount, "код")).toBeChecked();
+      expect(own(discount)).toHaveFocus();
+      expect(screen.getByRole("dialog", { name: "Сверка" })).toBeInTheDocument();
+    });
+
+    it("sends one's own answer, which another click opens to be changed (С3а)", async () => {
       const { user, view, send, onSend } = await openKept();
       const discount = mismatchOf(view, DISCOUNT);
 
-      await user.click(within(discount).getByRole("button", { name: "Иначе…" }));
-      await user.type(within(discount).getByRole("textbox", { name: "Как должно быть?" }), "Скидка{Escape}");
-      expect(within(discount).queryByRole("textbox")).not.toBeInTheDocument();
-      expect(screen.getByRole("dialog", { name: "Сверка" })).toBeInTheDocument();
-
-      await user.click(within(discount).getByRole("button", { name: "Иначе…" }));
-      await user.type(within(discount).getByRole("textbox", { name: "Как должно быть?" }), " Скидка 12% {Enter}");
+      await user.click(own(discount));
+      await user.keyboard(" Скидка 12% {Enter}");
+      expect(own(discount)).toBeChecked();
       expect(discount).toHaveTextContent("Не отправлено: Скидка 12%");
+
+      await user.click(own(discount));
+      expect(within(discount).getByRole("textbox", { name: "Как должно быть?" })).toHaveValue("Скидка 12%");
+      await user.keyboard(" с пятого заказа");
+      await user.click(within(discount).getByRole("button", { name: "Готово" }));
       await user.click(send);
-      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "own", text: "Скидка 12%" } }]);
+      expect(onSend).toHaveBeenCalledWith([{ mismatch: DISCOUNT, verdict: { by: "own", text: "Скидка 12% с пятого заказа" } }]);
+    });
+
+    it("lets a layer be picked while one's own answer is typed", async () => {
+      const { user, view } = await openKept();
+      const discount = mismatchOf(view, DISCOUNT);
+
+      await user.click(own(discount));
+      await user.click(right(discount, "код"));
+
+      expect(within(discount).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(right(discount, "код")).toBeChecked();
+      expect(own(discount)).not.toBeChecked();
     });
 
     it("shows what the chat has decided already, and lets it be decided anew (С3б, С3в, С12)", async () => {
