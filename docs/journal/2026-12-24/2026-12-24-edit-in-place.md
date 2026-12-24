@@ -1,10 +1,10 @@
 # Правка файла на месте: редактор, «Оформить», версии писем
 
-**Дата:** 2026-12-24 · **Проект:** LivingDocs-edit-in-place · feat/edit-in-place · PR #142 — слит · F-013 — ждёт приёмки · тикет 101
+**Дата:** 2026-12-24 · **Проект:** LivingDocs-edit-in-place · feat/ask-before-closing · F-013 — ждёт приёмки · тикет 101 · вопрос при закрытии — отдельный PR в develop
 
-- **Коммиты:** 37 (с 1965562)
+- **Коммиты:** 38 (с 1965562 · без 5 чужих)
 - **Файлы:** 67
-- **Строки:** +7843 −410
+- **Строки:** +7865 −410
 - **Тесты окна:** 634 → 737 (vitest)
 - **Тесты ядра:** 839 (cargo test -p livingdocs-core)
 - **Готовая программа:** 28 из 28 («Оформить», версии и закрытие в собранной программе)
@@ -182,7 +182,7 @@ sequenceDiagram
 | `docs/client/project.md` | +2 −1 | OUT-02: оригиналы правит заказчик |
 | `docs/client/project.pdf` | +0 −0 | пересобран |
 | `docs/issues/101-edit-in-place.md` (новый) | +132 −0 | тикет, планы, уроки |
-| `docs/journal/2026-12-24/2026-12-24-edit-in-place.md` (новый) | +311 −0 |  |
+| `docs/journal/2026-12-24/2026-12-24-edit-in-place.md` (новый) | +333 −0 |  |
 | `docs/specs/edit-in-place.md` (новый) | +151 −0 | бриф и spec |
 | `docs/user-guide.md` | +26 −0 | правка, «Оформить», версии |
 | `package-lock.json` | +420 −0 | зависимости |
@@ -266,8 +266,8 @@ sequenceDiagram
 - cargo test -p livingdocs --lib: 212 / 212
 - vitest: 737 / 737
 - tsc, fmt, clippy: чисто
-- Готовая программа: «Оформить» и версии (`f806ce4`): 21 / 21
-- Готовая программа: закрытие (`f806ce4`): 7 / 7
+- Готовая программа: «Оформить» и версии (`2293c7b`): 21 / 21
+- Готовая программа: закрытие (`2293c7b`): 7 / 7
 
 ### Коммиты
 
@@ -306,8 +306,14 @@ sequenceDiagram
 - `e356edd` 📝 [#edit-in-place] Tell what the review of the versions changed
 - `26f7e1e` 📝 [#edit-in-place] Number the ticket and the decisions
 - `e70e0c6` 📝 [#edit-in-place] Record the session in the journal
-- `f806ce4` ✨ [#edit-in-place] Ask about unsaved edits before the app closes
-- `82b306f` 📝 [#edit-in-place] Ask for the question when the whole app closes
+- `4b7037f` 🔧 [#protected-main-and-develop] Run tests only on pull requests into main — влито из main
+- `b5110b5` 🔀 Merge pull request #143 from NichitaReznicenco/chore/protected-main-and-develop — влито из main
+- `df03b1b` 📝 [#protected-main-and-develop] Renumber the ticket and record the branch rules — влито из main
+- `172795b` 🔀 Merge pull request #144 from NichitaReznicenco/docs/protected-branches-ticket — влито из main
+- `9b91fd5` 🔀 Merge pull request #142 from NichitaReznicenco/feat/edit-in-place — влито из main
+- `2293c7b` ✨ [#edit-in-place] Ask about unsaved edits before the app closes
+- `8385925` 📝 [#edit-in-place] Ask for the question when the whole app closes
+- `e7ca058` 📝 [#edit-in-place] Record the question at the closing in the journal
 
 ### Ход сессии
 
@@ -327,7 +333,6 @@ sequenceDiagram
 
 ### Ссылки
 
-- PR: [PR #142](https://github.com/NichitaReznicenco/LivingDocs/pull/142)
 - Заявка: `docs/client/features/F-013-edit-in-place.md`
 - Spec: `docs/specs/edit-in-place.md`
 - Тикет: `docs/issues/101-edit-in-place.md`
