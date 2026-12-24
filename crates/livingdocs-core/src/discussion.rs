@@ -1023,7 +1023,8 @@ pub struct DocumentDraft {
 /// secret-looking line cut out, and the questions only point at them, so a discussion or a
 /// document of any length fits. Written section by section (ADR 0009), since a whole document
 /// does not fit one answer: the plan first, then the intro the file on disk has, then each
-/// section of the plan, each asked by the project's packages and the materials. Any failure fails
+/// section of the plan, each asked by the materials and by the project's packages as they are at
+/// that question, since a sync may replace some while the draft is written. Any failure fails
 /// the draft whole. Footnotes on the materials leave no source. Nothing is uploaded or asked for a
 /// path the document may not go to. `on_step` hears of the upload of the materials, when there is
 /// one, of the plan and of each part.
@@ -1044,14 +1045,16 @@ pub fn draft_document(
     let materials = materials::ensure(&key, &content, provider, manifests, &mut || {
         on_step(DiscussionStep::Materials)
     })?;
-    let manifest = manifests.load(&key)?;
-    let notebook = synced_notebook(&manifest)?;
-    let mut sources = chat::package_sources(&manifest);
-    sources.push(materials.clone());
-    let ask = |question: &str| {
-        provider
+    let synced = manifests.load(&key)?;
+    let notebook = synced_notebook(&synced)?;
+    let ask = |question: &str| -> Result<Answered, SyncError> {
+        let manifest = manifests.load(&key)?;
+        let mut sources = chat::package_sources(&manifest);
+        sources.push(materials.clone());
+        let answer = provider
             .ask(notebook, question, &sources)
-            .map_err(|error| lost_notebook(error, &manifest, provider))
+            .map_err(|error| lost_notebook(error, &manifest, provider))?;
+        Ok(Answered { answer, manifest })
     };
     let on_disk = current_text.map(without_sources);
     let request = DraftRequest {
@@ -1063,12 +1066,13 @@ pub fn draft_document(
             .unwrap_or_default(),
     };
     on_step(DiscussionStep::Planning);
-    let plan = DocumentPlan::read(&ask(&request.plan_question())?.text).ok_or_else(|| {
-        SyncError::DraftNotComposed(format!(
-            "Блокнот не составил план документа `{path}`: в ответе нет заголовков разделов \
+    let plan =
+        DocumentPlan::read(&ask(&request.plan_question())?.answer.text).ok_or_else(|| {
+            SyncError::DraftNotComposed(format!(
+                "Блокнот не составил план документа `{path}`: в ответе нет заголовков разделов \
              `## …` — оформите заново"
-        ))
-    })?;
+            ))
+        })?;
     let sections = plan.sections.len();
     if sections > MAX_SECTIONS {
         return Err(SyncError::DraftNotComposed(format!(
@@ -1097,14 +1101,7 @@ pub fn draft_document(
         .title
         .clone()
         .or_else(|| on_disk.as_deref().and_then(draft_plan::title_of));
-    let text = assembled(
-        root,
-        title.as_deref(),
-        &parts,
-        &answers,
-        &materials,
-        &manifest,
-    )?;
+    let text = assembled(root, title.as_deref(), &parts, &answers, &materials)?;
     let mut warnings = Vec::new();
     if let Some(twin) = pdf_twin(root, &path) {
         warnings.push(format!(
@@ -1222,6 +1219,13 @@ fn document_parts<'p>(plan: &'p DocumentPlan, on_disk: Option<&str>) -> Vec<Part
         .collect()
 }
 
+/// An answer to a question of a draft with the manifest its packages were taken from: a sync since
+/// gives a replaced package a new source, and a footnote on the old one would lead nowhere.
+struct Answered {
+    answer: Answer,
+    manifest: Manifest,
+}
+
 /// The parts' answers in order under the document's title: each section under its heading, the
 /// footnotes cut out, and one section of sources after them all: a line per footnote on the
 /// project, numbered anew from 1 in order of appearance, a line cited again kept once. A footnote
@@ -1231,16 +1235,15 @@ fn assembled(
     root: &Path,
     title: Option<&str>,
     parts: &[Part<'_>],
-    answers: &[Answer],
+    answers: &[Answered],
     materials: &SourceId,
-    manifest: &Manifest,
 ) -> Result<String, SyncError> {
     let mut blocks: Vec<String> = title
         .map(|title| format!("# {title}"))
         .into_iter()
         .collect();
     let mut cited = Vec::new();
-    for (part, answer) in parts.iter().zip(answers) {
+    for (part, Answered { answer, manifest }) in parts.iter().zip(answers) {
         let last = answer
             .references
             .iter()
@@ -1260,7 +1263,7 @@ fn assembled(
                 .filter(|r| r.number == number)
                 .collect();
             if !references.is_empty() {
-                cited.push(references);
+                cited.push((references, manifest));
             }
         }
         let body = citing::without_footnotes_to(&body, last);
@@ -1280,7 +1283,7 @@ fn assembled(
     let mut sources: Vec<String> = Vec::new();
     for source in cited
         .iter()
-        .map(|references| cited_source(references, manifest, &catalog))
+        .map(|(references, manifest)| cited_source(references, manifest, &catalog))
     {
         if !sources.contains(&source) {
             sources.push(source);

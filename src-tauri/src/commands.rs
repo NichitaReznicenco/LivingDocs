@@ -89,6 +89,9 @@ const REFUSE_RETRY: Duration = Duration::from_millis(10);
 /// `claude --version` answers at once; a hung one must not hold the settings open.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EDITS_BUSY: &str = "Модель правок уже ищет правки — дождитесь итога или отмените прогон";
+const DOCUMENT_BEING_WRITTEN: &str =
+    "Блокнот пишет документ — дождитесь черновика или остановите его";
+const SUMMARY_BEING_MADE: &str = "Блокнот составляет сводку — дождитесь её или остановите";
 const HELD_STILL: &str =
     "Идёт сброс тестового проекта или смена режима — повторите, когда они закончатся";
 const ANOTHER_OPERATION: &str = "Идёт другая операция";
@@ -1569,7 +1572,7 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
-        let creation = self.start_creation(key.clone(), CreationKind::Draft);
+        let creation = self.start_over_materials(key.clone(), CreationKind::Draft)?;
         let draft = self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
@@ -1599,7 +1602,8 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
-        let creation = self.start_creation(core_sync::project_key(root)?, CreationKind::Summary);
+        let creation =
+            self.start_over_materials(core_sync::project_key(root)?, CreationKind::Summary)?;
         self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
@@ -1617,8 +1621,40 @@ impl AppState {
     /// A creation starts with a way to stop it of its own, kept beside any other of the project
     /// and kind running now.
     fn start_creation(&self, project: PathBuf, kind: CreationKind) -> CreationMark<'_> {
+        self.keep_creation(&mut lock(&self.creations), project, kind)
+    }
+
+    /// A summary or a document starts while neither goes on for the project: each replaces the
+    /// discussion materials the questions of the other stand on. A stopped one asks nothing more,
+    /// so it holds nobody while it unwinds.
+    fn start_over_materials(
+        &self,
+        project: PathBuf,
+        kind: CreationKind,
+    ) -> Result<CreationMark<'_>, CommandError> {
+        let mut creations = lock(&self.creations);
+        for (other, told) in [
+            (CreationKind::Draft, DOCUMENT_BEING_WRITTEN),
+            (CreationKind::Summary, SUMMARY_BEING_MADE),
+        ] {
+            let goes_on = creations
+                .get(&(project.clone(), other))
+                .is_some_and(|cancels| cancels.iter().any(|cancel| !cancel.is_cancelled()));
+            if goes_on {
+                return Err(CommandError::busy(told));
+            }
+        }
+        Ok(self.keep_creation(&mut creations, project, kind))
+    }
+
+    fn keep_creation(
+        &self,
+        creations: &mut Creations,
+        project: PathBuf,
+        kind: CreationKind,
+    ) -> CreationMark<'_> {
         let cancel = Cancel::new();
-        lock(&self.creations)
+        creations
             .entry((project.clone(), kind))
             .or_default()
             .push(cancel.clone());
@@ -4343,6 +4379,85 @@ mod tests {
         assert_eq!(state.creations_running(&root), vec![CreationKind::Draft]);
         drop(draft);
         assert_eq!(state.creations_running(&root), Vec::new());
+    }
+
+    #[test]
+    fn materials_a_document_stands_on_refuse_a_summary_and_a_second_document() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let key = core_sync::project_key(&root).unwrap();
+        let writing = state.start_creation(key, CreationKind::Draft);
+
+        let summary = state.summarize_project(&root).unwrap_err();
+        let second = state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap_err();
+
+        for refused in [summary, second] {
+            assert_eq!(refused.kind, ErrorKind::Busy, "{}", refused.message);
+            assert_eq!(
+                refused.message,
+                "Блокнот пишет документ — дождитесь черновика или остановите его"
+            );
+        }
+        assert_eq!(state.creations_running(&root), vec![CreationKind::Draft]);
+        drop(writing);
+        state.summarize_project(&root).unwrap();
+    }
+
+    #[test]
+    fn materials_a_summary_stands_on_refuse_a_document() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let key = core_sync::project_key(&root).unwrap();
+        let summary = state.start_creation(key, CreationKind::Summary);
+
+        let refused = state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap_err();
+
+        assert_eq!(refused.kind, ErrorKind::Busy, "{}", refused.message);
+        assert_eq!(
+            refused.message,
+            "Блокнот составляет сводку — дождитесь её или остановите"
+        );
+        drop(summary);
+        state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap();
+    }
+
+    #[test]
+    fn materials_of_a_stopped_document_are_free_before_it_unwinds() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let key = core_sync::project_key(&root).unwrap();
+        let _unwinding = state.start_creation(key, CreationKind::Draft);
+
+        state.cancel_creation(&root, CreationKind::Draft);
+
+        state.summarize_project(&root).unwrap();
+    }
+
+    #[test]
+    fn materials_of_one_project_hold_no_summary_of_another() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let key = core_sync::project_key(&elsewhere).unwrap();
+        let _writing = state.start_creation(key, CreationKind::Draft);
+
+        state.summarize_project(&root).unwrap();
     }
 
     #[test]

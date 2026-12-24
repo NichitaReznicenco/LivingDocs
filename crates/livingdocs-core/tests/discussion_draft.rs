@@ -1337,6 +1337,84 @@ fn a_draft_without_footnotes_has_no_sources() {
     );
 }
 
+/// The draft of `docs/decision.md` with the glossary edited and synced before its second section
+/// is asked, and the project's packages before and after that.
+fn drafted_through_a_sync(provider: &Scripted) -> (DocumentDraft, Vec<String>, Vec<String>) {
+    let project = synced_project(provider);
+    let before = project.package_sources();
+    let draft = draft_document(
+        &project.root,
+        "docs/decision.md",
+        provider,
+        &project.manifests,
+        &project.discussions.chat(&project.chat),
+        &mut |step| {
+            if step == (DiscussionStep::Section { number: 2, of: 2 }) {
+                write(
+                    &project.root,
+                    "CONTEXT.md",
+                    "# Глоссарий\n\nПакет собирают по слоям.\n\nОбсуждение хранит приложение.\n",
+                );
+                project.sync(provider);
+            }
+        },
+    )
+    .unwrap();
+    (draft, before, project.package_sources())
+}
+
+fn draft_of_two_sections() -> Vec<Reply> {
+    drafted_as(
+        "# Решение\n## Хранение\n## Единицы\n",
+        vec![
+            answer("Обсуждение хранит приложение [1]."),
+            (
+                "Пакет собирают по слоям [1].",
+                vec![(1, GLOSSARY, "Пакет собирают по слоям.")],
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_section_asked_after_a_sync_goes_by_the_packages_synced() {
+    let provider = Scripted::new(draft_of_two_sections());
+
+    let (_, before, after) = drafted_through_a_sync(&provider);
+
+    assert_ne!(before, after, "the sync replaced no package");
+    let materials = materials_added(&provider);
+    let asked: Vec<Vec<String>> = provider
+        .asked_sources()
+        .into_iter()
+        .map(|sources| {
+            let mut packages: Vec<String> = sources
+                .into_iter()
+                .filter(|source| materials.iter().all(|added| added.id != *source))
+                .map(|source| source.0)
+                .collect();
+            packages.sort();
+            packages
+        })
+        .collect();
+    assert_eq!(asked, vec![before.clone(), before, after]);
+}
+
+#[test]
+fn footnotes_of_sections_before_and_after_a_sync_lead_to_the_file_as_it_is_now() {
+    let provider = Scripted::new(draft_of_two_sections());
+
+    let (draft, _, _) = drafted_through_a_sync(&provider);
+
+    assert_eq!(
+        draft.text,
+        "# Решение\n\n## Хранение\n\nОбсуждение хранит приложение.\n\n\
+         ## Единицы\n\nПакет собирают по слоям.\n\n## Источники\n\n\
+         - [1] `CONTEXT.md:5-5` — техническая документация\n\
+         - [2] `CONTEXT.md:3-3` — техническая документация\n"
+    );
+}
+
 #[test]
 fn a_draft_from_a_notebook_behind_the_last_commit_warns_of_it() {
     let provider = Scripted::new(after_a_remark(decision_draft()));
