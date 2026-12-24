@@ -87,6 +87,24 @@ describe("SettingsPopover", () => {
     expect(within(dialog).queryByRole("list", { name: "Аккаунты" })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["profile", "Кто подключён к приложению и как оно выглядит."],
+    ["mode", "С чем работает приложение: с вашими проектами или со встроенным примером."],
+    ["folder", "Проект, который открыт сейчас."],
+    [
+      "layers",
+      "Приложение сверяет три части проекта: что просил заказчик, что записала команда и что сделано в коде. Это и есть слои. Здесь видно, к какому слою отнесён каждый файл, и слой можно сменить.",
+    ],
+    ["consents", "Куда можно отправлять файлы этого проекта. Пока разрешения нет, они остаются на этом компьютере."],
+    ["archive", "Чаты, убранные из списка. Их можно вернуть или удалить навсегда."],
+  ] as const)("says under the title what the section «%s» is for", async (tab, about) => {
+    mockWindow();
+    const { dialog } = renderPopover({ tab });
+
+    expect(await within(dialog).findByText(about)).toBeVisible();
+    expect(within(dialog).getByRole("tabpanel")).toHaveAccessibleDescription(about);
+  });
+
   it("closes on Escape, on «Закрыть» and on a click beside the window", async () => {
     const { props, user, dialog } = renderPopover();
 

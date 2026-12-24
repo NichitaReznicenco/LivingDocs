@@ -1402,8 +1402,8 @@ body {
 /* The profile's settings: a modal window, the sections' menu on the left and the chosen section on the right. */
 .modal.settings {
   flex-direction: row;
-  width: min(720px, 100%);
-  height: min(480px, calc(100vh - 32px));
+  width: min(960px, 100%);
+  height: min(660px, calc(100vh - 32px));
   overflow: hidden;
   border-radius: 16px;
   background: var(--surface);
@@ -1415,9 +1415,9 @@ body {
   flex: none;
   position: relative;
   flex-direction: column;
-  width: 184px;
+  width: 236px;
   box-sizing: border-box;
-  padding: 18px 10px;
+  padding: 24px 14px;
   border-right: 1px solid var(--border);
   background: var(--bg);
   overflow-y: auto;
@@ -1426,18 +1426,20 @@ body {
 .settings-menu-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 /* The app's and the project's sections are one menu, split by a hairline. */
 .settings-menu-group + .settings-menu-group {
-  margin-top: 10px;
-  padding-top: 12px;
+  margin-top: 18px;
+  padding-top: 18px;
   border-top: 1px solid var(--border);
 }
 
 .settings-menu-group > .settings-caption {
-  padding: 0 10px 4px;
+  padding: 0 12px 6px;
+  color: var(--fg3);
+  font-size: 12px;
 }
 
 .settings-menu-item {
@@ -1445,9 +1447,9 @@ body {
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding: 0 10px;
+  gap: 12px;
+  height: 40px;
+  padding: 0 12px;
   border: 0;
   border-radius: 8px;
   background: none;
@@ -1475,8 +1477,8 @@ body {
 .settings-marker {
   position: absolute;
   top: 0;
-  right: 10px;
-  left: 10px;
+  right: 14px;
+  left: 14px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--accent) 13%, var(--surface));
   pointer-events: none;
@@ -1492,11 +1494,27 @@ body {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
   min-width: 0;
-  padding: 16px 18px 20px;
+  padding: 24px 32px 32px;
   overflow-y: auto;
   animation: rise-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (max-width: 759px) {
+  .settings-menu {
+    width: 176px;
+    padding: 24px 8px;
+  }
+
+  .settings-marker {
+    right: 8px;
+    left: 8px;
+  }
+
+  .settings-panel {
+    padding: 18px 18px 24px;
+  }
 }
 
 /* Windows over the app fade in with their backdrop and rise a little; a new section's content does the same. */
@@ -1537,8 +1555,16 @@ body {
 
 .settings-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 20px;
   font-weight: 600;
+}
+
+/* What the section is for, close under its title. */
+.settings-about {
+  max-width: 62ch;
+  margin: -12px 0 4px;
+  color: var(--fg2);
+  text-wrap: pretty;
 }
 
 .settings-profile {
@@ -1561,28 +1587,31 @@ body {
   color: var(--fg3);
 }
 
+.settings .settings-sub {
+  font-size: 13px;
+}
+
 .settings-path {
   margin: 0 0 8px;
-  font: 12px/1.5 "JetBrains Mono", Consolas, monospace;
+  font: 12.5px/1.5 "JetBrains Mono", Consolas, monospace;
   color: var(--fg2);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
-/* The open project in «Папка»: icon, name with its mode, folder and a line on it; how to change it on the right. */
+/* The open project in «Папка»: icon, name with its mode, folder and a line on it; how to change it under them. */
 .folder-card {
   --folder-tint: var(--ok);
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 10px 14px;
-  max-width: 760px;
-  padding: 18px;
+  gap: 16px;
+  padding: 20px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--card);
@@ -1607,7 +1636,7 @@ body {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -1635,10 +1664,9 @@ body {
 
 .folder-card-actions {
   display: flex;
-  flex: none;
-  flex-direction: column;
+  flex-basis: 100%;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-left: auto;
 }
 
 .folder-card-actions button {
@@ -1661,18 +1689,15 @@ body {
 
 .settings-caption {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--fg3);
 }
 
 .accounts,
 .consents {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1681,7 +1706,7 @@ body {
 .account {
   display: flex;
   flex-direction: column;
-  padding: 10px 12px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--card);
@@ -1692,7 +1717,7 @@ body {
 }
 
 .account-state {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--fg3);
 }
 
@@ -1702,7 +1727,7 @@ body {
 
 .account-hint {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--fg2);
 }
 
@@ -1716,7 +1741,7 @@ body {
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--card);
@@ -1742,7 +1767,7 @@ body {
 }
 
 .consent-switch-sub {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--fg3);
 }
 
@@ -1964,9 +1989,9 @@ body {
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  padding: 10px 12px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--card);
   color: var(--fg);
   cursor: pointer;
