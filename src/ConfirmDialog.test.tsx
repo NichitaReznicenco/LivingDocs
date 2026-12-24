@@ -30,6 +30,19 @@ describe("ConfirmDialog", () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
+  it("keeps Escape and Tab from the window under it, which would close or take the focus", async () => {
+    const heard = vi.fn();
+    document.addEventListener("keydown", heard);
+    const { onCancel, user } = renderDialog();
+
+    await user.keyboard("{Tab}{Escape}");
+    document.removeEventListener("keydown", heard);
+
+    expect(screen.getByRole("button", { name: "Удалить" })).toHaveFocus();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
   it("cancels on «Отмена» and on Escape, starting with focus on «Отмена»", async () => {
     const { onConfirm, onCancel, user } = renderDialog();
 

@@ -160,7 +160,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::get_settings,
             commands::save_settings,
             tray::hide_to_tray,
-            tray::tray_podcast_state
+            tray::tray_podcast_state,
+            tray::show_window
         ])
         .run(context)
         .expect("error while running tauri application");

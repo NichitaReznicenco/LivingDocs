@@ -5857,6 +5857,12 @@ button.attachment-text:hover .attachment-what {
   white-space: pre-wrap;
 }
 
+/* Asked before the app closes: over whatever is open, the login screen too. */
+.closing-question {
+  position: relative;
+  z-index: 101;
+}
+
 /* The login screen over a window already open: the window stays mounted underneath. */
 .startup-overlay {
   position: fixed;

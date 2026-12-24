@@ -1,4 +1,4 @@
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 import { CANCELLED_TEXT } from "../feedActions";
 
@@ -1277,8 +1277,11 @@ export function installBrowserBackend(params: URLSearchParams) {
     compare_report: ({ root, path, chat }): ReportComparison =>
       demoComparison(String(path), chat === null ? [] : chatOf(root, chat).remarks),
     "plugin:dialog|open": () => OTHER_ROOT,
+    show_window: () => null,
+    "plugin:window|destroy": () => null,
   };
 
+  mockWindows("main");
   mockIPC(
     (cmd, args) => {
       const handler = commands[cmd];

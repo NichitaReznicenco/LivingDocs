@@ -1,4 +1,4 @@
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { vi } from "vitest";
 
 import type { Accounts, ChatEntry, ConsentState, KnowledgeStatus, Settings } from "./api";
@@ -83,6 +83,7 @@ export const WINDOW: Handlers = {
 /** Mocks every command of the window; an unknown one throws, so a test sees a command it did not expect. */
 export function mockWindow(handlers: Handlers = {}): Call[] {
   const calls: Call[] = [];
+  mockWindows("main");
   mockIPC(
     (cmd, args) => {
       calls.push({ cmd, args });
