@@ -655,6 +655,118 @@ describe("DocumentModal — a file only to be read", () => {
   });
 });
 
+describe("DocumentModal — a document whose tab gets edits while the window has its own", () => {
+  it("keeps what is typed here, says why it cannot be saved, and lets it be saved once the tab has none", async () => {
+    const { dialog, saves, editTabs } = await open(viewOf(CLIENT, CLIENT_TEXT, null, { kind: "client" }));
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+    await editing(dialog);
+    typeOver(dialog, "10%", "12%");
+
+    editTabs([CLIENT]);
+
+    expect(textIn(dialog)).toContain("12%");
+    expect(within(dialog).getByText(/открыт с несохранёнными правками во вкладке/)).toBeInTheDocument();
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+    ctrlS();
+    expect(saves).toEqual([]);
+
+    editTabs([]);
+    expect(textIn(dialog)).toContain("12%");
+    ctrlS();
+    await waitFor(() => expect(saves).toHaveLength(1));
+  });
+
+  it("turns to reading only when the window has nothing typed", async () => {
+    const { dialog, editTabs } = await open(viewOf(CLIENT, CLIENT_TEXT, null, { kind: "client" }));
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+    await editing(dialog);
+
+    editTabs([CLIENT]);
+    expect(editorRoot(dialog)).toBeNull();
+    expect(within(dialog).getByText(/^Только чтение: .*вкладке/)).toBeInTheDocument();
+
+    editTabs([]);
+    await editing(dialog);
+  });
+});
+
+describe("DocumentModal — the keyboard stays inside", () => {
+  it("goes round the window by Tab and Shift+Tab, the text to type in among its controls", async () => {
+    const broken = CODE_TEXT.replace("f(1)", "f(1");
+    const outside = document.body.appendChild(document.createElement("button"));
+    const { dialog } = await open(viewOf(CODE, broken), { problems: (text) => [missing(text, "f(1")] });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+    const first = within(dialog).getByRole("button", { name: /^Проблемы: 1/ });
+    const last = within(within(dialog).getByRole("region", { name: "Проблемы" })).getAllByRole("button").pop()!;
+
+    first.focus();
+    expect(fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(last).toHaveFocus();
+    expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+    expect(first).toHaveFocus();
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "Tab" });
+    expect(first).toHaveFocus();
+    outside.remove();
+  });
+
+  it("goes round through the text when it is the last control", async () => {
+    const { dialog } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+    const first = button(dialog, "Закрыть");
+
+    first.focus();
+    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+
+    expect(editorRoot(dialog)!.activeElement).toHaveClass("cm-content");
+  });
+
+  it("stays in the question while it is asked", async () => {
+    const { dialog } = await open(viewOf(CODE, CODE_TEXT));
+    await editing(dialog);
+    typeOver(dialog, "0.15", "0.10");
+    fireEvent.click(button(dialog, "Закрыть"));
+    const answers = within(question()!).getAllByRole("button");
+
+    expect(answers[0]).toHaveFocus();
+    fireEvent.keyDown(answers[0], { key: "Tab", shiftKey: true });
+    expect(answers[answers.length - 1]).toHaveFocus();
+    fireEvent.keyDown(answers[answers.length - 1], { key: "Tab" });
+    expect(answers[0]).toHaveFocus();
+  });
+});
+
+describe("DocumentModal — another file shown in the same window", () => {
+  it("never writes the text of one file under the name of the other", async () => {
+    const texts: Record<string, string> = { [CODE]: CODE_TEXT, "src/tips.ts": "const TIPS = 5;\n" };
+    const saves: Saved[] = [];
+    mockIPC((cmd, args): unknown => {
+      const { path } = args as { path: string };
+      if (cmd === "document_source") return { path, text: texts[path], sha256: `of ${path}` };
+      if (cmd === "file_problems") return { text: (args as Asked).text, problems: [], notes: [] };
+      saves.push(args as Saved);
+      return { state: "saved", sha256: "saved" };
+    });
+    const window_ = (opened: Opened) => <DocumentModal opened={opened} onClose={() => {}} />;
+    const shown = (path: string): Opened => ({ state: "shown", view: viewOf(path, texts[path]), cited: null, root: ROOT });
+    const { rerender } = render(window_(shown(CODE)));
+    await editing(screen.getByRole("dialog"));
+    typeOver(screen.getByRole("dialog"), "0.15", "0.10");
+
+    rerender(window_({ state: "loading", title: "src/tips.ts", cited: null }));
+    rerender(window_(shown("src/tips.ts")));
+    ctrlS();
+    const dialog = screen.getByRole("dialog", { name: "src/tips.ts" });
+    await waitFor(() => expect(textIn(dialog)).toBe("const TIPS = 5;\n"));
+    ctrlS();
+    expect(saves).toEqual([]);
+
+    typeOver(dialog, "5", "10");
+    ctrlS();
+    await waitFor(() => expect(saves).toEqual([{ root: ROOT, path: "src/tips.ts", text: "const TIPS = 10;\n", base: "of src/tips.ts" }]));
+  });
+});
+
 describe("DocumentModal — a very large file", () => {
   it("is typed in and saved without colours, and says so", async () => {
     const line = 'const name = "guest";\n';

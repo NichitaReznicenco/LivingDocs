@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 
 import { DocumentView, errorMessage } from "./api";
-import { DocumentModal, Opened } from "./DocumentModal";
+import { DocumentModal, Leaving, Opened } from "./DocumentModal";
 
 /**
  * A file asked to be shown: titled `title` until `read` tells it, `cited` the citation it is opened from. `root` is given
@@ -9,15 +9,20 @@ import { DocumentModal, Opened } from "./DocumentModal";
  */
 export type FileRequest = { title: string; cited: string | null; root?: string; read: () => Promise<DocumentView> };
 
-/** The window a file is opened in: one at a time, a reply to an earlier opening dropped. */
+/**
+ * The window a file is opened in: one at a time, a reply to an earlier opening dropped. Another file takes the place of
+ * one with edits not saved only once the person has saved them or let them go, and in a window made anew: nothing of one
+ * file is left there for the other.
+ */
 export function useFileWindow() {
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const [shown, setShown] = useState<{ opening: number; opened: Opened } | null>(null);
   const openings = useRef(0);
+  const leaving = useRef<Leaving>(null);
 
-  async function open({ title, cited, root, read }: FileRequest) {
+  async function show({ title, cited, root, read }: FileRequest) {
     const opening = ++openings.current;
-    const tell = (next: Opened) => {
-      if (opening === openings.current) setOpened(next);
+    const tell = (opened: Opened) => {
+      if (opening === openings.current) setShown({ opening, opened });
     };
     tell({ state: "loading", title, cited });
     try {
@@ -29,12 +34,16 @@ export function useFileWindow() {
 
   function close() {
     openings.current++;
-    setOpened(null);
+    setShown(null);
   }
 
   return {
-    open: (request: FileRequest) => void open(request),
-    isOpen: opened !== null,
-    fileWindow: opened && <DocumentModal opened={opened} onClose={close} />,
+    open: (request: FileRequest) => {
+      const go = () => void show(request);
+      if (leaving.current === null) go();
+      else leaving.current(go);
+    },
+    isOpen: shown !== null,
+    fileWindow: shown && <DocumentModal key={shown.opening} opened={shown.opened} onClose={close} leaving={leaving} />,
   };
 }

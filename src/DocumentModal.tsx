@@ -1,10 +1,11 @@
-import { createContext, RefObject, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Ref, RefObject, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { DocumentView } from "./api";
 import { CodeEditor, EditorHandle } from "./CodeEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { SaveNotice, useFileEdit } from "./fileEdit";
+import { HELD_IN_TAB, SaveNotice, useFileEdit } from "./fileEdit";
+import { keepFocusInside } from "./focus";
 import { tooLarge } from "./highlight";
 import { SOURCE_NAMES } from "./kinds";
 import { MarkdownView } from "./markdown";
@@ -29,6 +30,9 @@ export const DocumentTabsContext = createContext<{ edited: ReadonlySet<string>; 
   edited: new Set(),
   reread: () => {},
 });
+
+/** Goes on with `then` at once, or once the person has saved the edits of the window or let them go. */
+export type Leaving = (then: () => void) => void;
 
 const MISSED_IN_FILE ="Файл изменился после синхронизации — фрагмент не найден.";
 /** The report is quoted from the discussion materials, not from a sync. */
@@ -105,10 +109,11 @@ function SaveTrouble({
  * A project file over the window, the cited fragment marked and scrolled into view. The source of a text file is typed
  * in and saved by the button or Ctrl+S, its problems told as it is typed; a file the app does not write to is shown to
  * be read, with the reason.
- * Esc, the close button and a click on the backdrop close it, after a question when edits are not saved; focus goes back
- * where it was.
+ * Esc, the close button and a click on the backdrop close it, after a question when edits are not saved; focus stays
+ * inside until then and goes back where it was. `leaving` gets the same question for whoever is about to put another file
+ * in its place.
  */
-export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: () => void }) {
+export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; onClose: () => void; leaving?: Ref<Leaving> }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const shownText = useRef<HTMLDivElement>(null);
@@ -117,12 +122,8 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
   const root = opened.state === "shown" ? opened.root : undefined;
   const tabs = useContext(DocumentTabsContext);
   const laidOut = view !== null && isMarkdown(view) && look === "laid-out";
-  const edit = useFileEdit(
-    root ?? null,
-    view,
-    view !== null && tabs.edited.has(view.path),
-    view !== null && isMarkdown(view) ? laidOut : null,
-  );
+  const held = view !== null && tabs.edited.has(view.path);
+  const edit = useFileEdit(root ?? null, view, held, view !== null && isMarkdown(view) ? laidOut : null);
   const editable = edit.read.state === "open";
   /** The editor is made once its look is chosen and kept from then on, so a look at the document loses no undo. */
   const [typedIn, setTypedIn] = useState(false);
@@ -147,12 +148,17 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
     setTarget({ id: ids[ids.length - 1], card: true });
   });
   const [listOpen, setListOpen] = useState(false);
-  const [asking, setAsking] = useState(false);
+  /** What goes on once the question of edits not saved is answered; null while it is not asked. */
+  const [next, setNext] = useState<{ then: () => void } | null>(null);
+  const asking = next !== null && view !== null;
   const { open } = problems;
-  const leave = () => (edit.dirty ? setAsking(true) : onClose());
-  /** The question of edits not saved hears Esc itself. */
-  const escape = useRef(leave);
-  escape.current = asking ? () => {} : listOpen ? () => setListOpen(false) : open.size > 0 ? problems.foldAll : leave;
+  const leave: Leaving = (then) => (edit.dirty ? setNext({ then }) : then());
+  const leaveNow = useRef(leave);
+  leaveNow.current = leave;
+  useImperativeHandle(leaving, () => (then) => leaveNow.current(then), []);
+  /** The question hears Esc itself. */
+  const escape = useRef(() => {});
+  escape.current = asking ? () => {} : listOpen ? () => setListOpen(false) : open.size > 0 ? problems.foldAll : () => leave(onClose);
 
   /** Saves the typed text; true once it is on disk, so a tab of the same document reads it too. */
   async function save(base?: string): Promise<boolean> {
@@ -165,16 +171,19 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
   const saveNow = useRef(save);
   saveNow.current = asking ? async () => false : save;
 
-  async function saveAndClose() {
+  async function saveAndLeave(then: () => void) {
     const saved = await save();
-    setAsking(false);
-    if (saved) onClose();
+    setNext(null);
+    if (saved) then();
   }
 
+  const askingNow = useRef(asking);
+  askingNow.current = asking;
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
     closeButton.current?.focus();
     const onKey = (event: KeyboardEvent) => {
+      if (!askingNow.current) keepFocusInside(event, dialog.current);
       /* The editor's own search closes by the same key and says so. */
       if (event.key === "Escape" && !event.defaultPrevented) escape.current();
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === "KeyS" || event.key === "s")) {
@@ -242,7 +251,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
 
   /* Out of the panel it is opened from: a narrow window hides the panel, and the typed text would go with it. */
   return createPortal(
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && leave()}>
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && leave(onClose)}>
       <div
         ref={dialog}
         role="dialog"
@@ -290,12 +299,12 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
                   "Сохранено"
                 ) : null}
               </span>
-              <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || edit.saving} onClick={() => void save()}>
+              <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || held || edit.saving} onClick={() => void save()}>
                 Сохранить
               </button>
             </>
           )}
-          <button ref={closeButton} type="button" className="modal-close button-quiet" onClick={leave}>
+          <button ref={closeButton} type="button" className="modal-close button-quiet" onClick={() => leave(onClose)}>
             Закрыть
           </button>
         </header>
@@ -325,6 +334,7 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
               onSaveAnyway={(base) => void save(base)}
             />
             {readOnly !== null && !laidOut && <p className="modal-hint">Только чтение: {readOnly}</p>}
+            {held && edit.dirty && <p className="modal-hint">Сохранить нельзя: {HELD_IN_TAB}</p>}
             {editable && !laidOut && plain && (
               <p className="modal-hint">Файл слишком большой: правится без подсветки и проверки синтаксиса</p>
             )}
@@ -380,10 +390,10 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
           message={`В ${view.path.slice(view.path.lastIndexOf("/") + 1)} есть несохранённые правки.`}
           confirmLabel="Не сохранять"
           cancelLabel="Вернуться"
-          safe={{ label: "Сохранить", onChoose: () => void saveAndClose() }}
+          safe={{ label: "Сохранить", onChoose: () => void saveAndLeave(next.then) }}
           busy={edit.saving}
-          onConfirm={onClose}
-          onCancel={() => setAsking(false)}
+          onConfirm={next.then}
+          onCancel={() => setNext(null)}
         />
       )}
     </div>,

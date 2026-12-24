@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { DocumentSource, documentSource, DocumentView, errorMessage, readableText, saveDocument } from "./api";
 import { Mark, Shift, shifted } from "./marks";
 
 /** What a line that looks like a secret is shown as, the way the app cuts it out of a file it opens. */
 const CUT_LINE = "[строка вырезана: похожа на секрет]";
-const HELD_IN_TAB = "файл открыт с несохранёнными правками во вкладке. Сохраните или отмените их там";
+export const HELD_IN_TAB = "файл открыт с несохранёнными правками во вкладке. Сохраните или отмените их там";
 /** The pause after typing before the text is made ready to be read. */
 const READ_PAUSE_MS = 300;
 
@@ -47,49 +47,57 @@ function quoteIn(text: string, { before, marked }: DocumentView): Mark | null {
 
 /**
  * The file of an opened window as it is typed there: read whole from disk, edited in the window alone, and written back
- * only while the disk holds what was read. `root` is null for what is no file of the project, `held` tells that the
- * same document has edits not saved in its tab, `laidOut` whether the text is shown to be read now, null for a file
- * never shown so.
+ * only while the disk holds what was read. `root` is null for what is no file of the project. `held` tells that the same
+ * document has edits not saved in its tab: it is only read here then, but what was typed here before stays, unsaved.
+ * `laidOut` tells whether the text is shown to be read now, null for a file never shown so.
  */
 export function useFileEdit(root: string | null, view: DocumentView | null, held: boolean, laidOut: boolean | null) {
-  const path = view?.path ?? null;
-  const [read, setRead] = useState<Read>({ state: "reading" });
+  /** What was read, and of which opened file: it tells nothing of another one. */
+  const [kept, setKept] = useState<{ of: DocumentView | null; read: Read }>({ of: null, read: { state: "reading" } });
   const [draft, setDraft] = useState<Draft>({ text: "", quote: null });
   /** The text as it is shown to be read, its secrets cut out by the app, and the typed text it was made of. */
   const [readable, setReadable] = useState<{ of: string | null; text: string }>({ of: null, text: "" });
   const [notice, setNotice] = useState<SaveNotice | null>(null);
   const [saving, setSaving] = useState(false);
   const [rereads, setRereads] = useState(0);
+  const read: Read = view !== null && kept.of === view ? kept.read : { state: "reading" };
+  const source = read.state === "open" ? read.source : null;
+  const dirty = source !== null && draft.text !== source.text;
 
+  const dirtyNow = useRef(dirty);
+  dirtyNow.current = dirty;
+  const rereadsDone = useRef(0);
   useEffect(() => {
-    if (path === null || view === null) return;
+    if (view === null) return;
+    const askedAgain = rereads !== rereadsDone.current;
+    rereadsDone.current = rereads;
+    if (dirtyNow.current && !askedAgain) return;
+    const tell = (next: Read) => setKept({ of: view, read: next });
     if (root === null || held) {
-      setRead({ state: "refused", reason: held ? HELD_IN_TAB : null });
+      tell({ state: "refused", reason: held ? HELD_IN_TAB : null });
       return;
     }
     let live = true;
-    documentSource(root, path)
+    documentSource(root, view.path)
       .then((source) => {
         if (!live) return;
-        setRead({ state: "open", source, reads: rereads });
+        tell({ state: "open", source, reads: rereads });
         setDraft({ text: source.text, quote: quoteIn(source.text, view) });
         const shown = withLf(view.before + (view.marked ?? "") + view.after);
-        setReadable((before) => (rereads > 0 ? { ...before, of: null } : { of: shown === source.text ? shown : null, text: shown }));
+        setReadable((before) => (askedAgain ? { ...before, of: null } : { of: shown === source.text ? shown : null, text: shown }));
         setNotice(null);
       })
       .catch((failure) => {
         if (!live) return;
         const message = errorMessage(failure);
-        if (rereads > 0) setNotice({ kind: "failed", message });
-        else setRead({ state: "refused", reason: message.startsWith(`${path}: `) ? message.slice(path.length + 2) : message });
+        const reason = message.startsWith(`${view.path}: `) ? message.slice(view.path.length + 2) : message;
+        if (askedAgain) setNotice({ kind: "failed", message });
+        else tell({ state: "refused", reason });
       });
     return () => {
       live = false;
     };
   }, [root, view, held, rereads]);
-
-  const source = read.state === "open" ? read.source : null;
-  const dirty = source !== null && draft.text !== source.text;
 
   /** Until the app has cut the secrets out of the typed text, the text it cut before stays: a new secret is never shown. */
   const toCut = source !== null && laidOut !== null && readable.of !== draft.text ? draft.text : null;
@@ -113,17 +121,18 @@ export function useFileEdit(root: string | null, view: DocumentView | null, held
   /** Writes the text while the file still hashes to `base`; true once it is on disk. What is typed meanwhile stays. */
   async function save(base = source?.sha256): Promise<boolean> {
     if (!dirty) return true;
-    if (saving || root === null || path === null || base === undefined) return false;
+    if (saving || held || root === null || view === null || base === undefined) return false;
     const sent = draft.text;
     setSaving(true);
     setNotice(null);
     try {
-      const outcome = await saveDocument(root, path, sent, base);
+      const outcome = await saveDocument(root, view.path, sent, base);
       if (outcome.state !== "saved") {
         setNotice(outcome.state === "changed" ? { kind: "changed", sha256: outcome.sha256 } : { kind: "missing" });
         return false;
       }
-      setRead((now) => (now.state === "open" ? { ...now, source: { ...now.source, text: sent, sha256: outcome.sha256 } } : now));
+      const written = { path: view.path, text: sent, sha256: outcome.sha256 };
+      setKept((now) => (now.of === view && now.read.state === "open" ? { of: view, read: { ...now.read, source: written } } : now));
       setNotice({ kind: "saved" });
       return true;
     } catch (failure) {
