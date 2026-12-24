@@ -134,7 +134,7 @@ describe("Shell", () => {
         ],
       };
 
-      const ATTACHED = "Слои говорят разное: Язык отчёта расходится.";
+      const ATTACHED = "Язык отчёта расходится.";
       const attached = () => screen.queryByRole("list", { name: "Прикреплено к вопросу" });
       const feedWithReport = () => [
         { kind: "report" as const, path: REPORT_FILE, at: "2026-12-09T09:30:00+02:00", chat: null, deletable: true },

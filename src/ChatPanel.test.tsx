@@ -2332,7 +2332,8 @@ describe("ChatPanel question waiting for the login", () => {
 describe("ChatPanel attached to a question refused for the login", () => {
   const LOGIN: CommandError = { kind: "login_required", message: "вход в Gemini Notebook истёк" };
   const attachment = { kind: "step", title: "Согласовать скидку", text: "" } as const;
-  const chips = () => within(questionBox().closest("form")!).queryByRole("list");
+  /** The card waiting for a question: the last one, with «Убрать»; one that went with a question has none. */
+  const waiting = () => screen.queryByRole("button", { name: "Убрать: Согласовать скидку" });
   const attachedTo = (calls: { cmd: string; args: unknown }[]) =>
     calls.filter((call) => call.cmd === "ask_in_discussion").map((call) => (call.args as { attached: unknown }).attached);
 
@@ -2348,10 +2349,10 @@ describe("ChatPanel attached to a question refused for the login", () => {
     const user = userEvent.setup();
     const attach = { attachment, id: 1 };
     const view = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} />);
-    await vi.waitFor(() => expect(chips()).toBeInTheDocument());
+    await vi.waitFor(() => expect(waiting()).toBeInTheDocument());
     await ask(user, "Как поступить?");
     await vi.waitFor(() => expect(questionBox()).toHaveValue("Как поступить?"));
-    expect(chips()).toBeInTheDocument();
+    expect(waiting()).toBeInTheDocument();
     const logIn = () => view.rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={1} />);
     return { calls, user, logIn };
   }
@@ -2364,13 +2365,13 @@ describe("ChatPanel attached to a question refused for the login", () => {
     logIn();
 
     await vi.waitFor(() => expect(attachedTo(calls)).toEqual([[attachment], [attachment]]));
-    expect(chips()).not.toBeInTheDocument();
+    expect(waiting()).not.toBeInTheDocument();
     expect(questionBox()).toHaveValue("Другой вопрос");
   });
 
   it("stays off when it was taken off before the login", async () => {
     const { calls, user, logIn } = await refuseForLogin();
-    await user.click(screen.getByRole("button", { name: /^Открепить/ }));
+    await user.click(waiting()!);
 
     logIn();
 
@@ -2548,31 +2549,91 @@ describe("ChatPanel mismatches and decisions", () => {
     expect(calls).toContainEqual({ cmd: "open_place", args: { root: PROJECT, place: DISCOUNT.places[1] } });
   });
 
-  it("attaches a mismatch once on «Обсудить», takes it off on the cross, and sends it with the question (С4в)", async () => {
+  const taken = () => screen.queryByRole("list", { name: "Прикреплено к вопросу" });
+
+  it("puts what is discussed into the chat once, as a card waiting for a question, and takes it off on «Убрать» (С1, С1а)", async () => {
     const calls = mockCommands({ discussion: () => under({ mismatch: DISCOUNT }), ask_in_discussion: () => decision });
     const user = renderPanel();
     await vi.waitFor(() => expect(cards()).toHaveLength(1));
     const discuss = () => user.click(within(cards()[0]).getByRole("button", { name: "Обсудить" }));
-    const form = () => questionBox().closest("form")!;
-    const label = "Слои говорят разное: Заказчик просил 10%, код даёт 15%.";
 
     await discuss();
     await discuss();
-    expect(within(form()).getAllByRole("listitem")).toHaveLength(1);
+
+    expect(within(taken()!).getAllByRole("listitem")).toHaveLength(1);
+    expect(taken()).toHaveTextContent("Заказчик просил 10%, код даёт 15%.");
+    expect(taken()).toHaveTextContent("Слои говорят разное");
+    expect(taken()!.closest(".chat-scroll")).not.toBeNull();
     expect(questionBox()).toHaveFocus();
-    await user.click(within(form()).getByRole("button", { name: `Открепить: ${label}` }));
-    expect(within(form()).queryByRole("list")).not.toBeInTheDocument();
+    expect(questionBox()).toHaveAttribute("placeholder", "Что спросить об этом несоответствии?");
+    await user.click(within(taken()!).getByRole("button", { name: "Убрать: Заказчик просил 10%, код даёт 15%." }));
+    expect(taken()).not.toBeInTheDocument();
+    expect(questionBox()).toHaveAttribute("placeholder", "Почему ядро на Rust?");
+    expect(calls.some(({ cmd }) => cmd === "ask_in_discussion")).toBe(false);
+  });
 
-    await discuss();
+  it("sends the card with the question and keeps it above it, without «Убрать» (С2)", async () => {
+    const calls = mockCommands({ discussion: () => under({ mismatch: DISCOUNT }), ask_in_discussion: () => decision });
+    const user = renderPanel();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    await user.click(within(cards()[0]).getByRole("button", { name: "Обсудить" }));
+
     await ask(user, "Как поступить?");
 
     expect(calls).toContainEqual({
       cmd: "ask_in_discussion",
       args: { root: PROJECT, chat: "c1", question: "Как поступить?", attached: [{ kind: "mismatch", mismatch: DISCOUNT }] },
     });
-    const asked = (await screen.findByText("Как поступить?")).closest("li")!;
-    expect(within(asked).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent(label);
-    expect(within(form()).queryByRole("list")).not.toBeInTheDocument();
+    const asked = (await screen.findByText("Как поступить?")).closest(".chat-turn") as HTMLElement;
+    expect(within(asked).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Заказчик просил 10%, код даёт 15%.");
+    expect(screen.getAllByRole("list", { name: "Прикреплено к вопросу" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^Убрать/ })).not.toBeInTheDocument();
+  });
+
+  it("unfolds a mismatch's card into what each layer says, the silent one too", async () => {
+    const silent: Mismatch = { ...DISCOUNT, places: DISCOUNT.places.filter(({ layer }) => layer !== "client"), silent: ["client"] };
+    mockCommands({});
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={{ attachment: { kind: "mismatch", mismatch: silent }, id: 1 }} />);
+    const card = await screen.findByRole("list", { name: "Прикреплено к вопросу" });
+    const quote = silent.places[0].cited_text;
+    expect(card).not.toHaveTextContent(quote);
+
+    await user.click(within(card).getByRole("button", { name: /подробнее/ }));
+
+    expect(card).toHaveTextContent(quote);
+    expect(card).toHaveTextContent("документация заказчикаОб этом ничего не сказано");
+    await user.click(within(card).getByRole("button", { name: /свернуть/ }));
+    expect(card).not.toHaveTextContent(quote);
+  });
+
+  it("shows a step in an empty chat by what to do, with why behind «подробнее»", async () => {
+    mockCommands({});
+    const user = userEvent.setup();
+    const attachment = { kind: "step", title: "Согласовать скидку", text: "Слои говорят **разное**." } as const;
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={{ attachment, id: 1 }} />);
+
+    const card = await screen.findByRole("list", { name: "Прикреплено к вопросу" });
+    expect(card).toHaveTextContent("Согласовать скидкуШаг сводки");
+    expect(screen.queryByText("Спросите о проекте")).not.toBeInTheDocument();
+    expect(questionBox()).toHaveAttribute("placeholder", "Что спросить об этом шаге?");
+    await user.click(within(card).getByRole("button", { name: /подробнее/ }));
+    expect(card).toHaveTextContent("Слои говорят разное.");
+  });
+
+  it("shows a step of a summary without steps by its words, not its Markdown (С1б)", async () => {
+    mockCommands({});
+    const step = (text: string) => ({ attachment: { kind: "step", title: null, text } as const, id: text.length });
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={step("- Первым делом запустить «Сверка».")} />);
+    const card = await screen.findByRole("list", { name: "Прикреплено к вопросу" });
+    expect(within(card).getByText("Первым делом запустить «Сверка».")).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /подробнее/ })).not.toBeInTheDocument();
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={step("- Согласовать скидку.\n- Добавить оплату картой.")} />);
+    await vi.waitFor(() => expect(within(card).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(card).getByText("Согласовать скидку.")).toBeInTheDocument();
+    expect(card).not.toHaveTextContent("Добавить оплату картой.");
+    expect(within(card).getByRole("button", { name: /подробнее/ })).toBeInTheDocument();
   });
 
   it("shows what a kept question was asked with above it", async () => {
@@ -2586,8 +2647,8 @@ describe("ChatPanel mismatches and decisions", () => {
     });
     renderPanel();
 
-    const asked = (await screen.findByText("Как поступить?")).closest("li")!;
-    expect(within(asked).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Шаг сводки: Согласовать скидку");
+    const asked = (await screen.findByText("Как поступить?")).closest(".chat-turn") as HTMLElement;
+    expect(within(asked).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Согласовать скидкуШаг сводки");
   });
 
   it("gives a refused question back with what was attached (С10)", async () => {
@@ -2607,6 +2668,6 @@ describe("ChatPanel mismatches and decisions", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(reason);
     expect(questionBox()).toHaveValue("Как поступить?");
-    expect(within(questionBox().closest("form")!).getByRole("list")).toHaveTextContent("Шаг сводки: Согласовать скидку");
+    expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
   });
 });

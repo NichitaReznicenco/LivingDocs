@@ -43,6 +43,16 @@ function outlined(node: Nodes, text: string): node is HeadingNode {
 
 type HeadingNode = Extract<Nodes, { type: "heading" }>;
 
+/** The words of the text's first paragraph or list item, markup dropped; `all` when the text says nothing else. */
+export function firstWords(text: string): { words: string; all: boolean } {
+  const [first, ...rest] = parseMarkdown(text).children;
+  if (first === undefined) return { words: "", all: true };
+  if (first.type !== "list") return { words: plainText(first), all: rest.length === 0 };
+  const [item, ...items] = first.children;
+  const [paragraph, ...nested] = item.children;
+  return { words: paragraph === undefined ? "" : plainText(paragraph), all: rest.length + items.length + nested.length === 0 };
+}
+
 /** The file's headings in order, those `outlined`. */
 export function headingsOf(text: string): Heading[] {
   return parseMarkdown(text).children.flatMap((node) =>
