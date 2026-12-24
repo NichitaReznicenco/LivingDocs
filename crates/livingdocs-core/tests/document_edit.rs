@@ -513,3 +513,28 @@ fn a_file_deleted_outside_is_told_as_not_found_wherever_it_lay() {
 
     assert_eq!(refused.to_string(), format!("{journal}: файл не найден"));
 }
+
+/// Windows finds a folder by its short name too, unless the volume keeps none.
+#[cfg(windows)]
+#[test]
+fn the_originals_called_by_their_short_name_are_still_not_edited() {
+    let (_dir, root) = project();
+    write(&root, "docs/client/originals/letter.md", "# Письмо\n");
+    write(&root, "docs/client/originals/2026/letter.md", "# Письмо\n");
+    if !root.join("docs/client/ORIGIN~1").exists() {
+        eprintln!(
+            "SKIPPED the_originals_called_by_their_short_name: no short names on this volume"
+        );
+        return;
+    }
+    let base = hash_of("# Письмо\n".as_bytes());
+    for path in [
+        "docs/client/ORIGIN~1/letter.md",
+        "docs/client/ORIGIN~1/2026/letter.md",
+    ] {
+        let refused = save_document(&root, path, "# Подмена\n", &base).unwrap_err();
+
+        assert!(refused.to_string().contains("верси"), "{refused}");
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "# Письмо\n");
+    }
+}

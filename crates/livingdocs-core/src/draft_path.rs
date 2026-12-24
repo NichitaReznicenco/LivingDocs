@@ -3,6 +3,7 @@
 //! notebook and the project's files see it once written. Checked when drafting and again when
 //! writing.
 
+use std::fs;
 use std::path::{Component, Path};
 
 use crate::composer::stays_inside;
@@ -77,6 +78,9 @@ pub(crate) fn check(root: &Path, path: &str) -> Result<String, PathProblem> {
     if !stays_inside(root, &relative) {
         return Err(PathProblem::Linked);
     }
+    if lies_in_originals(root, &relative) {
+        return Err(PathProblem::Originals);
+    }
     Ok(relative)
 }
 
@@ -90,6 +94,9 @@ pub(crate) fn check_edit(root: &Path, path: &str) -> Result<String, PathProblem>
     }
     if !stays_inside(root, &relative) {
         return Err(PathProblem::Linked);
+    }
+    if lies_in_originals(root, &relative) {
+        return Err(PathProblem::Originals);
     }
     Ok(relative)
 }
@@ -112,6 +119,18 @@ fn dir_of(relative: &str) -> &str {
 fn in_originals(relative: &str) -> bool {
     let dir = dir_of(relative).to_lowercase();
     dir == ORIGINALS_DIR || dir.starts_with(&format!("{ORIGINALS_DIR}/"))
+}
+
+/// As `in_originals`, told by the disk: Windows finds a folder by its short name (`ORIGIN~1`) as
+/// well. A file that is not there yet is told by the nearest of its folders that is.
+fn lies_in_originals(root: &Path, relative: &str) -> bool {
+    let Ok(originals) = fs::canonicalize(root.join(ORIGINALS_DIR)) else {
+        return false;
+    };
+    let mut folders = Path::new(relative).ancestors().skip(1);
+    folders
+        .find_map(|folder| fs::canonicalize(root.join(folder)).ok())
+        .is_some_and(|folder| folder.starts_with(originals))
 }
 
 pub(crate) fn refusal(path: &str, reason: &str) -> SyncError {
