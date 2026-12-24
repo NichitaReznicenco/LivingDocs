@@ -106,6 +106,17 @@ const DEMO_BRIEF = "# Бриф\n\nПостоянным гостям — скид
 const DEMO_ACCESS_PATH = "docs/access.md";
 const DEMO_ACCESS = "# Доступ к кассе\n\npassword: hunter2!\n\nПароль меняем каждый месяц. Смотрите [план](plan.md).\n";
 
+/** Files badly aligned, one of each language «Оформить» knows; the script of the last one has a mistake. */
+const DEMO_CROOKED: Record<string, string> = {
+  "docs/crooked.md": "# Кофейня\n\n| ID | Требование |\n|--|--|\n| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов |\n| REQ-5 | Скидка 10% |\n",
+  "src/crooked.ts": "const  prices:number[] = [1,2 ,3]\nif(prices.length>2){ console.log( 'много' ) }\n",
+  "src/crooked.js": "function total(a,b){return a+b}\n",
+  "src/crooked.css": ".menu{color:red;margin:0 }\n.menu a{ padding:4px}\n",
+  "src/crooked.json": '{"name":"кофейня",\n     "tables":[1,2,3]}\n',
+  "src/Crooked.vue": '<template><p>{{ total  }}</p></template>\n<script setup lang="ts">\nconst  total = 1\n</script>\n<style>\np{color:red}\n</style>\n',
+  "src/Broken.vue": '<template><p>{{ total  }}</p></template>\n<script setup lang="ts">\nconst total = sum(1;\n</script>\n',
+};
+
 /** Stands in for the app's cutting of lines like a secret out of what is only read. */
 const cutSecrets = (text: string) => text.replace(/^.*(?:password|api_key|token)\s*[:=].*$/gim, "[строка вырезана: похожа на секрет]");
 
@@ -351,7 +362,7 @@ const SUMMARY: SyncSummary = {
 };
 
 const FILES: PackageFiles[] = [
-  { name: "Обзор проекта", kind: "docs", state: "in_notebook", files: ["README.md", "docs/architecture.md", DEMO_ACCESS_PATH] },
+  { name: "Обзор проекта", kind: "docs", state: "in_notebook", files: ["README.md", "docs/architecture.md", DEMO_ACCESS_PATH, "docs/crooked.md"] },
   { name: "Глоссарий домена", kind: "docs", state: "in_notebook", files: ["CONTEXT.md"] },
   {
     name: "Архитектурные решения",
@@ -372,7 +383,7 @@ const FILES: PackageFiles[] = [
     state: "in_notebook",
     files: ["crates/livingdocs-core/src/sync.rs", "crates/livingdocs-core/src/composer.rs"],
   },
-  { name: "Код: src", kind: "code", state: "in_notebook", files: ["src/Shell.tsx", "src/ChatPanel.tsx", DEMO_DISCOUNT_PATH] },
+  { name: "Код: src", kind: "code", state: "in_notebook", files: ["src/Shell.tsx", "src/ChatPanel.tsx", DEMO_DISCOUNT_PATH, ...Object.keys(DEMO_CROOKED).filter((path) => path.startsWith("src/"))] },
 ];
 
 function consentFrom(value: string | null, fallback: ConsentState): ConsentState {
@@ -608,6 +619,7 @@ const DEMO_TEXTS: Record<string, string> = {
   "docs/decision.md": DECISION_DEMO,
   [DEMO_REQUEST_PATH]: DEMO_REQUEST,
   [DEMO_DISCOUNT_PATH]: DEMO_DISCOUNT,
+  ...DEMO_CROOKED,
   [DEMO_ACCESS_PATH]: DEMO_ACCESS,
   [DEMO_SYNC_PATH]: DEMO_SYNC,
   [DEMO_BRIEF_PATH]: DEMO_BRIEF,
@@ -1031,6 +1043,7 @@ export function installBrowserBackend(params: URLSearchParams) {
       return demoProblems(path as string, (text as string | null) ?? openFile(path as string).before);
     },
     readable_text: ({ text }) => cutSecrets(text as string),
+    format_settings: () => ({ options: {}, file: null, unread: null }),
     document_source: ({ path }) => documentSource(path as string),
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),

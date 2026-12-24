@@ -397,6 +397,16 @@ export function documentSource(root: string, path: string): Promise<DocumentSour
   return invoke<DocumentSource>("document_source", { root, path });
 }
 
+/**
+ * The project's own settings of Prettier for a file: the `options` that hold for it and the `file` they are from, or the
+ * one `unread` in their place, a program or a kind the app does not read.
+ */
+export type FormatSettings = { options: Record<string, unknown>; file: string | null; unread: string | null };
+
+export function formatSettings(root: string, path: string): Promise<FormatSettings> {
+  return invoke<FormatSettings>("format_settings", { root, path });
+}
+
 /** `text` with every line like a secret cut out, as out of a file the app opens: to be shown where it is only read. */
 export function readableText(text: string): Promise<string> {
   return invoke<string>("readable_text", { text });

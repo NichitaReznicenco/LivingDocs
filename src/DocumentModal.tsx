@@ -12,6 +12,7 @@ import { MarkdownView } from "./markdown";
 import { Mark, ProblemsContext } from "./marks";
 import { FloatingCards, PlaceCard, placeOf, ProblemsLine, ProblemsList, ProblemTicks, useHover, useProblems } from "./problems";
 import { PlainView, SourceView } from "./sourceView";
+import { useAlign } from "./useAlign";
 
 /**
  * What the dialog shows: the file once it is read, or why it could not be. `cited` is the citation it was opened from,
@@ -173,6 +174,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
     if (saved) then();
   }
 
+  const alignNow = useRef(() => {});
   const askingNow = useRef(asking);
   askingNow.current = asking;
   useEffect(() => {
@@ -185,6 +187,10 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.code === "KeyS" || event.key === "s")) {
         event.preventDefault();
         saveNow.current();
+      }
+      if (event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey && event.code === "KeyF") {
+        event.preventDefault();
+        alignNow.current();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -243,6 +249,9 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const title = opened.state === "shown" ? viewTitle(opened.view) : opened.title;
   const marks = useMemo(() => [...quote, ...problems.marks], [quote, problems.marks]);
   const plain = useMemo(() => edit.source !== null && tooLarge(edit.source.text), [edit.source]);
+  const formatting = useAlign({ root: root ?? null, path: view?.path ?? "", text: edit.text, tooLarge: plain, editor });
+  /** Shift+Alt+F, where the file is typed in. */
+  alignNow.current = editable && !laidOut && !asking ? formatting.run : () => {};
   const readOnly = edit.read.state === "refused" ? edit.read.reason : null;
 
   /* Out of the panel it is opened from: a narrow window hides the panel, and the typed text would go with it. */
@@ -295,6 +304,17 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   "Сохранено"
                 ) : null}
               </span>
+              {!laidOut && (
+                <button
+                  type="button"
+                  className="button-quiet modal-align"
+                  title={formatting.refusal ?? "Shift+Alt+F"}
+                  aria-disabled={formatting.refusal !== null}
+                  onClick={formatting.run}
+                >
+                  Оформить
+                </button>
+              )}
               <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || held || edit.saving} onClick={() => void edit.save()}>
                 Сохранить
               </button>
@@ -331,6 +351,11 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
             />
             {readOnly !== null && !laidOut && <p className="modal-hint">Только чтение: {readOnly}</p>}
             {held && edit.dirty && <p className="modal-hint">Сохранить нельзя: {HELD_IN_TAB}</p>}
+            {editable && !laidOut && (
+              <p role="status" aria-label="Оформление" className="modal-hint">
+                {formatting.told}
+              </p>
+            )}
             {editable && !laidOut && plain && (
               <p className="modal-hint">Файл слишком большой: правится без подсветки и проверки синтаксиса</p>
             )}

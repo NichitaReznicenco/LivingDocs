@@ -3053,6 +3053,21 @@ body {
   color: var(--fg2);
 }
 
+/* A place kept for a screen reader to hear what comes into it. */
+.modal-hint:empty {
+  padding: 0;
+  border: 0;
+}
+
+.modal-align {
+  flex: none;
+}
+
+/* It says why when pressed, so it is no `disabled` one. */
+.modal-align[aria-disabled="true"] {
+  opacity: 0.55;
+}
+
 .modal-trouble--changed {
   display: flex;
   flex-wrap: wrap;

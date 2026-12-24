@@ -1,7 +1,7 @@
 import { ReactNode, Ref, useContext, useImperativeHandle, useLayoutEffect, useMemo, useRef } from "react";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
-import { Chunk } from "@codemirror/merge";
+import { Chunk, diff } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, Extension, RangeSet, StateEffect, StateField, Text } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, WidgetType } from "@codemirror/view";
@@ -15,6 +15,11 @@ export type EditorHandle = {
   show: (offset: number) => void;
   /** Types `symbol` at `offset` and gives the keyboard to the text. */
   insert: (offset: number, symbol: string) => void;
+  /**
+   * Makes the text `text` in one step of undo of its own, changing only what differs, so the cursor and the marks stay on
+   * their words.
+   */
+  retype: (text: string) => void;
   focus: () => void;
   /** Where the line at `offset` begins on the screen, seen or not. */
   topOf: (offset: number) => number;
@@ -365,6 +370,13 @@ export function CodeEditor({
           userEvent: "input",
         });
         editor.current?.focus();
+      },
+      retype: (text) => {
+        const state = editor.current?.state;
+        if (state === undefined) return;
+        const differing = diff(state.doc.toString(), text);
+        const changes = state.changes(differing.map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: text.slice(fromB, toB) })));
+        editor.current?.dispatch({ changes, selection: state.selection.map(changes, 1), annotations: isolateHistory.of("full") });
       },
       focus: () => editor.current?.focus(),
       topOf: (offset) => {

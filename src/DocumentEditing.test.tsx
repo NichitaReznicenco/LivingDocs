@@ -3,7 +3,7 @@ import { undo } from "@codemirror/commands";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
 
-import type { DocumentView, FileLink, FileProblem, FileProblems, SaveOutcome } from "./api";
+import type { DocumentView, FileLink, FileProblem, FileProblems, FormatSettings, SaveOutcome } from "./api";
 import { DocumentModal, DocumentTabsContext, Opened } from "./DocumentModal";
 import { changedLines, editorIn, editorRoot, rooms, textIn, textOf, typeOver } from "./test-editor";
 
@@ -47,6 +47,7 @@ async function open(
     problems = () => [],
     save = () => ({ state: "saved", sha256: "saved" }),
     readable = cutSecrets,
+    settings = () => ({ options: {}, file: null, unread: null }),
     edited = [],
     cited = view.marked,
   }: {
@@ -54,6 +55,7 @@ async function open(
     problems?: (text: string) => FileProblem[] | Promise<FileProblem[]>;
     save?: (sent: Saved) => SaveOutcome | Promise<SaveOutcome>;
     readable?: (text: string) => string | Promise<string>;
+    settings?: () => FormatSettings | Promise<FormatSettings>;
     edited?: string[];
     cited?: string | null;
   } = {},
@@ -77,6 +79,7 @@ async function open(
       return save(args as Saved);
     }
     if (cmd === "readable_text") return readable((args as { text: string }).text);
+    if (cmd === "format_settings") return settings();
     throw new Error(`unexpected command ${cmd}`);
   });
   const onClose = vi.fn();
@@ -746,7 +749,7 @@ describe("DocumentModal — the keyboard stays inside", () => {
   it("goes round through the text when it is the last control", async () => {
     const { dialog } = await open(viewOf(CODE, CODE_TEXT));
     await editing(dialog);
-    const first = button(dialog, "Закрыть");
+    const first = button(dialog, "Оформить");
 
     first.focus();
     fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
@@ -797,6 +800,171 @@ describe("DocumentModal — another file shown in the same window", () => {
     typeOver(dialog, "5", "10");
     ctrlS();
     await waitFor(() => expect(saves).toEqual([{ root: ROOT, path: "src/tips.ts", text: "const TIPS = 10;\n", base: "of src/tips.ts" }]));
+  });
+});
+
+describe("DocumentModal — «Оформить»", () => {
+  const format = (dialog: HTMLElement) => button(dialog, "Оформить");
+  const told = (dialog: HTMLElement) => within(dialog).queryByRole("status", { name: "Оформление" });
+  const opened = async (path: string, text: string, options: Parameters<typeof open>[1] = {}) => {
+    const shown = await open(viewOf(path, text), options);
+    if (/\.md$/.test(path)) fireEvent.click(within(shown.dialog).getByRole("radio", { name: "Исходник" }));
+    await editing(shown.dialog);
+    return shown;
+  };
+  const LONG = { timeout: 15_000 };
+
+  it.each([
+    ["src/a.ts", "const  a:number = 1\nif(a){f( a )}\n", "const a: number = 1;\nif (a) {\n  f(a);\n}\n"],
+    ["src/a.tsx", "const a = <b  >{1}</b>\n", "const a = <b>{1}</b>;\n"],
+    ["src/a.js", "let a = {b:1,c:'d'}\n", 'let a = { b: 1, c: "d" };\n'],
+    ["src/a.json", '{"a":1,\n   "b":[1,2]}\n', '{ "a": 1, "b": [1, 2] }\n'],
+    ["src/a.css", "a{color:red;margin:0 }\n", "a {\n  color: red;\n  margin: 0;\n}\n"],
+    ["docs/a.md", "| ID | Требование |\n|--|--|\n| 1 | Скидка гостю |\n", "| ID  | Требование   |\n| --- | ------------ |\n| 1   | Скидка гостю |\n"],
+    [
+      "src/a.vue",
+      "<template><p>{{ a  }}</p></template>\n<script setup lang=\"ts\">\nconst  a = 1\n</script>\n<style>\na{color:red}\n</style>\n",
+      "<template>\n  <p>{{ a }}</p>\n</template>\n<script setup lang=\"ts\">\nconst a = 1;\n</script>\n<style>\na {\n  color: red;\n}\n</style>\n",
+    ],
+  ])("aligns %s and saves nothing by itself", async (path, text, aligned) => {
+    const { dialog, saves } = await opened(path, text);
+
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(textIn(dialog)).toBe(aligned), LONG);
+    expect(told(dialog)).toHaveTextContent("Оформлено");
+    expect(within(dialog).getByRole("status", { name: "Правки" })).toHaveTextContent("не сохранено");
+    expect(saves).toEqual([]);
+  }, 20_000);
+
+  it("is undone at once, what was typed before it left as it was typed", async () => {
+    const { dialog } = await opened(CODE, "const a={b:1}\nconst c={d:2}\n");
+    act(() => editorIn(dialog).dispatch({ changes: { from: 0, insert: "// x\n" }, userEvent: "input.type" }));
+    const typed = textIn(dialog);
+
+    fireEvent.click(format(dialog));
+    await waitFor(() => expect(textIn(dialog)).toBe("// x\nconst a = { b: 1 };\nconst c = { d: 2 };\n"), LONG);
+
+    act(() => void undo(editorIn(dialog)));
+    expect(textIn(dialog)).toBe(typed);
+    act(() => void undo(editorIn(dialog)));
+    expect(textIn(dialog)).toBe("const a={b:1}\nconst c={d:2}\n");
+  }, 20_000);
+
+  it("leaves the cursor, the quote and the problems on their words", async () => {
+    const text = "const a={b:1}\nconst DISCOUNT=0.15\nf( DISCOUNT )\n";
+    const { dialog } = await open(viewOf(CODE, text, "DISCOUNT=0.15"), {
+      problems: (text) => (text.includes("f( DISCOUNT") ? [missing(text, "f( DISCOUNT", null)] : []),
+    });
+    await waitFor(() => expect(underlined(dialog)).toBe("f( DISCOUNT"));
+    const view = editorIn(dialog);
+    act(() => view.dispatch({ selection: { anchor: text.indexOf("0.15") } }));
+
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(textIn(dialog)).toBe("const a = { b: 1 };\nconst DISCOUNT = 0.15;\nf(DISCOUNT);\n"), LONG);
+    expect(quoted(dialog)).toBe("DISCOUNT = 0.15");
+    expect(underlined(dialog)).toBe("f(DISCOUNT");
+    expect(view.state.sliceDoc(view.state.selection.main.head)).toMatch(/^0\.15;/);
+  }, 20_000);
+
+  it("is started by Shift+Alt+F in any layout, and says when there is nothing to align", async () => {
+    const { dialog } = await opened(CODE, "const a = 1;\n");
+
+    fireEvent.keyDown(document, { key: "А", code: "KeyF", altKey: true, shiftKey: true });
+
+    await waitFor(() => expect(told(dialog)).toHaveTextContent("Уже оформлено"), LONG);
+    expect(button(dialog, "Сохранить")).toBeDisabled();
+    typeOver(dialog, "1", "2");
+    expect(told(dialog)).toBeEmptyDOMElement();
+  }, 20_000);
+
+  it.each([
+    ["src/a.ts", "const a = 1\n\nf(1;\n", 3, ";\n"],
+    ["src/a.css", "a { color: red; }\nb { color: red; } }\n", 2, "}\n"],
+    ["src/a.json", '{\n  "a": 1,,\n}\n', 2, ","],
+    ["src/a.vue", "<template><p>{{ a }}</p></template>\n<script setup lang=\"ts\">\nconst a = f(1;\nlet  b=2\n</script>\n", 3, ";\nlet"],
+    ["src/b.vue", "<template>\n<p>{{ a }}</p>\n</template>\n<style>\na{color:red;} }\n</style>\n", 5, "}\n</style>"],
+  ])("touches nothing in %s with a mistake, and says where it is", async (path, text, line, at) => {
+    const { dialog } = await opened(path, text);
+
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(told(dialog)).toHaveTextContent(`Оформить не вышло: ошибка в строке ${line}, текст не изменён`), LONG);
+    expect(textIn(dialog)).toBe(text);
+    const { state } = editorIn(dialog);
+    expect(state.doc.lineAt(state.selection.main.head).number).toBe(line);
+    expect(state.sliceDoc(state.selection.main.head)).toMatch(new RegExp(`^${at}`));
+  }, 20_000);
+
+  it("touches nothing in a Vue file with a mistake inside its template either", async () => {
+    const text = "<script>\nlet  a=1\n</script>\n<template>\n<p>{{ a + }}</p>\n</template>\n";
+    const { dialog } = await opened("src/a.vue", text);
+
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(told(dialog)).toHaveTextContent("Оформить не вышло: ошибка в строке 5, текст не изменён"), LONG);
+    expect(textIn(dialog)).toBe(text);
+  }, 20_000);
+
+  it.each([
+    ["src/main.rs", "fn main() {}\n", /^Оформить нельзя: .*Markdown, TypeScript, JavaScript, JSON, CSS и Vue/],
+    ["src/big.ts", "let a=1\n".repeat(5_001), /^Оформить нельзя: файл слишком большой/],
+  ])("stays within reach of the keyboard and tells why %s is not aligned", async (path, text, reason) => {
+    const { dialog } = await opened(path, text);
+    expect(format(dialog)).toHaveAttribute("aria-disabled", "true");
+    expect(format(dialog)).toBeEnabled();
+    expect(format(dialog).title).toMatch(reason);
+
+    fireEvent.click(format(dialog));
+
+    expect(told(dialog)).toHaveTextContent(reason);
+    expect(textIn(dialog)).toBe(text);
+  });
+
+  it("aligns as the project's settings say, line breaks and programs of theirs left out", async () => {
+    const options = { singleQuote: true, tabWidth: 4, semi: false, endOfLine: "crlf", parser: "babel", plugins: ["prettier-plugin-x"] };
+    const { dialog } = await opened("src/a.ts", 'if(a){f("b" as string)}\n', { settings: () => ({ options, file: "package.json", unread: null }) });
+
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(textIn(dialog)).toBe("if (a) {\n    f('b' as string)\n}\n"), LONG);
+  }, 20_000);
+
+  it("says which settings of the project it did not read, and which did not fit", async () => {
+    const answers: FormatSettings[] = [
+      { options: {}, file: null, unread: "prettier.config.js" },
+      { options: { tabWidth: "много" }, file: "web/.prettierrc", unread: null },
+    ];
+    const { dialog } = await opened(CODE, "const a=1\n", { settings: () => answers.shift()! });
+
+    fireEvent.click(format(dialog));
+    await waitFor(() => expect(told(dialog)).toHaveTextContent("Оформлено без настроек проекта: prettier.config.js приложение не читает"), LONG);
+    typeOver(dialog, "1", " 2");
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(told(dialog)).toHaveTextContent(/^Оформить не вышло: настройки web\/\.prettierrc не подходят .*tabWidth/), LONG);
+    expect(textIn(dialog)).toBe("const a =  2;\n");
+  }, 20_000);
+
+  it("does not put an aligned old text over what was typed meanwhile", async () => {
+    let answer: (settings: FormatSettings) => void = () => {};
+    const { dialog } = await opened(CODE, "const a=1\n", { settings: () => new Promise((resolve) => (answer = resolve)) });
+    fireEvent.click(format(dialog));
+    typeOver(dialog, "a=1", "a=12");
+    await act(async () => answer({ options: {}, file: null, unread: null }));
+
+    await waitFor(() => expect(told(dialog)).toHaveTextContent("Текст изменился, пока оформлялся"), LONG);
+    expect(textIn(dialog)).toBe("const a=12\n");
+  }, 20_000);
+
+  it("is offered only where the file is typed in", async () => {
+    const { dialog } = await open(viewOf(CLIENT, "#  Скидка\n", null, { kind: "client" }));
+    await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Сохранить" })).not.toBeNull());
+
+    expect(within(dialog).queryByRole("button", { name: "Оформить" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+    expect(format(dialog)).toBeInTheDocument();
   });
 });
 
