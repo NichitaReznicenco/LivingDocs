@@ -109,16 +109,53 @@ pub(crate) fn with_lf(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// `text` with the line ends `like` mostly has: CRLF when it holds more of them than bare LFs, so a
-/// file checked out on Windows stays as it was.
-pub(crate) fn with_line_ends_of(like: &str, text: &str) -> String {
-    let crlf = like.matches("\r\n").count();
-    let bare_lf = like.matches('\n').count() - crlf;
+const CRLF: &str = "\r\n";
+const LF: &str = "\n";
+
+/// `text` with the line ends of `before`, the text it was edited from: a line kept ends as it did, and
+/// one that took the place of another as that one, so a file of mixed line ends changes only where
+/// it was edited. A new line ends as the line above it, or below when it is the first; a last line
+/// without a break stays without one.
+pub(crate) fn with_line_ends_of(before: &str, text: &str) -> String {
     let text = with_lf(text);
-    if crlf > bare_lf {
-        text.replace('\n', "\r\n")
+    if !before.contains(CRLF) {
+        return text;
+    }
+    let old: Vec<&str> = before.split_inclusive(LF).collect();
+    let new: Vec<&str> = text.split_inclusive(LF).collect();
+    let old_lines: Vec<&str> = old.iter().map(|line| line_of(line)).collect();
+    let new_lines: Vec<&str> = new.iter().map(|line| line_of(line)).collect();
+    let mut ends: Vec<Option<&str>> = vec![None; new.len()];
+    for op in TextDiff::from_slices(&old_lines, &new_lines).ops() {
+        for (was, is) in op.old_range().zip(op.new_range()) {
+            ends[is] = end_of(old[was]);
+        }
+    }
+    let first = ends.iter().flatten().next().copied();
+    let mut end = first.or_else(|| end_of(old[0])).unwrap_or(LF);
+    let mut kept = String::with_capacity(text.len() + new.len());
+    for (line, own) in new.iter().zip(ends) {
+        end = own.unwrap_or(end);
+        kept.push_str(line_of(line));
+        if line.ends_with(LF) {
+            kept.push_str(end);
+        }
+    }
+    kept
+}
+
+/// A line without its break.
+fn line_of(line: &str) -> &str {
+    let broken = line.strip_suffix(CRLF).or_else(|| line.strip_suffix(LF));
+    broken.unwrap_or(line)
+}
+
+/// How a line of a file breaks; `None` for the last one without a break.
+fn end_of(line: &str) -> Option<&'static str> {
+    if line.ends_with(CRLF) {
+        Some(CRLF)
     } else {
-        text
+        line.ends_with(LF).then_some(LF)
     }
 }
 

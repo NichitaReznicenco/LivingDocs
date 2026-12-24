@@ -392,6 +392,69 @@ fn of_a_project_with_marked_layers_every_file_of_a_layer_is_edited_wherever_it_l
     assert!(refused.contains("«Файлов проекта»"), "{refused}");
 }
 
+#[test]
+fn a_save_that_changes_a_word_leaves_every_other_line_its_own_line_end() {
+    let (_dir, root) = project();
+    let line = |number: usize, end: &str| format!("const LINE_{number} = {number};{end}");
+    let crlf: String = (1..=60).map(|number| line(number, "\r\n")).collect();
+    let lf: String = (61..=99).map(|number| line(number, "\n")).collect();
+    let before = format!("{crlf}{lf}const LAST = 0;");
+    for (word, new) in [
+        ("LINE_10 ", "TENTH "),
+        ("LINE_70 ", "SEVENTIETH "),
+        ("LAST ", "END "),
+    ] {
+        write_bytes(&root, CODE, before.as_bytes());
+        let source = read_source(&root, CODE).unwrap();
+        let edited = source.text.replace(word, new);
+        assert_ne!(edited, source.text);
+
+        save_document(&root, CODE, &edited, &source.sha256).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join(CODE)).unwrap(),
+            before.replace(word, new)
+        );
+    }
+}
+
+#[test]
+fn a_new_line_ends_as_the_line_beside_it() {
+    let (_dir, root) = project();
+    for (before, edited, after) in [
+        (
+            "a\r\nb\r\nc\nd\ne\n",
+            "a\nb\nnew\nc\nd\ne\n",
+            "a\r\nb\r\nnew\r\nc\nd\ne\n",
+        ),
+        (
+            "a\r\nb\r\nc\nd\ne\n",
+            "a\nb\nc\nnew\nd\ne\n",
+            "a\r\nb\r\nc\nnew\nd\ne\n",
+        ),
+        (
+            "a\r\nb\nc\nd\n",
+            "new\na\nb\nc\nd\n",
+            "new\r\na\r\nb\nc\nd\n",
+        ),
+        ("a\r\nb\r\nc", "a\nb\nc\nnew\n", "a\r\nb\r\nc\r\nnew\r\n"),
+        ("a\r\nb\r\nc\n", "a\nb\nc", "a\r\nb\r\nc"),
+        ("a\r\nb\r\nc\n", "x\ny\n", "x\r\ny\r\n"),
+        ("", "a\nb\n", "a\nb\n"),
+    ] {
+        write(&root, CODE, before);
+        let base = hash_of(before.as_bytes());
+
+        save_document(&root, CODE, edited, &base).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join(CODE)).unwrap(),
+            after,
+            "{before:?} edited to {edited:?}"
+        );
+    }
+}
+
 /// Listing the project tells whether a file may be edited; what is written over has to be read
 /// after that, or a change made meanwhile is lost without a word.
 #[test]
