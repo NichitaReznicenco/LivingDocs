@@ -216,6 +216,7 @@ export function CodeEditor({
   marks,
   cards,
   plain = false,
+  locked = false,
   pointer,
   onChange,
 }: {
@@ -227,6 +228,8 @@ export function CodeEditor({
   cards: (ids: number[]) => ReactNode;
   /** Without the file's colours: it is too large to parse at each key. */
   plain?: boolean;
+  /** Takes no typing: another text is about to take the place of this one. */
+  locked?: boolean;
   pointer?: PointerEvents;
   /** Hears the text once it is typed over, where its offsets stand now, and the `before` they were counted in. */
   onChange: (text: string, shift: Shift, before: string) => void;
@@ -235,6 +238,7 @@ export function CodeEditor({
   const layer = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
   const told = useRef(text);
+  const lock = useRef(new Compartment());
   const latest = useRef({ onChange, pointer });
   latest.current = { onChange, pointer };
   const shown = useContext(ProblemsContext);
@@ -278,6 +282,7 @@ export function CodeEditor({
           roomField,
           changeField,
           language.of([]),
+          lock.current.of(EditorState.readOnly.of(locked)),
           COLOURS,
           THEME,
           EditorView.updateListener.of((update) => {
@@ -318,6 +323,10 @@ export function CodeEditor({
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: setSaved.of(Text.of(saved.split("\n"))) });
   }, [saved]);
+
+  useLayoutEffect(() => {
+    editor.current?.dispatch({ effects: lock.current.reconfigure(EditorState.readOnly.of(locked)) });
+  }, [locked]);
 
   /** Offsets of `text` fit the editor only while it holds that very text; what was typed since is told by the next render. */
   const holds = (view: EditorView | null) => view !== null && view.state.doc.length === text.length;

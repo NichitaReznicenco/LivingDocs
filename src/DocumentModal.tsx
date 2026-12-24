@@ -253,7 +253,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
     setTarget(place === null ? null : { id: place, card: false });
   }
 
-  const insert = typing
+  const insert = typing && !edit.replacing
     ? (offset: number, symbol: string) => {
         hover.hide();
         editor.current?.insert(offset, symbol);
@@ -269,7 +269,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const plain = useMemo(() => edit.source !== null && tooLarge(edit.source.text), [edit.source]);
   const formatting = useAlign({ root: root ?? null, path: view?.path ?? "", text: edit.text, tooLarge: plain, editor });
   /** Shift+Alt+F, where the file is typed in. */
-  alignNow.current = typing && !asking ? formatting.run : () => {};
+  alignNow.current = typing && !asking && !edit.replacing ? formatting.run : () => {};
   const readOnly = edit.read.state === "refused" ? edit.read.reason : null;
 
   /* Out of the panel it is opened from: a narrow window hides the panel, and the typed text would go with it. */
@@ -330,7 +330,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   className="button-quiet modal-align"
                   title={formatting.refusal ?? "Shift+Alt+F"}
                   aria-disabled={formatting.refusal !== null}
-                  onClick={formatting.run}
+                  onClick={() => alignNow.current()}
                 >
                   Оформить
                 </button>
@@ -393,6 +393,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                       marks={typing ? marks : NO_MARKS}
                       cards={cards}
                       plain={plain}
+                      locked={edit.replacing}
                       pointer={hover.text}
                       onChange={(typed, shift, before) => {
                         hover.hide();

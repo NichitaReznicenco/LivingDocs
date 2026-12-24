@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { undo } from "@codemirror/commands";
+import { deleteCharForward, undo } from "@codemirror/commands";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
 
@@ -45,7 +45,7 @@ async function open({
   kind?: DocumentView["kind"];
   versions?: OriginalVersion[];
   save?: () => SaveOutcome | Promise<SaveOutcome>;
-  restore?: () => SaveOutcome;
+  restore?: () => SaveOutcome | Promise<SaveOutcome>;
   list?: () => OriginalVersion[] | Promise<OriginalVersion[]>;
 } = {}) {
   const calls: Call[] = [];
@@ -64,7 +64,7 @@ async function open({
       return outcome;
     }
     if (cmd === "restore_version") {
-      const outcome = restore();
+      const outcome = await restore();
       if (outcome.state === "saved") Object.assign(disk, { text: "# Письмо\n\nВозвращено.\n", sha256: outcome.sha256 });
       return outcome;
     }
@@ -258,6 +258,34 @@ describe("DocumentModal — the versions of an original", () => {
     expect(of("save_document")).toHaveLength(1);
     await waitFor(() => expect(textIn(dialog)).toBe("# Письмо\n\nВозвращено.\n"));
     expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  });
+
+  it.each<[string, SaveOutcome, string]>([
+    ["once it is back", { state: "saved", sha256: "restored" }, "# Письмо\n\nВозвращено.\n"],
+    ["once it could not be brought back", { state: "changed", sha256: "theirs" }, CAME],
+  ])("takes no typing while a version comes back, as it would be gone with the text, and takes it %s", async (_when, outcome, text) => {
+    let end: (outcome: SaveOutcome) => void = () => {};
+    const { dialog, of } = await open({ restore: () => new Promise((resolve) => (end = resolve)) });
+    /** Presses Delete at the start of the letter, as a person does; whether it took a character. */
+    const press = () => {
+      let taken = false;
+      act(() => void (taken = deleteCharForward(editorIn(dialog))));
+      return taken;
+    };
+    const aside = await list(dialog);
+    choose(aside, /^Правка 1/);
+    fireEvent.click(within(aside).getByRole("button", { name: "Вернуть эту версию" }));
+    fireEvent.click(look(dialog, "Исходник"));
+    await waitFor(() => expect(editorRoot(dialog)).not.toBeNull());
+    await waitFor(() => expect(of("restore_version")).toHaveLength(1));
+
+    expect(press()).toBe(false);
+    expect(textIn(dialog)).toBe(CAME);
+
+    await act(async () => end(outcome));
+    await waitFor(() => expect(textIn(dialog)).toBe(text));
+    await waitFor(() => expect(press()).toBe(true));
+    expect(textIn(dialog)).toBe(text.slice(1));
   });
 
   it("does not bring a version back over a letter changed on disk, and says so", async () => {

@@ -72,6 +72,8 @@ export function useFileEdit(
   const [notice, setNotice] = useState<SaveNotice | null>(null);
   const [saving, setSaving] = useState(false);
   const [rereads, setRereads] = useState(0);
+  /** Whether another text is on its way in the place of this one: what is typed now would be gone with it. */
+  const [replacing, setReplacing] = useState(false);
   const read: Read = view !== null && kept.of === view ? kept.read : { state: "reading" };
   const source = read.state === "open" ? read.source : null;
   const dirty = source !== null && draft.text !== source.text;
@@ -92,9 +94,10 @@ export function useFileEdit(
     if (view === null) return;
     const askedAgain = rereads !== rereadsDone.current;
     rereadsDone.current = rereads;
-    if (dirtyNow.current && !askedAgain) return;
+    if (dirtyNow.current && !askedAgain) return setReplacing(false);
     const tell = (next: Read) => setKept({ of: view, read: next });
     if (root === null || held) {
+      setReplacing(false);
       tell({ state: "refused", reason: held ? HELD_IN_TAB : null });
       return;
     }
@@ -110,9 +113,12 @@ export function useFileEdit(
         setReadable((before) => (askedAgain ? { ...before, of: null } : { of: shown === source.text ? shown : null, text: shown }));
         setNotice(restored.current ? { kind: "restored" } : null);
         restored.current = false;
+        setReplacing(false);
       })
       .catch((failure) => {
         if (!live) return;
+        restored.current = false;
+        setReplacing(false);
         const message = errorMessage(failure);
         const reason = message.startsWith(`${view.path}: `) ? message.slice(view.path.length + 2) : message;
         if (askedAgain) setNotice({ kind: "failed", message });
@@ -149,7 +155,7 @@ export function useFileEdit(
   async function save(over = base.current): Promise<boolean> {
     if (!unsaved()) return true;
     wanted.current = saving;
-    if (saving || held || root === null || view === null || over === null) return false;
+    if (saving || replacing || held || root === null || view === null || over === null) return false;
     const sent = typed.current;
     setSaving(true);
     setNotice(null);
@@ -175,15 +181,18 @@ export function useFileEdit(
 
   /** Has the app write a version over the original, whatever is typed here, and reads it anew; true once it is back. */
   async function restore(version: string): Promise<boolean> {
-    if (saving || held || root === null || view === null || base.current === null) return false;
+    if (saving || replacing || held || root === null || view === null || base.current === null) return false;
     setSaving(true);
+    setReplacing(true);
     setNotice(null);
+    let back = false;
     try {
       const outcome = await restoreVersion(root, view.path, version, base.current);
       if (outcome.state !== "saved") {
         setNotice({ kind: outcome.state === "changed" ? "not_restored" : "missing" });
         return false;
       }
+      back = true;
       restored.current = true;
       setRereads((count) => count + 1);
       onSaved();
@@ -193,6 +202,7 @@ export function useFileEdit(
       return false;
     } finally {
       setSaving(false);
+      if (!back) setReplacing(false);
     }
   }
 
@@ -212,6 +222,7 @@ export function useFileEdit(
     dirty,
     unsaved,
     saving,
+    replacing,
     notice,
     save,
     restore,
@@ -221,6 +232,9 @@ export function useFileEdit(
       setNotice((now) => (now?.kind === "saved" || now?.kind === "restored" ? null : now));
     },
     /** Lets the edits go and reads the file from disk again. */
-    readAgain: () => setRereads((count) => count + 1),
+    readAgain: () => {
+      setReplacing(true);
+      setRereads((count) => count + 1);
+    },
   };
 }
