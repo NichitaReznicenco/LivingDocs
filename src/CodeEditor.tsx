@@ -11,6 +11,8 @@ import { litRuns, Mark, placeClass, PlacesShown, ProblemsContext, Shift } from "
 
 /** What the window asks of the editor; offsets are of the text as it is typed now. */
 export type EditorHandle = {
+  /** The text as it is typed now: `onChange` tells it at once, but what it draws comes a moment later. */
+  text: () => string;
   /** Brings the text at `offset` to the middle of the view and puts the cursor there. */
   show: (offset: number) => void;
   /** Types `symbol` at `offset` and gives the keyboard to the text. */
@@ -371,6 +373,7 @@ export function CodeEditor({
         });
         editor.current?.focus();
       },
+      text: () => editor.current?.state.doc.toString() ?? text,
       retype: (text) => {
         const state = editor.current?.state;
         if (state === undefined) return;

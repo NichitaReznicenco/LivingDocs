@@ -981,6 +981,16 @@ describe("DocumentModal — «Оформить»", () => {
     expect(textIn(dialog)).toBe("const a=12\n");
   }, 20_000);
 
+  it("aligns the very last key too, though the window has not drawn it yet", async () => {
+    const { dialog } = await opened(CODE, "const a=1\n");
+
+    editorIn(dialog).dispatch({ changes: { from: "const a=1".length, insert: "2" } });
+    fireEvent.click(format(dialog));
+
+    await waitFor(() => expect(told(dialog)).toHaveTextContent(/^(Оформлено|Текст)/), LONG);
+    expect(textIn(dialog)).toBe("const a = 12;\n");
+  }, 20_000);
+
   it("is offered only where the file is typed in", async () => {
     const { dialog } = await open(viewOf(CLIENT, "#  Скидка\n", null, { kind: "client" }));
     await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Сохранить" })).not.toBeNull());
