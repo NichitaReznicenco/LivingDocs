@@ -2,86 +2,211 @@
 
 [![CI](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NichitaReznicenco/LivingDocs/actions/workflows/ci.yml)
 
-Десктоп-приложение, которое держит знания о проекте в блокноте Gemini Notebook (бывший NotebookLM). Claude Code по ходу работы пишет спеки, тикеты, ADR, журнал и глоссарий; LivingDocs собирает их в пакеты, синхронизирует с блокнотом и даёт задавать вопросы по проекту с цитатами и получать медиа.
+**A Windows desktop app that keeps client requirements, technical documentation and code in agreement.**
 
-## Что умеет
+In a long-running project these three layers drift apart, and the gap is usually found too late: at acceptance or by users. LivingDocs syncs the project with a Gemini Notebook (formerly NotebookLM), compares the layers pair by pair and shows every mismatch with the exact file and lines. The same notebook answers questions about the project with verifiable citations.
 
-- **Синхронизация.** Компоновщик собирает пакеты документации: обзор (`README.md`), глоссарий (`CONTEXT.md`), архитектурные решения (`docs/adr`), история разработки (журналы по месяцам), спеки с тикетами, описание проекта (`docs/*.md`) и документация заказчика (`docs/client/**/*.md`) — и пакеты кода по модулям. Каждый пакет — один источник в блокноте. Строки, похожие на секреты (токены GitHub, AWS, Slack, OpenAI/Anthropic и Google, JWT и bearer-токены, пароли в URL, присваивания вида `api_key = …`, блоки приватных ключей), вырезаются целиком до отправки.
-- **Инкрементальность.** Манифест хранит хеш каждого пакета: повторная синхронизация заменяет только изменившиеся пакеты и удаляет исчезнувшие. Окно предупреждает, когда в репозитории есть коммиты новее последней синхронизации.
-- **Вопрос блокноту.** Ответ строится только по источникам проекта; каждая цитата показывает пакет, коммит и время сборки, так что видно, насколько знание свежее. Сноски на документацию заказчика, на документацию и на код отличаются видом.
-- **Медиа по кнопке** — инфографика, подкаст (аудиообзор на русском) и видеообзор по тем же источникам; последние сохраняются и видны после перезапуска.
-- **Окно как чат** — слева проект и все его файлы по пакетам с отметкой «в блокноте», по центру чат, справа медиа.
-- **Автосинхронизация** после каждого хода Claude Code через хук `Stop`, без окна.
+Master's thesis project, Technical University of Moldova. The app interface and the detailed documentation are in Russian.
 
-## Как устроено
+[README на русском](README.ru.md)
 
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Tech stack](#tech-stack)
+- [Getting started](#getting-started)
+- [Automatic sync from Claude Code](#automatic-sync-from-claude-code)
+- [Privacy and security](#privacy-and-security)
+- [Project structure](#project-structure)
+- [Testing](#testing)
+- [Documentation](#documentation)
+- [Limitations](#limitations)
+- [Authors](#authors)
+
+## Features
+
+**Consistency check**
+- Compares client documentation, technical documentation and code in pairs.
+- Reports each mismatch with the file and line numbers, or the page for a PDF.
+- Lets you decide which layer is right; the decision is recorded in the chat and used in later questions.
+- Saves reports to `docs/mismatches/` as Markdown and JSON.
+
+**Chat with the project**
+- Answers are based only on the project's own sources.
+- Each citation shows its package, commit and build time, and opens the source file at the quoted text.
+- A project can have any number of chats, with search, renaming and an archive.
+
+**From discussion to changes**
+- Turns a chat into a new or updated project document, with a diff to review before anything is written.
+- Suggests edits to documents and code through Claude Code. Each edit is accepted or rejected separately.
+
+**Incremental sync**
+- Stores a hash of every package and uploads only what has changed.
+- Warns when the repository has commits newer than the last sync.
+- Can run in the background after each Claude Code turn.
+
+**Project media**
+- Generates an infographic, a podcast and a video overview from the same sources.
+- Produces a short project summary: what was requested, what is done, what differs and what comes next.
+
+## How it works
+
+```mermaid
+flowchart LR
+    R["Repository<br/>client docs, technical docs, code"] --> C["Composer<br/>file allowlist, secret removal"]
+    C -->|packages| S["Sync"]
+    M[("Manifest<br/>package hashes")] <--> S
+    S --> P{{"NotebookProvider"}}
+    P --> N["Gemini Notebook<br/>via notebooklm-py"]
+    P --> F["Fake provider<br/>offline"]
+    N -->|"answers with citations"| W["Desktop window"]
+    N -->|"infographic, podcast, video"| W
 ```
-документы проекта ──► компоновщик ──► пакеты ──► синхронизация ──► NotebookProvider ──► блокнот
- (репозиторий:         (allowlist,               (манифест хешей,   ├─ notebooklm-py (CLI)
-  документация          вырезание                 по одному на      └─ фейковый (без сети)
-  и код)                секретов)                 провайдер)
-```
 
-- `crates/livingdocs-core` — ядро на Rust: компоновщик, манифест, синхронизация, чат, медиа и шов `NotebookProvider`.
-- `src-tauri` — приложение Tauri 2: команды окна, настройки, режим `livingdocs sync <папка>` без окна и консольный `livingdocs-cli` для запуска из PowerShell и cmd.
-- `src` — интерфейс на React.
+1. **Compose.** The composer reads an allowlist of project files, removes lines that look like secrets and groups the rest into packages, such as architecture decisions, specs and tickets, client documentation, and code by module.
+2. **Sync.** Each package is one source in the notebook. The manifest is reconciled with the live notebook, so an interrupted sync is completed by the next one.
+3. **Ask or analyse.** The app matches the notebook's citations against the packages to find the original file and lines.
 
-**Проект** — это репозиторий. Журналы, спеки и тикеты берутся из его `docs/journal/`, `docs/specs/` и `docs/issues/` ([ADR-0004](docs/adr/0004-project-knowledge-only-from-repo.md)). Термины — в [`CONTEXT.md`](CONTEXT.md), решения — в [`docs/adr`](docs/adr). Подробно: [как это работает](docs/how-it-works.md), [руководство пользователя](docs/user-guide.md), [архитектура](docs/architecture.md), [разработка](docs/development.md).
+The core knows nothing about the desktop shell, and the notebook sits behind the `NotebookProvider` trait. This makes it possible to develop and test the app offline with a fake provider.
 
-У Gemini Notebook нет публичного API для личных аккаунтов, поэтому реальный провайдер вызывает неофициальный `notebooklm-py` как внешний процесс ([ADR-0001](docs/adr/0001-rust-core-notebooklm-cli.md)).
+## Tech stack
 
-## Запуск
+| Area | Technologies |
+|---|---|
+| Core | Rust (edition 2024), tree-sitter, `pdf-extract`, `lopdf`, `similar`, `serde` |
+| Desktop | Tauri 2, WebView2 |
+| Interface | React 19, TypeScript, Vite, Shiki |
+| Integrations | Gemini Notebook through `notebooklm-py`, Claude Code CLI, Git |
+| Testing and CI | `cargo test`, Clippy, rustfmt, Vitest, Testing Library, GitHub Actions |
 
-Нужны Rust (edition 2024), Node.js и, для реального блокнота, Python.
+## Getting started
+
+### Requirements
+
+- Windows 10 or 11
+- Rust, stable toolchain with edition 2024 support
+- Node.js 24
+- Python 3.12, only for a real Gemini Notebook
+- [Claude Code](https://code.claude.com/docs), native installation, only for suggested edits and automatic layer marking
+
+### Run the app
 
 ```powershell
+git clone https://github.com/NichitaReznicenco/LivingDocs.git
+cd LivingDocs
 npm install
 npm run tauri dev
 ```
 
-При первом запуске выбран провайдер «Фейковый (без сети)»: он хранит блокнот в памяти окна и подходит для знакомства и тестов. Для настоящего блокнота:
+The first build of a fresh checkout takes about 10 minutes. The app starts with the fake provider: it works offline and needs no account, so you can try the interface right away.
+
+### Connect a real notebook
 
 ```powershell
 pip install "notebooklm-py[browser]==0.8.6"
-notebooklm login --browser chrome      # в открывшемся окне дойти до notebooklm.google.com
-notebooklm auth check --test           # живая проверка входа
-playwright install chromium-headless-shell   # один раз: браузер для переподключения без окна
+notebooklm login --browser chrome
+notebooklm auth check --test
+playwright install chromium-headless-shell
 ```
 
-В окне выберите «Gemini Notebook (notebooklm-py)» и, если `notebooklm` не в `PATH`, укажите путь к `notebooklm.exe`. Название блокнота — имя папки проекта.
+During login, continue in the browser until `notebooklm.google.com` opens. The last command installs the headless browser that the app uses to restore an expired session.
 
-При запуске окно проверяет вход у сервера. Истёкшую сессию оно восстанавливает само через сохранённый браузерный профиль (для этого нужен `chromium-headless-shell` из `playwright` того же окружения, что и `notebooklm`), а если не вышло — предлагает «Войти в браузере» или «Продолжить без блокнота». Без входа проект не синхронизируется.
+In the app, choose the **Gemini Notebook (notebooklm-py)** provider. If `notebooklm` is not in `PATH`, enter the path to `notebooklm.exe`. Then allow uploads for the project and start the sync.
 
-## Автосинхронизация из Claude Code
+## Automatic sync from Claude Code
 
-Соберите exe (`cargo build -p livingdocs`) и добавьте хук в `.claude/settings.local.json` проекта:
+Build the executable:
+
+```powershell
+cargo build -p livingdocs
+```
+
+Add a `Stop` hook to `.claude/settings.local.json` in the project you want to sync:
 
 ```json
 {
   "hooks": {
     "Stop": [
-      { "hooks": [ { "type": "command", "async": true,
-        "command": "\"<путь к репозиторию>/target/debug/livingdocs.exe\" sync \"$CLAUDE_PROJECT_DIR\"" } ] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "command": "\"<path to LivingDocs>/target/debug/livingdocs.exe\" sync \"$CLAUDE_PROJECT_DIR\""
+          }
+        ]
+      }
     ]
   }
 }
 ```
 
-Фоновая синхронизация работает только с провайдером Gemini Notebook и ждёт своей очереди: одновременно идёт одна синхронизация на машину. Её итог окно показывает строкой «Фоновая синхронизация в ЧЧ:ММ». После обновления кода exe нужно пересобрать — иначе хук запускает прежнюю версию. Вручную из консоли: `livingdocs-cli.exe sync <папка>` — release-`livingdocs.exe` оконный, и оболочка не ждёт его вывода и кода выхода.
+Background sync works only with the Gemini Notebook provider, and only one sync runs on the machine at a time. Rebuild the executable after updating the code. To sync from a terminal, use the console version:
 
-## Данные приложения
+```powershell
+target\debug\livingdocs-cli.exe sync <project folder>
+```
 
-`%APPDATA%\dev.livingdocs.desktop`: `settings.json` (провайдер и путь к CLI), `manifests\<провайдер>\`, `media\<провайдер>\<проект>\` (все созданные инфографики, подкасты и видео, время — в имени файла), `background\<провайдер>\` (итог последней фоновой синхронизации), `sync.lock`.
+## Privacy and security
 
-## Тесты
+- **Explicit consent.** Project files are not sent until uploads are allowed for that project. Gemini Notebook and Claude Code have separate permissions, stored in `.livingdocs.json`.
+- **Secret removal.** Lines that look like tokens, passwords, API keys or private keys are removed before upload. The check is pattern-based, so review sensitive projects yourself before allowing uploads.
+- **Read-only edit model.** Claude Code works on a temporary copy of the project without secrets and cannot change the original files.
+- **Changes need approval.** Documents and suggested edits are written only after you confirm them. The app never commits.
+
+## Project structure
+
+```text
+LivingDocs/
+├── crates/livingdocs-core/   Rust core: composer, sync, chat, analysis, media
+├── src-tauri/                Tauri app: window commands, settings, background sync, CLI
+├── src/                      React interface
+├── docs/                     Guides, architecture, ADRs, specs, client requirements
+├── scripts/                  Ticket and ADR numbering
+└── CONTEXT.md                Project glossary
+```
+
+Application data is stored in `%APPDATA%\dev.livingdocs.desktop`.
+
+## Testing
 
 ```powershell
 cargo test --workspace
 npm test
 ```
 
-## Ограничения
+The other checks that run in CI:
 
-- `notebooklm-py` — неофициальная библиотека: изменения на стороне Google могут сломать её без предупреждения. Версия зафиксирована на 0.8.6.
-- Вход в Google может истечь раньше обещанного срока; перед важной работой проверяйте `notebooklm auth check --test`.
-- Генерация медиа расходует квоту аккаунта и занимает минуты.
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+npx tsc --noEmit
+npm run test:scripts
+```
+
+The suite has more than 1,000 Rust tests and more than 500 interface tests. They run against the fake provider and recorded CLI responses, so no Google account is needed.
+
+## Documentation
+
+The guides are in Russian:
+
+- [How it works](docs/how-it-works.md)
+- [User guide](docs/user-guide.md)
+- [Architecture](docs/architecture.md)
+- [Development](docs/development.md)
+- [Architecture decisions](docs/adr)
+- [FAQ](docs/faq.md)
+- [Contributing](CONTRIBUTING.md)
+
+## Limitations
+
+- Only Windows is supported.
+- Gemini Notebook has no public API for personal accounts. The app relies on the unofficial `notebooklm-py` library, pinned to version 0.8.6, and changes on Google's side can break it.
+- Questions, analysis and media generation use the quota of your Google account. Media can take from a few minutes to half an hour.
+- PDF files need a text layer. Scanned documents and DOCX files are not read.
+
+## Authors
+
+- [Nichita Reznicenco](https://github.com/NichitaReznicenco)
+- [Dmitrii Bartash](https://github.com/DmitriiBartash)
