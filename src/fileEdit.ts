@@ -179,5 +179,3 @@ export function useFileEdit(
     readAgain: () => setRereads((count) => count + 1),
   };
 }
-
-export type FileEdit = ReturnType<typeof useFileEdit>;
