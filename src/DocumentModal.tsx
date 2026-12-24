@@ -1,7 +1,7 @@
 import { createContext, Ref, RefObject, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { DocumentView } from "./api";
+import { DocumentView, OriginalVersion } from "./api";
 import { CodeEditor, EditorHandle } from "./CodeEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HELD_IN_TAB, SaveNotice, useFileEdit } from "./fileEdit";
@@ -13,6 +13,7 @@ import { Mark, ProblemsContext } from "./marks";
 import { FloatingCards, PlaceCard, placeOf, ProblemsLine, ProblemsList, ProblemTicks, useHover, useProblems } from "./problems";
 import { PlainView, SourceView } from "./sourceView";
 import { useAlign } from "./useAlign";
+import { isOriginal, useVersions, VersionChanges, VersionsList } from "./versions";
 
 /**
  * What the dialog shows: the file once it is read, or why it could not be. `cited` is the citation it was opened from,
@@ -39,12 +40,13 @@ const MISSED_IN_FILE ="Файл изменился после синхрониз
 /** The report is quoted from the discussion materials, not from a sync. */
 const MISSED_IN_REPORT = "Цитата не найдена в отчёте.";
 
-/** How a Markdown file is shown: laid out as a document, or as its source. */
-type Look = "laid-out" | "source";
+/** How a Markdown file is shown: laid out as a document, as its source, or, an original with versions, as what they changed. */
+type Look = "laid-out" | "source" | "changes";
 const LOOKS: [Look, string][] = [
   ["laid-out", "Оформлено"],
   ["source", "Исходник"],
 ];
+const CHANGES: [Look, string] = ["changes", "Изменения"];
 
 const NO_MARKS: Mark[] = [];
 
@@ -85,8 +87,8 @@ function SaveTrouble({
   onReadAgain: () => void;
   onSaveAnyway: (base: string) => void;
 }) {
-  if (notice === null || notice.kind === "saved") return null;
-  if (notice.kind !== "changed") {
+  if (notice === null || notice.kind === "saved" || notice.kind === "restored") return null;
+  if (notice.kind === "missing" || notice.kind === "failed") {
     return (
       <p role="alert" className="error modal-trouble">
         {notice.kind === "missing" ? "Файл не найден на диске — правки не сохранены" : notice.message}
@@ -95,13 +97,15 @@ function SaveTrouble({
   }
   return (
     <div className="modal-trouble modal-trouble--changed">
-      <p role="alert">Файл изменился на диске — правки не сохранены</p>
+      <p role="alert">Файл изменился на диске — {notice.kind === "changed" ? "правки не сохранены" : "версия не возвращена"}</p>
       <button type="button" className="button-quiet" onClick={onReadAgain}>
         Перечитать
       </button>
-      <button type="button" className="button-quiet" disabled={saving} onClick={() => onSaveAnyway(notice.sha256)}>
-        Всё равно сохранить
-      </button>
+      {notice.kind === "changed" && (
+        <button type="button" className="button-quiet" disabled={saving} onClick={() => onSaveAnyway(notice.sha256)}>
+          Всё равно сохранить
+        </button>
+      )}
     </div>
   );
 }
@@ -109,7 +113,8 @@ function SaveTrouble({
 /**
  * A project file over the window, the cited fragment marked and scrolled into view. The source of a text file is typed
  * in and saved by the button or Ctrl+S, its problems told as it is typed; a file the app does not write to is shown to
- * be read, with the reason.
+ * be read, with the reason. An original of the client has its versions beside it: each may be compared with it as it came
+ * and brought back.
  * Esc, the close button and a click on the backdrop close it, after a question when edits are not saved; focus stays
  * inside until then and goes back where it was. `leaving` gets the same question for whoever is about to put another file
  * in its place.
@@ -129,9 +134,17 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
     if (view !== null) tabs.reread(view.path);
   });
   const editable = edit.read.state === "open";
+  const original = view !== null && !isPdf(view) && isOriginal(view.path) ? view.path : null;
+  const { versions, failure: unread } = useVersions(root ?? null, original, edit.source?.sha256 ?? null);
+  /** The version chosen last, by its name; the present one until one is. */
+  const [chosen, setChosen] = useState<string | null>(null);
+  const compared = look === "changes" && versions.length > 0 ? (versions.find(({ name }) => name === chosen) ?? versions[0]) : null;
+  const looks = view !== null && isMarkdown(view) ? LOOKS : versions.length > 0 ? LOOKS.filter(([name]) => name === "source") : [];
+  /** The source of a file that may be edited is what is shown. */
+  const typing = editable && !laidOut && compared === null;
   /** The editor is made once its look is chosen and kept from then on, so a look at the document loses no undo. */
   const [typedIn, setTypedIn] = useState(false);
-  if (editable && !laidOut && !typedIn) setTypedIn(true);
+  if (typing && !typedIn) setTypedIn(true);
   const editor = useRef<EditorHandle>(null);
   const text = view === null ? "" : !editable ? fileText(view) : laidOut ? edit.readable : edit.text;
   const quote = useMemo(() => {
@@ -168,6 +181,12 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const saveNow = useRef<() => unknown>(() => {});
   saveNow.current = asking ? () => {} : () => edit.save();
 
+  function restore(version: OriginalVersion) {
+    leave(async () => {
+      if (await edit.restore(version.name)) setChosen(null);
+    });
+  }
+
   async function saveAndLeave(then: () => void) {
     const saved = await edit.save();
     setNext(null);
@@ -203,7 +222,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   /** The question gives the keyboard back to what had it, but not into the editor: it lives in a root of its own. */
   const asked = useRef(false);
   useEffect(() => {
-    if (asked.current && !asking && !laidOut) editor.current?.focus();
+    if (asked.current && !asking && typing) editor.current?.focus();
     asked.current = asking;
   }, [asking]);
 
@@ -213,7 +232,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
 
   useEffect(() => {
     if (target === null) return;
-    if (!target.card && editor.current !== null && !laidOut) editor.current.show(problems.places[target.id].spots[0].from);
+    if (!target.card && editor.current !== null && typing) editor.current.show(problems.places[target.id].spots[0].from);
     else if (!target.card) placeOf(dialog.current, target.id)?.scrollIntoView?.({ block: "center" });
     dialog.current?.querySelector(`[data-card="${target.id}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [target]);
@@ -234,13 +253,12 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
     setTarget(place === null ? null : { id: place, card: false });
   }
 
-  const insert =
-    editable && !laidOut
-      ? (offset: number, symbol: string) => {
-          hover.hide();
-          editor.current?.insert(offset, symbol);
-        }
-      : undefined;
+  const insert = typing
+    ? (offset: number, symbol: string) => {
+        hover.hide();
+        editor.current?.insert(offset, symbol);
+      }
+    : undefined;
   const cards = (ids: number[]) =>
     [...new Set(ids)]
       .filter((id) => open.has(id))
@@ -251,7 +269,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const plain = useMemo(() => edit.source !== null && tooLarge(edit.source.text), [edit.source]);
   const formatting = useAlign({ root: root ?? null, path: view?.path ?? "", text: edit.text, tooLarge: plain, editor });
   /** Shift+Alt+F, where the file is typed in. */
-  alignNow.current = editable && !laidOut && !asking ? formatting.run : () => {};
+  alignNow.current = typing && !asking ? formatting.run : () => {};
   const readOnly = edit.read.state === "refused" ? edit.read.reason : null;
 
   /* Out of the panel it is opened from: a narrow window hides the panel, and the typed text would go with it. */
@@ -272,19 +290,19 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
               <span className={`kind-badge kind-badge--${opened.view.kind}`}>{SOURCE_NAMES[opened.view.kind]}</span>
             )}
           </div>
-          {problems.problems.length > 0 && (
+          {problems.problems.length > 0 && compared === null && (
             <button type="button" className="button-quiet problems-open" aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>
               Проблемы: {problems.problems.length} <span aria-hidden="true">{listOpen ? "▴" : "▾"}</span>
             </button>
           )}
-          {opened.state === "shown" && isMarkdown(opened.view) && (
-            <div role="radiogroup" aria-label="Вид файла" className="segmented modal-looks">
-              {LOOKS.map(([name, label]) => (
+          {looks.length > 0 && (
+            <div role="radiogroup" aria-label="Вид файла" className={`segmented modal-looks${versions.length > 0 && looks.length > 1 ? " segmented--three" : ""}`}>
+              {(versions.length > 0 ? [...looks, CHANGES] : looks).map(([name, label]) => (
                 <button
                   key={name}
                   type="button"
                   role="radio"
-                  aria-checked={look === name}
+                  aria-checked={name === (compared !== null ? "changes" : laidOut ? "laid-out" : "source")}
                   className="segmented-item"
                   onClick={() => setLook(name)}
                 >
@@ -302,9 +320,11 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   </>
                 ) : edit.notice?.kind === "saved" ? (
                   "Сохранено"
+                ) : edit.notice?.kind === "restored" ? (
+                  "Версия возвращена"
                 ) : null}
               </span>
-              {!laidOut && (
+              {typing && (
                 <button
                   type="button"
                   className="button-quiet modal-align"
@@ -350,58 +370,79 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
               onSaveAnyway={(base) => void edit.save(base)}
             />
             {readOnly !== null && !laidOut && <p className="modal-hint">Только чтение: {readOnly}</p>}
+            {unread !== null && <p className="modal-hint">Версии не прочитаны: {unread}</p>}
             {held && edit.dirty && <p className="modal-hint">Сохранить нельзя: {HELD_IN_TAB}</p>}
-            {editable && !laidOut && (
+            {typing && (
               <p role="status" aria-label="Оформление" className="modal-hint">
                 {formatting.told}
               </p>
             )}
-            {editable && !laidOut && plain && (
+            {typing && plain && (
               <p className="modal-hint">Файл слишком большой: правится без подсветки и проверки синтаксиса</p>
             )}
-            <div className="modal-body">
-              {edit.read.state === "open" && typedIn && (
-                <div ref={laidOut ? null : shownText} className="modal-text modal-text--source" hidden={laidOut} onScroll={hover.hide}>
-                  <CodeEditor
-                    key={edit.read.reads}
-                    ref={editor}
-                    path={opened.view.path}
-                    text={edit.text}
-                    saved={edit.read.source.text}
-                    marks={laidOut ? NO_MARKS : marks}
-                    cards={cards}
-                    plain={plain}
-                    pointer={hover.text}
-                    onChange={(typed, shift, before) => {
-                      hover.hide();
-                      edit.type(typed, shift);
-                      problems.move(before, typed, shift);
-                    }}
+            <div className="modal-columns">
+              <div className="modal-body">
+                {edit.read.state === "open" && typedIn && (
+                  <div ref={typing ? shownText : null} className="modal-text modal-text--source" hidden={!typing} onScroll={hover.hide}>
+                    <CodeEditor
+                      key={edit.read.reads}
+                      ref={editor}
+                      path={opened.view.path}
+                      text={edit.text}
+                      saved={edit.read.source.text}
+                      marks={typing ? marks : NO_MARKS}
+                      cards={cards}
+                      plain={plain}
+                      pointer={hover.text}
+                      onChange={(typed, shift, before) => {
+                        hover.hide();
+                        edit.type(typed, shift);
+                        problems.move(before, typed, shift);
+                      }}
+                    />
+                  </div>
+                )}
+                {compared !== null && edit.source !== null && root !== undefined ? (
+                  <div className="modal-text modal-text--changes">
+                    <VersionChanges root={root} path={opened.view.path} version={compared} sha256={edit.source.sha256} />
+                  </div>
+                ) : laidOut ? (
+                  <div ref={shownText} className="modal-text modal-text--laid-out" {...hover.text}>
+                    <MarkdownView text={text} marks={marks} cards={cards} />
+                  </div>
+                ) : editable ? null : !isPdf(opened.view) ? (
+                  <div ref={shownText} className="modal-text modal-text--source" {...hover.text}>
+                    <SourceView text={text} path={opened.view.path} marks={marks} cards={cards} />
+                  </div>
+                ) : (
+                  <pre ref={shownText as RefObject<HTMLPreElement | null>} className={`modal-text modal-text--${opened.view.kind}`} {...hover.text}>
+                    <PlainView text={text} marks={marks} cards={cards} />
+                  </pre>
+                )}
+                {compared === null && (
+                  <ProblemTicks
+                    problems={problems}
+                    text={shownText}
+                    topOf={typing ? (place) => editor.current?.topOf(problems.places[place].spots[0].from) ?? 0 : undefined}
+                    onGo={goToPlace}
                   />
-                </div>
+                )}
+              </div>
+              {versions.length > 0 && (
+                <VersionsList
+                  versions={versions}
+                  chosen={compared}
+                  busy={edit.saving || held}
+                  onChoose={(version) => {
+                    setChosen(version.name);
+                    setLook("changes");
+                  }}
+                  onRestore={restore}
+                />
               )}
-              {laidOut ? (
-                <div ref={shownText} className="modal-text modal-text--laid-out" {...hover.text}>
-                  <MarkdownView text={text} marks={marks} cards={cards} />
-                </div>
-              ) : editable ? null : !isPdf(opened.view) ? (
-                <div ref={shownText} className="modal-text modal-text--source" {...hover.text}>
-                  <SourceView text={text} path={opened.view.path} marks={marks} cards={cards} />
-                </div>
-              ) : (
-                <pre ref={shownText as RefObject<HTMLPreElement | null>} className={`modal-text modal-text--${opened.view.kind}`} {...hover.text}>
-                  <PlainView text={text} marks={marks} cards={cards} />
-                </pre>
-              )}
-              <ProblemTicks
-                problems={problems}
-                text={shownText}
-                topOf={editable && !laidOut ? (place) => editor.current?.topOf(problems.places[place].spots[0].from) ?? 0 : undefined}
-                onGo={goToPlace}
-              />
             </div>
             <FloatingCards hover={hover} problems={problems} onInsert={insert} />
-            {root !== undefined && <ProblemsLine problems={problems} editing={editable} onGo={go} />}
+            {root !== undefined && compared === null && <ProblemsLine problems={problems} editing={editable} onGo={go} />}
           </ProblemsContext>
         )}
       </div>
@@ -413,7 +454,10 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
           cancelLabel="Вернуться"
           safe={{ label: "Сохранить", onChoose: () => void saveAndLeave(next.then) }}
           busy={edit.saving}
-          onConfirm={next.then}
+          onConfirm={() => {
+            setNext(null);
+            next.then();
+          }}
           onCancel={() => setNext(null)}
         />
       )}

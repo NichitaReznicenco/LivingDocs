@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { DocumentSource, documentSource, DocumentView, errorMessage, readableText, saveDocument } from "./api";
+import { DocumentSource, documentSource, DocumentView, errorMessage, readableText, restoreVersion, saveDocument } from "./api";
 import { Mark, Shift, shifted } from "./marks";
 
 /** What a line that looks like a secret is shown as, the way the app cuts it out of a file it opens. */
@@ -18,10 +18,15 @@ type Read =
   | { state: "refused"; reason: string | null }
   | { state: "open"; source: DocumentSource; reads: number };
 
-/** What the last save said: written, refused as the file changed on disk (`sha256` is its hash now), gone, or failed. */
+/**
+ * What the last save or return of a version said: written, refused as the file changed on disk (`sha256` is its hash
+ * now), gone, or failed.
+ */
 export type SaveNotice =
   | { kind: "saved" }
+  | { kind: "restored" }
   | { kind: "changed"; sha256: string }
+  | { kind: "not_restored" }
   | { kind: "missing" }
   | { kind: "failed"; message: string };
 
@@ -49,7 +54,8 @@ function quoteIn(text: string, { before, marked }: DocumentView): Mark | null {
  * The file of an opened window as it is typed there: read whole from disk, edited in the window alone, and written back
  * only while the disk holds what was read. `root` is null for what is no file of the project. `held` tells that the same
  * document has edits not saved in its tab: it is only read here then, but what was typed here before stays, unsaved.
- * `laidOut` tells whether the text is shown to be read now, null for a file never shown so. `onSaved` hears of each save.
+ * `laidOut` tells whether the text is shown to be read now, null for a file never shown so. `onSaved` hears of each time
+ * the file is written.
  */
 export function useFileEdit(
   root: string | null,
@@ -76,6 +82,9 @@ export function useFileEdit(
   const typed = useRef("");
   const unsaved = () => source !== null && typed.current !== source.text;
 
+  /** The hash of the file as the window knows it, told at once: what follows a save does not wait for the next render. */
+  const base = useRef<string | null>(null);
+  const restored = useRef(false);
   const dirtyNow = useRef(dirty);
   dirtyNow.current = dirty;
   const rereadsDone = useRef(0);
@@ -93,12 +102,14 @@ export function useFileEdit(
     documentSource(root, view.path)
       .then((source) => {
         if (!live) return;
+        base.current = source.sha256;
         tell({ state: "open", source, reads: rereads });
         typed.current = source.text;
         setDraft({ text: source.text, quote: quoteIn(source.text, view) });
         const shown = withLf(view.before + (view.marked ?? "") + view.after);
         setReadable((before) => (askedAgain ? { ...before, of: null } : { of: shown === source.text ? shown : null, text: shown }));
-        setNotice(null);
+        setNotice(restored.current ? { kind: "restored" } : null);
+        restored.current = false;
       })
       .catch((failure) => {
         if (!live) return;
@@ -134,23 +145,47 @@ export function useFileEdit(
   /** A save asked for while another goes waits for it, and is made if that one went through. */
   const wanted = useRef(false);
 
-  /** Writes the text while the file still hashes to `base`; true once it is on disk. What is typed meanwhile stays. */
-  async function save(base = source?.sha256): Promise<boolean> {
+  /** Writes the text while the file still hashes to `over`; true once it is on disk. What is typed meanwhile stays. */
+  async function save(over = base.current): Promise<boolean> {
     if (!unsaved()) return true;
     wanted.current = saving;
-    if (saving || held || root === null || view === null || base === undefined) return false;
+    if (saving || held || root === null || view === null || over === null) return false;
     const sent = typed.current;
     setSaving(true);
     setNotice(null);
     try {
-      const outcome = await saveDocument(root, view.path, sent, base);
+      const outcome = await saveDocument(root, view.path, sent, over);
       if (outcome.state !== "saved") {
         setNotice(outcome.state === "changed" ? { kind: "changed", sha256: outcome.sha256 } : { kind: "missing" });
         return false;
       }
+      base.current = outcome.sha256;
       const written = { path: view.path, text: sent, sha256: outcome.sha256 };
       setKept((now) => (now.of === view && now.read.state === "open" ? { of: view, read: { ...now.read, source: written } } : now));
       setNotice({ kind: "saved" });
+      onSaved();
+      return true;
+    } catch (failure) {
+      setNotice({ kind: "failed", message: errorMessage(failure) });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** Has the app write a version over the original, whatever is typed here, and reads it anew; true once it is back. */
+  async function restore(version: string): Promise<boolean> {
+    if (saving || held || root === null || view === null || base.current === null) return false;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const outcome = await restoreVersion(root, view.path, version, base.current);
+      if (outcome.state !== "saved") {
+        setNotice({ kind: outcome.state === "changed" ? "not_restored" : "missing" });
+        return false;
+      }
+      restored.current = true;
+      setRereads((count) => count + 1);
       onSaved();
       return true;
     } catch (failure) {
@@ -179,10 +214,11 @@ export function useFileEdit(
     saving,
     notice,
     save,
+    restore,
     type: (text: string, shift: Shift) => {
       typed.current = text;
       setDraft(({ quote }) => ({ text, quote: quote && shifted(quote, shift) }));
-      setNotice((now) => (now?.kind === "saved" ? null : now));
+      setNotice((now) => (now?.kind === "saved" || now?.kind === "restored" ? null : now));
     },
     /** Lets the edits go and reads the file from disk again. */
     readAgain: () => setRereads((count) => count + 1),

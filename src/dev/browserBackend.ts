@@ -36,6 +36,7 @@ import type {
   MediaKind,
   PackageFiles,
   Mismatch,
+  OriginalVersion,
   Place,
   Remark,
   ReportComparison,
@@ -974,19 +975,40 @@ export function installBrowserBackend(params: URLSearchParams) {
     editedDocuments.get(path) ?? DEMO_TEXTS[path] ?? `# ${path}\n\nДемонстрационный файл браузерного режима.\n`;
 
   function documentSource(path: string): DocumentSource {
-    if (path.startsWith("docs/client/originals/")) {
-      const reason = "оригиналы заказчика пока не правятся — без сохранённых версий пропал бы исходный текст";
-      throw { kind: "refused", message: `${path}: ${reason}` } satisfies CommandError;
-    }
     const text = documentText(path);
     return { path, text, sha256: demoHash(text) };
   }
 
+  /** What is kept of each original edited in the window, as it came first. */
+  const keptVersions = new Map<string, { name: string; at: string | null; text: string }[]>();
+
   function saveDocument(path: string, text: string, base: string): SaveOutcome {
-    const now = demoHash(documentText(path));
+    const before = documentText(path);
+    const now = demoHash(before);
     if (now !== base) return { state: "changed", sha256: now };
+    if (path.startsWith("docs/client/originals/") && text !== before) {
+      const kept = keptVersions.get(path) ?? [{ name: "as-came", at: null, text: before }];
+      keptVersions.set(path, [...kept, { name: `edit-${kept.length}`, at: localIso(new Date()), text }]);
+    }
     editedDocuments.set(path, text);
     return { state: "saved", sha256: demoHash(text) };
+  }
+
+  function originalVersions(path: string): OriginalVersion[] {
+    const kept = keptVersions.get(path) ?? [];
+    const versions = kept.map(({ name, at, text }, number): OriginalVersion => {
+      const lines = (kind: DiffBlock["kind"]) =>
+        demoDiff(kept[0].text, text).reduce((count, block) => count + (block.kind === kind ? block.lines.length : 0), 0);
+      const told = { saved_at: at, added: lines("added"), removed: lines("removed") };
+      if (number === 0) return { name, kind: "as_came", ...told };
+      return number === kept.length - 1 ? { name: "now", kind: "now", ...told } : { name, kind: "edit", number, ...told };
+    });
+    return versions.reverse();
+  }
+
+  function versionText(path: string, version: string): string {
+    const kept = keptVersions.get(path)?.find(({ name }) => name === version);
+    return kept?.text ?? documentText(path);
   }
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -1047,6 +1069,11 @@ export function installBrowserBackend(params: URLSearchParams) {
     document_source: ({ path }) => documentSource(path as string),
     document_changes: ({ path, text }) => demoDiff(documentText(path as string), text as string),
     save_document: ({ path, text, base }) => saveDocument(path as string, text as string, base as string),
+    original_versions: ({ path }) => originalVersions(path as string),
+    version_changes: ({ path, version }) =>
+      demoDiff(cutSecrets(versionText(path as string, "as-came")), cutSecrets(versionText(path as string, version as string))),
+    restore_version: ({ path, version, base }) =>
+      saveDocument(path as string, versionText(path as string, version as string), base as string),
     open_citation: ({ package: pkg }) => openFile(String(pkg)),
     open_place: ({ place }) => openFile((place as Place).path, (place as Place).cited_text),
     chats: ({ root, text, archived }) =>

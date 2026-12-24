@@ -412,6 +412,32 @@ export function readableText(text: string): Promise<string> {
   return invoke<string>("readable_text", { text });
 }
 
+/**
+ * A version of the client's original: the one on disk now, an edit numbered from the first one on, or the original before
+ * any edit. `name` is what it is asked for by. `saved_at` is the moment of its edit (RFC 3339, local), null for the
+ * original as it came and for one changed outside the app. `added` and `removed` are the lines it differs by from the
+ * original as it came.
+ */
+export type OriginalVersion = { name: string; saved_at: string | null; added: number; removed: number } & (
+  | { kind: "now" | "as_came" }
+  | { kind: "edit"; number: number }
+);
+
+/** The versions of an original, the present one first; none for one never edited and for a file that is no original. */
+export function originalVersions(root: string, path: string): Promise<OriginalVersion[]> {
+  return invoke<OriginalVersion[]>("original_versions", { root, path });
+}
+
+/** What the version drops from the original as it came and brings to it, its secrets cut out. */
+export function versionChanges(root: string, path: string, version: string): Promise<DiffBlock[]> {
+  return invoke<DiffBlock[]>("version_changes", { root, path, version });
+}
+
+/** Writes the original as the version had it, one more version, while its bytes still hash to `base`. */
+export function restoreVersion(root: string, path: string, version: string, base: string): Promise<SaveOutcome> {
+  return invoke<SaveOutcome>("restore_version", { root, path, version, base });
+}
+
 /** What `text` drops from the document on disk and brings to it, line by line; line ends do not count. */
 export function documentChanges(root: string, path: string, text: string): Promise<DiffBlock[]> {
   return invoke<DiffBlock[]>("document_changes", { root, path, text });

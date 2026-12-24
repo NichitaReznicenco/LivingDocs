@@ -3091,7 +3091,7 @@ body {
 }
 
 /* Its height is its own, not the text's: a card opened in the text must not move the window under the pointer. */
-.modal--file:has(.problems) {
+.modal--file:has(.problems, .versions) {
   height: min(760px, calc(100vh - 32px));
 }
 
@@ -3605,6 +3605,114 @@ button.problem-line {
 
 .modal-body > .modal-text {
   min-width: 0;
+}
+
+/* The text, and the versions of an original beside it. */
+.modal-columns {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-columns > .modal-body {
+  min-width: 0;
+}
+
+.modal-columns:last-child {
+  overflow: hidden;
+  border-radius: 0 0 9px 9px;
+}
+
+.modal-text--changes {
+  white-space: normal;
+}
+
+.versions-what {
+  margin: 0 0 8px;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.versions {
+  box-sizing: border-box;
+  flex: none;
+  width: 260px;
+  padding: 14px 12px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.versions h3 {
+  margin: 0 10px 8px;
+  font-size: 14px;
+}
+
+.versions ol {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.versions li button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.versions li button:hover {
+  background: var(--hover);
+}
+
+.versions li button[aria-current="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+}
+
+.versions li b {
+  font-weight: 600;
+}
+
+.versions li span,
+.versions li small {
+  color: var(--fg2);
+  font-size: 12px;
+}
+
+.versions li small {
+  grid-column: 1 / -1;
+}
+
+.versions > .button-quiet {
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .modal--file .modal-looks.segmented--three {
+    flex: 1 1 100%;
+  }
+
+  .modal-columns {
+    flex-direction: column;
+  }
+
+  .versions {
+    width: auto;
+    max-height: 40%;
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
 }
 
 .problem-ticks {
