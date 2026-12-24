@@ -2174,7 +2174,7 @@ describe("Shell", () => {
 
       await waitFor(() => expect(bar()).not.toBeInTheDocument());
       expect(document.querySelector("audio")).toBeNull();
-      expect(pause).toHaveBeenCalled();
+      await waitFor(() => expect(pause).toHaveBeenCalled());
       expect(document.querySelector(".shell")).not.toHaveClass("shell--with-bar");
     });
 
