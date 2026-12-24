@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { undo } from "@codemirror/commands";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DocumentView, FileLink, FileProblem, FileProblems, SaveOutcome } from "./api";
-import { DocumentModal, DocumentTabsContext } from "./DocumentModal";
+import { DocumentModal, DocumentTabsContext, Opened } from "./DocumentModal";
 import { changedLines, editorIn, editorRoot, rooms, textIn, textOf, typeOver } from "./test-editor";
 
 const ROOT = "D:\\cafe";
@@ -45,12 +46,14 @@ async function open(
     disk = [view.before + (view.marked ?? "") + view.after],
     problems = () => [],
     save = () => ({ state: "saved", sha256: "saved" }),
+    readable = cutSecrets,
     edited = [],
     cited = view.marked,
   }: {
     disk?: string[];
     problems?: (text: string) => FileProblem[] | Promise<FileProblem[]>;
     save?: (sent: Saved) => SaveOutcome | Promise<SaveOutcome>;
+    readable?: (text: string) => string | Promise<string>;
     edited?: string[];
     cited?: string | null;
   } = {},
@@ -73,18 +76,26 @@ async function open(
       saves.push(args as Saved);
       return save(args as Saved);
     }
+    if (cmd === "readable_text") return readable((args as { text: string }).text);
     throw new Error(`unexpected command ${cmd}`);
   });
   const onClose = vi.fn();
   const reread = vi.fn();
-  render(
+  const opened: Opened = { state: "shown", view, cited, root: ROOT };
+  const shown = (edited: string[]) => (
     <DocumentTabsContext value={{ edited: new Set(edited), reread }}>
-      <DocumentModal opened={{ state: "shown", view, cited, root: ROOT }} onClose={onClose} />
-    </DocumentTabsContext>,
+      <DocumentModal opened={opened} onClose={onClose} />
+    </DocumentTabsContext>
   );
+  const { rerender } = render(shown(edited));
   const dialog = screen.getByRole("dialog", { name: view.path });
-  return { dialog, asked, saves, onClose, reread };
+  /** Tells the window which documents have edits in their tabs now. */
+  const editTabs = (edited: string[]) => rerender(shown(edited));
+  return { dialog, asked, saves, onClose, reread, editTabs };
 }
+
+/** A stand-in for the app's own cutting: every line with a key or a password. */
+const cutSecrets = (text: string) => text.split("\n").map((line) => (/API_KEY|password/.test(line) ? CUT : line)).join("\n");
 
 const editing = (dialog: HTMLElement) => waitFor(() => expect(editorRoot(dialog)).not.toBeNull());
 const button = (within_: HTMLElement, name: string) => within(within_).getByRole("button", { name });
@@ -366,6 +377,25 @@ describe("DocumentModal — problems of the typed text", () => {
     expect(within(dialog).queryByRole("group", { name: "Ожидалось «)»" })).toBeNull();
   });
 
+  it("holds the symbol back after any edit, an undone one too, until the text is checked again", async () => {
+    const broken = CODE_TEXT.replace("f(1)", "f(1");
+    const { dialog, asked } = await open(viewOf(CODE, broken), { problems: bracket });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+    clickPlace(dialog);
+    const insert = () => within(dialog).findByRole("button", { name: "Вставить )" });
+    expect(await insert()).toBeEnabled();
+
+    typeOver(dialog, "(1;", "");
+    act(() => void undo(editorIn(dialog)));
+    expect(textIn(dialog)).toBe(broken);
+    expect(await insert()).toBeDisabled();
+
+    await waitFor(() => expect(asked).toHaveLength(2));
+    await waitFor(async () => expect(await insert()).toBeEnabled());
+    fireEvent.click(await insert());
+    expect(textIn(dialog)).toBe(CODE_TEXT);
+  });
+
   it("offers nothing to put in when the parser named no symbol", async () => {
     const { dialog } = await open(viewOf(CODE, CODE_TEXT), { problems: (text) => [missing(text, "f(1", null)] });
     await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
@@ -453,7 +483,7 @@ describe("DocumentModal — a Markdown file", () => {
     typeOver(dialog, "# Скидка", "# Скидка гостям");
     look(dialog, "Оформлено");
 
-    expect(within(dialog).getByRole("heading", { name: "Скидка гостям" })).toBeInTheDocument();
+    expect(await within(dialog).findByRole("heading", { name: "Скидка гостям" })).toBeInTheDocument();
     look(dialog, "Исходник");
     expect(textIn(dialog)).toContain("# Скидка гостям");
     ctrlS();
@@ -471,7 +501,8 @@ describe("DocumentModal — a Markdown file", () => {
     look(dialog, "Оформлено");
 
     const text = dialog.querySelector(".modal-text--laid-out")!;
-    expect(text).toHaveTextContent("Доступ гостя");
+    expect(text).not.toHaveTextContent("abcd1234");
+    await waitFor(() => expect(text).toHaveTextContent("Доступ гостя"));
     expect(text).toHaveTextContent(CUT);
     expect(text).not.toHaveTextContent("abcd1234");
     expect(text.querySelector("mark")).toHaveTextContent("Скидка 10%");
@@ -492,6 +523,43 @@ describe("DocumentModal — problems of a Markdown file with a line like a secre
 
     await waitFor(() => expect(underlined(dialog)).toBe("Скидка 10%"));
     expect(asked.map(({ text }) => text)).toEqual([real.replace(SECRET, CUT), real]);
+  });
+
+  it("are not moved over a text they were not counted in", async () => {
+    const real = "# Доступ\n\npassword: hunter2!\n\nСм. [план](plan.md)\n";
+    const link = "[план](plan.md)";
+    const dead = (text: string): FileProblem => ({ ...missing(text, link, null), source: "link", title: "Ссылка ведёт в никуда" });
+    const { dialog } = await open(viewOf(CLIENT, real.replace("password: hunter2!", CUT), null, { kind: "client" }), {
+      disk: [real],
+      problems: (text) => (text.includes(link) ? [dead(text)] : []),
+    });
+    await waitFor(() => expect(dialog.querySelector(".modal-text--laid-out .problem")).not.toBeNull());
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
+
+    typeOver(dialog, "См.", "Смотрите");
+
+    expect(underlined(dialog)).toBe("");
+    await waitFor(() => expect(underlined(dialog)).toBe(link));
+  });
+
+  it("are looked for anew in a shorter text read from disk", async () => {
+    const broken = CODE_TEXT.replace("f(1)", "f(1");
+    const { dialog } = await open(viewOf(CODE, broken), {
+      disk: [broken, "g(2);\n"],
+      save: () => ({ state: "changed", sha256: "now" }),
+      problems: (text) => (text.includes("f(1;") ? [missing(text, "f(1")] : []),
+    });
+    await waitFor(() => expect(underlined(dialog)).toBe("f(1"));
+    typeOver(dialog, "// Discount.", "// Discounts.");
+    ctrlS();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Перечитать" }));
+    await waitFor(() => expect(textIn(dialog)).toBe("g(2);\n"));
+
+    typeOver(dialog, "g(2)", "g(3)");
+
+    expect(textIn(dialog)).toBe("g(3);\n");
+    expect(underlined(dialog)).toBe("");
+    await waitFor(() => expect(within(dialog).getByRole("region", { name: "Проблемы" })).toHaveTextContent("Проблем не найдено"));
   });
 });
 

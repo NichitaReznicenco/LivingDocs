@@ -221,11 +221,13 @@ export function CodeEditor({
   /** Without the file's colours: it is too large to parse at each key. */
   plain?: boolean;
   pointer?: PointerEvents;
-  onChange: (text: string, shift: Shift) => void;
+  /** Hears the text once it is typed over, where its offsets stand now, and the `before` they were counted in. */
+  onChange: (text: string, shift: Shift, before: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
+  const told = useRef(text);
   const latest = useRef({ onChange, pointer });
   latest.current = { onChange, pointer };
   const shown = useContext(ProblemsContext);
@@ -273,7 +275,9 @@ export function CodeEditor({
           THEME,
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
-              latest.current.onChange(update.state.doc.toString(), (offset, side) => update.changes.mapPos(offset, side));
+              const before = told.current;
+              told.current = update.state.doc.toString();
+              latest.current.onChange(told.current, (offset, side) => update.changes.mapPos(offset, side), before);
             }
             if (update.docChanged || update.geometryChanged) {
               update.view.requestMeasure({ key: placeCards, read: () => null, write: (_, measured) => placeCards(measured) });

@@ -26,8 +26,8 @@ type Looked =
   | { state: "looking" }
   | { state: "failed"; message: string }
   | { state: "stale" }
-  /** `text` is what the spots are counted in now, moved with what is typed; `checked` is what the answer was about. */
-  | { state: "found"; problems: FileProblem[]; notes: ProblemNote[]; text: string; checked: string };
+  /** `text` is what the spots are counted in; `moved` tells they were moved in it with what was typed since the answer. */
+  | { state: "found"; problems: FileProblem[]; notes: ProblemNote[]; text: string; moved: boolean };
 
 /**
  * What to look for problems in: a file of the project at `root`, its text as the window shows it; `typed` when that text
@@ -46,7 +46,7 @@ type Current = { problem: number; place: number | null };
 
 function lookedUp(answer: FileProblems, text: string): Looked {
   if (answer.text !== text) return { state: "stale" };
-  return { state: "found", problems: answer.problems, notes: answer.notes, text, checked: text };
+  return { state: "found", problems: answer.problems, notes: answer.notes, text, moved: false };
 }
 
 /** The numbers of the problems `filter` lets through, in the order of the list: source by source, each from top to bottom. */
@@ -187,17 +187,18 @@ export function useProblems(subject: Subject | null) {
 
   return {
     looked,
-    /** Whether the text has been typed over since the problems shown were found. */
-    outdated: looked.state === "found" && looked.checked !== text,
-    /** Keeps the problems on their words once the text is typed over into `typed`. */
-    move: (typed: string, shift: Shift) =>
+    /** Whether the text has been typed over since the problems shown were found, undone or not. */
+    outdated: looked.state === "found" && looked.moved,
+    /** Keeps the problems on their words once `from` is typed over into `typed`; those of another text are let go. */
+    move: (from: string, typed: string, shift: Shift) =>
       setLooked((before) => {
         if (before.state !== "found") return before;
+        if (before.text !== from) return { state: "looking" };
         const moved = (spot: ProblemSpot): ProblemSpot => {
           const { start, end } = shifted({ start: spot.from, end: spot.to }, shift);
           return { ...spot, from: start, to: end };
         };
-        return { ...before, text: typed, problems: before.problems.map((problem) => ({ ...problem, spots: problem.spots.map(moved) })) };
+        return { ...before, text: typed, moved: true, problems: before.problems.map((problem) => ({ ...problem, spots: problem.spots.map(moved) })) };
       }),
     problems,
     listed,

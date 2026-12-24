@@ -334,10 +334,10 @@ export function DocumentModal({ opened, onClose }: { opened: Opened; onClose: ()
                     cards={cards}
                     plain={plain}
                     pointer={hover.text}
-                    onChange={(typed, shift) => {
+                    onChange={(typed, shift, before) => {
                       hover.hide();
                       edit.type(typed, shift);
-                      problems.move(typed, shift);
+                      problems.move(before, typed, shift);
                     }}
                   />
                 </div>
