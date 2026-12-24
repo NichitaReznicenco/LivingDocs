@@ -3,6 +3,7 @@
 //! person may edit any text file the window opens, unlike a draft of the discussion, kept to the
 //! documentation, and the edits of a model; the client's originals are not edited yet.
 
+use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -94,10 +95,18 @@ pub fn save_document(
     })
 }
 
-/// The path checked by the rules of an edit by hand, and the file there, if any. The documentation
-/// is known by its folders, whatever its layers are; any other file has to be one the window opens,
-/// and one that is gone, of a kind it could have opened.
+/// The path checked by the rules of an edit by hand, and the file there, if any. It is read last,
+/// for listing the project takes a while: what is about to be written over has to be the latest.
 fn on_disk(root: &Path, path: &str) -> Result<(String, Option<DocumentFile>), SyncError> {
+    let checked = editable(root, path)?;
+    let file = document_file::read(&root.join(&checked), path)?;
+    Ok((checked, file))
+}
+
+/// `path` once a person may edit it by hand. The documentation is known by its folders, whatever its
+/// layers are; any other file has to be one the window opens, and one that is gone, of a name it
+/// could have opened.
+fn editable(root: &Path, path: &str) -> Result<String, SyncError> {
     project_key(root)?;
     let checked = draft_path::check_edit(root, path).map_err(|problem| match problem {
         PathProblem::Originals => draft_path::refusal(path, ORIGINAL),
@@ -106,15 +115,18 @@ fn on_disk(root: &Path, path: &str) -> Result<(String, Option<DocumentFile>), Sy
     if is_pdf(&checked) {
         return Err(draft_path::refusal(path, PDF));
     }
-    let file = document_file::read(&root.join(&checked), path)?;
-    let name = checked.rsplit('/').next().unwrap_or(&checked);
-    let edited = draft_path::check(root, &checked).is_ok()
-        || match file {
-            Some(_) => Catalog::listed(root, &[])?.holds(&checked),
-            None => is_code(name),
-        };
-    if !edited {
+    if draft_path::check(root, &checked).is_ok() {
+        return Ok(checked);
+    }
+    if fs::symlink_metadata(root.join(&checked)).is_err() {
+        let name = checked.rsplit('/').next().unwrap_or(&checked);
+        if is_code(name) {
+            return Ok(checked);
+        }
         return Err(draft_path::refusal(path, NOT_OF_THE_PROJECT));
     }
-    Ok((checked, file))
+    if Catalog::listed(root, &[])?.holds(&checked) {
+        return Ok(checked);
+    }
+    Err(draft_path::refusal(path, NOT_OF_THE_PROJECT))
 }

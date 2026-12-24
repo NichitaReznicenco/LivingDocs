@@ -2,6 +2,8 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Instant;
 
 use common::write;
 use livingdocs_core::discussion::DiffKind;
@@ -388,4 +390,38 @@ fn of_a_project_with_marked_layers_every_file_of_a_layer_is_edited_wherever_it_l
     assert!(read_source(&root, "notes/new.md").is_ok());
     let refused = read_source(&root, "LICENSE.md").unwrap_err().to_string();
     assert!(refused.contains("«Файлов проекта»"), "{refused}");
+}
+
+/// Listing the project tells whether a file may be edited; what is written over has to be read
+/// after that, or a change made meanwhile is lost without a word.
+#[test]
+fn a_file_changed_while_the_project_is_listed_is_not_overwritten() {
+    let (_dir, root) = project();
+    for number in 0..1_500 {
+        write(
+            &root,
+            &format!("src/part{}/file{number}.ts", number % 30),
+            "",
+        );
+    }
+    let given = "const DISCOUNT = 0.15;\n";
+    write(&root, CODE, given);
+    let base = hash_of(given.as_bytes());
+    let started = Instant::now();
+    read_source(&root, CODE).unwrap();
+    let listing = started.elapsed();
+
+    let target = root.join(CODE);
+    let other = thread::spawn(move || {
+        thread::sleep(listing / 4);
+        fs::write(target, "const DISCOUNT = 0.2;\n").unwrap();
+    });
+    let outcome = save_document(&root, CODE, "const DISCOUNT = 0.1;\n", &base).unwrap();
+    other.join().unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join(CODE)).unwrap(),
+        "const DISCOUNT = 0.2;\n",
+        "listing took {listing:?}, the save ended as {outcome:?}"
+    );
 }
