@@ -242,3 +242,150 @@ fn a_linked_document_is_refused_and_its_target_left_alone() {
     assert!(save_document(&root, "docs/linked.md", "# Подмена\n", &base).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "# Чужой файл\n");
 }
+
+const CODE: &str = "src/discount.ts";
+
+#[test]
+fn a_code_file_is_read_compared_and_saved_with_its_line_ends_and_byte_order_mark() {
+    let (_dir, root) = project();
+    let before = "\u{feff}// Discount.\r\nconst DISCOUNT = 0.15;\r\n";
+    write_bytes(&root, CODE, before.as_bytes());
+
+    let source = read_source(&root, CODE).unwrap();
+    assert_eq!(source.path, CODE);
+    assert_eq!(source.text, "// Discount.\nconst DISCOUNT = 0.15;\n");
+    assert_eq!(source.sha256, hash_of(before.as_bytes()));
+
+    let edited = "// Discount.\nconst DISCOUNT = 0.10;\n";
+    let changed: Vec<Vec<String>> = document_changes(&root, CODE, edited)
+        .unwrap()
+        .into_iter()
+        .filter(|block| block.kind != DiffKind::Unchanged)
+        .map(|block| block.lines)
+        .collect();
+    assert_eq!(
+        changed,
+        [["const DISCOUNT = 0.15;"], ["const DISCOUNT = 0.10;"]]
+    );
+
+    let outcome = save_document(&root, CODE, edited, &source.sha256).unwrap();
+
+    let written = fs::read(root.join(CODE)).unwrap();
+    assert_eq!(
+        written,
+        "\u{feff}// Discount.\r\nconst DISCOUNT = 0.10;\r\n".as_bytes()
+    );
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap(),
+        serde_json::json!({ "state": "saved", "sha256": hash_of(&written) })
+    );
+}
+
+#[test]
+fn a_file_packaged_from_outside_the_documentation_folders_is_edited_too() {
+    let (_dir, root) = project();
+    let journal = "docs/journal/2026-12-24/session.md";
+    for path in ["README.md", journal, "package.json"] {
+        write(&root, path, "{}\n");
+        let base = read_source(&root, path).unwrap().sha256;
+
+        save_document(&root, path, "{ }\n", &base).unwrap();
+
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "{ }\n");
+    }
+}
+
+#[test]
+fn a_code_file_changed_or_deleted_since_it_was_read_is_left_as_it_is() {
+    let (_dir, root) = project();
+    write(&root, CODE, "const DISCOUNT = 0.15;\n");
+    let base = read_source(&root, CODE).unwrap().sha256;
+
+    write(&root, CODE, "const DISCOUNT = 0.2;\n");
+    let changed = save_document(&root, CODE, "const DISCOUNT = 0.1;\n", &base).unwrap();
+    assert_eq!(
+        serde_json::to_value(&changed).unwrap(),
+        serde_json::json!({ "state": "changed", "sha256": hash_of(b"const DISCOUNT = 0.2;\n") })
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(CODE)).unwrap(),
+        "const DISCOUNT = 0.2;\n"
+    );
+
+    fs::remove_file(root.join(CODE)).unwrap();
+    let missing = save_document(&root, CODE, "const DISCOUNT = 0.1;\n", &base).unwrap();
+    assert_eq!(
+        serde_json::to_value(&missing).unwrap(),
+        serde_json::json!({ "state": "missing" })
+    );
+    assert!(!root.join(CODE).exists());
+}
+
+#[test]
+fn what_is_not_edited_by_hand_is_refused_with_its_reason_and_left_alone() {
+    let (_dir, root) = project();
+    write(&root, CODE, "const DISCOUNT = 0.15;\n");
+    let text = "# Текст\n";
+    let base = hash_of(text.as_bytes());
+    for (path, reason) in [
+        ("docs/client/originals/brief.md", "верси"),
+        ("docs/client/Originals/letter.md", "верси"),
+        ("docs/client/brief.pdf", "PDF"),
+        ("docs/mismatches/2026-12-12-1200.md", "«Файлов проекта»"),
+        ("docs/summaries/2026-12-12-1200.md", "«Файлов проекта»"),
+        ("docs/notes.txt", "«Файлов проекта»"),
+        ("package-lock.json", "«Файлов проекта»"),
+        ("node_modules/a/index.js", "«Файлов проекта»"),
+        (".livingdocs.json", "точка в начале"),
+        ("../outside.ts", "нужен путь от корня проекта"),
+    ] {
+        write(&root, path, text);
+
+        let read = read_source(&root, path).unwrap_err().to_string();
+        let saved = save_document(&root, path, "# Подмена\n", &base).unwrap_err();
+
+        assert!(read.contains(reason), "{path}: {read}");
+        assert_eq!(saved.to_string(), read);
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_linked_code_file_is_refused_and_its_target_left_alone() {
+    let (dir, root) = project();
+    let outside = dir.path().join("outside.ts");
+    fs::write(&outside, "const OUTSIDE = 1;\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    if let Err(error) = link(&outside, &root.join("src/linked.ts")) {
+        eprintln!("SKIPPED a_linked_code_file_is_refused_and_its_target_left_alone: {error}");
+        return;
+    }
+    let base = hash_of(b"const OUTSIDE = 1;\n");
+
+    let refused = read_source(&root, "src/linked.ts").unwrap_err().to_string();
+
+    assert!(refused.contains("ссылка"), "{refused}");
+    assert!(save_document(&root, "src/linked.ts", "const OUTSIDE = 2;\n", &base).is_err());
+    assert_eq!(
+        fs::read_to_string(&outside).unwrap(),
+        "const OUTSIDE = 1;\n"
+    );
+}
+
+#[test]
+fn of_a_project_with_marked_layers_every_file_of_a_layer_is_edited_wherever_it_lies() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        ".livingdocs.json",
+        r#"{ "layers": { "claude_code": { "client": ["letters/2026/call.md"], "none": ["LICENSE.md"] } } }"#,
+    );
+    for path in ["letters/2026/call.md", "LICENSE.md", "notes/new.md"] {
+        write(&root, path, "# Созвон\n");
+    }
+
+    assert!(read_source(&root, "letters/2026/call.md").is_ok());
+    assert!(read_source(&root, "notes/new.md").is_ok());
+    let refused = read_source(&root, "LICENSE.md").unwrap_err().to_string();
+    assert!(refused.contains("«Файлов проекта»"), "{refused}");
+}

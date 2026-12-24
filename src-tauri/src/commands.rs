@@ -6340,6 +6340,42 @@ mod tests {
     }
 
     #[test]
+    fn the_test_mode_saves_code_of_the_test_project_alone_until_a_reset() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, other) = project_with_glossary();
+        let state = AppState::new(data.path());
+        let ours = state.open_test_project().unwrap();
+        let code = "src/discount.ts";
+        let given = fs::read_to_string(ours.join(code)).unwrap();
+        fs::create_dir_all(other.join("src")).unwrap();
+        fs::write(other.join(code), &given).unwrap();
+        let save = |root: &Path| {
+            let source = state.document_source(root, code).unwrap();
+            let edited = source.text.replace("0.15", "0.10");
+            assert_ne!(edited, source.text);
+            state.save_document(root, code, &edited, &source.sha256)
+        };
+
+        let refused = save(&other).unwrap_err();
+        let saved = save(&ours).unwrap();
+
+        assert!(
+            refused.message.contains("тестовом режиме"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(fs::read_to_string(other.join(code)).unwrap(), given);
+        assert_eq!(serde_json::to_value(&saved).unwrap()["state"], "saved");
+        assert!(
+            fs::read_to_string(ours.join(code))
+                .unwrap()
+                .contains("0.10")
+        );
+        state.reset_test_project().unwrap();
+        assert_eq!(fs::read_to_string(ours.join(code)).unwrap(), given);
+    }
+
+    #[test]
     fn a_summary_with_the_real_provider_without_consent_refuses_before_looking_for_the_cli() {
         let data = tempfile::tempdir().unwrap();
         let (_project, root) = project_with_glossary();

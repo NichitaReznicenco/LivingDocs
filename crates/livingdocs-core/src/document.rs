@@ -162,6 +162,11 @@ impl<'a> Catalog<'a> {
         }
     }
 
+    /// Whether the window opens the file at `path`, once it can be read.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.file(path).is_ok()
+    }
+
     pub(crate) fn load(root: &'a Path) -> Result<Self, SyncError> {
         project_key(root)?;
         let no_commit = |_: &[String]| String::new();

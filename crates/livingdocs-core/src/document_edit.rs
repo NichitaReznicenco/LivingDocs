@@ -1,21 +1,29 @@
-//! A project document edited in the window: read as it lies on disk, compared with the text being
-//! edited, and written back only while the file is still the one that was read. Where such a file
-//! may lie is told by `draft_path`, as for a document drafted from the discussion.
+//! A text file of the project edited by hand in the window: read as it lies on disk, compared with
+//! the text being edited, and written back only while the file is still the one that was read. A
+//! person may edit any text file the window opens, unlike a draft of the discussion, kept to the
+//! documentation, and the edits of a model; the client's originals are not edited yet.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::code_files::is_code;
+use crate::composer::is_pdf;
+use crate::document::Catalog;
 use crate::document_file::{
     self, BYTE_ORDER_MARK, DiffBlock, DocumentFile, line_diff, with_lf, with_line_ends_of,
 };
-use crate::draft_path;
+use crate::draft_path::{self, PathProblem};
 use crate::package::hex_sha256;
 use crate::sync::{SyncError, project_key};
 
 const NOT_FOUND: &str = "файл не найден";
+const PDF: &str = "это PDF — его правят в программе, в которой он сделан";
+const ORIGINAL: &str = "оригиналы заказчика пока не правятся — без сохранённых версий пропал бы \
+                        исходный текст";
+const NOT_OF_THE_PROJECT: &str = "правятся только документы и код из «Файлов проекта»";
 
-/// The document's text as it lies on disk, with LF line ends and without a byte order mark, and the
+/// The file's text as it lies on disk, with LF line ends and without a byte order mark, and the
 /// SHA-256 of the file's bytes: the base a save is checked against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentSource {
@@ -34,7 +42,7 @@ pub enum SaveOutcome {
     Missing,
 }
 
-/// Reads the document at `path` for editing, whole and as it lies: no secret is cut out, since the
+/// Reads the file at `path` for editing, whole and as it lies: no secret is cut out, since the
 /// text is to be written back.
 pub fn read_source(root: &Path, path: &str) -> Result<DocumentSource, SyncError> {
     let (checked, file) = on_disk(root, path)?;
@@ -46,14 +54,14 @@ pub fn read_source(root: &Path, path: &str) -> Result<DocumentSource, SyncError>
     })
 }
 
-/// The lines `text` drops from the document on disk and brings to it; line ends do not count.
+/// The lines `text` drops from the file on disk and brings to it; line ends do not count.
 pub fn document_changes(root: &Path, path: &str, text: &str) -> Result<Vec<DiffBlock>, SyncError> {
     let (_, file) = on_disk(root, path)?;
     let file = file.ok_or_else(|| draft_path::refusal(path, NOT_FOUND))?;
     Ok(line_diff(&file.text, text))
 }
 
-/// Writes `text` to the document while its bytes still hash to `base`, keeping the file's line ends
+/// Writes `text` to the file while its bytes still hash to `base`, keeping the file's line ends
 /// and byte order mark. A file gone or changed since is left as it is and told by the outcome.
 pub fn save_document(
     root: &Path,
@@ -86,10 +94,27 @@ pub fn save_document(
     })
 }
 
-/// The path checked by the rules of a drafted document, and the file there, if any.
+/// The path checked by the rules of an edit by hand, and the file there, if any. The documentation
+/// is known by its folders, whatever its layers are; any other file has to be one the window opens,
+/// and one that is gone, of a kind it could have opened.
 fn on_disk(root: &Path, path: &str) -> Result<(String, Option<DocumentFile>), SyncError> {
     project_key(root)?;
-    let checked = draft_path::checked(root, path)?;
+    let checked = draft_path::check_edit(root, path).map_err(|problem| match problem {
+        PathProblem::Originals => draft_path::refusal(path, ORIGINAL),
+        problem => draft_path::refusal(path, &problem.reason()),
+    })?;
+    if is_pdf(&checked) {
+        return Err(draft_path::refusal(path, PDF));
+    }
     let file = document_file::read(&root.join(&checked), path)?;
+    let name = checked.rsplit('/').next().unwrap_or(&checked);
+    let edited = draft_path::check(root, &checked).is_ok()
+        || match file {
+            Some(_) => Catalog::listed(root, &[])?.holds(&checked),
+            None => is_code(name),
+        };
+    if !edited {
+        return Err(draft_path::refusal(path, NOT_OF_THE_PROJECT));
+    }
     Ok((checked, file))
 }
