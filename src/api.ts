@@ -293,9 +293,11 @@ export type PlaceNow =
 
 /**
  * One mismatch gathered from the items of a report about the same thing: `text` is the notebook's words without the kind
- * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it.
+ * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it; `shared`,
+ * absent when empty, are the numbers of the places another mismatch of the report stands on too, for the backend to tell
+ * them apart by: a decision hands it back as it came.
  */
-export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[] };
+export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[]; shared?: number[] };
 
 /** A person's word on a mismatch: the layer that is right, or how it is to be in words of their own. */
 export type Verdict = { by: "layer"; layer: Layer } | { by: "own"; text: string };

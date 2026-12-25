@@ -16,10 +16,11 @@ use livingdocs_core::discussion::{
 use livingdocs_core::edits::{EditModel, EditModelError, SuggestedEdit, propose_edits};
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
-use livingdocs_core::mismatches::{Decision, Mismatch, Verdict};
+use livingdocs_core::mismatches::{Decision, Mismatch, Verdict, mismatches_of};
 use livingdocs_core::report_comparison::{compare_report, compare_report_in_chat};
 use livingdocs_core::sync::{SyncError, sync_project};
 use livingdocs_core::test_project;
+use serde_json::json;
 
 const CLIENT: &str = "Документация заказчика";
 const DISCOUNT_10: &str = "Постоянный гость получает скидку 10% на весь заказ";
@@ -284,6 +285,48 @@ fn the_last_decision_on_a_mismatch_stands_and_the_replaced_one_is_seen_but_told_
         &request,
         "[2] Договорённость: верно в технической документации",
     );
+}
+
+/// Two things nobody asked for, told of one list the notebook cites whole.
+#[test]
+fn a_decision_on_one_of_two_mismatches_on_one_line_is_not_the_other_s() {
+    let shop = shop(vec![PLAIN]);
+    let list = json!({
+        "layer": "tech_docs", "package": "Архитектура", "path": "README.md",
+        "line_from": 9, "line_to": 10, "cited_text": "- Медиа\n- Автосинхронизация",
+    });
+    let item = |number: u32, text: &str| json!({ "number": number, "kind": "unrequested", "text": text, "places": [list] });
+    let report = serde_json::from_value(json!({
+        "started_at": "2026-12-22T16:22:00+02:00", "commit": null, "pairs": [{
+            "left": "client", "right": "tech_docs", "state": "checked",
+            "items": [item(1, "Медиа не просили."), item(2, "Автосинхронизацию не просили.")],
+        }],
+    }))
+    .unwrap();
+    let [media, auto_sync] = &mismatches_of(&report)[..] else {
+        panic!("two mismatches expected");
+    };
+    let discussion = || read_discussion(&shop.root, &shop.discussions.chat(&shop.chat)).unwrap();
+
+    shop.decide(media, right(Layer::TechDocs));
+
+    assert_eq!(
+        discussion().verdict_on(media),
+        Some(&right(Layer::TechDocs))
+    );
+    assert_eq!(discussion().verdict_on(auto_sync), None);
+
+    shop.decide(auto_sync, right(Layer::Client));
+
+    assert_eq!(
+        discussion().verdict_on(media),
+        Some(&right(Layer::TechDocs))
+    );
+    assert_eq!(
+        discussion().verdict_on(auto_sync),
+        Some(&right(Layer::Client))
+    );
+    assert!(shop.remarks().iter().all(|remark| !remark.replaced));
 }
 
 #[test]
