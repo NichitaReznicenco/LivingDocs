@@ -2117,6 +2117,116 @@ describe("Shell", () => {
           expect(question()).toBeNull();
           expect(closed(calls)).toBe(0);
         });
+
+        describe("or its page loaded anew", () => {
+          const reload = vi.fn();
+          beforeEach(() => {
+            reload.mockReset();
+            vi.stubGlobal("location", { ...window.location, reload });
+          });
+          afterEach(() => vi.unstubAllGlobals());
+
+          /** Presses a key of the browser's own; true when the browser is left to do what it does by it. */
+          const press = (init: KeyboardEventInit) => {
+            let left = true;
+            act(() => void (left = fireEvent.keyDown(document.activeElement ?? document.body, init)));
+            return left;
+          };
+          const F5 = { key: "F5", code: "F5" };
+          /** The browser is about to leave the page by itself, as by «Обновить» of its menu; true when it may at once. */
+          const leave = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+          it("leaves F5 to the browser while there is nothing to save", async () => {
+            mockWindow(backend);
+            const { user } = await renderShell();
+            await openDecision(user);
+
+            expect(press(F5)).toBe(true);
+            expect(leave()).toBe(true);
+            expect(question()).toBeNull();
+          });
+
+          it("asks at F5: «Вернуться» keeps the edits, «Не сохранять» loads the page anew without them", async () => {
+            const calls = mockWindow(backend);
+            const { user } = await renderShell();
+            await editDecision(user, " Ещё.");
+
+            expect(press(F5)).toBe(false);
+            expect(question()).toHaveTextContent("В decision.md есть несохранённые правки");
+            await answer(user, "Вернуться");
+            expect(question()).toBeNull();
+            expect(decisionTab()).toHaveTextContent("decision.md ●");
+            expect(reload).not.toHaveBeenCalled();
+
+            press(F5);
+            await answer(user, "Не сохранять");
+            expect(reload).toHaveBeenCalledTimes(1);
+            expect(callsOf(calls, "save_document")).toEqual([]);
+            expect(closed(calls)).toBe(0);
+          });
+
+          it.each([
+            ["Ctrl+R", { key: "r", code: "KeyR", ctrlKey: true }],
+            ["Ctrl+R on a Russian layout", { key: "к", code: "KeyR", ctrlKey: true }],
+            ["Ctrl+Shift+R", { key: "R", code: "KeyR", ctrlKey: true, shiftKey: true }],
+            ["Ctrl+F5", { ...F5, ctrlKey: true }],
+          ])("saves the opened file at %s and only then loads the page anew, the app left open", async (_, init) => {
+            const calls = mockWindow(backend);
+            const { user } = await renderShell();
+            await editCode(user);
+            reload.mockImplementation(() => {
+              expect(callsOf(calls, "save_document")).toHaveLength(1);
+              expect(leave()).toBe(true);
+            });
+
+            expect(press(init)).toBe(false);
+            await answer(user, "Сохранить");
+
+            await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(callsOf(calls, "save_document")).toEqual([{ root: PROJECT, path: CODE, text: "const TIPS = 10;\n", base: "sha-code" }]);
+            expect(closed(calls)).toBe(0);
+          });
+
+          it("does not load the page anew over a file that could not be saved, and shows why", async () => {
+            mockWindow({ ...backend, save_document: () => ({ state: "changed", sha256: "sha-theirs" }) });
+            const { user } = await renderShell();
+            await editDecision(user, " Ещё.");
+
+            press(F5);
+            await answer(user, "Сохранить");
+
+            expect(await within(decisionPanel()).findByRole("alert")).toHaveTextContent("Файл изменился на диске — правки не сохранены");
+            expect(reload).not.toHaveBeenCalled();
+            expect(leave()).toBe(false);
+          });
+
+          it("holds a page the browser itself is about to leave, until its edits are given up", async () => {
+            mockWindow(backend);
+            const { user } = await renderShell();
+            await editDecision(user, " Ещё.");
+            expect(leave()).toBe(false);
+
+            press(F5);
+            reload.mockImplementation(() => expect(leave()).toBe(true));
+            await answer(user, "Не сохранять");
+
+            expect(reload).toHaveBeenCalledTimes(1);
+          });
+
+          it("closes the app when that was asked, F5 pressed over the question changing nothing", async () => {
+            const calls = mockWindow(backend);
+            const { user } = await renderShell();
+            await editDecision(user, " Ещё.");
+
+            await close();
+            expect(press(F5)).toBe(false);
+            expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+            await answer(user, "Не сохранять");
+
+            await waitFor(() => expect(closed(calls)).toBe(1));
+            expect(reload).not.toHaveBeenCalled();
+          });
+        });
       });
 
       it("asks the same before the mode changes with edits: «Отмена» keeps the mode and the tab, «Не сохранять» changes it (С5л)", async () => {
