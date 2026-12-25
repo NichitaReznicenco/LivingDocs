@@ -17,6 +17,24 @@ export function litAt(marks: Mark[], at: number): Lit {
 export const sameLit = (one: Lit, other: Lit) =>
   one.quoted === other.quoted && one.problems.join() === other.problems.join();
 
+/** Where an offset of a text stands once the text is edited: kept before what is typed right at it (-1) or after it (1). */
+export type Shift = (offset: number, side: 1 | -1) => number;
+
+/** The range on the same words of the edited text; empty when the words are gone. */
+export function shifted<Range extends { start: number; end: number }>(range: Range, shift: Shift): Range {
+  const start = shift(range.start, 1);
+  return { ...range, start, end: Math.max(start, shift(range.end, -1)) };
+}
+
+/** The marked stretches of the text from top to bottom, cut where a mark begins or ends, each with what it is under. */
+export function litRuns(marks: Mark[]): { from: number; to: number; lit: Lit }[] {
+  const edges = [...new Set(marks.flatMap(({ start, end }) => [start, end]))].sort((one, other) => one - other);
+  return edges.slice(0, -1).flatMap((from, index) => {
+    const lit = litAt(marks, from);
+    return lit.quoted || lit.problems.length > 0 ? [{ from, to: edges[index + 1], lit }] : [];
+  });
+}
+
 /** How a place of problems is shown: what it is called and how bad it is. */
 export type PlaceLook = { title: string; error: boolean };
 
@@ -44,12 +62,18 @@ export function litRun(run: ReactNode, text: string, lit: Lit, key: number, seen
   return lit.quoted ? <mark key={key}>{place}</mark> : place;
 }
 
+/** The classes of a stretch that is a place of the problems `ids`: how bad they are, and whether the window stands there. */
+export function placeClass(ids: number[], { looks, at, kin }: PlacesShown): string {
+  const tone = ids.some((id) => looks[id]?.error) ? "error" : "warning";
+  const state = at !== null && ids.includes(at) ? " problem--at" : ids.some((id) => kin.has(id)) ? " problem--kin" : "";
+  return `problem problem--${tone}${state}`;
+}
+
 function ProblemPlace({ ids, name, children }: { ids: number[]; name: string | null; children: ReactNode }) {
-  const { looks, open, at, kin } = useContext(ProblemsContext);
-  const here = ids.map((id) => looks[id]).filter(Boolean);
-  const isOpen = ids.some((id) => open.has(id));
-  const isAt = at !== null && ids.includes(at);
-  const state = isAt ? " problem--at" : ids.some((id) => kin.has(id)) ? " problem--kin" : "";
+  const shown = useContext(ProblemsContext);
+  const here = ids.map((id) => shown.looks[id]).filter(Boolean);
+  const isOpen = ids.some((id) => shown.open.has(id));
+  const isAt = shown.at !== null && ids.includes(shown.at);
   const button =
     name === null
       ? {}
@@ -62,7 +86,7 @@ function ProblemPlace({ ids, name, children }: { ids: number[]; name: string | n
         };
   return (
     <span
-      className={`problem problem--${here.some((place) => place.error) ? "error" : "warning"}${state}`}
+      className={placeClass(ids, shown)}
       data-problems={ids.join(" ")}
       {...button}
     >

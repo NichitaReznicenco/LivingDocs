@@ -27,6 +27,9 @@
   --warn: #9a6700;
   --bad: #cf222e;
   --muted: var(--fg2);
+  --quote: #fff1a8;
+  --quote-fg: #1f2328;
+  --quote-edge: #e3b341;
   --shadow: 0 18px 48px rgb(0 0 0 / 18%);
   color-scheme: light;
 }
@@ -57,6 +60,9 @@
   --warn: #d29922;
   --bad: #f85149;
   --muted: var(--fg2);
+  --quote: #5c4a0e;
+  --quote-fg: #f6f0d8;
+  --quote-edge: #d29922;
   --shadow: 0 18px 48px rgb(0 0 0 / 35%);
   color-scheme: dark;
 }
@@ -2822,15 +2828,9 @@ body {
 .modal-text mark {
   padding: 1px 0;
   border-radius: 3px;
-  background: #fff1a8;
-  color: #1f2328;
-  box-shadow: 0 0 0 2px #e3b341;
-}
-
-:root[data-theme="dark"] .modal-text mark {
-  background: #5c4a0e;
-  color: #f6f0d8;
-  box-shadow: 0 0 0 2px #d29922;
+  background: var(--quote);
+  color: var(--quote-fg);
+  box-shadow: 0 0 0 2px var(--quote-edge);
 }
 
 .modal-head .modal-looks {
@@ -2953,6 +2953,135 @@ body {
 }
 
 /*
+ * The source of a file being edited: the editor lives in a shadow root and brings its own styles, so here are only its
+ * place and the open cards laid over it, each over the room the editor keeps for it, as wide as the text.
+ */
+.code-editor {
+  position: relative;
+}
+
+/* The editor has the room above its first line itself: its search panel sticks to the very top. */
+.modal-text--source:has(.code-editor) {
+  padding: 0;
+}
+
+.code-editor-cards {
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 60px;
+}
+
+.code-editor-card {
+  position: absolute;
+  right: 0;
+  left: 0;
+  /* Its height takes in the margins of the cards. */
+  display: flow-root;
+}
+
+/* Typed beside, a card is drawn anew at each check of the text: unfolding every time, it would blink. */
+.code-editor-card .problem-card {
+  animation: none;
+}
+
+.modal-edits {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.modal-head :is(.modal-looks, .problems-open) ~ .modal-edits {
+  margin-left: 0;
+}
+
+/* Empty, it stays for a screen reader to hear what comes, but takes no gap of its own. */
+.modal-edits:empty {
+  margin-right: -12px;
+}
+
+.modal-save {
+  flex: none;
+}
+
+/* In a small window the path and «Закрыть» stand over the rest, or the path would be squeezed to a letter a line. */
+@media (max-width: 760px) {
+  .modal--file .modal-head {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .modal--file .modal-title {
+    flex: 1 1 60%;
+    order: -2;
+  }
+
+  .modal--file .modal-close {
+    order: -1;
+  }
+
+  .modal--file .modal-head > .problems-open {
+    margin-left: 0;
+  }
+
+  .modal--file .modal-head > .modal-edits {
+    margin-left: auto;
+  }
+
+  .modal--file .modal-edits-word {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.modal-hint,
+.modal-trouble {
+  flex: none;
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.modal-hint {
+  background: var(--hover);
+  color: var(--fg2);
+}
+
+/* A place kept for a screen reader to hear what comes into it. */
+.modal-hint:empty {
+  padding: 0;
+  border: 0;
+}
+
+.modal-align {
+  flex: none;
+}
+
+/* It says why when pressed, so it is no `disabled` one. */
+.modal-align[aria-disabled="true"] {
+  opacity: 0.55;
+}
+
+.modal-trouble--changed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+.modal-trouble--changed p {
+  flex: 1;
+  margin: 0;
+}
+
+/*
  * Problems of the shown file: a wavy line under each place, a card under its line (in the text once opened, floating over
  * it on hover), marks beside the scroll bar, one problem told under the file and the list of all from the header. The card
  * is the same in the chat's report and on its page. `--tone` is the colour of an error or a warning.
@@ -2962,7 +3091,7 @@ body {
 }
 
 /* Its height is its own, not the text's: a card opened in the text must not move the window under the pointer. */
-.modal--file:has(.problems) {
+.modal--file:has(.problems, .versions) {
   height: min(760px, calc(100vh - 32px));
 }
 
@@ -2991,13 +3120,8 @@ body {
 .problem--at:hover {
   padding: 2px 0;
   border-radius: 0;
-  background: #fff1a8;
-  color: #1f2328;
-}
-
-:root[data-theme="dark"] .problem--at {
-  background: #5c4a0e;
-  color: #f6f0d8;
+  background: var(--quote);
+  color: var(--quote-fg);
 }
 
 .src-line:has(.problem--at) {
@@ -3327,6 +3451,10 @@ button.problem-line {
   font: 500 14px/1.5 "JetBrains Mono", Consolas, monospace;
 }
 
+.problem-insert kbd {
+  margin-left: 6px;
+}
+
 .problems {
   flex: none;
   border-top: 1px solid var(--border);
@@ -3389,13 +3517,19 @@ button.problem-line {
   margin-left: 0;
 }
 
+/* Right under the header, which grows with a long path and in a small window. */
+.problems-list-place {
+  position: relative;
+  flex: none;
+}
+
 .problems-list {
   position: absolute;
-  top: 56px;
+  top: -4px;
   right: 16px;
   z-index: 3;
   width: min(460px, calc(100% - 32px));
-  max-height: min(420px, calc(100% - 120px));
+  max-height: min(420px, calc(100vh - 220px));
   overflow: auto;
   padding: 6px 0;
   border: 1px solid var(--border);
@@ -3471,6 +3605,114 @@ button.problem-line {
 
 .modal-body > .modal-text {
   min-width: 0;
+}
+
+/* The text, and the versions of an original beside it. */
+.modal-columns {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-columns > .modal-body {
+  min-width: 0;
+}
+
+.modal-columns:last-child {
+  overflow: hidden;
+  border-radius: 0 0 9px 9px;
+}
+
+.modal-text--changes {
+  white-space: normal;
+}
+
+.versions-what {
+  margin: 0 0 8px;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.versions {
+  box-sizing: border-box;
+  flex: none;
+  width: 260px;
+  padding: 14px 12px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.versions h3 {
+  margin: 0 10px 8px;
+  font-size: 14px;
+}
+
+.versions ol {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.versions li button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.versions li button:hover {
+  background: var(--hover);
+}
+
+.versions li button[aria-current="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+}
+
+.versions li b {
+  font-weight: 600;
+}
+
+.versions li span,
+.versions li small {
+  color: var(--fg2);
+  font-size: 12px;
+}
+
+.versions li small {
+  grid-column: 1 / -1;
+}
+
+.versions > .button-quiet {
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .modal--file .modal-looks.segmented--three {
+    flex: 1 1 100%;
+  }
+
+  .modal-columns {
+    flex-direction: column;
+  }
+
+  .versions {
+    width: auto;
+    max-height: 40%;
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
 }
 
 .problem-ticks {
@@ -5613,6 +5855,12 @@ button.attachment-text:hover .attachment-what {
 .chat-summary-gone > div {
   margin-top: 8px;
   white-space: pre-wrap;
+}
+
+/* Asked before the app closes: over whatever is open, the login screen too. */
+.closing-question {
+  position: relative;
+  z-index: 101;
 }
 
 /* The login screen over a window already open: the window stays mounted underneath. */

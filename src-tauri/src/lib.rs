@@ -102,8 +102,13 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::project_files,
             commands::open_file,
             commands::document_source,
+            commands::readable_text,
+            commands::format_settings,
             commands::document_changes,
             commands::save_document,
+            commands::original_versions,
+            commands::version_changes,
+            commands::restore_version,
             commands::open_citation,
             commands::open_place,
             commands::compare_report,
@@ -155,7 +160,8 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
             commands::get_settings,
             commands::save_settings,
             tray::hide_to_tray,
-            tray::tray_podcast_state
+            tray::tray_podcast_state,
+            tray::show_window
         ])
         .run(context)
         .expect("error while running tauri application");

@@ -104,7 +104,7 @@ The first build of a fresh checkout takes about 10 minutes. The app starts with 
 ### Connect a real notebook
 
 ```powershell
-pip install "notebooklm-py[browser]==0.8.6"
+pip install "notebooklm-py[browser]==0.8.7"
 notebooklm login --browser chrome
 notebooklm auth check --test
 playwright install chromium-headless-shell
@@ -202,7 +202,7 @@ The guides are in Russian:
 ## Limitations
 
 - Only Windows is supported.
-- Gemini Notebook has no public API for personal accounts. The app relies on the unofficial `notebooklm-py` library, pinned to version 0.8.6, and changes on Google's side can break it.
+- Gemini Notebook has no public API for personal accounts. The app relies on the unofficial `notebooklm-py` library, pinned to version 0.8.7, and changes on Google's side can break it.
 - Questions, analysis and media generation use the quota of your Google account. Media can take from a few minutes to half an hour.
 - PDF files need a text layer. Scanned documents and DOCX files are not read.
 

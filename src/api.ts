@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export type PackageStatus =
   | { status: "added"; source_id: string }
@@ -292,9 +293,11 @@ export type PlaceNow =
 
 /**
  * One mismatch gathered from the items of a report about the same thing: `text` is the notebook's words without the kind
- * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it.
+ * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it; `shared`,
+ * absent when empty, are the numbers of the places another mismatch of the report stands on too, for the backend to tell
+ * them apart by: a decision hands it back as it came.
  */
-export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[] };
+export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[]; shared?: number[] };
 
 /** A person's word on a mismatch: the layer that is right, or how it is to be in words of their own. */
 export type Verdict = { by: "layer"; layer: Layer } | { by: "own"; text: string };
@@ -365,9 +368,18 @@ export type FileProblems = { text: string; problems: FileProblem[]; notes: Probl
 /** A link of a Markdown file: its address and its span in the file's text. */
 export type FileLink = { address: string; from: number; to: number };
 
-/** The problems of a project file, or of the page of a PDF shown alone. */
-export function fileProblems(root: string, path: string, page: number | null, links: FileLink[]): Promise<FileProblems> {
-  return invoke<FileProblems>("file_problems", { root, path, page, links });
+/**
+ * The problems of a project file, or of the page of a PDF shown alone; with `text`, of the file as it is typed in the
+ * window, not saved yet.
+ */
+export function fileProblems(
+  root: string,
+  path: string,
+  page: number | null,
+  text: string | null,
+  links: FileLink[],
+): Promise<FileProblems> {
+  return invoke<FileProblems>("file_problems", { root, path, page, text, links });
 }
 
 export function openFile(root: string, path: string): Promise<DocumentView> {
@@ -375,16 +387,58 @@ export function openFile(root: string, path: string): Promise<DocumentView> {
 }
 
 /**
- * A project document as it lies on disk, for editing: whole (nothing cut out as a secret), with LF line ends and no
- * byte order mark; `sha256` is the hash of the file's bytes, the base a save is checked against.
+ * A text file of the project as it lies on disk, for editing: whole (nothing cut out as a secret), with LF line ends and
+ * no byte order mark; `sha256` is the hash of the file's bytes, the base a save is checked against.
  */
 export type DocumentSource = { path: string; text: string; sha256: string };
 
 /** `changed`: the file is no longer the one read, nothing written, `sha256` is its hash now; `missing`: no file there. */
 export type SaveOutcome = { state: "saved"; sha256: string } | { state: "changed"; sha256: string } | { state: "missing" };
 
+/** Reads a file to edit it by hand; one the app does not write to is refused with the reason, as `path: reason`. */
 export function documentSource(root: string, path: string): Promise<DocumentSource> {
   return invoke<DocumentSource>("document_source", { root, path });
+}
+
+/**
+ * The project's own settings of Prettier for a file: the `options` that hold for it and the `file` they are from, or the
+ * one `unread` in their place, a program or a kind the app does not read.
+ */
+export type FormatSettings = { options: Record<string, unknown>; file: string | null; unread: string | null };
+
+export function formatSettings(root: string, path: string): Promise<FormatSettings> {
+  return invoke<FormatSettings>("format_settings", { root, path });
+}
+
+/** `text` with every line like a secret cut out, as out of a file the app opens: to be shown where it is only read. */
+export function readableText(text: string): Promise<string> {
+  return invoke<string>("readable_text", { text });
+}
+
+/**
+ * A version of the client's original: the one on disk now, an edit numbered from the first one on, or the original before
+ * any edit. `name` is what it is asked for by. `saved_at` is the moment of its edit (RFC 3339, local), null for the
+ * original as it came and for one changed outside the app. `added` and `removed` are the lines it differs by from the
+ * original as it came.
+ */
+export type OriginalVersion = { name: string; saved_at: string | null; added: number; removed: number } & (
+  | { kind: "now" | "as_came" }
+  | { kind: "edit"; number: number }
+);
+
+/** The versions of an original, the present one first; none for one never edited and for a file that is no original. */
+export function originalVersions(root: string, path: string): Promise<OriginalVersion[]> {
+  return invoke<OriginalVersion[]>("original_versions", { root, path });
+}
+
+/** What the version drops from the original as it came and brings to it, its secrets cut out. */
+export function versionChanges(root: string, path: string, version: string): Promise<DiffBlock[]> {
+  return invoke<DiffBlock[]>("version_changes", { root, path, version });
+}
+
+/** Writes the original as the version had it, one more version, while its bytes still hash to `base`. */
+export function restoreVersion(root: string, path: string, version: string, base: string): Promise<SaveOutcome> {
+  return invoke<SaveOutcome>("restore_version", { root, path, version, base });
 }
 
 /** What `text` drops from the document on disk and brings to it, line by line; line ends do not count. */
@@ -392,7 +446,7 @@ export function documentChanges(root: string, path: string, text: string): Promi
   return invoke<DiffBlock[]>("document_changes", { root, path, text });
 }
 
-/** Writes `text` to the document while its bytes still hash to `base`, keeping its line ends. */
+/** Writes `text` to the file while its bytes still hash to `base`, keeping its line ends. */
 export function saveDocument(root: string, path: string, text: string, base: string): Promise<SaveOutcome> {
   return invoke<SaveOutcome>("save_document", { root, path, text, base });
 }
@@ -904,6 +958,32 @@ export function hideToTray(podcast: TrayPodcast): Promise<void> {
 /** How the podcast stands now; the app drops it while the window is not in the tray. */
 export function trayPodcastState(podcast: TrayPodcast): Promise<void> {
   return invoke<void>("tray_podcast_state", { podcast });
+}
+
+/**
+ * Hears that the app is about to close, by its cross or from the tray, and keeps it open: only `closeApp` closes it then.
+ * Resolves to the function that stops hearing it, after which the app closes by itself again.
+ */
+export async function onAppClosing(handler: () => void): Promise<() => void> {
+  return getCurrentWindow().onCloseRequested((event) => {
+    event.preventDefault();
+    handler();
+  });
+}
+
+/** Closes the app at once, asking nothing. */
+export function closeApp(): Promise<void> {
+  return getCurrentWindow().destroy();
+}
+
+/** Loads the window's page anew, dropping everything it holds. */
+export function reloadWindow(): void {
+  window.location.reload();
+}
+
+/** Brings the window back to the person, from the tray too. */
+export function showWindow(): Promise<void> {
+  return invoke<void>("show_window");
 }
 
 /** Hears the tray's menu; resolves to the function that stops hearing it. */

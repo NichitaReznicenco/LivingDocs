@@ -19,6 +19,7 @@
 | **F-010** | Проблемы и сверка без повторов | обязательно | ✅ готова | [MD](features/F-010-problems-without-repeats.md) / [PDF](features/F-010-problems-without-repeats.pdf) |
 | **F-011** | Решаем, кто прав | обязательно | ✅ готова | [MD](features/F-011-decide-mismatches.md) / [PDF](features/F-011-decide-mismatches.pdf) |
 | **F-012** | Окна, которые легко читать | обязательно | ✅ готова | [MD](features/F-012-readable-windows.md) / [PDF](features/F-012-readable-windows.pdf) |
+| **F-013** | Правка файла на месте | обязательно | ✅ готова | [MD](features/F-013-edit-in-place.md) / [PDF](features/F-013-edit-in-place.pdf) |
 
 **Общие требования** — платформа, язык, конфиденциальность, что вне рамок, термины — действуют для всех заявок: [MD](project.md) / [PDF](project.pdf).
 

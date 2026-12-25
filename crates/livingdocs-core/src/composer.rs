@@ -11,7 +11,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
@@ -20,7 +21,7 @@ use crate::code_files::{by_module, code_modules};
 use crate::layers::{self, FilesByLayer};
 use crate::package::{
     CLIENT_PACKAGE_NAME, CODE_PACKAGE_PREFIX, HISTORY_NAME, Header, PART_SUFFIX_START, Package,
-    TECH_DOCS_PACKAGE_NAME, content_hash, format_built_at, render,
+    TECH_DOCS_PACKAGE_NAME, content_hash, format_built_at, hex_sha256, render,
 };
 use crate::pdf::{self, MAX_PDF_BYTES, Page, PdfProblem};
 use crate::secrets::redact;
@@ -217,6 +218,11 @@ pub(crate) fn is_client_document(path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Whether the path is of the overview or the glossary, packaged each by its own name.
+pub(crate) fn is_root_document(path: &str) -> bool {
+    [OVERVIEW.file, GLOSSARY.file].contains(&path)
+}
+
 /// The documentation files packaged by folders: of every package but the journal and code.
 pub(crate) fn catalog_documents(repo: &Path) -> Vec<String> {
     let mut files: Vec<String> = [OVERVIEW.file, GLOSSARY.file]
@@ -230,6 +236,22 @@ pub(crate) fn catalog_documents(repo: &Path) -> Vec<String> {
     files.extend(specs_and_ticket_files(repo));
     files.extend(markdown_files(repo, DOCS_DIR));
     files.extend(client_tree(repo, CLIENT_DIR));
+    files
+}
+
+/// The files the packages are made of, told by their places and marks alone. None is read, so one
+/// that cannot be is still among them, though its package would go without it.
+pub(crate) fn packaged_files(repo: &Path) -> Vec<String> {
+    let mut files = match layers::files_by_layer(repo) {
+        Some(marked) => [marked.client, marked.docs, marked.code].concat(),
+        None => {
+            let mut files = catalog_documents(repo);
+            files.extend(code_modules(repo).into_values().flatten());
+            files
+        }
+    };
+    let days = journal_days(repo).into_iter();
+    files.extend(days.flat_map(|day| journal_files(repo, day)));
     files
 }
 
@@ -345,8 +367,7 @@ fn decisions(ctx: &BuildContext, mut files: Vec<String>) -> Vec<PackageOutcome> 
 fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
     let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for day in journal_days(ctx.repo) {
-        let folder = day.format(JOURNAL_DAY_FORMAT);
-        let files = markdown_files(ctx.repo, &format!("{HISTORY_DIR}/{folder}"));
+        let files = journal_files(ctx.repo, day);
         if !files.is_empty() {
             let month = day.format(JOURNAL_MONTH_FORMAT).to_string();
             months.entry(month).or_default().extend(files);
@@ -363,6 +384,11 @@ fn history(ctx: &BuildContext) -> Vec<PackageOutcome> {
             read_and_assemble(ctx, &PackagePlan::marked(&name, &contents), files)
         })
         .collect()
+}
+
+fn journal_files(repo: &Path, day: NaiveDate) -> Vec<String> {
+    let folder = day.format(JOURNAL_DAY_FORMAT);
+    markdown_files(repo, &format!("{HISTORY_DIR}/{folder}"))
 }
 
 /// Day folders of the journal named exactly `YYYY-MM-DD` with a real date, oldest first;
@@ -833,6 +859,32 @@ pub(crate) fn read_pdf(
     relative: &str,
     deadline: Instant,
 ) -> Result<Vec<Page>, PdfProblem> {
+    pdf_pages(&pdf_bytes(root, relative)?, deadline)
+}
+
+/// As `read_pdf`, for a PDF asked for at every pause in the typing: reading one takes a child
+/// process, so its pages are kept until its bytes change.
+pub(crate) fn read_pdf_once(
+    root: &Path,
+    relative: &str,
+    deadline: Instant,
+) -> Result<Vec<Page>, PdfProblem> {
+    static KEPT: Mutex<BTreeMap<PathBuf, (String, Vec<Page>)>> = Mutex::new(BTreeMap::new());
+    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = root.join(relative);
+    let bytes = pdf_bytes(root, relative)?;
+    let hash = hex_sha256(&bytes);
+    if let Some((of, pages)) = kept().get(&path)
+        && *of == hash
+    {
+        return Ok(pages.clone());
+    }
+    let pages = pdf_pages(&bytes, deadline)?;
+    kept().insert(path, (hash, pages.clone()));
+    Ok(pages)
+}
+
+fn pdf_bytes(root: &Path, relative: &str) -> Result<Vec<u8>, PdfProblem> {
     if !stays_inside(root, relative) {
         return Err(PdfProblem::Unreadable);
     }
@@ -850,7 +902,11 @@ pub(crate) fn read_pdf(
     if bytes.len() as u64 > MAX_PDF_BYTES {
         return Err(PdfProblem::TooLarge);
     }
-    Ok(pdf::read(&bytes, deadline)?
+    Ok(bytes)
+}
+
+fn pdf_pages(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, PdfProblem> {
+    Ok(pdf::read(bytes, deadline)?
         .into_iter()
         .map(|page| Page {
             number: page.number,

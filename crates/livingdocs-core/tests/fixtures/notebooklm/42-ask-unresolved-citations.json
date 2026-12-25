@@ -1,0 +1,28 @@
+{
+  "answer": "Манифест хранит хеши пакетов [cite: 3].",
+  "conversation_id": "ba856f0f-05cc-40fb-925a-e310d6806c31",
+  "turn_number": 3,
+  "is_follow_up": true,
+  "references": [],
+  "turn_key": {
+    "session_id": "ba856f0f-05cc-40fb-925a-e310d6806c31",
+    "turn_id": "7db002f2-0a10-47ac-b655-d95d20fe6e9f",
+    "turn_code": 3609712708
+  },
+  "next_steps": [
+    {
+      "question": "Как устроен адаптер NotebookProvider?",
+      "type_code": 9
+    },
+    {
+      "question": "Для чего применяется библиотека notebooklm-py?",
+      "type_code": 9
+    },
+    {
+      "question": "Как работает процесс синхронизации пакетов?",
+      "type_code": 9
+    }
+  ],
+  "empty_answer_reason": null,
+  "unresolved_citations": 1
+}

@@ -69,8 +69,10 @@ type KindInfo = {
 const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
 const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
 const SUMMARY_WAITS_FOR_DOCUMENT_TEXT = "Сводка недоступна, пока пишется документ.";
+const SUMMARY_WAITS_FOR_SYNC_TEXT = "Сводка недоступна, пока обновляются знания о проекте.";
 const ANALYSIS_COST_TEXT = "3 вопроса блокноту";
 const ANALYSIS_NO_CONSENT_TEXT = "Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.";
+const ANALYSIS_WAITS_FOR_SYNC_TEXT = "Анализ недоступен, пока обновляются знания о проекте.";
 const RESUMED_POLL_MS = 3000;
 const STAGE_POLL_MS = 1000;
 
@@ -659,6 +661,7 @@ export function FeedPanel({
         label: CREATING_NAMES.sum,
         hints: [
           ...(consentMissing ? [SUMMARY_NO_CONSENT_TEXT] : []),
+          ...(syncing ? [SUMMARY_WAITS_FOR_SYNC_TEXT] : []),
           ...(writingDocument ? [SUMMARY_WAITS_FOR_DOCUMENT_TEXT] : []),
         ],
         disabled: summaryHeld,
@@ -668,12 +671,16 @@ export function FeedPanel({
         kind: "report",
         caption: CREATING_NAMES.report,
         label: CREATING_NAMES.report,
-        hints: [ANALYSIS_COST_TEXT, ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : [])],
+        hints: [
+          ANALYSIS_COST_TEXT,
+          ...(consentMissing ? [ANALYSIS_NO_CONSENT_TEXT] : []),
+          ...(syncing ? [ANALYSIS_WAITS_FOR_SYNC_TEXT] : []),
+        ],
         disabled: runsHeld,
         run: () => void runNow.current.analysis.start(),
       },
     ],
-    [consentMissing, runsHeld, writingDocument, summaryHeld],
+    [consentMissing, syncing, runsHeld, writingDocument, summaryHeld],
   );
   const runsCreating = useMemo((): Creating[] => {
     const of = (kind: "sum" | "report", run: typeof summary.run, stop: () => void): Creating[] =>

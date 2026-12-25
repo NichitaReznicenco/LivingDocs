@@ -44,10 +44,10 @@ pub const KEEPALIVE_LIMIT: Duration = Duration::from_secs(30);
 /// apart from one that only rotated the jar.
 const KEEP_ALIVE_ARGS: [&str; 4] = ["auth", "refresh", "--verify", "--json"];
 
-/// notebooklm-py 0.8.6 phrases of a token fetch the server turned away.
+/// notebooklm-py 0.8.7 phrases of a token fetch the server turned away.
 const SIGNED_OUT: [&str; 2] = ["signed-out page", "Authentication expired"];
 
-/// notebooklm-py 0.8.6 log of a saved browser profile signed out of Google too.
+/// notebooklm-py 0.8.7 log of a saved browser profile signed out of Google too.
 const GOOGLE_SIGNED_OUT: &str = "browser's Google session is signed out";
 
 /// Playwright's message when its headless browser was never downloaded.

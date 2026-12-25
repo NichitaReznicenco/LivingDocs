@@ -115,6 +115,12 @@ pub fn tray_podcast_state(
     }
 }
 
+/// The window brought back to the person, from the tray too: it has something to ask.
+#[tauri::command]
+pub fn show_window(app: AppHandle) {
+    bring_back(&app);
+}
+
 fn tell(icon: &Shown, podcast: &TrayPodcast) -> Result<(), CommandError> {
     icon.tray
         .set_tooltip(Some(fit_tooltip(&podcast.tooltip)))
@@ -169,7 +175,16 @@ fn on_menu(app: &AppHandle, id: &str) {
             let _ = app.emit_to(MAIN_WINDOW, EVENT, payload);
         }
         None if action == TrayAction::Open => bring_back(app),
-        None => app.exit(0),
+        None => quit(app),
+    }
+}
+
+/// Closes the window as its own cross does, so it may ask about edits not saved first; the app ends
+/// with its only window.
+fn quit(app: &AppHandle) {
+    let asked = main_window(app).is_ok_and(|window| window.close().is_ok());
+    if !asked {
+        app.exit(0);
     }
 }
 

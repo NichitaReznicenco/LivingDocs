@@ -743,7 +743,7 @@ fn not_generated_for_the_rate_limit_says_so_and_not_an_unavailable_notebook() {
 
     assert_eq!(
         generation_failure(MediaKind::Podcast, &media),
-        "Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов"
+        "лимит Gemini Notebook исчерпан. Попробуйте снова через несколько часов"
     );
 }
 

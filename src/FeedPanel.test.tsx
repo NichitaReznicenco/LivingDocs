@@ -1121,14 +1121,14 @@ describe("FeedPanel", () => {
 
     it("explains a hit limit as an alert", async () => {
       mockFeed(() => [], {
-        podcast: () => Promise.reject({ kind: "provider", message: "Gemini Notebook исчерпал лимит генерации" } satisfies CommandError),
+        podcast: () => Promise.reject({ kind: "provider", message: "лимит Gemini Notebook исчерпан" } satisfies CommandError),
       });
       const user = userEvent.setup();
       renderPanel();
 
       await user.click(await screen.findByRole("button", { name: "Подкаст" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("исчерпал лимит генерации");
+      expect(await screen.findByRole("alert")).toHaveTextContent("лимит Gemini Notebook исчерпан");
       expect(screen.getByRole("button", { name: "Подкаст" })).toBeEnabled();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
@@ -1433,6 +1433,29 @@ describe("FeedPanel", () => {
       expect(draft).toHaveAccessibleDescription(expect.stringContaining(DRAFT_EMPTY));
       expect(draft.getAttribute("title")).toContain(DRAFT_EMPTY);
       expect(within(row()).getByRole("button", { name: "Сверка" }).getAttribute("title")).toContain("3 вопроса блокноту");
+    });
+
+    it("tells why the summary and the analysis wait while the knowledge is synced, and nothing once it is", async () => {
+      mockFeed(() => []);
+      const { rerender } = renderPanel({ syncing: true });
+      await screen.findByText(/Здесь появится всё/);
+      const tile = (name: string) => within(row()).getByRole("button", { name });
+
+      for (const [name, why] of [
+        ["Сводка", "Сводка недоступна, пока обновляются знания о проекте."],
+        ["Сверка", "Анализ недоступен, пока обновляются знания о проекте."],
+      ]) {
+        expect(tile(name)).toBeDisabled();
+        expect(tile(name)).toHaveAccessibleDescription(expect.stringContaining(why));
+        expect(tile(name).getAttribute("title")).toContain(why);
+      }
+
+      rerender(<FeedPanel root={ROOT} provider="fake" syncing={false} />);
+
+      for (const name of ["Сводка", "Сверка"]) {
+        expect(tile(name)).toBeEnabled();
+        expect(tile(name).getAttribute("title")).not.toContain("обновляются знания");
+      }
     });
 
     it("starts an action through its run", async () => {
