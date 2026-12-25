@@ -70,10 +70,10 @@ pub enum ProviderError {
     Network(String),
     #[error(
         "программа notebooklm не найдена ({program}). Установите её командой \
-         `pip install \"notebooklm-py[browser]==0.8.6\"` или укажите путь к notebooklm.exe в настройках"
+         `pip install \"notebooklm-py[browser]==0.8.7\"` или укажите путь к notebooklm.exe в настройках"
     )]
     NotInstalled { program: String },
-    #[error("Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов")]
+    #[error("лимит Gemini Notebook исчерпан. Попробуйте снова через несколько часов")]
     RateLimited,
     #[error("провайдер не умеет генерировать медиа")]
     MediaUnsupported,

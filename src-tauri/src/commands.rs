@@ -3885,7 +3885,7 @@ mod tests {
         let error = state.sync(&root).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Provider);
         assert!(
-            error.message.contains("notebooklm-py[browser]==0.8.6"),
+            error.message.contains("notebooklm-py[browser]==0.8.7"),
             "{}",
             error.message
         );
@@ -4680,7 +4680,7 @@ mod tests {
 
         assert_eq!(error.kind, ErrorKind::Provider, "{}", error.message);
         assert!(
-            error.message.contains("notebooklm-py[browser]==0.8.6"),
+            error.message.contains("notebooklm-py[browser]==0.8.7"),
             "{}",
             error.message
         );
@@ -7424,7 +7424,7 @@ mod tests {
             status["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("notebooklm-py[browser]==0.8.6"),
+                .contains("notebooklm-py[browser]==0.8.7"),
             "{status}"
         );
     }

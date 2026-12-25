@@ -425,7 +425,7 @@ fn provider_failure_on_the_second_question_fails_the_analysis_with_its_step_and_
     );
     assert_eq!(
         error.to_string(),
-        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: Gemini Notebook исчерпал лимит генерации. Попробуйте снова через несколько часов"
+        "Анализ остановился на шаге «вопрос 2 из 3: документация заказчика ↔ код»: Блокнот недоступен: лимит Gemini Notebook исчерпан. Попробуйте снова через несколько часов"
     );
     assert_eq!(
         provider.asked().len(),

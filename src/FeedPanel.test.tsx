@@ -1121,14 +1121,14 @@ describe("FeedPanel", () => {
 
     it("explains a hit limit as an alert", async () => {
       mockFeed(() => [], {
-        podcast: () => Promise.reject({ kind: "provider", message: "Gemini Notebook исчерпал лимит генерации" } satisfies CommandError),
+        podcast: () => Promise.reject({ kind: "provider", message: "лимит Gemini Notebook исчерпан" } satisfies CommandError),
       });
       const user = userEvent.setup();
       renderPanel();
 
       await user.click(await screen.findByRole("button", { name: "Подкаст" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("исчерпал лимит генерации");
+      expect(await screen.findByRole("alert")).toHaveTextContent("лимит Gemini Notebook исчерпан");
       expect(screen.getByRole("button", { name: "Подкаст" })).toBeEnabled();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });

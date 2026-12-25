@@ -331,7 +331,7 @@ fn missing_cli_explains_how_to_install_it() {
             program: r"Z:\nowhere\notebooklm-missing.exe".into()
         }
     );
-    assert!(error.to_string().contains("notebooklm-py[browser]==0.8.6"));
+    assert!(error.to_string().contains("notebooklm-py[browser]==0.8.7"));
 }
 
 #[test]
@@ -472,6 +472,37 @@ fn a_reference_without_cited_text_keeps_the_answer_and_an_empty_quote() {
     );
 }
 
+/// Since 0.8.7 a used-up chat quota comes with the code of the media limit.
+#[test]
+fn a_question_over_the_quota_is_told_without_a_word_of_generation() {
+    let runner = ScriptedRunner::replying([exit(1, "41-ask-rate-limited")]);
+    let provider = NotebookLmProvider::new(&runner);
+
+    let error = provider
+        .ask(&notebook(), "Что такое манифест?", &[])
+        .unwrap_err();
+
+    assert_eq!(error, ProviderError::RateLimited);
+    assert_eq!(
+        error.to_string(),
+        "лимит Gemini Notebook исчерпан. Попробуйте снова через несколько часов"
+    );
+}
+
+/// Since 0.8.7 the reply counts the markers it left without a source.
+#[test]
+fn an_answer_with_unresolved_citations_is_read_as_it_is() {
+    let runner = ScriptedRunner::replying([ok("42-ask-unresolved-citations")]);
+    let provider = NotebookLmProvider::new(&runner);
+
+    let answer = provider
+        .ask(&notebook(), "Что такое манифест?", &[])
+        .unwrap();
+
+    assert_eq!(answer.text, "Манифест хранит хеши пакетов [cite: 3].");
+    assert!(answer.references.is_empty());
+}
+
 #[test]
 fn ask_limited_to_sources_passes_each_as_an_option() {
     let runner = ScriptedRunner::replying([ok("10-ask-citations")]);
@@ -585,7 +616,10 @@ fn infographic_over_the_generation_limit_says_so_without_waiting() {
 
     let error = result.unwrap_err();
     assert_eq!(error, ProviderError::RateLimited);
-    assert!(error.to_string().contains("лимит генерации"), "{error}");
+    assert!(
+        error.to_string().contains("лимит Gemini Notebook исчерпан"),
+        "{error}"
+    );
     assert_eq!(calls.len(), 1);
 }
 
