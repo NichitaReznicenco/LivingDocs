@@ -84,8 +84,9 @@ impl MismatchKind {
             .find(|kind| start.starts_with(&letters(kind.label())))
     }
 
-    /// `text`, an item of this kind, without the label it starts with and the marks around it, for
-    /// where the label is shown apart; as it is when it starts with anything else.
+    /// `text`, an item of this kind, without the label it starts with and the marks and quotes
+    /// around it, for where the label is shown apart; as it is when it starts with anything else. A
+    /// quote after the label is of the label only when it was opened before it.
     pub(crate) fn without_label(self, text: &str) -> String {
         let label = letters(self.label());
         let last = text
@@ -95,8 +96,15 @@ impl MismatchKind {
         let Some((at, ch)) = last.filter(|_| letters(text).starts_with(&label)) else {
             return text.to_string();
         };
-        let told = text[at + ch.len_utf8()..]
-            .trim_start_matches(|ch: char| ch.is_whitespace() || "*_:.—–-".contains(ch));
+        let quoted = text
+            .chars()
+            .take_while(|ch| !ch.is_alphabetic())
+            .any(|ch| "«“„\"".contains(ch));
+        let mut told = &text[at + ch.len_utf8()..];
+        if quoted {
+            told = told.trim_start_matches(|ch: char| "*_:.»”“\"".contains(ch));
+        }
+        let told = told.trim_start_matches(|ch: char| ch.is_whitespace() || "*_:.—–-".contains(ch));
         let mut rest = told.chars();
         rest.next().map_or_else(String::new, |first| {
             first.to_uppercase().chain(rest).collect()

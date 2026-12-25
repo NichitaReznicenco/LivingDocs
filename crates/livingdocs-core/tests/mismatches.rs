@@ -215,6 +215,45 @@ fn the_first_of_items_with_as_many_lines_words_the_mismatch() {
     assert_eq!(texts(&report), ["Первый."]);
 }
 
+/// As the notebook words the items of real reports: the kind in quotes, bold or not.
+#[test]
+fn the_kind_goes_with_the_quotes_around_it_and_the_quotes_of_the_gist_stay() {
+    for (told, gist) in [
+        (
+            "«Слои говорят разное» — в решении одно, в коде другое.",
+            "В решении одно, в коде другое.",
+        ),
+        (
+            "**«Слои говорят разное»** — в решении одно.",
+            "В решении одно.",
+        ),
+        (
+            "**«Слои говорят разное»:** в решении одно.",
+            "В решении одно.",
+        ),
+        (
+            "\"Слои говорят разное\": \"Оплата\" забыта.",
+            "\"Оплата\" забыта.",
+        ),
+        (
+            "«Слои говорят разное» — «Оплата» картой забыта.",
+            "«Оплата» картой забыта.",
+        ),
+        (
+            "Слои говорят разное: «Оплата» картой забыта.",
+            "«Оплата» картой забыта.",
+        ),
+        (
+            "Слои говорят разное: \"Оплата\" забыта.",
+            "\"Оплата\" забыта.",
+        ),
+    ] {
+        let report = client_and_code(vec![item(1, Some("contradiction"), told, vec![])]);
+
+        assert_eq!(texts(&report), [gist], "{told}");
+    }
+}
+
 #[test]
 fn different_kinds_on_one_line_and_unknown_kinds_stay_apart() {
     let shared = || vec![place("client", "a.md", 1, "один")];
