@@ -1435,6 +1435,29 @@ describe("FeedPanel", () => {
       expect(within(row()).getByRole("button", { name: "Сверка" }).getAttribute("title")).toContain("3 вопроса блокноту");
     });
 
+    it("tells why the summary and the analysis wait while the knowledge is synced, and nothing once it is", async () => {
+      mockFeed(() => []);
+      const { rerender } = renderPanel({ syncing: true });
+      await screen.findByText(/Здесь появится всё/);
+      const tile = (name: string) => within(row()).getByRole("button", { name });
+
+      for (const [name, why] of [
+        ["Сводка", "Сводка недоступна, пока обновляются знания о проекте."],
+        ["Сверка", "Анализ недоступен, пока обновляются знания о проекте."],
+      ]) {
+        expect(tile(name)).toBeDisabled();
+        expect(tile(name)).toHaveAccessibleDescription(expect.stringContaining(why));
+        expect(tile(name).getAttribute("title")).toContain(why);
+      }
+
+      rerender(<FeedPanel root={ROOT} provider="fake" syncing={false} />);
+
+      for (const name of ["Сводка", "Сверка"]) {
+        expect(tile(name)).toBeEnabled();
+        expect(tile(name).getAttribute("title")).not.toContain("обновляются знания");
+      }
+    });
+
     it("starts an action through its run", async () => {
       mockFeed(() => []);
       const run = vi.fn();
