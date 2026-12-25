@@ -974,6 +974,11 @@ export function closeApp(): Promise<void> {
   return getCurrentWindow().destroy();
 }
 
+/** Loads the window's page anew, dropping everything it holds. */
+export function reloadWindow(): void {
+  window.location.reload();
+}
+
 /** Brings the window back to the person, from the tray too. */
 export function showWindow(): Promise<void> {
   return invoke<void>("show_window");
