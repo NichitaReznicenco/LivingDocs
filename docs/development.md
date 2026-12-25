@@ -32,6 +32,7 @@ CI (`.github/workflows/ci.yml`) гоняет то же самое только �
 | Окно | `src/*.test.tsx` | `mockIPC` и `mockConvertFileSrc` из `@tauri-apps/api/mocks`, запросы по ролям и подписям |
 
 Фикстуры CLI в основном записаны с живого `notebooklm-py` 0.8.6. `22-generate-audio-started`, `23-download-audio` и `24-artifact-wait-timeout` выведены из исходников библиотеки (`_run_generate`, `download_single`, `artifact wait`); первые две совпали с живым подкастом 2026-11-10, ответ таймаута вживую не встречался. `25`–`27` (видео) записаны с живой пробы 2026-11-10; ссылка на видео в `26` обезличена.
+При переходе на 0.8.7 фразы и коды ошибок сверены по исходникам, а `41-ask-rate-limited` и `42-ask-unresolved-citations` составлены по ним (`error_handler.py`, `_app/views.py`): живьём они не встречались.
 
 ### Заготовленные медиа фейкового провайдера
 

@@ -16,10 +16,10 @@ use crate::provider::{
 /// `source wait` budget; the prototype saw sources ready within 7–9 s.
 const SOURCE_READY_TIMEOUT_SECS: u32 = 300;
 
-/// notebooklm-py 0.8.6 reports a missing notebook as `NOTEBOOKLM_ERROR` with this phrase.
+/// notebooklm-py 0.8.7 reports a missing notebook as `NOTEBOOKLM_ERROR` with this phrase.
 const SERVER_NOT_FOUND: &str = "rejected this request (not found)";
 
-/// notebooklm-py 0.8.6 reports a notebook of another Google account (`rpc_code=7`) this way.
+/// notebooklm-py 0.8.7 reports a notebook of another Google account (`rpc_code=7`) this way.
 const SERVER_PERMISSION_DENIED: &str = "rejected this request (permission denied)";
 
 const EXCERPT_CHARS: usize = 300;
