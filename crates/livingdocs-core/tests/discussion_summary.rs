@@ -684,6 +684,73 @@ fn a_summary_is_the_projects_file_and_no_chat_hears_of_it() {
     assert_eq!(project.remarks(), vec![]);
 }
 
+/// The file of a summary the notebook answered with `answer`, from its first section on.
+fn saved_summary(answer: &'static str) -> String {
+    let provider = Scripted::new(vec![(answer, vec![])]);
+    let project = synced_project(&provider);
+    project.summarize(&provider).unwrap();
+    let file = fs::read_to_string(project.root.join(SUMMARY_FILE)).unwrap();
+    let (_, sections) = file.split_once("+02:00\n\n").unwrap();
+    sections.to_string()
+}
+
+/// The end of a live summary of 2026-12-25, its question a space in from the edge.
+#[test]
+fn the_notebooks_closing_question_is_left_out_of_the_summarys_file() {
+    let saved = saved_summary(
+        "## Что сделано\n\nСводка.\n\n## Что дальше\n\n\
+         1. **Запустите заново операцию «Сверка».** Прошлый замер устарел.\n\
+         2. **Проведите тестирование перед сборкой.** Нужна проверка установщика.\n\n \
+         🔄 Хотите детально разобрать один из шагов дальнейших действий или перепроверить \
+         конкретный модуль перед сборкой?",
+    );
+
+    assert_eq!(
+        saved,
+        "## Что сделано\n\nСводка.\n\n## Что дальше\n\n\
+         1. **Запустите заново операцию «Сверка».** Прошлый замер устарел.\n\
+         2. **Проведите тестирование перед сборкой.** Нужна проверка установщика.\n"
+    );
+}
+
+#[test]
+fn everything_after_the_last_step_is_left_out_up_to_the_next_section() {
+    assert_eq!(
+        saved_summary(
+            "## Что дальше\r\n\r\n1) Сверка.\r\n\r\n---\r\n\r\nХотите продолжить?\r\n\r\n\
+             Выберите шаг.\r\n\r\n## Что просили\r\n\r\nОтчёт.\r\n\r\nИ сводку."
+        ),
+        "## Что дальше\r\n\r\n1) Сверка.\r\n\r\n## Что просили\r\n\r\nОтчёт.\r\n\r\nИ сводку.\n"
+    );
+}
+
+#[test]
+fn what_belongs_to_the_steps_stays_in_the_summarys_file() {
+    for kept in [
+        "## Что дальше\n\n1. Сверка.\n2. Решения:\n   1. медиа;\n   2. хук.\n\n   Потом ADR.\n",
+        "## Что дальше\n\n1. Решения:\n\n  - медиа;\n  - хук.\n",
+        "## Что дальше\n\n1. Решения:\n\n- медиа;\n- хук.\n",
+        "## Что дальше\n\n1. Сверка.\nПрошлая устарела.\n",
+        "## Что дальше\n\n1. Сверка.\n\nПосле неё:\n\n2. Решения.\n",
+        "## Что дальше\n\nСначала сверка.\n\nПотом решения?\n",
+        "## Что дальше\n\n- Сверка.\n\nПотом решения?\n",
+        "## Что просили\n\n1. Отчёт.\n\nНужен ли он?\n",
+    ] {
+        assert_eq!(saved_summary(kept), kept);
+    }
+}
+
+#[test]
+fn the_summary_asks_to_end_with_the_last_step() {
+    let provider = Scripted::new(vec![summary_reply()]);
+    let project = synced_project(&provider);
+
+    assert_contains(
+        &project.summary_question(&provider),
+        "Закончи последним шагом: без вопросов и предложений после списка.",
+    );
+}
+
 const REPORT_MD: &str = "docs/mismatches/2026-11-08-0346.md";
 /// The report's Markdown file as people read it, the first mismatch's text broken over lines 9
 /// and 10.

@@ -636,10 +636,10 @@ fn split_items(text: &str) -> Vec<(u32, String)> {
 }
 
 /// Indent from which a line sits inside the item above it rather than beside it.
-const NESTED_INDENT: usize = 2;
+pub(crate) const NESTED_INDENT: usize = 2;
 
 /// Starts of an unindented bullet or quote, which Markdown keeps in the item above.
-const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
+pub(crate) const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
 
 /// The item being cut: where its number stands and whether a blank line came last.
 struct OpenItem {
