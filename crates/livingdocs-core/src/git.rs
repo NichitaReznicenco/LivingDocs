@@ -16,23 +16,59 @@ pub const OUTSIDE_GIT: &str = "вне git";
 pub const NO_COMMITS: &str = "нет коммитов";
 pub const UNCOMMITTED_SUFFIX: &str = " + незакоммиченные правки";
 
-/// Short HEAD sha, marked when any of `files` (relative to `root`) cannot be confirmed
-/// identical to its HEAD version.
-pub fn commit_label(root: &Path, files: &[String]) -> String {
-    let Some(sha) = run_git(root, &["rev-parse", "--short", "HEAD"]) else {
-        return match run_git(root, &["rev-parse", "--git-dir"]) {
-            Some(_) => NO_COMMITS.into(),
-            None => OUTSIDE_GIT.into(),
+/// The commit labels of the packages of one project. HEAD and its files are read once: starting
+/// `git` is slow on Windows, and a project has hundreds of files.
+pub struct CommitLabels<'a> {
+    root: &'a Path,
+    head: Head,
+}
+
+enum Head {
+    OutsideGit,
+    NoCommits,
+    Commit {
+        short_sha: String,
+        blobs: BTreeMap<String, Blob>,
+    },
+}
+
+impl<'a> CommitLabels<'a> {
+    pub fn read(root: &'a Path) -> Self {
+        let head = match run_git(root, &["rev-parse", "--short", "HEAD"]) {
+            Some(short_sha) => Head::Commit {
+                short_sha,
+                blobs: head_blobs(root),
+            },
+            None => match run_git(root, &["rev-parse", "--git-dir"]) {
+                Some(_) => Head::NoCommits,
+                None => Head::OutsideGit,
+            },
         };
-    };
-    if files.iter().all(|file| matches_head(root, file)) {
-        sha
-    } else {
-        format!("{sha}{UNCOMMITTED_SUFFIX}")
+        Self { root, head }
+    }
+
+    /// Short HEAD sha, marked when any of `files` (relative to the root) cannot be confirmed
+    /// identical to its HEAD version.
+    pub fn of(&self, files: &[String]) -> String {
+        let (short_sha, blobs) = match &self.head {
+            Head::OutsideGit => return OUTSIDE_GIT.into(),
+            Head::NoCommits => return NO_COMMITS.into(),
+            Head::Commit { short_sha, blobs } => (short_sha, blobs),
+        };
+        let is_committed = |file: &String| {
+            blobs.get(file).is_some_and(|blob| {
+                same_blob(self.root, &self.root.join(file), blob) || matches_head(self.root, file)
+            })
+        };
+        if files.iter().all(is_committed) {
+            short_sha.clone()
+        } else {
+            format!("{short_sha}{UNCOMMITTED_SUFFIX}")
+        }
     }
 }
 
-/// Whether `label`, as `commit_label` gave it, marks files that differ from HEAD.
+/// Whether `label`, as `CommitLabels` gave it, marks files that differ from HEAD.
 pub fn is_uncommitted(label: &str) -> bool {
     label.ends_with(UNCOMMITTED_SUFFIX)
 }
@@ -226,7 +262,8 @@ pub fn toplevel(dir: &Path) -> Option<PathBuf> {
         .map(|path| PathBuf::from(path.replace('/', MAIN_SEPARATOR_STR)))
 }
 
-/// Compares ignoring CRLF/LF differences, so an `autocrlf` checkout is not reported as edited.
+/// Compares ignoring CRLF/LF differences on either side, a file committed with CRLF among them,
+/// which its blob id alone does not tell. Starts `git`, so only for a file that seems changed.
 fn matches_head(root: &Path, file: &str) -> bool {
     let head_object = format!("HEAD:./{file}");
     let Some(committed) = git_output(root, &["cat-file", "blob", &head_object]) else {

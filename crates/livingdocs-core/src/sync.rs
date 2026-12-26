@@ -261,9 +261,10 @@ pub fn prepare_sync(
     let project = project_name(&key, root);
     let manifest = store.load(&key)?;
     let head_commit = git::head_sha(root);
+    let labels = git::CommitLabels::read(root);
     let uncommitted = Cell::new(false);
     let commit_label = |files: &[String]| {
-        let label = git::commit_label(root, files);
+        let label = labels.of(files);
         if git::is_uncommitted(&label) {
             uncommitted.set(true);
         }

@@ -1,9 +1,10 @@
 use std::fs;
+use std::path::Path;
 
 mod common;
 
 use common::{commit_all, git, init_repo, write};
-use livingdocs_core::git::{commit_label, head_sha, toplevel, uncommitted_files};
+use livingdocs_core::git::{CommitLabels, head_sha, toplevel, uncommitted_files};
 
 fn committed_repo() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -14,6 +15,10 @@ fn committed_repo() -> (tempfile::TempDir, String) {
     git(dir.path(), &["commit", "-q", "-m", "init"]);
     let short_sha = git(dir.path(), &["log", "-1", "--format=%h"]);
     (dir, short_sha)
+}
+
+fn commit_label(root: &Path, files: &[String]) -> String {
+    CommitLabels::read(root).of(files)
 }
 
 fn context_files() -> Vec<String> {
@@ -94,6 +99,19 @@ fn repository_config_cannot_run_clean_filter() {
 fn crlf_checkout_of_committed_file_is_clean() {
     let (dir, sha) = committed_repo();
     fs::write(dir.path().join("CONTEXT.md"), "# Глоссарий\r\n").unwrap();
+
+    assert_eq!(commit_label(dir.path(), &context_files()), sha);
+}
+
+#[test]
+fn lf_checkout_of_a_file_committed_with_crlf_is_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    git(dir.path(), &["config", "core.autocrlf", "false"]);
+    fs::write(dir.path().join("CONTEXT.md"), "# Глоссарий\r\n").unwrap();
+    commit_all(dir.path(), "init");
+    let sha = git(dir.path(), &["log", "-1", "--format=%h"]);
+    fs::write(dir.path().join("CONTEXT.md"), "# Глоссарий\n").unwrap();
 
     assert_eq!(commit_label(dir.path(), &context_files()), sha);
 }
