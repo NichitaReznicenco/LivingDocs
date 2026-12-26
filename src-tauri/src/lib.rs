@@ -10,25 +10,26 @@ use std::sync::Arc;
 
 use background::HeadlessExit;
 use cli::Launch;
-use commands::AppState;
+use commands::{AppState, Reach};
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    launch(cli::parse(&command_line()))
+    launch(cli::parse(&command_line()), Reach::Changes)
 }
 
 /// Entry of the console binary `livingdocs-cli`: shells wait for it, so `sync` prints its
-/// outcome and exit code where it was typed; it never opens the window.
+/// outcome and exit code where it was typed; it never opens the window. Typed by a person, its
+/// `sync` looks at the notebook even with nothing changed.
 pub fn run_without_window() {
-    launch(cli::parse_without_window(&command_line()))
+    launch(cli::parse_without_window(&command_line()), Reach::Notebook)
 }
 
 fn command_line() -> Vec<std::ffi::OsString> {
     std::env::args_os().skip(1).collect()
 }
 
-fn launch(launch: Launch) {
+fn launch(launch: Launch, reach: Reach) {
     let context = || tauri::generate_context!();
     match launch {
         Launch::Window => {
@@ -39,7 +40,7 @@ fn launch(launch: Launch) {
         Launch::Sync { root } => {
             let identifier = context().config().identifier.clone();
             read_pdfs_in_child(app_data_dir(&identifier).as_deref());
-            let exit = sync_without_window(&root, &identifier);
+            let exit = sync_without_window(&root, &identifier, reach);
             std::process::exit(exit.code())
         }
         Launch::PdfPages => {
@@ -167,12 +168,12 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
         .expect("error while running tauri application");
 }
 
-fn sync_without_window(root: &Path, identifier: &str) -> HeadlessExit {
+fn sync_without_window(root: &Path, identifier: &str, reach: Reach) -> HeadlessExit {
     let Some(data_dir) = app_data_dir(identifier) else {
         eprintln!("Папка данных приложения не найдена");
         return HeadlessExit::NotSynced;
     };
-    let run = AppState::new(&data_dir).sync_in_background(root);
+    let run = AppState::new(&data_dir).sync_in_background(root, reach);
     if run.exit == HeadlessExit::Synced {
         println!("{}", run.report);
     } else {

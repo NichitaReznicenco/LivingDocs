@@ -333,7 +333,7 @@ function ChatMismatch({ decided, actions }: { decided: Decided; actions: Mismatc
 /** What the field asks for: about what was taken last, or any question of the project. */
 function questionHint(attached: Attachment[]): string {
   const last = attached[attached.length - 1];
-  if (last === undefined) return "Почему ядро на Rust?";
+  if (last === undefined) return "Вопрос о проекте";
   return last.kind === "step" ? "Что спросить об этом шаге?" : "Что спросить об этом несоответствии?";
 }
 

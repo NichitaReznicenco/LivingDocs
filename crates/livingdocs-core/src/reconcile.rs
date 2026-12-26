@@ -38,6 +38,9 @@ impl<'a> Reconciler<'a> {
         store: &'a FileManifestStore,
     ) -> Result<Self, SyncError> {
         let mut manifest = store.load(target.key)?;
+        if manifest.notebook.is_some() {
+            store.begin(target.key)?;
+        }
         let mut account = None;
         let live = match &manifest.notebook {
             None => Vec::new(),
@@ -127,20 +130,22 @@ impl<'a> Reconciler<'a> {
     /// `None` keeps the previous last sync: a failed package means the notebook does not match
     /// HEAD yet, so it must keep looking stale.
     pub(crate) fn finish(mut self, last_sync: Option<LastSync>) -> Result<(), SyncError> {
-        if last_sync.is_some() {
+        let succeeded = last_sync.is_some();
+        if succeeded {
             self.manifest.last_sync = last_sync;
         }
-        self.save()
+        self.save()?;
+        if succeeded {
+            self.store.finish(self.key)?;
+        }
+        Ok(())
     }
 
     /// Adds the new source before deleting the old one, so the notebook never lacks the package.
-    /// An entry without a build stamp is uploaded again, so its citations can name a commit.
     fn upload(&mut self, package: &Package) -> Result<PackageStatus, SyncError> {
         let previous = self.live_entry(&package.name);
         if let Some(entry) = &previous
-            && entry.content_hash == package.content_hash
-            && entry.commit.is_some()
-            && entry.built_at.is_some()
+            && entry.holds(package)
         {
             return Ok(PackageStatus::Unchanged {
                 source_id: entry.source_id.clone(),

@@ -2568,7 +2568,7 @@ describe("ChatPanel mismatches and decisions", () => {
     expect(questionBox()).toHaveAttribute("placeholder", "Что спросить об этом несоответствии?");
     await user.click(within(taken()!).getByRole("button", { name: "Убрать: Заказчик просил 10%, код даёт 15%." }));
     expect(taken()).not.toBeInTheDocument();
-    expect(questionBox()).toHaveAttribute("placeholder", "Почему ядро на Rust?");
+    expect(questionBox()).toHaveAttribute("placeholder", "Вопрос о проекте");
     expect(calls.some(({ cmd }) => cmd === "ask_in_discussion")).toBe(false);
   });
 

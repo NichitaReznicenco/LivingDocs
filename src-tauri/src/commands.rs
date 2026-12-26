@@ -47,7 +47,8 @@ use livingdocs_core::recovering::{LoginGate, Recovering, Restorer};
 use livingdocs_core::report_comparison::{self, ReportComparison};
 use livingdocs_core::secrets;
 use livingdocs_core::sync::{
-    self as core_sync, Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary,
+    self as core_sync, Freshness, PackageStatus, PackageSummary, PreparedSync, SyncError,
+    SyncSummary,
 };
 use livingdocs_core::test_project;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,10 @@ const DISCUSSION_DIR: &str = "discussions";
 const MEDIA_DIR: &str = "media";
 const BACKGROUND_DIR: &str = "background";
 const SYNC_LOCK_FILE: &str = "sync.lock";
+/// Held by a sync without the window from its first build to its end; the window never looks at it.
+const BACKGROUND_LOCK_FILE: &str = "background.lock";
+/// How many times a background sync builds the packages anew because another sync came between.
+const REBUILDS: usize = 2;
 const TEST_PROJECT_DIR: &str = "test-project";
 const NOT_IN_TEST_MODE: &str = "Тестовый проект есть только в тестовом режиме";
 const ONLY_TEST_PROJECT: &str = "В тестовом режиме открыт только тестовый проект — для своих проектов выберите обычный режим: профиль внизу слева → «Режим»";
@@ -79,6 +84,58 @@ const SYNC_BUSY: &str = "Синхронизация или анализ уже �
 enum LockWait {
     Wait,
     Refuse,
+}
+
+/// How far a sync without the window goes when no file has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The `Stop` hook, after every answer: ends without a word to the notebook.
+    Changes,
+    /// A person's own command: looks at the notebook all the same, and mends it if need be.
+    Notebook,
+}
+
+/// What came of packages built before the sync lock was taken.
+enum Sent {
+    Nothing(SyncSummary),
+    Outdated,
+    Packages(SyncSummary),
+}
+
+/// Locks the file at `path`, creating it; the OS drops the lock with the file, even if its holder
+/// dies.
+fn lock_file(path: &Path, wait: LockWait) -> Result<fs::File, CommandError> {
+    let unavailable = |error: std::io::Error| {
+        CommandError::internal(format!("блокировка синхронизации недоступна: {error}"))
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(unavailable)?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(unavailable)?;
+    match wait {
+        LockWait::Wait => file.lock().map_err(unavailable)?,
+        LockWait::Refuse => {
+            let deadline = Instant::now() + REFUSE_GRACE;
+            loop {
+                match file.try_lock() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                        std::thread::sleep(REFUSE_RETRY);
+                    }
+                    Err(fs::TryLockError::WouldBlock) => {
+                        return Err(CommandError::busy(SYNC_BUSY));
+                    }
+                    Err(fs::TryLockError::Error(error)) => return Err(unavailable(error)),
+                }
+            }
+        }
+    }
+    Ok(file)
 }
 const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
 const SETTINGS_FILE: &str = "settings.json";
@@ -120,6 +177,7 @@ pub struct AppState {
     /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
     /// on a project's manifest. A file lock, since the hook runs in a process of its own.
     sync_lock_path: PathBuf,
+    background_lock_path: PathBuf,
     /// The project's media folder and the kind a generation is making, if one runs. One at a
     /// time, whatever the kind, since each spends the provider's media quota for minutes; it
     /// outlives a window reload, so the window asks here.
@@ -491,6 +549,7 @@ impl AppState {
             settings_store,
             settings: Mutex::new(settings),
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
+            background_lock_path: data_dir.join(BACKGROUND_LOCK_FILE),
             generating: Mutex::new(None),
             analyses: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
@@ -1258,40 +1317,9 @@ impl AppState {
         })
     }
 
-    /// One sync at a time across processes; the OS drops the lock with the file, even if its
-    /// holder dies.
+    /// One sync at a time across processes.
     fn lock_sync(&self, wait: LockWait) -> Result<fs::File, CommandError> {
-        let unavailable = |error: std::io::Error| {
-            CommandError::internal(format!("блокировка синхронизации недоступна: {error}"))
-        };
-        if let Some(dir) = self.sync_lock_path.parent() {
-            fs::create_dir_all(dir).map_err(unavailable)?;
-        }
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&self.sync_lock_path)
-            .map_err(unavailable)?;
-        match wait {
-            LockWait::Wait => file.lock().map_err(unavailable)?,
-            LockWait::Refuse => {
-                let deadline = Instant::now() + REFUSE_GRACE;
-                loop {
-                    match file.try_lock() {
-                        Ok(()) => break,
-                        Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                            std::thread::sleep(REFUSE_RETRY);
-                        }
-                        Err(fs::TryLockError::WouldBlock) => {
-                            return Err(CommandError::busy(SYNC_BUSY));
-                        }
-                        Err(fs::TryLockError::Error(error)) => return Err(unavailable(error)),
-                    }
-                }
-            }
-        }
-        Ok(file)
+        lock_file(&self.sync_lock_path, wait)
     }
 
     /// Takes the lock for an instant, to tell whether anyone holds it; never refuses anyone for
@@ -1308,19 +1336,90 @@ impl AppState {
         matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
     }
 
-    /// A sync for the `Stop` hook: waits its turn, never uses the fake provider (its notebook
-    /// lives only in the window's memory), and keeps the lock until its record is written, so
-    /// records land in the order the syncs ran.
-    pub fn sync_in_background(&self, root: &Path) -> BackgroundRun {
+    /// A sync without the window, for the `Stop` hook or a person in a console: never uses the fake
+    /// provider (its notebook lives only in the window's memory). The packages are built before
+    /// the sync lock is taken, since the window holds its buttons while it is. What another sync
+    /// left behind meanwhile makes them be built anew, again without the lock; after `REBUILDS`
+    /// of that the last sync keeps the lock throughout. One such sync at a time builds, so
+    /// answers in quick succession do not build the project side by side.
+    pub fn sync_in_background(&self, root: &Path, reach: Reach) -> BackgroundRun {
+        let _turn = lock_file(&self.background_lock_path, LockWait::Wait);
+        for _ in 0..=REBUILDS {
+            if let Some(run) = self.sync_what_was_built(root, reach) {
+                return run;
+            }
+        }
         let lock = self.lock_sync(LockWait::Wait);
-        let result = match (&lock, self.settings().provider()) {
-            (Err(error), _) => Err(error.clone()),
-            (Ok(_), ProviderChoice::Fake) => Err(CommandError::provider(FAKE_IN_BACKGROUND)),
-            (Ok(_), ProviderChoice::NotebookLm) => self.sync_holding_lock(root, Recovery::Off),
+        let result = lock.as_ref().map_err(CommandError::clone).and_then(|_| {
+            self.require_background(root)?;
+            self.sync_holding_lock(root, Recovery::Off)
+        });
+        self.finish_background(root, result)
+    }
+
+    /// `None` when what was built no longer answers to the project or the notebook. The lock is
+    /// kept until the record is written, so records land in the order the syncs ran; with nothing
+    /// to send the last record stays.
+    fn sync_what_was_built(&self, root: &Path, reach: Reach) -> Option<BackgroundRun> {
+        let prepared = self.prepare_background(root);
+        let (lock, waited) = match self.lock_sync(LockWait::Refuse) {
+            Err(error) if error.kind == ErrorKind::Busy => (self.lock_sync(LockWait::Wait), true),
+            lock => (lock, false),
         };
-        let run = self.finish_background(root, result);
-        drop(lock);
-        run
+        let prepared = match (&lock, prepared) {
+            (Err(error), _) => return Some(self.finish_background(root, Err(error.clone()))),
+            (Ok(_), Err(_)) if waited => return None,
+            (Ok(_), Err(error)) => return Some(self.finish_background(root, Err(error))),
+            (Ok(_), Ok(prepared)) => prepared,
+        };
+        let sent = self.require_background(root).and_then(|_| {
+            self.with_provider(Recovery::Off, |provider, manifests, _| {
+                if reach == Reach::Changes
+                    && !self.last_background_sync_failed(root)
+                    && let Some(summary) = prepared.nothing_to_send(manifests)?
+                {
+                    return Ok(Sent::Nothing(summary));
+                }
+                if waited || !prepared.is_current(manifests)? {
+                    return Ok(Sent::Outdated);
+                }
+                Ok(Sent::Packages(prepared.send(provider, manifests)?))
+            })
+        });
+        match sent {
+            Ok(Sent::Outdated) => None,
+            Ok(Sent::Nothing(summary)) => {
+                let (exit, report) = background_outcome(root, &summary);
+                Some(BackgroundRun { exit, report })
+            }
+            Ok(Sent::Packages(summary)) => Some(self.finish_background(root, Ok(summary))),
+            Err(error) => Some(self.finish_background(root, Err(error))),
+        }
+    }
+
+    fn prepare_background(&self, root: &Path) -> Result<PreparedSync, CommandError> {
+        let provider = self.require_background(root)?;
+        let built_at = chrono::Local::now().fixed_offset();
+        core_sync::prepare_sync(root, &self.manifests_for(provider), built_at)
+            .map_err(CommandError::from)
+    }
+
+    /// Whether the project may go to the notebook now. The settings are read from the disk again:
+    /// the window may switch the mode while this process builds the packages.
+    fn require_background(&self, root: &Path) -> Result<ProviderChoice, CommandError> {
+        *self.lock_settings() = self.settings_store.load();
+        let provider = self.settings().provider();
+        if provider == ProviderChoice::Fake {
+            return Err(CommandError::provider(FAKE_IN_BACKGROUND));
+        }
+        self.require_folder_of_mode(root)?;
+        self.require_consent(root, provider)?;
+        Ok(provider)
+    }
+
+    fn last_background_sync_failed(&self, root: &Path) -> bool {
+        self.last_background_sync(root)
+            .is_some_and(|record| matches!(record.outcome, BackgroundOutcome::Failed { .. }))
     }
 
     /// Without a canonical root (the folder is gone) there is nowhere to file a record.
@@ -1330,14 +1429,7 @@ impl AppState {
         result: Result<SyncSummary, CommandError>,
     ) -> BackgroundRun {
         let (exit, mut report) = match &result {
-            Ok(summary) => {
-                let (exit, mut report) = background_report(summary);
-                if let Some(line) = unmarked_line(root) {
-                    report.push('\n');
-                    report.push_str(&line);
-                }
-                (exit, report)
-            }
+            Ok(summary) => background_outcome(root, summary),
             Err(error) => (
                 HeadlessExit::NotSynced,
                 error.shareable_message().to_string(),
@@ -2253,6 +2345,16 @@ fn background_report(summary: &SyncSummary) -> (HeadlessExit, String) {
         .chain(summary.packages.iter().flat_map(attention_lines))
         .collect();
     (exit, lines.join("\n"))
+}
+
+/// The report of a sync of `root`, with the files it left waiting for a layer.
+fn background_outcome(root: &Path, summary: &SyncSummary) -> (HeadlessExit, String) {
+    let (exit, mut report) = background_report(summary);
+    if let Some(line) = unmarked_line(root) {
+        report.push('\n');
+        report.push_str(&line);
+    }
+    (exit, report)
 }
 
 /// How many files the report names before it only counts the rest.
@@ -3448,7 +3550,7 @@ mod tests {
     use livingdocs_core::layer_marking::LayerRule;
 
     use super::*;
-    use crate::settings::{Mode, ProviderChoice};
+    use crate::settings::{Mode, ProviderChoice, SettingsStore};
 
     fn project_with_glossary() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -5531,7 +5633,7 @@ mod tests {
         let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let run = state.sync_in_background(&root);
+        let run = state.sync_in_background(&root, Reach::Changes);
 
         assert_eq!(run.exit.code(), 1);
         assert_eq!(run.report, NO_CONSENT_SHOWN);
@@ -5924,7 +6026,7 @@ mod tests {
         state.set_settings(real_provider_without_cli()).unwrap();
         state.set_consent(&root, true).unwrap();
 
-        let run = state.sync_in_background(&root);
+        let run = state.sync_in_background(&root, Reach::Changes);
 
         assert_eq!(run.exit.code(), 1);
         let record = state
@@ -5943,7 +6045,7 @@ mod tests {
         let (_project, root) = project_with_glossary();
         let state = AppState::new(data.path()).with_any_folder();
 
-        let run = state.sync_in_background(&root);
+        let run = state.sync_in_background(&root, Reach::Changes);
 
         let refusal = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
         assert_eq!(run.exit.code(), 1);
@@ -5964,7 +6066,7 @@ mod tests {
         let state = AppState::new(data.path()).with_any_folder();
         state.set_settings(real_provider_without_cli()).unwrap();
 
-        let run = state.sync_in_background(&data.path().join("nowhere"));
+        let run = state.sync_in_background(&data.path().join("nowhere"), Reach::Changes);
 
         assert_eq!(run.exit.code(), 1);
         assert!(
@@ -6047,7 +6149,11 @@ mod tests {
         let (finished, done) = mpsc::channel();
         let worker = {
             let state = Arc::clone(&state);
-            thread::spawn(move || finished.send(state.sync_in_background(&root).exit).unwrap())
+            thread::spawn(move || {
+                finished
+                    .send(state.sync_in_background(&root, Reach::Changes).exit)
+                    .unwrap()
+            })
         };
 
         assert!(
@@ -6060,6 +6166,262 @@ mod tests {
             Ok(HeadlessExit::NotSynced)
         );
         worker.join().unwrap();
+    }
+
+    /// The project as the `Stop` hook finds it after a finished sync with the real provider, whose
+    /// CLI is then nowhere: any call of it fails the sync.
+    fn synced_project_without_cli(data: &Path, root: &Path) -> AppState {
+        let state = AppState::new(data).with_any_folder();
+        state.set_settings(real_provider_without_cli()).unwrap();
+        state.set_consent(root, true).unwrap();
+        core_sync::sync_project(
+            root,
+            &FakeProvider::new(),
+            &state.manifests_for(ProviderChoice::NotebookLm),
+            chrono::Local::now().fixed_offset(),
+        )
+        .unwrap();
+        state
+    }
+
+    #[test]
+    fn background_sync_with_nothing_to_send_leaves_the_notebook_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+
+        let run = state.sync_in_background(&root, Reach::Changes);
+
+        assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
+        assert!(
+            run.report
+                .starts_with("Проект LivingDocs: пакетов 7, с ошибкой 0"),
+            "{}",
+            run.report
+        );
+    }
+
+    #[test]
+    fn a_persons_own_sync_looks_at_the_notebook_with_nothing_changed() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+
+        let run = state.sync_in_background(&root, Reach::Notebook);
+
+        assert_eq!(run.exit, HeadlessExit::NotSynced, "{}", run.report);
+        assert!(run.report.contains("notebooklm-py"), "{}", run.report);
+    }
+
+    #[test]
+    fn the_packages_of_a_background_sync_are_built_while_another_process_holds_the_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        let _held = hold_sync_lock(data.path());
+
+        assert!(state.prepare_background(&root).is_ok());
+    }
+
+    #[test]
+    fn background_syncs_build_one_at_a_time() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        let other = lock_file(&state.background_lock_path, LockWait::Wait).unwrap();
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let root = root.clone();
+            thread::spawn(move || {
+                finished
+                    .send(state.sync_in_background(&root, Reach::Changes).exit)
+                    .unwrap()
+            })
+        };
+        assert!(done.recv_timeout(Duration::from_secs(4)).is_err());
+        drop(other);
+
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(20)),
+            Ok(HeadlessExit::Synced)
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn background_sync_after_a_failed_one_of_the_window_asks_the_notebook_again() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        state.sync(&root).unwrap_err();
+
+        let run = state.sync_in_background(&root, Reach::Changes);
+
+        assert_eq!(run.exit, HeadlessExit::NotSynced);
+        assert!(run.report.contains("notebooklm-py"), "{}", run.report);
+    }
+
+    #[test]
+    fn background_sync_after_a_failed_one_asks_the_notebook_again() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        state.finish_background(&root, Err(CommandError::provider("нет связи")));
+
+        let run = state.sync_in_background(&root, Reach::Changes);
+
+        assert_eq!(run.exit, HeadlessExit::NotSynced);
+        assert!(run.report.contains("notebooklm-py"), "{}", run.report);
+    }
+
+    #[test]
+    fn background_sync_with_nothing_to_send_still_needs_the_consent() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        state.set_consent(&root, false).unwrap();
+
+        let run = state.sync_in_background(&root, Reach::Changes);
+
+        assert_eq!(run.exit, HeadlessExit::NotSynced);
+        assert_eq!(run.report, NO_CONSENT_SHOWN);
+    }
+
+    /// A `notebooklm` that takes every source and keeps the text of the last one in `sent.txt`.
+    #[cfg(windows)]
+    fn recording_cli(folder: &Path) -> Settings {
+        let batch = folder.join("notebooklm.bat");
+        fs::write(
+            &batch,
+            "@echo off\r\n\
+             if \"%1 %2\"==\"source list\" echo {\"sources\": []}\r\n\
+             if \"%1 %2\"==\"source wait\" echo {}\r\n\
+             if \"%1\"==\"auth\" echo {}\r\n\
+             if not \"%1 %2\"==\"source add\" exit /b 0\r\n\
+             findstr \"^\" > \"%~dp0sent.txt\"\r\n\
+             echo {\"source\": {\"id\": \"s1\"}}\r\n",
+        )
+        .unwrap();
+        Settings {
+            mode: Mode::Normal,
+            notebooklm_path: Some(batch.display().to_string()),
+            ..Settings::default()
+        }
+    }
+
+    /// Starts a background sync of an edited project while another process holds the sync lock,
+    /// does `meanwhile` once the packages are built, and lets it go on. Tells how the sync ended
+    /// and what it sent.
+    #[cfg(windows)]
+    fn background_sync_that_waited(
+        meanwhile: impl FnOnce(&Path, &Path),
+    ) -> (BackgroundRun, Option<String>) {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        state.set_settings(recording_cli(cli.path())).unwrap();
+        fs::write(
+            root.join("CONTEXT.md"),
+            "# LivingDocs\n\nBuilt before the wait.\n",
+        )
+        .unwrap();
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let root = root.clone();
+            thread::spawn(move || {
+                finished
+                    .send(state.sync_in_background(&root, Reach::Changes))
+                    .unwrap()
+            })
+        };
+        assert!(done.recv_timeout(Duration::from_secs(4)).is_err());
+        meanwhile(data.path(), &root);
+        drop(held);
+        let run = done.recv_timeout(Duration::from_secs(20)).unwrap();
+        worker.join().unwrap();
+        (run, fs::read_to_string(cli.path().join("sent.txt")).ok())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_sync_that_waited_sends_the_project_as_it_is_after_the_wait() {
+        let (run, sent) = background_sync_that_waited(|_, root| {
+            fs::write(
+                root.join("CONTEXT.md"),
+                "# LivingDocs\n\nWritten during the wait.\n",
+            )
+            .unwrap();
+        });
+
+        assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
+        let sent = sent.expect("nothing was sent");
+        assert!(sent.contains("Written during the wait."), "{sent}");
+        assert!(!sent.contains("Built before the wait."), "{sent}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_sync_sends_nothing_when_another_sent_the_same_during_the_wait() {
+        let (run, sent) = background_sync_that_waited(|data, root| {
+            core_sync::sync_project(
+                root,
+                &FakeProvider::new(),
+                &FileManifestStore::new(
+                    data.join(MANIFEST_DIR)
+                        .join(ProviderChoice::NotebookLm.key()),
+                ),
+                chrono::Local::now().fixed_offset(),
+            )
+            .unwrap();
+        });
+
+        assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
+        assert_eq!(sent, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_sync_sends_nothing_once_the_mode_was_switched_during_the_wait() {
+        let (run, sent) = background_sync_that_waited(|data, _| {
+            SettingsStore::new(data.join(SETTINGS_FILE))
+                .save(&Settings::default())
+                .unwrap();
+        });
+
+        assert_eq!(run.exit, HeadlessExit::NotSynced);
+        assert_eq!(run.report, FAKE_IN_BACKGROUND);
+        assert_eq!(sent, None);
+    }
+
+    #[test]
+    fn background_sync_refused_before_the_wait_takes_the_consent_given_during_it() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        state.set_consent(&root, false).unwrap();
+        let state = Arc::new(state);
+        let held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let (state, root) = (Arc::clone(&state), root.clone());
+            thread::spawn(move || {
+                finished
+                    .send(state.sync_in_background(&root, Reach::Changes))
+                    .unwrap()
+            })
+        };
+        assert!(done.recv_timeout(Duration::from_secs(4)).is_err());
+        state.set_consent(&root, true).unwrap();
+        drop(held);
+        let run = done.recv_timeout(Duration::from_secs(20)).unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
     }
 
     #[test]
@@ -7001,7 +7363,7 @@ mod tests {
         state.set_edit_model_consent(&root, true).unwrap();
         state.open_project(&root).unwrap();
 
-        state.sync_in_background(&root);
+        state.sync_in_background(&root, Reach::Changes);
 
         assert_eq!(status_json(&state, &root)["layers"], json!(null));
         assert_eq!(kept_layers(&root), json!(null));
@@ -7740,7 +8102,7 @@ mod tests {
         state.set_settings(expiring_cli(cli.path(), true)).unwrap();
         state.set_consent(&root, true).unwrap();
 
-        let run = state.sync_in_background(&root);
+        let run = state.sync_in_background(&root, Reach::Changes);
 
         let calls = cli_calls(cli.path());
         assert_eq!(run.exit.code(), 1);

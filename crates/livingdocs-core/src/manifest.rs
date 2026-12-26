@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::package::Package;
 use crate::provider::{NotebookId, SourceId};
 use crate::store_file::{project_key_name, write_json_atomically};
 
@@ -40,6 +41,16 @@ pub struct PackageEntry {
     /// written before they were recorded.
     pub commit: Option<String>,
     pub built_at: Option<String>,
+}
+
+impl PackageEntry {
+    /// Whether the source holds this very package. An entry without a build stamp does not count:
+    /// the package is uploaded again, so its citations can name a commit.
+    pub(crate) fn holds(&self, package: &Package) -> bool {
+        self.content_hash == package.content_hash
+            && self.commit.is_some()
+            && self.built_at.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +99,31 @@ impl FileManifestStore {
     pub fn save(&self, project_key: &Path, manifest: &Manifest) -> Result<(), ManifestError> {
         let path = self.path_for(project_key);
         write_json_atomically(&path, manifest).map_err(|error| io_error(path, &error))
+    }
+
+    /// Whether a sync with the project's notebook began and has not succeeded: it failed, left out
+    /// a package that could not be built, or was cut short. The next one has to look at the
+    /// notebook even with nothing changed.
+    pub(crate) fn is_unfinished(&self, project_key: &Path) -> bool {
+        self.unfinished_mark(project_key).exists()
+    }
+
+    /// The mark is a file of its own: a sync the notebook refuses leaves the manifest untouched.
+    pub(crate) fn begin(&self, project_key: &Path) -> Result<(), ManifestError> {
+        let mark = self.unfinished_mark(project_key);
+        fs::write(&mark, "").map_err(|error| io_error(mark, &error))
+    }
+
+    pub(crate) fn finish(&self, project_key: &Path) -> Result<(), ManifestError> {
+        let mark = self.unfinished_mark(project_key);
+        match fs::remove_file(&mark) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(mark, &error)),
+            _ => Ok(()),
+        }
+    }
+
+    fn unfinished_mark(&self, project_key: &Path) -> PathBuf {
+        self.path_for(project_key).with_extension("unfinished")
     }
 
     fn path_for(&self, project_key: &Path) -> PathBuf {
