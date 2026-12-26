@@ -12,7 +12,7 @@ use livingdocs_core::provider::{
 };
 use livingdocs_core::sync::{
     Freshness, PackageStatus, PackageSummary, SyncError, SyncSummary, notebook_freshness,
-    sync_project,
+    prepare_sync, project_key, sync_project,
 };
 
 const GLOSSARY: &str = "# LivingDocs\n\nПакет — единица компоновки.\n";
@@ -143,6 +143,177 @@ fn edited_glossary_is_replaced() {
     );
 }
 
+/// What the sync of `root` would report without asking the notebook, after `change` was made to a
+/// committed project already synced.
+fn nothing_to_send_after(change: impl FnOnce(&PathBuf, &FileManifestStore)) -> Option<SyncSummary> {
+    let (_dir, root) = committed_project();
+    let (_app, store) = app_store();
+    sync_project(&root, &FakeProvider::new(), &store, built_at()).unwrap();
+    change(&root, &store);
+    prepare_sync(&root, &store, built_at())
+        .unwrap()
+        .nothing_to_send(&store)
+        .unwrap()
+}
+
+#[test]
+fn an_unchanged_project_has_nothing_to_send_and_says_what_a_sync_would() {
+    let (_dir, root) = committed_project();
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    let told = prepare_sync(&root, &store, built_at())
+        .unwrap()
+        .nothing_to_send(&store)
+        .unwrap();
+
+    let synced = sync_project(&root, &provider, &store, built_at()).unwrap();
+    assert!(matches!(
+        glossary_summary(&synced).status,
+        PackageStatus::Unchanged { .. }
+    ));
+    assert_eq!(told, Some(synced));
+}
+
+#[test]
+fn a_changed_package_is_something_to_send() {
+    let edited = nothing_to_send_after(|root, _| {
+        fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nДругой текст.\n").unwrap();
+    });
+    let appeared = nothing_to_send_after(|root, _| {
+        fs::write(root.join("README.md"), "# LivingDocs\n").unwrap();
+    });
+    let gone = nothing_to_send_after(|root, _| {
+        fs::remove_file(root.join("CONTEXT.md")).unwrap();
+    });
+    let unreadable = nothing_to_send_after(|root, _| {
+        fs::write(root.join("CONTEXT.md"), b"\xff\xfe\xff").unwrap();
+    });
+
+    assert_eq!(
+        [edited, appeared, gone, unreadable],
+        [None, None, None, None]
+    );
+}
+
+#[test]
+fn a_new_commit_is_sent_even_with_the_same_packages() {
+    let told = nothing_to_send_after(|root, _| {
+        write(root, "notes.txt", "Не входит в пакеты.\n");
+        commit_all(root, "notes");
+    });
+
+    assert_eq!(told, None);
+}
+
+#[test]
+fn a_manifest_that_does_not_vouch_for_the_notebook_leaves_everything_to_send() {
+    let (_dir, never_synced) = committed_project();
+    let (_app, empty) = app_store();
+    let never = prepare_sync(&never_synced, &empty, built_at())
+        .unwrap()
+        .nothing_to_send(&empty)
+        .unwrap();
+    let changed_manifest = |change: fn(&mut livingdocs_core::manifest::Manifest)| {
+        nothing_to_send_after(|root, store| {
+            let key = project_key(root).unwrap();
+            let mut manifest = store.load(&key).unwrap();
+            change(&mut manifest);
+            store.save(&key, &manifest).unwrap();
+        })
+    };
+    let without_stamp = changed_manifest(|manifest| {
+        for entry in manifest.packages.values_mut() {
+            entry.built_at = None;
+        }
+    });
+    let without_notebook = changed_manifest(|manifest| manifest.notebook = None);
+    let with_a_vanished_package = changed_manifest(|manifest| {
+        let entry = manifest.packages["Глоссарий домена"].clone();
+        manifest.packages.insert("Код: прежний".into(), entry);
+    });
+
+    assert_eq!(
+        [
+            never,
+            without_stamp,
+            without_notebook,
+            with_a_vanished_package
+        ],
+        [None, None, None, None]
+    );
+}
+
+/// The window's sync may fail with the packages unchanged: the next one is to ask the notebook.
+#[test]
+fn after_a_failed_sync_there_is_something_to_send_until_one_succeeds() {
+    let (_dir, root) = committed_project();
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    let nothing = || {
+        prepare_sync(&root, &store, built_at())
+            .unwrap()
+            .nothing_to_send(&store)
+            .unwrap()
+    };
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    sync_project(&root, &UnreachableProvider, &store, built_at()).unwrap_err();
+    assert_eq!(nothing(), None);
+
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    assert!(nothing().is_some());
+}
+
+/// A package that failed once and is readable again with the same text is still told as failed.
+#[test]
+fn after_a_sync_with_a_failed_package_there_is_something_to_send() {
+    let (_dir, root) = committed_project();
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    fs::write(root.join("CONTEXT.md"), b"\xff\xfe\xff").unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    fs::write(root.join("CONTEXT.md"), GLOSSARY).unwrap();
+
+    let told = prepare_sync(&root, &store, built_at())
+        .unwrap()
+        .nothing_to_send(&store)
+        .unwrap();
+
+    assert_eq!(told, None);
+}
+
+/// The files went to another version and back while the window sent that other one.
+#[test]
+fn what_another_sync_sent_during_the_build_counts() {
+    let (_dir, root) = committed_project();
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    let prepared = prepare_sync(&root, &store, built_at()).unwrap();
+    fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nДругой текст.\n").unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    assert_eq!(prepared.nothing_to_send(&store).unwrap(), None);
+}
+
+#[test]
+fn a_prepared_sync_is_current_until_another_one_writes_the_manifest() {
+    let (_dir, root) = committed_project();
+    let (_app, store) = app_store();
+    let provider = FakeProvider::new();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+    let prepared = prepare_sync(&root, &store, built_at()).unwrap();
+    assert!(prepared.is_current(&store).unwrap());
+
+    fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nДругой текст.\n").unwrap();
+    sync_project(&root, &provider, &store, built_at()).unwrap();
+
+    assert!(!prepared.is_current(&store).unwrap());
+}
+
 #[test]
 fn missing_context_is_reported_skipped_and_creates_no_notebook() {
     let (_tmp, root) = project(false);
@@ -229,7 +400,7 @@ impl NotebookProvider for UnreachableProvider {
     }
 
     fn list_sources(&self, _: &NotebookId) -> Result<Vec<SourceInfo>, ProviderError> {
-        unreachable!("no notebook was created")
+        Err(ProviderError::Network("offline".into()))
     }
 
     fn delete_source(&self, _: &NotebookId, _: &SourceId) -> Result<(), ProviderError> {

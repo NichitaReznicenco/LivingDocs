@@ -698,6 +698,7 @@ impl Bench {
         let files: Vec<PathBuf> = fs::read_dir(&self.manifests)
             .unwrap()
             .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
             .collect();
         assert_eq!(files.len(), 1, "{files:?}");
         fs::read(&files[0]).unwrap()
