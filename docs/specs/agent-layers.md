@@ -1,6 +1,6 @@
 # Бриф: слои проекта определяет агент (F-006)
 
-- **Status:** sliced — 086-layers-marked-on-opening.md, 087-layers-settings-and-new-files.md, 088-damaged-settings-replaced-knowingly.md; spec утверждена 14.12.2026
+- **Status:** done — все тикеты закрыты: 086-layers-marked-on-opening.md, 087-layers-settings-and-new-files.md, 088-damaged-settings-replaced-knowingly.md, 092-unmarked-files-in-tree.md, 094-real-notebook-live-check.md, 095-retry-marking-without-notebook.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-006 — REQ-024…027, ACC-15…17

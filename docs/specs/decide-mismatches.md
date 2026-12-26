@@ -1,6 +1,6 @@
 # Бриф: Решаем, кто прав (F-011)
 
-- **Status:** sliced — 099-decide-mismatches.md, 100-decide-mismatches-live-check.md
+- **Status:** done — все тикеты закрыты: 099-decide-mismatches.md, 100-decide-mismatches-live-check.md, 103-mismatch-text-closing-quote.md, 104-mismatches-of-one-list-merged.md, 105-sync-holds-tiles-silently.md, 106-summary-closing-question.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-011 — REQ-047…054, ACC-33…39

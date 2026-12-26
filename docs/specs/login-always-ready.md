@@ -1,6 +1,6 @@
 # Бриф: приложение всегда готово к работе, пока открыто
 
-- **Status:** draft — бриф одобрен 2026-12-11, spec ждёт нарезки на тикеты
+- **Status:** done — все тикеты закрыты: 073-login-always-ready.md, 076-keepalive-unreadable-reply.md, 077-login-gate-follows-provider.md, 078-login-question-not-lost.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** — (запрос разработчика, заявки заказчика нет)

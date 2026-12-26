@@ -1,6 +1,6 @@
 # Сводка и обсуждение: состояние проекта в чате и документ по итогам обсуждения
 
-Status: sliced — 042-discussion-kept.md, 044-project-summary.md, 043-new-document-from-discussion.md, 045-update-document-from-discussion.md, 046-summary-and-discussion-live-check.md; дополнение 2026-11-28 «Материалы обсуждения» — 055-chat-question-limit.md, 056-summary-through-materials.md, 058-summary-footnotes-to-report.md, 057-draft-through-materials.md, 059-materials-live-check.md; дополнение 2026-12-05 «Оформление по разделам» — 060-draft-response-size-cap.md, 061-draft-section-by-section.md
+Status: done — все тикеты закрыты: 042-discussion-kept.md, 043-new-document-from-discussion.md, 044-project-summary.md, 045-update-document-from-discussion.md, 046-summary-and-discussion-live-check.md, 055-chat-question-limit.md, 056-summary-through-materials.md, 057-draft-through-materials.md, 058-summary-footnotes-to-report.md, 059-materials-live-check.md, 060-draft-response-size-cap.md, 061-draft-section-by-section.md
 Triage: ready-for-agent
 Client: F-002 — REQ-004, REQ-005, ACC-02, ACC-03; связанные F-001, F-003, NFR-002, NFR-003, NFR-006, NFR-007, OUT-01, OUT-02
 ADR: ../adr/0006-discussion-document-written-by-notebook.md, ../adr/0008-discussion-materials-source.md, ../adr/0009-document-drafted-section-by-section.md
