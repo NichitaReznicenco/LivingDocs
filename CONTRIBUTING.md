@@ -31,7 +31,7 @@ package, so the notebook can compare client requests with specs and code.
 - Выпуск — PR `develop` → `main`. Только на нём CI гоняет тесты; упали — чиним отдельным PR в `develop`, выпускной PR обновится сам. Ветку `develop` после слияния не удаляем.
 - Перед PR в `develop` локально зелёные все проверки, CI их там не повторяет: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npx tsc --noEmit`, `npm test`.
 - Заголовок и описание PR — по-английски, по тем же правилам, что коммит.
-- PR сливает не автор, а второй участник после ревью.
+- PR может влить и автор: одобрение второго участника не требуется.
 
 ## Работа вдвоём
 
