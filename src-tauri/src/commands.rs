@@ -2286,9 +2286,14 @@ impl AppState {
         &self,
         root: &Path,
         package: &str,
+        path: Option<&str>,
+        page: Option<u32>,
         cited_text: &str,
     ) -> Result<DocumentView, SyncError> {
-        document::open_citation(root, package, cited_text)
+        match path {
+            Some(path) => document::open_citation_at(root, package, path, page, cited_text),
+            None => document::open_citation(root, package, cited_text),
+        }
     }
 
     /// Marked against the current provider's manifest, like the freshness check.
@@ -3438,12 +3443,20 @@ pub async fn restore_version(
 pub async fn open_citation(
     root: String,
     package: String,
+    path: Option<String>,
+    page: Option<u32>,
     cited_text: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<DocumentView, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.open_citation(Path::new(&root), &package, &cited_text)
+        state.open_citation(
+            Path::new(&root),
+            &package,
+            path.as_deref(),
+            page,
+            &cited_text,
+        )
     })
     .await
     .map_err(CommandError::internal)?

@@ -166,6 +166,24 @@ pub(crate) fn prose_footnotes(text: &str, last: u32) -> Vec<u32> {
     numbers_of(prose_marks(text).iter().map(|mark| mark.numbers), last)
 }
 
+/// The lines of a Markdown text whose prose has the footnote `number`, 1 to `last`.
+pub(crate) fn lines_with(text: &str, number: u32, last: u32) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut taken = 0;
+    for mark in prose_marks(text) {
+        let marked = numbers_of(std::iter::once(mark.numbers), last).contains(&number);
+        if !marked || mark.range.end <= taken {
+            continue;
+        }
+        let from = text[..mark.range.end].rfind('\n').map_or(0, |at| at + 1);
+        taken = text[mark.range.end..]
+            .find('\n')
+            .map_or(text.len(), |at| mark.range.end + at);
+        lines.push(&text[from..taken]);
+    }
+    lines.join("\n")
+}
+
 /// `[1]`, `[2, 3]` and `[4-6]` in `text`, in order of appearance, each number once and none
 /// past `last`: the answer is the notebook's text, so a range in it is cut to the references
 /// it really has.
@@ -216,15 +234,19 @@ pub(crate) fn cited_package<'m>(reference: &Reference, manifest: &'m Manifest) -
 }
 
 /// The lines of a project file still holding the reference's quote; none for the journal, a
-/// source outside the project or a file changed since.
+/// source outside the project or a file changed since. `about` is the text with the footnote,
+/// which tells the file of a quote of several.
 pub(crate) fn cited_lines(
     reference: &Reference,
     manifest: &Manifest,
     catalog: &Catalog,
+    about: &str,
 ) -> Option<CitedLines> {
     let package = cited_package(reference, manifest)?;
     let layer = Layer::of(package)?;
-    let found = catalog.find(package, &reference.cited_text).ok()??;
+    let found = catalog
+        .find_about(package, &reference.cited_text, about)
+        .ok()??;
     let (line_from, line_to) = found.lines();
     Some(CitedLines {
         layer,

@@ -31,7 +31,13 @@ export function Told({ text }: { text: string }) {
 }
 
 export type Located = { layer: Layer; path: string };
-export type LayerGroup<T> = { layer: Layer; files: { path: string; places: T[] }[] };
+/** A layer's files with its places; one without any keeps silent, unless `unplaced`: it was quoted and the place not found. */
+export type LayerGroup<T> = { layer: Layer; files: { path: string; places: T[] }[]; unplaced?: boolean };
+
+/** What stands in place of a layer's quotes when there are none. */
+export function NoPlaces({ unplaced = false }: { unplaced?: boolean }) {
+  return <p className="problem-absent">{unplaced ? "Место не найдено" : "Об этом ничего не сказано"}</p>;
+}
 
 /** The places by layer and file, each named once, in the order they come; `first` layers lead, with places or without. */
 export function byLayer<T extends Located>(places: T[], first: Layer[] = []): LayerGroup<T>[] {
@@ -45,12 +51,16 @@ export function byLayer<T extends Located>(places: T[], first: Layer[] = []): La
 
 const LAYER_ORDER: readonly Layer[] = ["client", "tech_docs", "code"];
 
-/** A mismatch by layer, from the client's word to the code, a file's lines from top to bottom, the silent layers empty. */
-export function layersOf<T extends Place>({ silent }: Mismatch, places: T[]): LayerGroup<T>[] {
-  if (places.length === 0) return [];
-  const named = LAYER_ORDER.filter((layer) => silent.includes(layer) || places.some((place) => place.layer === layer));
+/**
+ * A mismatch by layer, from the client's word to the code, a file's lines from top to bottom, the silent layers and those
+ * whose place was not found empty.
+ */
+export function layersOf<T extends Place>({ silent, unplaced = [] }: Mismatch, places: T[]): LayerGroup<T>[] {
+  const without = [...silent, ...unplaced];
+  if (places.length === 0 && unplaced.length === 0) return [];
+  const named = LAYER_ORDER.filter((layer) => without.includes(layer) || places.some((place) => place.layer === layer));
   const fromTop = [...places].sort((a, b) => (a.page ?? 0) - (b.page ?? 0) || a.line_from - b.line_from);
-  return byLayer(fromTop, named);
+  return byLayer(fromTop, named).map((group) => (unplaced.includes(group.layer) ? { ...group, unplaced: true } : group));
 }
 
 /** "3", "3–4", or "стр. 2" in a PDF. */
@@ -151,7 +161,7 @@ function LayerSide<T extends Located>({
   return (
     <section aria-label={name} className={`problem-side${picked ? " problem-side--picked" : ""}`}>
       <span className={`problem-layer problem-layer--${group.layer}`}>{name}</span>
-      {group.files.length === 0 && <p className="problem-absent">Об этом ничего не сказано</p>}
+      {group.files.length === 0 && <NoPlaces unplaced={group.unplaced} />}
       {group.files.map(({ path, places }) => (
         <Fragment key={path}>
           <FileName path={path} onOpen={onOpenFile && (() => onOpenFile(places[0]))} />
@@ -208,7 +218,7 @@ const OWN_CLICK = "button, label, input";
  * `radio` names the group the choice belongs to.
  */
 export function LayerRow<T extends Located>({
-  group: { layer, files },
+  group: { layer, files, unplaced },
   render,
   onOpenFile,
   choice,
@@ -235,7 +245,7 @@ export function LayerRow<T extends Located>({
         <span className={`problem-layer problem-layer--${layer}`}>{name}</span>
       </label>
       <div className="verdict-files">
-        {files.length === 0 && <p className="problem-absent">Об этом ничего не сказано</p>}
+        {files.length === 0 && <NoPlaces unplaced={unplaced} />}
         {files.map(({ path, places }) => (
           <div key={path} className="verdict-file">
             <div>{render(places)}</div>

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use common::{pdf_fixture, write};
 use livingdocs_core::analysis::{Layer, Place};
-use livingdocs_core::document::{ViewKind, open_citation, open_file, open_place};
+use livingdocs_core::document::{ViewKind, open_citation, open_citation_at, open_file, open_place};
 use livingdocs_core::report_files::open_report_citation;
 use livingdocs_core::sync::SyncError;
 
@@ -472,4 +472,49 @@ fn a_report_folder_that_is_a_link_is_not_followed() {
         matches!(&result, Err(SyncError::ReportUnreadable { path, .. }) if path == REPORT),
         "{result:?}"
     );
+}
+
+#[test]
+fn a_quote_of_several_files_opens_the_one_its_footnote_was_led_to() {
+    let (_dir, root) = project();
+    write(
+        &root,
+        "src/menu.ts",
+        "export const MENU = [\"espresso\", \"cappuccino\", \"latte\", \"cheesecake\", \"americano\"];\n",
+    );
+    let cited = "=== файл: src/app.ts ===export function sync() { return 1; }=== файл: src/menu.ts ===export const MENU = [\"espresso\", \"cappuccino\", \"latte\", \"cheesecake\", \"americano\"];";
+
+    let at = open_citation_at(&root, "Код: src", "src/app.ts", None, cited).unwrap();
+    let gone = open_citation_at(&root, "Код: src", "src/gone.ts", None, cited).unwrap();
+
+    assert_eq!(at.path, "src/app.ts");
+    assert!(at.marked.unwrap().starts_with("export function sync()"));
+    assert_eq!(gone.path, "src/menu.ts");
+}
+
+/// A quote of both pages of the brief, longer on the first.
+const TWO_PAGES: &str = "=== файл: docs/client/originals/brief.pdf, стр. 1 ===Первая страница брифа.Синхронизация занимает не больше минуты.=== файл: docs/client/originals/brief.pdf, стр. 2 ===Отчёт о несоответствиях пишется на русском";
+
+#[test]
+fn a_place_quoted_with_the_page_before_it_opens_on_its_own_page() {
+    let (_dir, root) = project_with_pdf_brief();
+    let place = Place {
+        layer: Layer::Client,
+        package: "Документация заказчика".into(),
+        path: "docs/client/originals/brief.pdf".into(),
+        line_from: 3,
+        line_to: 4,
+        page: Some(2),
+        cited_text: TWO_PAGES.into(),
+        footnotes: Vec::new(),
+    };
+
+    let footnote =
+        open_citation_at(&root, &place.package, &place.path, place.page, TWO_PAGES).unwrap();
+    assert_eq!(footnote.page, Some(2));
+
+    let view = open_place(&root, &place).unwrap();
+
+    assert_eq!(view.page, Some(2));
+    assert!(view.marked.unwrap().starts_with("Отчёт о несоответствиях"));
 }

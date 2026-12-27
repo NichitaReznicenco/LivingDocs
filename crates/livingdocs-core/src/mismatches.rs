@@ -9,20 +9,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Item, Layer, MismatchKind, MismatchReport, PairState, Place};
 use crate::citing::without_footnotes;
-use crate::document::Catalog;
+use crate::document::{Catalog, names_a_file};
 use crate::report_files::latest_report;
 
 /// One mismatch gathered from the items about the same thing. `text` is the notebook's wording
 /// without the kind it starts with and without footnotes; `places` are the exact lines of all its
 /// items, each once; `silent` are the layers it was looked for in that say nothing of it, none
-/// when no exact line is known at all; `shared` are the numbers of the `places` another mismatch of
-/// its kind in the same report stands on too: such a line does not tell the two apart.
+/// when the notebook quoted no layer at all; `unplaced` are the layers it quoted whose lines were
+/// not found, so nobody may take them for silent; `shared` are the numbers of the `places` another
+/// mismatch of its kind in the same report stands on too: such a line does not tell the two apart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mismatch {
     pub kind: Option<MismatchKind>,
     pub text: String,
     pub places: Vec<Place>,
     pub silent: Vec<Layer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced: Vec<Layer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<usize>,
 }
@@ -49,7 +52,9 @@ impl Mismatch {
     }
 
     fn takes_part(&self, layer: Layer) -> bool {
-        self.silent.contains(&layer) || self.places.iter().any(|place| place.layer == layer)
+        self.silent.contains(&layer)
+            || self.unplaced.contains(&layer)
+            || self.places.iter().any(|place| place.layer == layer)
     }
 
     /// The gist without its final period, to go on with.
@@ -75,7 +80,15 @@ impl Mismatch {
             .silent
             .iter()
             .map(|layer| format!("- {}: об этом ничего не сказано", layer.name()));
-        quoted.chain(silent).collect::<Vec<_>>().join("\n")
+        let unplaced = self
+            .unplaced
+            .iter()
+            .map(|layer| format!("- {}: точное место цитаты не найдено", layer.name()));
+        quoted
+            .chain(unplaced)
+            .chain(silent)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The mismatch as a model is told it, secrets and all.
@@ -161,10 +174,11 @@ impl Decision {
     }
 }
 
+/// Whether both quote one line. A quote that names its files is one fragment of the notebook,
+/// whichever of them each place was led to.
 fn same_line(one: &Place, other: &Place) -> bool {
-    one.path == other.path
-        && one.page == other.page
-        && one.cited_text.trim() == other.cited_text.trim()
+    one.cited_text.trim() == other.cited_text.trim()
+        && ((one.path == other.path && one.page == other.page) || names_a_file(&one.cited_text))
 }
 
 /// An item with the number of the pair it is of and the two layers that pair compared.
@@ -303,14 +317,26 @@ fn gathered(group: &[&Compared]) -> Mismatch {
     let text = without_footnotes(&telling.text);
     let mut places: Vec<Place> = Vec::new();
     for place in group.iter().flat_map(|compared| &compared.item.places) {
-        if !places.iter().any(|kept| same_line(kept, place)) {
+        let same_file = |kept: &Place| kept.path == place.path && kept.page == place.page;
+        if !places
+            .iter()
+            .any(|kept| same_file(kept) && same_line(kept, place))
+        {
             places.push(place.clone());
+        }
+    }
+    let speaks = |layer: Layer| places.iter().any(|place| place.layer == layer);
+    let mut unplaced: Vec<Layer> = Vec::new();
+    for layer in group.iter().flat_map(|compared| &compared.item.unplaced) {
+        if !speaks(*layer) && !unplaced.contains(layer) {
+            unplaced.push(*layer);
         }
     }
     let mut silent: Vec<Layer> = Vec::new();
     for layer in group.iter().flat_map(|compared| compared.layers) {
-        let speaks = places.iter().any(|place| place.layer == layer);
-        if !places.is_empty() && !speaks && !silent.contains(&layer) {
+        let speaks = speaks(layer) || unplaced.contains(&layer);
+        let quoted = !places.is_empty() || !unplaced.is_empty();
+        if quoted && !speaks && !silent.contains(&layer) {
             silent.push(layer);
         }
     }
@@ -323,6 +349,7 @@ fn gathered(group: &[&Compared]) -> Mismatch {
             .to_string(),
         places,
         silent,
+        unplaced,
         shared: Vec::new(),
     }
 }

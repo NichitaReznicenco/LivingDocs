@@ -1264,7 +1264,8 @@ fn assembled(
                 .filter(|r| r.number == number)
                 .collect();
             if !references.is_empty() {
-                cited.push((references, manifest));
+                let about = citing::lines_with(&body, number, last);
+                cited.push((references, manifest, about));
             }
         }
         let body = citing::without_footnotes_to(&body, last);
@@ -1284,7 +1285,7 @@ fn assembled(
     let mut sources: Vec<String> = Vec::new();
     for source in cited
         .iter()
-        .map(|(references, manifest)| cited_source(references, manifest, &catalog))
+        .map(|(references, manifest, about)| cited_source(references, manifest, &catalog, about))
     {
         if !sources.contains(&source) {
             sources.push(source);
@@ -1303,11 +1304,16 @@ fn assembled(
 }
 
 /// `` `CONTEXT.md:4-4` — техническая документация ``, or `Глоссарий домена — без точных строк`,
-/// for the references of one footnote, none of them empty.
-fn cited_source(references: &[&Reference], manifest: &Manifest, catalog: &Catalog) -> String {
+/// for the references of one footnote, none of them empty; `about` are the lines it stands in.
+fn cited_source(
+    references: &[&Reference],
+    manifest: &Manifest,
+    catalog: &Catalog,
+    about: &str,
+) -> String {
     if let Some(lines) = references
         .iter()
-        .find_map(|reference| citing::cited_lines(reference, manifest, catalog))
+        .find_map(|reference| citing::cited_lines(reference, manifest, catalog, about))
     {
         return format!("`{}` — {}", lines.label(), lines.layer.name());
     }
