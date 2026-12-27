@@ -220,3 +220,61 @@ fn a_footnote_on_a_source_outside_the_project_is_a_source_without_a_path() {
         }]
     );
 }
+
+const SHOP_CODE: &str = "Код: src";
+const TWO_SMALL_FILES: &str = "=== файл: src/discount.ts ===const REGULAR_DISCOUNT = 0.15;export function discountFor(sum: number) { return sum * REGULAR_DISCOUNT; }=== файл: src/menu.ts ===export const MENU = [ { id: \"espresso\", price: 150 }, { id: \"cappuccino\", price: 220 }, { id: \"latte\", price: 240 }, { id: \"cheesecake\", price: 280 }, ];";
+
+#[test]
+fn a_quote_of_several_files_leads_to_the_one_the_line_with_its_footnote_speaks_of() {
+    let provider = Scripted::new(vec![(
+        "* Цены лежат в `src/menu.ts` [1].\n* Скидка в коде (`src/discount.ts`) — 15% [2].",
+        vec![
+            (1, SHOP_CODE, TWO_SMALL_FILES),
+            (2, SHOP_CODE, TWO_SMALL_FILES),
+        ],
+    )]);
+    let project = synced_project(&provider);
+    write(
+        &project.root,
+        "src/discount.ts",
+        "const REGULAR_DISCOUNT = 0.15;\nexport function discountFor(sum: number) { return sum * REGULAR_DISCOUNT; }\n",
+    );
+    write(
+        &project.root,
+        "src/menu.ts",
+        "export const MENU = [\n  { id: \"espresso\", price: 150 },\n  { id: \"cappuccino\", price: 220 },\n  { id: \"latte\", price: 240 },\n  { id: \"cheesecake\", price: 280 },\n];\n",
+    );
+    sync_project(&project.root, &provider, &project.manifests, built_at()).unwrap();
+
+    let answer = project.ask(&provider);
+
+    let paths: Vec<_> = answer.sources.iter().map(|s| s.path.as_deref()).collect();
+    assert_eq!(paths, [Some("src/menu.ts"), Some("src/discount.ts")]);
+    assert_eq!(answer.sources[1].lines, vec![lines(1, 2)]);
+}
+
+#[test]
+fn the_page_of_a_footnote_is_the_one_its_line_quotes_as_its_source_is() {
+    const CLIENT: &str = "Документация заказчика";
+    let provider = Scripted::new(vec![(
+        "В брифе сказано: «Отчёт о несоответствиях пишется на русском» [1].",
+        vec![(
+            1,
+            CLIENT,
+            "=== файл: docs/client/a.pdf, стр. 1 ===Первая страница брифа.Синхронизация занимает не больше минуты.=== файл: docs/client/b.pdf, стр. 2 ===Отчёт о несоответствиях пишется на русском",
+        )],
+    )]);
+    let project = synced_project(&provider);
+    std::fs::create_dir_all(project.root.join("docs/client")).unwrap();
+    for name in ["a.pdf", "b.pdf"] {
+        let pdf = common::pdf_fixture("cyrillic-two-pages.pdf");
+        std::fs::write(project.root.join("docs/client").join(name), pdf).unwrap();
+    }
+    sync_project(&project.root, &provider, &project.manifests, built_at()).unwrap();
+
+    let answer = project.ask(&provider);
+
+    let page = answer.citations[0].page.as_ref().unwrap();
+    assert_eq!((page.path.as_str(), page.page), ("docs/client/b.pdf", 2));
+    assert_eq!(answer.sources[0].path.as_deref(), Some("docs/client/b.pdf"));
+}

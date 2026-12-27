@@ -562,6 +562,44 @@ describe("ChatPanel discussion", () => {
     });
   });
 
+  it("opens a footnote in the file its answer was led to, not in whichever holds the quote", async () => {
+    const source: AnswerSource = { number: 1, path: "docs/adr/0002.md", package: "Архитектурные решения", kind: "docs", lines: [{ from: 1, to: 2 }], footnotes: [1] };
+    const calls = mockCommands({
+      ask_in_discussion: () => ({ ...decision, sources: [source] }),
+      open_citation: () => ({ path: "docs/adr/0002.md", kind: "docs", page: null, before: "", marked: null, after: "" }),
+    });
+    const user = renderPanel();
+    await ask(user, "Почему ядро на Rust?");
+
+    await user.click((await screen.findAllByRole("button", { name: "Сноска 1: документация" }))[0]);
+
+    expect(await screen.findByRole("dialog", { name: "docs/adr/0002.md" })).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: PROJECT, package: "Архитектурные решения", path: "docs/adr/0002.md", citedText: decision.citations[0].cited_text },
+    });
+  });
+
+  it("opens a footnote of a PDF on the page its answer was led to", async () => {
+    const path = "docs/client/brief.pdf";
+    const source: AnswerSource = { number: 1, path, package: "Архитектурные решения", kind: "docs", lines: [{ from: 1, to: 2 }], footnotes: [1] };
+    const citation = { ...decision.citations[0], page: { path, page: 2 } };
+    const calls = mockCommands({
+      ask_in_discussion: () => ({ ...decision, citations: [citation], sources: [source] }),
+      open_citation: () => ({ path, kind: "docs", page: 2, before: "", marked: null, after: "" }),
+    });
+    const user = renderPanel();
+    await ask(user, "Почему ядро на Rust?");
+
+    await user.click((await screen.findAllByRole("button", { name: /^Сноска 1: / }))[0]);
+
+    await screen.findByRole("dialog", { name: /brief\.pdf/ });
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: PROJECT, package: "Архитектурные решения", path, page: 2, citedText: citation.cited_text },
+    });
+  });
+
   it("adds a question asked now after the kept ones", async () => {
     mockCommands({ discussion: () => kept, ask_in_discussion: () => ({ answer: "Так решено в ADR [1].", citations: decision.citations }) });
     const user = renderPanel();
@@ -2605,6 +2643,30 @@ describe("ChatPanel mismatches and decisions", () => {
     expect(card).toHaveTextContent("документация заказчикаОб этом ничего не сказано");
     await user.click(within(card).getByRole("button", { name: /свернуть/ }));
     expect(card).not.toHaveTextContent(quote);
+  });
+
+  it("tells on a mismatch's card that a quoted layer's place was not found", async () => {
+    const lost: Mismatch = { ...DISCOUNT, places: DISCOUNT.places.filter(({ layer }) => layer !== "client"), silent: [], unplaced: ["client"] };
+    mockCommands({});
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={{ attachment: { kind: "mismatch", mismatch: lost }, id: 1 }} />);
+    const card = await screen.findByRole("list", { name: "Прикреплено к вопросу" });
+
+    await user.click(within(card).getByRole("button", { name: /подробнее/ }));
+
+    expect(card).toHaveTextContent("документация заказчикаМесто не найдено");
+  });
+
+  it("unfolds a mismatch's card that has only layers whose place was not found", async () => {
+    const lost: Mismatch = { ...DISCOUNT, places: [], silent: ["code"], unplaced: ["client"] };
+    mockCommands({});
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={{ attachment: { kind: "mismatch", mismatch: lost }, id: 1 }} />);
+    const card = await screen.findByRole("list", { name: "Прикреплено к вопросу" });
+
+    await user.click(within(card).getByRole("button", { name: /подробнее/ }));
+
+    expect(card).toHaveTextContent("документация заказчикаМесто не найденокодОб этом ничего не сказано");
   });
 
   it("shows a step in an empty chat by what to do, with why behind «подробнее»", async () => {

@@ -12,12 +12,14 @@ use livingdocs_core::analysis::{
 };
 use livingdocs_core::fake_provider::FakeProvider;
 use livingdocs_core::manifest::FileManifestStore;
+use livingdocs_core::mismatches::mismatches_of;
 use livingdocs_core::provider::{
     Answer, CreationStage, NotebookId, NotebookProvider, ProviderError, Reference, SourceId,
     SourceInfo,
 };
 use livingdocs_core::report_files::latest_report;
 use livingdocs_core::sync::SyncError;
+use serde_json::json;
 
 const CLIENT: &str = "Документация заказчика";
 const GLOSSARY: &str = "Глоссарий домена";
@@ -1958,4 +1960,229 @@ fn pdf_page_separator_with_a_page_number_out_of_range_places_nothing() {
     let report = analyze(&root, &provider).unwrap();
 
     assert_eq!(items(&report, 0)[0].places, vec![]);
+}
+
+const PAYMENT_MD: &str =
+    include_str!("../fixtures/test-project/docs/client/features/F-003-payment.md");
+const DISCOUNT_TS: &str = include_str!("../fixtures/test-project/src/discount.ts");
+const MENU_TS: &str = include_str!("../fixtures/test-project/src/menu.ts");
+/// As the notebook quoted the request on 27.12.2026: the numbers of its list are gone.
+const LIST_WITHOUT_NUMBERS: &str = "Как это будет выглядетьПрограмма показывает сумму заказа.Бариста выбирает «Наличные» или «Карта».За наличные программа считает сдачу, по карте — отправляет сумму на терминал.ТребованияIDТребованиеREQ-006Оплата наличными: программа считает сдачуREQ-007Оплата картой через терминал у стойкиКак я пойму, что готово[ ] ACC-05. Гость даёт 1000 ₽ за заказ на 500 ₽, программа показывает сдачу 500 ₽.[ ] ACC-06. Оплачиваю заказ картой, и заказ отмечается оплаченным.ИсторияДатаЧто изменилось02.11.2026Заявка записана по письму заказчика";
+/// As the notebook quoted two small files of the code in one footnote on the same day.
+const TWO_SMALL_FILES: &str = "=== файл: src/discount.ts ===// Discount for regular guests.const REGULAR_AFTER_ORDERS = 3; const REGULAR_DISCOUNT = 0.15;export function discountFor(previousOrders: number, sum: number): number { if (previousOrders < REGULAR_AFTER_ORDERS) return 0; return Math.round(sum * REGULAR_DISCOUNT); }=== файл: src/menu.ts ===// Menu items and their prices in roubles.export type MenuItem = { id: string; name: string; price: number; };export const MENU: MenuItem[] = [ { id: \"espresso\", name: \"Эспрессо\", price: 150 }, { id: \"cappuccino\", name: \"Капучино\", price: 220 }, { id: \"latte\", name: \"Латте\", price: 240 }, { id: \"cheesecake\", name: \"Чизкейк\", price: 280 }, ];";
+
+fn client_to_code(
+    answer: &'static str,
+    references: Vec<(u32, &'static str, &'static str)>,
+) -> Scripted {
+    Scripted::new(vec![clean(), text(answer, references), clean()])
+}
+
+#[test]
+fn quote_of_a_numbered_list_is_placed_though_the_notebook_drops_its_numbers() {
+    let (_project, root) = project();
+    write(&root, "docs/client/F-003.md", PAYMENT_MD);
+    let provider = client_to_code(
+        "1. «Требование без реализации» — оплаты картой нет в коде [1].\n",
+        vec![(1, CLIENT, LIST_WITHOUT_NUMBERS)],
+    );
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(
+        items(&report, 1)[0].places,
+        vec![place(
+            Layer::Client,
+            CLIENT,
+            "docs/client/F-003.md",
+            (10, 32),
+            LIST_WITHOUT_NUMBERS,
+            &[1]
+        )]
+    );
+}
+
+#[test]
+fn quote_of_several_files_is_placed_in_the_one_its_item_speaks_of() {
+    for (excerpt, file) in [
+        ("`const REGULAR_DISCOUNT = 0.15;`", "src/discount.ts"),
+        ("«const REGULAR_DISCOUNT = 0.15;»", "src/discount.ts"),
+        ("функция в `src/discount.ts`", "src/discount.ts"),
+        (
+            "`{ id: \"latte\", name: \"Латте\", price: 240 }`",
+            "src/menu.ts",
+        ),
+        ("без дословной выдержки", "src/menu.ts"),
+    ] {
+        let (_project, root) = project();
+        with_client_docs(&root);
+        write(&root, "src/discount.ts", DISCOUNT_TS);
+        write(&root, "src/menu.ts", MENU_TS);
+        let answer: &'static str =
+            Box::leak(format!("1. «Слои говорят разное» — {excerpt} [1].\n").into_boxed_str());
+        let provider = client_to_code(answer, vec![(1, CODE, TWO_SMALL_FILES)]);
+
+        let report = analyze(&root, &provider).unwrap();
+
+        let places = &items(&report, 1)[0].places;
+        assert_eq!(places.len(), 1, "{excerpt}");
+        assert_eq!(places[0].path, file, "{excerpt}");
+    }
+}
+
+#[test]
+fn a_layer_whose_quote_is_found_nowhere_is_not_taken_for_a_silent_one() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let provider = client_to_code(
+        "1. «Требование без реализации» — отчёт не сохраняется [1, 2].\n\
+         2. «Реализация без требования» — отчёт печатается [2].\n",
+        vec![
+            (
+                1,
+                CLIENT,
+                "Этих слов в документации заказчика нет ни в одном файле.",
+            ),
+            (2, CODE, "pub fn show(report: &str)"),
+        ],
+    );
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let told: Vec<_> = mismatches_of(&report)
+        .iter()
+        .map(|mismatch| {
+            let json = serde_json::to_value(mismatch).unwrap();
+            (json["silent"].clone(), json["unplaced"].clone())
+        })
+        .collect();
+    assert_eq!(
+        told,
+        vec![
+            (json!([]), json!(["client"])),
+            (json!(["client"]), serde_json::Value::Null),
+        ]
+    );
+}
+
+/// As the notebook quoted a package of one file on 27.12.2026: from the package's own header on.
+const FROM_THE_PACKAGE_HEADER: &str = "\n--------------------------------------------------------------------------------\nпроект: ld-check-coffee содержимое: глоссарий предметной области (CONTEXT.md) коммит: 06fea38 дата сборки: 2026-12-27 03:29 +02:00Кофейня «Зерно»: глоссарийЗаказ: Набор позиций меню, который гость оплачивает одним чеком.Позиция меню: Напиток или десерт с ценой в рублях.Постоянный гость: Гость, у которого уже было пять заказов.Статус заказа: Принят → готовится → выдан.Очередь: Заказы в статусах «принят» и «готовится», старые первыми.";
+
+#[test]
+fn quote_opened_by_the_header_of_a_package_of_one_file_is_placed_in_that_file() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(
+        &root,
+        "CONTEXT.md",
+        include_str!("../fixtures/test-project/CONTEXT.md"),
+    );
+    let provider = Scripted::new(vec![
+        clean(),
+        clean(),
+        text(
+            "1. «Слои говорят разное» — постоянный гость в глоссарии и в коде разный [1].\n",
+            vec![(1, GLOSSARY, FROM_THE_PACKAGE_HEADER)],
+        ),
+    ]);
+
+    let report = analyze(&root, &provider).unwrap();
+
+    let item = &items(&report, 2)[0];
+    let at: Vec<_> = item
+        .places
+        .iter()
+        .map(|place| (place.path.as_str(), place.line_from, place.line_to))
+        .collect();
+    assert_eq!(at, [("CONTEXT.md", 1, 16)]);
+    assert_eq!(item.unplaced, []);
+}
+
+#[test]
+fn quote_begun_inside_a_file_is_placed_in_it_when_the_item_names_it() {
+    const BEGUN_INSIDE: &str = "export function discountFor(previousOrders: number, sum: number): number { if (previousOrders < REGULAR_AFTER_ORDERS) return 0;=== файл: src/menu.ts ===// Menu items and their prices in roubles.export type MenuItem = { id: string; name: string; price: number; };export const MENU: MenuItem[] = [ { id: \"espresso\", name: \"Эспрессо\", price: 150 }, { id: \"cappuccino\", name: \"Капучино\", price: 220 }, { id: \"latte\", name: \"Латте\", price: 240 }, { id: \"cheesecake\", name: \"Чизкейк\", price: 280 }, ];";
+    for (answer, file) in [
+        ("1. Скидка в `src/discount.ts` [1].\n", "src/discount.ts"),
+        ("1. Скидка в **src/discount.ts** [1].\n", "src/discount.ts"),
+        (
+            "1. Скидка в файле discount.ts. Она другая [1].\n",
+            "src/discount.ts",
+        ),
+        ("1. Цены другие [1].\n", "src/menu.ts"),
+    ] {
+        let (_project, root) = project();
+        with_client_docs(&root);
+        write(&root, "src/discount.ts", DISCOUNT_TS);
+        write(&root, "src/menu.ts", MENU_TS);
+        let provider = client_to_code(answer, vec![(1, CODE, BEGUN_INSIDE)]);
+
+        let report = analyze(&root, &provider).unwrap();
+
+        assert_eq!(items(&report, 1)[0].places[0].path, file, "{answer}");
+    }
+}
+
+#[test]
+fn quote_of_files_of_one_name_is_placed_by_the_path_the_item_names() {
+    const TWO_OF_ONE_NAME: &str = "=== файл: src/a/index.ts ===export const longerNameOfTheFirstFile = \"first value of the two\";=== файл: src/b/index.ts ===export const secondFile = \"second value\";";
+    let (_project, root) = project();
+    with_client_docs(&root);
+    write(
+        &root,
+        "src/a/index.ts",
+        "export const longerNameOfTheFirstFile = \"first value of the two\";\n",
+    );
+    write(
+        &root,
+        "src/b/index.ts",
+        "export const secondFile = \"second value\";\n",
+    );
+    let provider = client_to_code(
+        "1. Лишнее в `src/b/index.ts` [1].\n",
+        vec![(1, CODE, TWO_OF_ONE_NAME)],
+    );
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(items(&report, 1)[0].places[0].path, "src/b/index.ts");
+}
+
+#[test]
+fn a_file_holding_the_quote_as_it_is_goes_before_one_with_its_list_numbered() {
+    let (_project, root) = project();
+    write(
+        &root,
+        "docs/client/A.md",
+        "1. Бариста выбирает напиток\n2. Программа считает сумму\n",
+    );
+    write(
+        &root,
+        "docs/client/B.md",
+        "- Бариста выбирает напиток\n- Программа считает сумму\n",
+    );
+    let provider = client_to_code(
+        "1. Нет суммы [1].\n",
+        vec![(1, CLIENT, "Бариста выбирает напитокПрограмма считает сумму")],
+    );
+
+    let report = analyze(&root, &provider).unwrap();
+
+    assert_eq!(items(&report, 1)[0].places[0].path, "docs/client/B.md");
+}
+
+#[test]
+fn a_quoted_layer_without_a_place_is_named_in_the_report_file() {
+    let (_project, root) = project();
+    with_client_docs(&root);
+    let lost = "Этих слов в документации заказчика нет ни в одном файле.";
+    let provider = client_to_code(
+        "1. Отчёт не сохраняется [1, 2].\n2. Отчёт не показывается [1].\n",
+        vec![(1, CLIENT, lost), (2, CODE, "pub fn show(report: &str)")],
+    );
+
+    let saved = analyze_saving(&root, &provider);
+
+    let file = fs::read_to_string(root.join(&saved.path)).unwrap();
+    let told = "- документация заказчика: место цитаты не найдено\n";
+    assert_eq!(file.matches(told).count(), 2, "{file}");
 }

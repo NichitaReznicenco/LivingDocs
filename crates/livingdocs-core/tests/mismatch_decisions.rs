@@ -635,3 +635,20 @@ fn card_and_delivery_are_mismatches_of_their_own_under_an_answer_on_both() {
         .collect();
     assert_eq!(under, [&mismatches[1], &mismatches[2]]);
 }
+
+#[test]
+fn a_layer_whose_place_was_not_found_can_be_right_and_is_not_told_as_silent() {
+    let shop = shop(vec![PLAIN]);
+    let mut tips = shop.mismatches()[3].clone();
+    tips.unplaced = std::mem::take(&mut tips.silent);
+
+    shop.decide(&tips, right(Layer::Client));
+    shop.ask("Нужны ли чаевые?").unwrap();
+
+    let asked = shop.last_asked();
+    assert_contains(
+        &asked,
+        "- документация заказчика: точное место цитаты не найдено",
+    );
+    assert!(!asked.contains("ничего не сказано"), "{asked}");
+}

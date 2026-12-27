@@ -209,17 +209,30 @@ impl<'a> Catalog<'a> {
     /// the file (and page) it names, the text before the first one in every file, longest part
     /// first; a part too short to tell one file from another is not looked for.
     pub(crate) fn find(&self, package: &str, cited_text: &str) -> Result<Option<Found>, SyncError> {
-        self.find_within(package, None, cited_text)
+        self.find_within(package, None, cited_text, &Hint::default())
     }
 
-    /// As `find`, within the file of `package` at `path` alone.
+    /// As `find`, told what the text with the footnote says, `about`: a quote of several files
+    /// leads to the one that text quotes or names.
+    pub(crate) fn find_about(
+        &self,
+        package: &str,
+        cited_text: &str,
+        about: &str,
+    ) -> Result<Option<Found>, SyncError> {
+        let hint = Hint { about, page: None };
+        self.find_within(package, None, cited_text, &hint)
+    }
+
+    /// As `find`, within the file of `package` at `path` alone, on its `page` first.
     pub(crate) fn find_in_file(
         &self,
         package: &str,
         path: &str,
+        page: Option<u32>,
         cited_text: &str,
     ) -> Result<Option<Found>, SyncError> {
-        self.find_within(package, Some(path), cited_text)
+        self.find_within(package, Some(path), cited_text, &Hint { about: "", page })
     }
 
     /// The package that sends the file at `path` to the notebook now, whatever part of it the
@@ -262,7 +275,7 @@ impl<'a> Catalog<'a> {
                 return Ok(Some(piece.found(&file.path, start..end)));
             }
         }
-        self.find_in_file(package, &place.path, &place.cited_text)
+        self.find_in_file(package, &place.path, place.page, &place.cited_text)
     }
 
     /// The file at `path` as the window shows it, whole or its PDF page `page` alone.
@@ -307,6 +320,7 @@ impl<'a> Catalog<'a> {
         package: &str,
         only: Option<&str>,
         cited_text: &str,
+        hint: &Hint,
     ) -> Result<Option<Found>, SyncError> {
         let whole = QuotedPart {
             path: None,
@@ -316,21 +330,26 @@ impl<'a> Catalog<'a> {
         if let Some(found) = self.find_part(package, only, &whole)? {
             return Ok(Some(found));
         }
-        let mut parts: Vec<(usize, QuotedPart)> = quoted_parts(cited_text)
-            .into_iter()
-            .map(|part| (letters_and_digits(part.text).0.len(), part))
-            .filter(|(weight, _)| *weight >= MIN_PART_CHARS)
-            .collect();
-        parts.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
-        for (_, part) in &parts {
-            if let Some(found) = self.find_part(package, only, part)? {
-                return Ok(Some(found));
+        let mut best: Option<((bool, usize, usize), Found)> = None;
+        for part in quoted_parts(cited_text) {
+            let weight = letters_and_digits(part.text).0.len();
+            if weight < MIN_PART_CHARS {
+                continue;
+            }
+            let Some(found) = self.find_part(package, only, &part)? else {
+                continue;
+            };
+            let on_page = hint.page.is_some() && found.page == hint.page;
+            let rank = (on_page, hint.telling(part.text, &found.path), weight);
+            if best.as_ref().is_none_or(|(most, _)| rank > *most) {
+                best = Some((rank, found));
             }
         }
-        Ok(None)
+        Ok(best.map(|(_, found)| found))
     }
 
-    /// The first file of `package`, in catalog order, that holds `part`, within the file and page
+    /// The first file of `package`, in catalog order, that holds `part` as it is, else with the
+    /// numbers of its lists left out, within the file and page
     /// its separator names, if any, and the file at `only`, if given; paths named by a separator
     /// compare by letters and digits, as quotes do.
     fn find_part(
@@ -346,14 +365,23 @@ impl<'a> Catalog<'a> {
                     .as_ref()
                     .is_none_or(|wanted| letters_and_digits(&file.path).0 == *wanted)
         };
+        let mut pieces: Vec<(&CatalogFile, Piece)> = Vec::new();
         for file in self.files_of(package).filter(named) {
             for piece in self.read(file)? {
                 if part.page.is_some_and(|page| piece.page != Some(page)) {
                     continue;
                 }
-                if let Some((start, end)) = locate(piece.searched(), piece.markdown, part.text) {
+                if let Some((start, end)) =
+                    locate_as_is(piece.searched(), piece.markdown, part.text)
+                {
                     return Ok(Some(piece.found(&file.path, start..end)));
                 }
+                pieces.push((file, piece));
+            }
+        }
+        for (file, piece) in pieces.into_iter().filter(|(_, piece)| piece.markdown) {
+            if let Some((start, end)) = locate_in_lists(piece.searched(), part.text) {
+                return Ok(Some(piece.found(&file.path, start..end)));
             }
         }
         Ok(None)
@@ -489,6 +517,53 @@ struct QuotedPart<'q> {
     text: &'q str,
 }
 
+/// What tells which file a quote of several speaks of: the text with its footnote, and the PDF
+/// page it was led to before.
+#[derive(Default)]
+struct Hint<'h> {
+    about: &'h str,
+    page: Option<u32>,
+}
+
+impl Hint<'_> {
+    /// How many characters of `about` speak of the part `quoted` of the file at `path`: its words
+    /// quoted there and the file's name, a longer piece of its path telling more.
+    fn telling(&self, quoted: &str, path: &str) -> usize {
+        let (quoted, _) = letters_and_digits(quoted);
+        let words = EXCERPT
+            .captures_iter(self.about)
+            .filter_map(|excerpt| excerpt.iter().skip(1).flatten().next())
+            .map(|excerpt| letters_and_digits(excerpt.as_str()).0)
+            .filter(|excerpt| {
+                excerpt.len() >= MIN_EXCERPT_CHARS && find(&quoted, excerpt, 0).is_some()
+            })
+            .map(|excerpt| excerpt.len());
+        let names = self
+            .about
+            .split(|ch: char| !(ch.is_alphanumeric() || "._-/\\".contains(ch)))
+            .map(|name| name.trim_matches('.').replace('\\', "/"))
+            .filter(|name| {
+                name.contains('.') && (path == name || path.ends_with(&format!("/{name}")))
+            })
+            .map(|name| name.chars().count());
+        words.chain(names).sum()
+    }
+}
+
+/// What a text quotes word for word: inline code and words in quotes.
+static EXCERPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"`([^`\n]+)`|«([^»\n]+)»|“([^”\n]+)”").expect("valid excerpt pattern")
+});
+
+/// An excerpt with fewer letters and digits than this, such as `0.15`, may stand in any file.
+const MIN_EXCERPT_CHARS: usize = 8;
+
+/// Whether the quote runs over the start of a file, so one fragment of the notebook may lead to
+/// different files.
+pub(crate) fn names_a_file(cited_text: &str) -> bool {
+    FILE_SEPARATOR.is_match(cited_text)
+}
+
 /// The composer's file separator, with the path and, before a PDF page, its number.
 static FILE_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -504,12 +579,24 @@ static FILE_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| {
 /// file before a separator, could be found in almost any file and names none.
 const MIN_PART_CHARS: usize = ANCHOR_CHARS / 2;
 
+/// The end of the header a package opens with, which stands in no file: in a package of one file
+/// no separator parts them.
+static PACKAGE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)\A.{0,300}?дата сборки:\s*\d{4}-\d\d-\d\d \d\d:\d\d [+-]\d\d:\d\d")
+        .expect("valid header pattern")
+});
+
 fn quoted_parts(cited_text: &str) -> Vec<QuotedPart<'_>> {
     let mut parts = Vec::new();
     let mut named: (Option<&str>, Option<u32>) = (None, None);
-    let mut from = 0;
+    let mut from = PACKAGE_HEADER
+        .find(cited_text)
+        .map_or(0, |header| header.end());
     for separator in FILE_SEPARATOR.captures_iter(cited_text) {
         let whole = separator.get(0).expect("a match has its whole");
+        if whole.start() < from {
+            continue;
+        }
         parts.push(QuotedPart {
             path: named.0,
             page: named.1,
@@ -544,7 +631,14 @@ pub fn open_citation(
     package: &str,
     cited_text: &str,
 ) -> Result<DocumentView, SyncError> {
-    let catalog = Catalog::load(root)?;
+    citation_view(&Catalog::load(root)?, package, cited_text)
+}
+
+fn citation_view(
+    catalog: &Catalog,
+    package: &str,
+    cited_text: &str,
+) -> Result<DocumentView, SyncError> {
     if let Some(found) = catalog.find(package, cited_text)? {
         return Ok(marked(package, found));
     }
@@ -553,6 +647,22 @@ pub fn open_citation(
         .next()
         .ok_or_else(|| SyncError::NotInNotebook(package.to_string()))?;
     Ok(unmarked(file, catalog.read(file)?))
+}
+
+/// As `open_citation`, in the file at `path`, on `page` of a PDF, the footnote was led to when its
+/// answer came; when it holds the quote no longer, wherever the package does.
+pub fn open_citation_at(
+    root: &Path,
+    package: &str,
+    path: &str,
+    page: Option<u32>,
+    cited_text: &str,
+) -> Result<DocumentView, SyncError> {
+    let catalog = Catalog::load(root)?;
+    match catalog.find_in_file(package, path, page, cited_text)? {
+        Some(found) => Ok(marked(package, found)),
+        None => citation_view(&catalog, package, cited_text),
+    }
 }
 
 /// Opens the file the place of a mismatch names, its quote marked where it stands now, in whatever
@@ -651,25 +761,62 @@ fn occurrences(text: &str, markdown: bool, cited: &str) -> Vec<(usize, usize)> {
     found
 }
 
-/// Byte range in `text` of the fragment whose letters and digits are those of `cited`.
-/// Markdown not found so is searched again with link addresses skipped, since the notebook
-/// quotes a link by its text; a link the fragment cuts is taken whole.
+/// Byte range in `text` of the fragment whose letters and digits are those of `cited`, as it is or
+/// with the numbers of its lists left out.
 fn locate(text: &str, markdown: bool, cited: &str) -> Option<(usize, usize)> {
+    locate_as_is(text, markdown, cited)
+        .or_else(|| markdown.then(|| locate_in_lists(text, cited)).flatten())
+}
+
+/// Markdown not found by its letters and digits is searched again with link addresses skipped,
+/// since the notebook quotes a link by its text; a link the fragment cuts is taken whole.
+fn locate_as_is(text: &str, markdown: bool, cited: &str) -> Option<(usize, usize)> {
     let (haystack, spans) = letters_and_digits(text);
     let found = matched(&haystack, &spans, cited);
     if !markdown {
         return found;
     }
     let links = markdown_links(text);
-    let (start, end) = found.or_else(|| {
-        let addresses: Vec<Range<usize>> = links
-            .iter()
-            .flat_map(|link| link.addresses.iter().cloned())
-            .collect();
-        let (haystack, spans) = letters_and_digits_outside(text, &addresses);
-        matched(&haystack, &spans, cited)
-    })?;
+    let (start, end) = found.or_else(|| matched_outside(text, &addresses(&links), cited))?;
     Some(widened(start, end, &links))
+}
+
+/// In Markdown with link addresses and the numbers of its lists skipped: the notebook leaves both
+/// out of a quote.
+fn locate_in_lists(text: &str, cited: &str) -> Option<(usize, usize)> {
+    let links = markdown_links(text);
+    let mut skipped = addresses(&links);
+    let addressed = skipped.len();
+    skipped.extend(list_numbers(text));
+    if skipped.len() == addressed {
+        return None;
+    }
+    skipped.sort_by_key(|range| range.start);
+    let (start, end) = matched_outside(text, &skipped, cited)?;
+    Some(widened(start, end, &links))
+}
+
+fn addresses(links: &[Link]) -> Vec<Range<usize>> {
+    links
+        .iter()
+        .flat_map(|link| link.addresses.iter().cloned())
+        .collect()
+}
+
+fn matched_outside(text: &str, skipped: &[Range<usize>], cited: &str) -> Option<(usize, usize)> {
+    let (haystack, spans) = letters_and_digits_outside(text, skipped);
+    matched(&haystack, &spans, cited)
+}
+
+/// The number a Markdown list item starts with, `1.` or `1)`.
+static LIST_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t>]*(\d{1,9})[.)][ \t]").expect("valid list number pattern")
+});
+
+fn list_numbers(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    LIST_NUMBER
+        .captures_iter(text)
+        .map(|item| item.get(1).expect("a match has its number").range())
 }
 
 /// The fragment's start widened back to the link it starts in, and its end on to the end of

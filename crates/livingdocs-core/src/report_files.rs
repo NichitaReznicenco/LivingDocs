@@ -157,7 +157,7 @@ fn markdown_started(report: &MismatchReport, started: &str) -> String {
                         "### {}. {kind}\n\nСлои: {layers}\n\n{}\n\n",
                         item.number, item.text
                     );
-                    if item.places.is_empty() {
+                    if item.places.is_empty() && item.unplaced.is_empty() {
                         out.push_str("Без точных строк.\n");
                         continue;
                     }
@@ -170,6 +170,9 @@ fn markdown_started(report: &MismatchReport, started: &str) -> String {
                             place_label(place),
                             place.layer.name()
                         );
+                    }
+                    for layer in &item.unplaced {
+                        let _ = writeln!(out, "- {}: место цитаты не найдено", layer.name());
                     }
                 }
             }

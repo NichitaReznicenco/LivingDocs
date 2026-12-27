@@ -132,8 +132,8 @@ pub(crate) fn ask_project_with(
         })
         .collect();
     Ok(ChatAnswer {
+        citations: with_pdf_pages(root, citations, &answer.text),
         answer: answer.text,
-        citations: with_pdf_pages(root, citations),
         sources: Vec::new(),
         mismatches: Vec::new(),
     })
@@ -176,7 +176,11 @@ pub(crate) fn with_sources(root: &Path, mut answer: ChatAnswer) -> ChatAnswer {
         };
         let found = match (&catalog, citation.package.as_deref()) {
             (Some(catalog), Some(package)) => {
-                catalog.find(package, &citation.cited_text).ok().flatten()
+                let about = citing::lines_with(&answer.answer, footnote, last);
+                catalog
+                    .find_about(package, &citation.cited_text, &about)
+                    .ok()
+                    .flatten()
             }
             _ => None,
         };
@@ -243,9 +247,10 @@ pub(crate) fn package_sources(manifest: &Manifest) -> Vec<SourceId> {
         .collect()
 }
 
-/// Composes the catalog only when the answer cites a package that may hold PDFs; a quote that cannot be found leaves the citation without a page, never the answer
-/// without citations.
-fn with_pdf_pages(root: &Path, mut citations: Vec<Citation>) -> Vec<Citation> {
+/// Composes the catalog only when the answer cites a package that may hold PDFs; a quote that
+/// cannot be found leaves the citation without a page, never the answer without citations.
+/// The page is of the file the footnote's line in `answer` speaks of, as its source is.
+fn with_pdf_pages(root: &Path, mut citations: Vec<Citation>, answer: &str) -> Vec<Citation> {
     let maybe_of_pdf = |citation: &Citation| citation.package.as_deref().is_some_and(may_hold_pdfs);
     if !citations.iter().any(maybe_of_pdf) {
         return citations;
@@ -253,6 +258,7 @@ fn with_pdf_pages(root: &Path, mut citations: Vec<Citation>) -> Vec<Citation> {
     let Ok(catalog) = Catalog::load(root) else {
         return citations;
     };
+    let last = citations.iter().map(|c| c.number).max().unwrap_or(0);
     for citation in citations
         .iter_mut()
         .filter(|citation| maybe_of_pdf(citation))
@@ -260,7 +266,11 @@ fn with_pdf_pages(root: &Path, mut citations: Vec<Citation>) -> Vec<Citation> {
         let Some(package) = citation.package.as_deref() else {
             continue;
         };
-        let found = catalog.find(package, &citation.cited_text).ok().flatten();
+        let about = citing::lines_with(answer, citation.number, last);
+        let found = catalog
+            .find_about(package, &citation.cited_text, &about)
+            .ok()
+            .flatten();
         citation.page = found.and_then(|found| {
             Some(CitedPage {
                 page: found.page?,
