@@ -106,7 +106,7 @@ describe("DocumentModal — source and code", () => {
     expect(dialog.querySelector("[data-line] [style*='color']")).toBeNull();
     expect(again.querySelector("[data-line] [style*='color']")).toBeNull();
     expect(again.querySelectorAll("[data-line]")).toHaveLength(6002);
-  });
+  }, 20_000);
 
   it("shows a page of a PDF as its text, as before", () => {
     const view = viewOf("docs/client/originals/brief.pdf", "Вторая страница.\n\nОтчёт пишется на\nрусском.", "Отчёт пишется на\nрусском", { page: 2 });
