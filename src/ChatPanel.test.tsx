@@ -1011,7 +1011,7 @@ describe("ChatPanel document from the discussion", () => {
 
   it("keeps drafting off without consent and says why", async () => {
     withKept({});
-    render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing />);
+    render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" notebookConsent="missing" />);
     await screen.findByText("Кто выбрал Rust?");
 
     expect(draftButton()).toBeDisabled();
@@ -1983,7 +1983,7 @@ describe("ChatPanel edits by Claude Code", () => {
 
   it("lets edits be proposed without the notebook's consent once the edit model's is there", async () => {
     mockCommands({ discussion: () => kept });
-    render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing />);
+    render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" notebookConsent="missing" />);
     await screen.findByText("Кто выбрал Rust?");
 
     expect(editsButton()).toBeEnabled();
@@ -2248,7 +2248,7 @@ describe("ChatPanel in the feed's action row", () => {
     it("says why it is held, in the words the row has always shown", async () => {
       mockCommands({});
       const onActions = vi.fn();
-      render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" consentMissing onActions={onActions} />);
+      render(<ChatPanel chat="c1" root={PROJECT} provider="notebooklm" notebookConsent="missing" onActions={onActions} />);
 
       await vi.waitFor(() => expect(actionOf(onActions, "doc")?.hints).toHaveLength(2));
       expect(actionOf(onActions, "doc")).toMatchObject({
