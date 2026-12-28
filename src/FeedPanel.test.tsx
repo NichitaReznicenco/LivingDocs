@@ -573,6 +573,36 @@ describe("FeedPanel", () => {
       expect(sections.every((section) => !section.open)).toBe(true);
     });
 
+    it("shows all of the next steps' section: what stands over the steps, between them and under them", async () => {
+      const text =
+        "# Сводка проекта\n\n## Что дальше\n\nГлавное — сроки.\n\n1. Запустите:\n\n```\nnpm test\n```\n\n2. Проверьте.\n\n" +
+        "### Потом\n\n3. Соберите.\n\n### Что решить\n\n- Нужна ли оплата картой.\n";
+      mockFeed(() => [summary(SUMMARY_FILE, null)], { open_created: ({ path }) => ({ ...summaryView(path as string), before: text }) });
+      const onDiscuss = vi.fn();
+      const user = userEvent.setup();
+      renderPanel({ onDiscuss });
+
+      await user.click(await screen.findByRole("button", { name: /^Открыть: Сводка/ }));
+
+      const panel = await screen.findByRole("dialog", { name: "Сводка" });
+      const list = await within(panel).findByRole("list", { name: "Что дальше" });
+      expect([...list.children].map((step) => step.textContent)).toEqual([
+        "1Запуститеnpm testОбсудить",
+        "2ПроверьтеОбсудить",
+        "Потом3СоберитеОбсудить",
+      ]);
+      const over = within(panel).getByText("Главное — сроки.");
+      const under = within(panel).getByRole("heading", { name: "Что решить" });
+      expect(over.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(list.compareDocumentPosition(under) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(panel).getByText("Нужна ли оплата картой.")).toBeVisible();
+      expect(within(panel).getAllByRole("button", { name: /^Обсудить/ })).toHaveLength(3);
+
+      await user.click(within(panel).getByRole("button", { name: "Обсудить: Запустите" }));
+
+      expect(onDiscuss).toHaveBeenCalledWith({ kind: "step", title: "Запустите", text: "```\nnpm test\n```" });
+    });
+
     it("attaches a step to the chat's question on «Обсудить» and steps aside (С5)", async () => {
       const text = "# Сводка проекта\n\n## Что дальше\n\n1. Согласовать скидку. Слои говорят разное.\n";
       mockFeed(() => [summary(SUMMARY_FILE, null)], { open_created: ({ path }) => ({ ...summaryView(path as string), before: text }) });

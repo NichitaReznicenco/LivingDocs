@@ -500,6 +500,33 @@ fn what_is_attached_goes_with_the_question_and_stays_with_it_for_the_models() {
 }
 
 #[test]
+fn a_steps_code_and_lists_reach_the_notebook_as_they_were_written() {
+    let shop = shop(vec![PLAIN]);
+
+    shop.ask(Asked {
+        question: "С чего начать?",
+        attached: vec![
+            step("```\nnpm test\n```"),
+            step("Причины:\n- медиа;\n- хук."),
+            step("- Одна причина."),
+            Attachment::Step {
+                title: None,
+                text: "- Сверка.\n- Сборка.".into(),
+            },
+        ],
+    })
+    .unwrap();
+
+    assert_contains(
+        &shop.last_asked(),
+        "Шаг сводки: Согласовать скидку.\n\n```\nnpm test\n```\n\n\
+         Шаг сводки: Согласовать скидку.\n\nПричины:\n- медиа;\n- хук.\n\n\
+         Шаг сводки: Согласовать скидку.\n\n- Одна причина.\n\n\
+         Шаг сводки:\n\n- Сверка.\n- Сборка.\n\n",
+    );
+}
+
+#[test]
 fn a_question_too_long_only_with_what_is_attached_is_refused_before_anything_is_asked_or_kept() {
     let shop = shop(vec![PLAIN]);
     let question = "я".repeat(QUESTION_LIMIT - 100);

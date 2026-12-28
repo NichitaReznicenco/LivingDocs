@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset, Timelike};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::analysis::{MismatchReport, SavedReport};
+use crate::analysis::{LIST_OR_QUOTE, MismatchReport, SavedReport};
 use crate::chat::{self, AnswerSource, ChatAnswer, Citation, ReportMaterials};
 use crate::citing;
 use crate::composer::is_pdf;
@@ -157,19 +157,34 @@ pub enum Attachment {
 }
 
 impl Attachment {
-    /// As a model is told it, secrets and all.
+    /// As a model is told it, secrets and all. A step's text of one line follows its title in a
+    /// row; a list or a code block stands under it as it was written, or it would be neither.
     fn told(&self) -> String {
         match self {
             Self::Mismatch { mismatch } => mismatch.told(),
             Self::Step { title, text } => {
-                let step = [title.as_deref(), Some(text.as_str())]
-                    .into_iter()
-                    .flatten()
-                    .map(|part| part.trim().trim_end_matches('.'))
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(". ");
-                format!("Шаг сводки: {step}.")
+                let text = text.trim();
+                let apart = text.contains('\n')
+                    || LIST_OR_QUOTE.iter().any(|start| text.starts_with(start));
+                let row = [
+                    title.as_deref().unwrap_or_default(),
+                    if apart { "" } else { text },
+                ]
+                .into_iter()
+                .map(|part| part.trim().trim_end_matches('.'))
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(". ");
+                let step = if row.is_empty() {
+                    "Шаг сводки:".to_string()
+                } else {
+                    format!("Шаг сводки: {row}.")
+                };
+                if apart {
+                    format!("{step}\n\n{text}")
+                } else {
+                    step
+                }
             }
         }
     }
