@@ -155,7 +155,8 @@ function footnoteNumbers(reference: string, last: number): number[] {
     });
 }
 
-type OpenCitation = (citation: Citation) => void;
+/** `path` is the file the footnote was led to when its answer came, if any. */
+type OpenCitation = (citation: Citation, path?: string | null) => void;
 
 function Footnote({ citation, onOpen }: { citation: Citation; onOpen: OpenCitation }) {
   const { kind } = citation;
@@ -333,11 +334,12 @@ function ChatMismatch({ decided, actions }: { decided: Decided; actions: Mismatc
 /** What the field asks for: about what was taken last, or any question of the project. */
 function questionHint(attached: Attachment[]): string {
   const last = attached[attached.length - 1];
-  if (last === undefined) return "Почему ядро на Rust?";
+  if (last === undefined) return "Вопрос о проекте";
   return last.kind === "step" ? "Что спросить об этом шаге?" : "Что спросить об этом несоответствии?";
 }
 
 function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: OpenCitation; actions: MismatchActions }) {
+  const open = (citation: Citation) => onOpen(citation, answer.sources?.find(({ number }) => number === citation.number)?.path);
   const comparison = comparisonLine(answer.citations);
   return (
     <>
@@ -348,7 +350,7 @@ function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: O
       )}
       {comparison && <p className="chat-compare">{comparison}</p>}
       <p className="chat-answer">
-        <NotebookText text={answer.answer} citations={answer.citations} onOpen={onOpen} />
+        <NotebookText text={answer.answer} citations={answer.citations} onOpen={open} />
       </p>
       <SourceChips
         sources={answer.sources ?? NO_SOURCES}
@@ -366,7 +368,7 @@ function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: O
               <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
                 {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
                 {kind ? (
-                  <button type="button" className="citation-label citation-open" onClick={() => onOpen(citation)}>
+                  <button type="button" className="citation-label citation-open" onClick={() => open(citation)}>
                     {citationLabel(citation)}
                   </button>
                 ) : (
@@ -1373,8 +1375,8 @@ export function ChatPanel({
     });
   }
 
-  function openCited({ package: pkg, cited_text: cited }: Citation) {
-    if (pkg !== null) openWindow({ title: pkg, cited, root: project, read: () => openCitation(project, pkg, cited) });
+  function openCited({ package: pkg, cited_text: cited, page }: Citation, path?: string | null) {
+    if (pkg !== null) openWindow({ title: pkg, cited, root: project, read: () => openCitation(project, pkg, cited, path, page?.page) });
   }
 
   function openQuoted(place: Place) {

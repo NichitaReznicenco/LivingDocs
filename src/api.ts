@@ -259,8 +259,13 @@ export function analysisState(root: string): Promise<AnalysisState> {
   return invoke<AnalysisState>("analysis_state", { root });
 }
 
-export function openCitation(root: string, pkg: string, citedText: string): Promise<DocumentView> {
-  return invoke<DocumentView>("open_citation", { root, package: pkg, citedText });
+/**
+ * Opens the package's file that holds the quote, the one at `path` and on its `page` first: a quote of several files or
+ * pages is in each of them.
+ */
+export function openCitation(root: string, pkg: string, citedText: string, path?: string | null, page?: number): Promise<DocumentView> {
+  const at = path ? { path, ...(page === undefined ? {} : { page }) } : {};
+  return invoke<DocumentView>("open_citation", { root, package: pkg, citedText, ...at });
 }
 
 /** Opens the file a place names with its quote marked, or unmarked when it holds the quote no longer. */
@@ -293,11 +298,12 @@ export type PlaceNow =
 
 /**
  * One mismatch gathered from the items of a report about the same thing: `text` is the notebook's words without the kind
- * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it; `shared`,
+ * they start with and without footnotes; `silent` are the layers it was looked for in that say nothing of it; `unplaced`,
+ * absent when empty, are the layers the notebook quoted whose place was not found, so not silent ones; `shared`,
  * absent when empty, are the numbers of the places another mismatch of the report stands on too, for the backend to tell
  * them apart by: a decision hands it back as it came.
  */
-export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[]; shared?: number[] };
+export type Mismatch = { kind: MismatchKind | null; text: string; places: Place[]; silent: Layer[]; unplaced?: Layer[]; shared?: number[] };
 
 /** A person's word on a mismatch: the layer that is right, or how it is to be in words of their own. */
 export type Verdict = { by: "layer"; layer: Layer } | { by: "own"; text: string };

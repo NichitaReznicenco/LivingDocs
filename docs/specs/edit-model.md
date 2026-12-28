@@ -1,6 +1,6 @@
 # Модель правок: правки по итогам обсуждения, принятые по одной
 
-Status: sliced — 047-document-file-prefactor.md, 048-edit-proposal-view.md, 050-edit-accept-and-write.md, 051-edit-overlaps-and-rejections.md, 049-claude-code-edit-model.md, 052-edit-model-live-check.md, 053-code-edits.md, 054-root-docs-edits.md
+Status: done — все тикеты закрыты: 047-document-file-prefactor.md, 048-edit-proposal-view.md, 049-claude-code-edit-model.md, 050-edit-accept-and-write.md, 051-edit-overlaps-and-rejections.md, 052-edit-model-live-check.md, 053-code-edits.md, 054-root-docs-edits.md
 Triage: ready-for-agent
 Client: F-003 — REQ-006, ACC-04; связанные F-002, NFR-002, NFR-003, NFR-006, NFR-007, OUT-01, OUT-02, OUT-04
 ADR: ../adr/0007-edit-model-claude-code-read-only-mirror.md, ../adr/0006-discussion-document-written-by-notebook.md

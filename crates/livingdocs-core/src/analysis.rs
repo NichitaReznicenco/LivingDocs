@@ -240,6 +240,10 @@ pub struct Item {
     pub kind: Option<MismatchKind>,
     pub text: String,
     pub places: Vec<Place>,
+    /// The layers the item cites whose lines were found in none of their files, so they are not
+    /// taken for silent; absent in reports saved before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced: Vec<Layer>,
 }
 
 /// Exact lines of one side of a mismatch, 1-based and inclusive; in a PDF, `page` is its page and
@@ -578,11 +582,15 @@ fn report_on(answer: Answer, left: Layer, manifest: &Manifest, catalog: &Catalog
     }
     let items = split_items(&answer.text)
         .into_iter()
-        .map(|(number, text)| Item {
-            number,
-            kind: MismatchKind::of_item(&text),
-            places: places(&text, &answer.references, left, manifest, catalog),
-            text,
+        .map(|(number, text)| {
+            let (places, unplaced) = places(&text, &answer.references, left, manifest, catalog);
+            Item {
+                number,
+                kind: MismatchKind::of_item(&text),
+                places,
+                unplaced,
+                text,
+            }
         })
         .collect();
     PairState::Checked { items }
@@ -636,10 +644,10 @@ fn split_items(text: &str) -> Vec<(u32, String)> {
 }
 
 /// Indent from which a line sits inside the item above it rather than beside it.
-const NESTED_INDENT: usize = 2;
+pub(crate) const NESTED_INDENT: usize = 2;
 
 /// Starts of an unindented bullet or quote, which Markdown keeps in the item above.
-const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
+pub(crate) const LIST_OR_QUOTE: [&str; 4] = ["* ", "- ", "+ ", ">"];
 
 /// The item being cut: where its number stands and whether a blank line came last.
 struct OpenItem {
@@ -694,19 +702,23 @@ const EMPHASIS: [char; 2] = ['*', '_'];
 /// The exact lines of every footnote of `text` that leads to a project file still holding its
 /// quote, each with the footnotes that led to it; a footnote on the journal, on a source outside
 /// the project or on a changed file is no place. Places of the pair's `left` layer come first,
-/// then the right one's, each in order of the footnotes.
+/// then the right one's, each in order of the footnotes. With them, the layers cited without any
+/// such place.
 fn places(
     text: &str,
     references: &[Reference],
     left: Layer,
     manifest: &Manifest,
     catalog: &Catalog,
-) -> Vec<Place> {
+) -> (Vec<Place>, Vec<Layer>) {
     let last = references.iter().map(|r| r.number).max().unwrap_or(0);
     let mut places: Vec<Place> = Vec::new();
+    let mut unplaced: Vec<Layer> = Vec::new();
     for number in citing::footnotes(text, last) {
         for reference in references.iter().filter(|r| r.number == number) {
-            let Some(place) = place(reference, manifest, catalog) else {
+            let Some(place) = place(reference, manifest, catalog, text) else {
+                let layer = citing::cited_package(reference, manifest).and_then(Layer::of);
+                unplaced.extend(layer.filter(|layer| !unplaced.contains(layer)));
                 continue;
             };
             let at = |p: &Place| (p.path.clone(), p.page, p.line_from, p.line_to);
@@ -718,11 +730,17 @@ fn places(
         }
     }
     places.sort_by_key(|place| place.layer != left);
-    places
+    unplaced.retain(|layer| places.iter().all(|place| place.layer != *layer));
+    (places, unplaced)
 }
 
-fn place(reference: &Reference, manifest: &Manifest, catalog: &Catalog) -> Option<Place> {
-    let lines = citing::cited_lines(reference, manifest, catalog)?;
+fn place(
+    reference: &Reference,
+    manifest: &Manifest,
+    catalog: &Catalog,
+    about: &str,
+) -> Option<Place> {
+    let lines = citing::cited_lines(reference, manifest, catalog, about)?;
     Some(Place {
         layer: lines.layer,
         package: lines.package,

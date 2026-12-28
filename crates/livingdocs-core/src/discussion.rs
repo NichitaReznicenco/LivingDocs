@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset, Timelike};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::analysis::{MismatchReport, SavedReport};
+use crate::analysis::{LIST_OR_QUOTE, MismatchReport, SavedReport};
 use crate::chat::{self, AnswerSource, ChatAnswer, Citation, ReportMaterials};
 use crate::citing;
 use crate::composer::is_pdf;
@@ -157,19 +157,34 @@ pub enum Attachment {
 }
 
 impl Attachment {
-    /// As a model is told it, secrets and all.
+    /// As a model is told it, secrets and all. A step's text of one line follows its title in a
+    /// row; a list or a code block stands under it as it was written, or it would be neither.
     fn told(&self) -> String {
         match self {
             Self::Mismatch { mismatch } => mismatch.told(),
             Self::Step { title, text } => {
-                let step = [title.as_deref(), Some(text.as_str())]
-                    .into_iter()
-                    .flatten()
-                    .map(|part| part.trim().trim_end_matches('.'))
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(". ");
-                format!("Шаг сводки: {step}.")
+                let text = text.trim();
+                let apart = text.contains('\n')
+                    || LIST_OR_QUOTE.iter().any(|start| text.starts_with(start));
+                let row = [
+                    title.as_deref().unwrap_or_default(),
+                    if apart { "" } else { text },
+                ]
+                .into_iter()
+                .map(|part| part.trim().trim_end_matches('.'))
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(". ");
+                let step = if row.is_empty() {
+                    "Шаг сводки:".to_string()
+                } else {
+                    format!("Шаг сводки: {row}.")
+                };
+                if apart {
+                    format!("{step}\n\n{text}")
+                } else {
+                    step
+                }
             }
         }
     }
@@ -949,7 +964,8 @@ pub(crate) const SUMMARY_TASK: &str = "Составь сводку о состо
                             документация и код говорят разное.\n\n\
                             ## Что дальше\n\nШаги нумерованным списком, самый важный — первым: \
                             что осталось сделать и что решить. Первое предложение шага — что \
-                            сделать, дальше — почему.\n\n\
+                            сделать, дальше — почему. Закончи последним шагом: без вопросов и \
+                            предложений после списка.\n\n\
                             Опирайся на документацию заказчика, техническую документацию и код \
                             проекта и ставь сноски на них.";
 
@@ -1263,7 +1279,8 @@ fn assembled(
                 .filter(|r| r.number == number)
                 .collect();
             if !references.is_empty() {
-                cited.push((references, manifest));
+                let about = citing::lines_with(&body, number, last);
+                cited.push((references, manifest, about));
             }
         }
         let body = citing::without_footnotes_to(&body, last);
@@ -1283,7 +1300,7 @@ fn assembled(
     let mut sources: Vec<String> = Vec::new();
     for source in cited
         .iter()
-        .map(|(references, manifest)| cited_source(references, manifest, &catalog))
+        .map(|(references, manifest, about)| cited_source(references, manifest, &catalog, about))
     {
         if !sources.contains(&source) {
             sources.push(source);
@@ -1302,11 +1319,16 @@ fn assembled(
 }
 
 /// `` `CONTEXT.md:4-4` — техническая документация ``, or `Глоссарий домена — без точных строк`,
-/// for the references of one footnote, none of them empty.
-fn cited_source(references: &[&Reference], manifest: &Manifest, catalog: &Catalog) -> String {
+/// for the references of one footnote, none of them empty; `about` are the lines it stands in.
+fn cited_source(
+    references: &[&Reference],
+    manifest: &Manifest,
+    catalog: &Catalog,
+    about: &str,
+) -> String {
     if let Some(lines) = references
         .iter()
-        .find_map(|reference| citing::cited_lines(reference, manifest, catalog))
+        .find_map(|reference| citing::cited_lines(reference, manifest, catalog, about))
     {
         return format!("`{}` — {}", lines.label(), lines.layer.name());
     }

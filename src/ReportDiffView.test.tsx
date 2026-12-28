@@ -133,6 +133,19 @@ describe("«Сверка»", () => {
     expect(within(tips).getByRole("region", { name: "документация заказчика" })).toHaveTextContent("Об этом ничего не сказано");
   });
 
+  it("says the place was not found of a layer the notebook quoted, not that it keeps silent, and lets it be right", async () => {
+    const lost: Mismatch = { ...TIPS, silent: ["tech_docs"], unplaced: ["client"] };
+    const { view } = await openWindow({ ...COMPARISON, mismatches: [{ mismatch: lost, places_now: [at(3)], verdict: null }] });
+
+    const shown = mismatchOf(view, lost);
+    expect(layers(shown)).toEqual(["документация заказчика", "техническая документация", "код"]);
+    const client = within(shown).getByRole("region", { name: "документация заказчика" });
+    expect(client).toHaveTextContent("Место не найдено");
+    expect(client).not.toHaveTextContent("Об этом ничего не сказано");
+    expect(within(client).getByRole("radio", { name: "Верно: документация заказчика" })).toBeEnabled();
+    expect(within(shown).getByRole("region", { name: "техническая документация" })).toHaveTextContent("Об этом ничего не сказано");
+  });
+
   it("opens a file over itself at the quote by its name or a line, and Esc closes the two one by one (С2в)", async () => {
     const onClose = vi.fn();
     const file: DocumentView = { path: CODE, kind: "code", page: null, before: "", marked: "const REGULAR_AFTER_ORDERS = 3;", after: "\n" };

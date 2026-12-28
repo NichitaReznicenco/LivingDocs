@@ -238,23 +238,33 @@ pub fn sync_project(
     store: &FileManifestStore,
     built_at: DateTime<FixedOffset>,
 ) -> Result<SyncSummary, SyncError> {
-    sync_project_noting_edits(root, provider, store, built_at).map(|(summary, _)| summary)
+    prepare_sync(root, store, built_at)?.send(provider, store)
 }
 
-/// The sync, and whether any package it built holds files that differ from HEAD: what the
-/// notebook now has, which an unchanged package's label in the manifest may no longer say.
-pub(crate) fn sync_project_noting_edits(
+/// A sync up to its first word to the notebook: the packages as built, beside the manifest as it
+/// was before the build. Building takes most of a sync and needs no lock; `send` does.
+pub struct PreparedSync {
+    key: PathBuf,
+    project: String,
+    head_commit: Option<String>,
+    outcomes: Vec<PackageOutcome>,
+    manifest: Manifest,
+    uncommitted: bool,
+}
+
+pub fn prepare_sync(
     root: &Path,
-    provider: &dyn NotebookProvider,
     store: &FileManifestStore,
     built_at: DateTime<FixedOffset>,
-) -> Result<(SyncSummary, bool), SyncError> {
+) -> Result<PreparedSync, SyncError> {
     let key = project_key(root)?;
     let project = project_name(&key, root);
+    let manifest = store.load(&key)?;
     let head_commit = git::head_sha(root);
+    let labels = git::CommitLabels::read(root);
     let uncommitted = Cell::new(false);
     let commit_label = |files: &[String]| {
-        let label = git::commit_label(root, files);
+        let label = labels.of(files);
         if git::is_uncommitted(&label) {
             uncommitted.set(true);
         }
@@ -268,13 +278,108 @@ pub(crate) fn sync_project_noting_edits(
         max_pdf_reading: DEFAULT_MAX_PDF_READING,
         commit_label: &commit_label,
     });
-    let target = SyncTarget {
-        key: &key,
-        project: &project,
+    Ok(PreparedSync {
+        key,
+        project,
         head_commit,
+        outcomes,
+        manifest,
+        uncommitted: uncommitted.get(),
+    })
+}
+
+impl PreparedSync {
+    /// What a sync would report if the notebook needs nothing of it, told by the manifest as it is
+    /// now: another sync may have written it during the build. `None` when there is something to
+    /// send, or the last sync did not finish on this commit. A source deleted in the notebook by
+    /// hand goes unseen: only `send` looks there.
+    pub fn nothing_to_send(
+        &self,
+        store: &FileManifestStore,
+    ) -> Result<Option<SyncSummary>, SyncError> {
+        let manifest = store.load(&self.key)?;
+        let finished_here = !store.is_unfinished(&self.key)
+            && manifest
+                .last_sync
+                .as_ref()
+                .is_some_and(|last| last.commit == self.head_commit);
+        let none_vanished = manifest
+            .packages
+            .keys()
+            .all(|name| self.outcomes.iter().any(|outcome| outcome.name() == name));
+        if manifest.notebook.is_none() || !finished_here || !none_vanished {
+            return Ok(None);
+        }
+        let packages: Option<Vec<_>> = self
+            .outcomes
+            .iter()
+            .map(|outcome| untouched(outcome, &manifest))
+            .collect();
+        Ok(packages.map(|packages| SyncSummary {
+            project: self.project.clone(),
+            packages,
+        }))
+    }
+
+    /// Whether no other sync has written the manifest since the packages were built. The
+    /// discussion materials are not a sync's: a summary may replace them meanwhile.
+    pub fn is_current(&self, store: &FileManifestStore) -> Result<bool, SyncError> {
+        let now = store.load(&self.key)?;
+        Ok(Manifest {
+            materials: self.manifest.materials.clone(),
+            ..now
+        } == self.manifest)
+    }
+
+    pub fn send(
+        self,
+        provider: &dyn NotebookProvider,
+        store: &FileManifestStore,
+    ) -> Result<SyncSummary, SyncError> {
+        let target = SyncTarget {
+            key: &self.key,
+            project: &self.project,
+            head_commit: self.head_commit,
+        };
+        sync_packages(&target, self.outcomes, provider, store)
+    }
+}
+
+/// The sync, and whether any package it built holds files that differ from HEAD: what the
+/// notebook now has, which an unchanged package's label in the manifest may no longer say.
+pub(crate) fn sync_project_noting_edits(
+    root: &Path,
+    provider: &dyn NotebookProvider,
+    store: &FileManifestStore,
+    built_at: DateTime<FixedOffset>,
+) -> Result<(SyncSummary, bool), SyncError> {
+    let prepared = prepare_sync(root, store, built_at)?;
+    let uncommitted = prepared.uncommitted;
+    Ok((prepared.send(provider, store)?, uncommitted))
+}
+
+/// The package as a sync would report it if it leaves the notebook as it is.
+fn untouched(outcome: &PackageOutcome, manifest: &Manifest) -> Option<PackageSummary> {
+    let entry = manifest.packages.get(outcome.name());
+    let (status, warnings) = match (outcome, entry) {
+        (PackageOutcome::Ready(package), Some(entry)) if entry.holds(package) => (
+            PackageStatus::Unchanged {
+                source_id: entry.source_id.clone(),
+            },
+            package.warnings.clone(),
+        ),
+        (PackageOutcome::Skipped { reason, .. }, None) => (
+            PackageStatus::Skipped {
+                reason: reason.clone(),
+            },
+            Vec::new(),
+        ),
+        _ => return None,
     };
-    let summary = sync_packages(&target, outcomes, provider, store)?;
-    Ok((summary, uncommitted.get()))
+    Some(PackageSummary {
+        warnings,
+        ..PackageSummary::new(outcome.name().to_string(), status)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

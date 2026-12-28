@@ -36,6 +36,19 @@ tree-sitter-svelte-ng = "1.0"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-typescript = "0.23"
 
+# Secrets are looked for in every line of every package, with patterns an unoptimised search is
+# some fifteen times slower on; the `Stop` hook runs a dev build.
+[profile.dev.package.regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -458,3 +458,42 @@ fn mismatches_of_one_line_are_found_again_by_their_words_or_by_a_line_of_their_o
         .collect();
     assert_eq!(same, [[false, true], [true, false]]);
 }
+
+#[test]
+fn one_quote_led_to_different_files_joins_its_items_and_keeps_both_files() {
+    let cited = "=== файл: src/discount.ts ===const DISCOUNT = 0.15;=== файл: src/menu.ts ===const MENU = [];";
+    let report = three_pairs(
+        vec![],
+        vec![contradiction(
+            1,
+            "Скидка.",
+            vec![place("code", "src/discount.ts", 1, cited)],
+        )],
+        vec![contradiction(
+            1,
+            "Скидка.",
+            vec![place("code", "src/menu.ts", 1, cited)],
+        )],
+    );
+
+    let mismatches = mismatches_of(&report);
+
+    assert_eq!(mismatches.len(), 1);
+    let paths: Vec<_> = mismatches[0]
+        .places
+        .iter()
+        .map(|p| p.path.as_str())
+        .collect();
+    assert_eq!(paths, ["src/discount.ts", "src/menu.ts"]);
+}
+
+#[test]
+fn a_layer_beside_a_quoted_one_without_a_place_is_silent() {
+    let mut lost = contradiction(1, "Скидка.", vec![]);
+    lost["unplaced"] = json!(["client"]);
+
+    let mismatch = &mismatches_of(&client_and_code(vec![lost]))[0];
+
+    assert_eq!(mismatch.unplaced, [Layer::Client]);
+    assert_eq!(mismatch.silent, [Layer::Code]);
+}

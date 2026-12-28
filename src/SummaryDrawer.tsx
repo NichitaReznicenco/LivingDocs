@@ -16,13 +16,23 @@ const TITLE = "Сводка";
 const NEXT_TITLE = "Что дальше";
 const MISSING = "Файл сводки не найден";
 
-/** The steps of «Что дальше» first, the other sections folded under them. */
+/** All of «Что дальше» first, its steps numbered in order, the other sections folded under it. */
 function Parts({ parts, onDiscuss }: { parts: SummaryParts; onDiscuss: (step: Attachment) => void }) {
   return (
     <>
+      {parts.intro !== "" && (
+        <div className="summary-next-text">
+          <MarkdownView text={parts.intro} />
+        </div>
+      )}
       <ol aria-label={NEXT_TITLE} className="summary-steps">
-        {parts.steps.map(({ title, why }, index) => (
+        {parts.steps.map(({ title, why, under }, index) => (
           <li key={index} className="summary-step">
+            {under !== undefined && (
+              <div className="summary-next-text summary-step-under">
+                <MarkdownView text={under} />
+              </div>
+            )}
             <span aria-hidden="true" className="summary-step-number">
               {index + 1}
             </span>
@@ -45,6 +55,11 @@ function Parts({ parts, onDiscuss }: { parts: SummaryParts; onDiscuss: (step: At
           </li>
         ))}
       </ol>
+      {parts.rest !== "" && (
+        <div className="summary-next-text">
+          <MarkdownView text={parts.rest} />
+        </div>
+      )}
       {parts.sections.map(({ heading, text, count }) => (
         <details key={heading} className="summary-section">
           <summary>
@@ -59,8 +74,8 @@ function Parts({ parts, onDiscuss }: { parts: SummaryParts; onDiscuss: (step: At
 }
 
 /**
- * A summary's file in a panel over the feed, beside the open chat, which it leaves as it is: its next steps, then the
- * other sections folded; a text without them as it is. `when` is the summary's
+ * A summary's file in a panel over the feed, beside the open chat, which it leaves as it is: all it says under «Что
+ * дальше», then the other sections folded; a text without that section as it is. `when` is the summary's
  * moment as the feed words it. Esc and «×» close it, unless a
  * modal dialog stands over it; focus goes back where it was. A file that cannot be read is told by `onFailed`, and the
  * panel waits for `verdict`, the feed read again, to tell a deleted file from another refusal.

@@ -4,17 +4,17 @@ import type { Attachment, Mismatch } from "./api";
 import { ActionIcon } from "./ActionTile";
 import { LAYER_NAMES } from "./kinds";
 import { firstWords, MarkdownView } from "./markdown";
-import { kindTitle, layersOf, Told } from "./mismatch";
+import { kindTitle, layersOf, NoPlaces, Told } from "./mismatch";
 
 /** What a card says: its words, what it is, and the rest behind «подробнее»; `more` is null when the words are all. */
 type Content = { words: string; what: string; more: ReactNode | null };
 
 /** What each layer says of a mismatch, its quotes line by line. */
 function LayerWords({ mismatch }: { mismatch: Mismatch }) {
-  return layersOf(mismatch, mismatch.places).map(({ layer, files }) => (
+  return layersOf(mismatch, mismatch.places).map(({ layer, files, unplaced }) => (
     <div key={layer} className="attachment-layer">
       <span className={`problem-layer problem-layer--${layer}`}>{LAYER_NAMES[layer]}</span>
-      {files.length === 0 && <p className="problem-absent">Об этом ничего не сказано</p>}
+      {files.length === 0 && <NoPlaces unplaced={unplaced} />}
       {files.flatMap(({ places }) => places).map((place, index) => (
         <p key={index} className={layer === "code" ? "attachment-code" : undefined}>
           {place.cited_text.trim()}
@@ -30,7 +30,7 @@ function contentOf(attachment: Attachment): Content {
     return {
       words: mismatch.text,
       what: kindTitle(mismatch.kind),
-      more: mismatch.places.length === 0 ? null : <LayerWords mismatch={mismatch} />,
+      more: layersOf(mismatch, mismatch.places).length === 0 ? null : <LayerWords mismatch={mismatch} />,
     };
   }
   const what = "Шаг сводки";

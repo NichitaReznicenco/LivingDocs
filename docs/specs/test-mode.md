@@ -1,6 +1,6 @@
 # Бриф: Тестовый и обычный режим (F-005)
 
-- **Status:** sliced — 074-test-mode-and-project.md, 075-prepared-answers.md
+- **Status:** done — все тикеты закрыты: 074-test-mode-and-project.md, 075-prepared-answers.md, 093-summary-next-before-analysis.md
 - **Type:** фича
 - **Triage:** ready-for-agent
 - **Client:** F-005 — REQ-019…023, ACC-12…14
