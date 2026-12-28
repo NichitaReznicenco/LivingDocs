@@ -1849,8 +1849,9 @@ impl AppState {
 
     /// The fake edit model sends nothing anywhere, so it needs no consent. The real one sends the
     /// mirror to Anthropic, so its own consent is asked before `claude` is started, and the
-    /// notebook's neither stands in for it nor is needed. One run at a time, cancelled by
-    /// `cancel_edits`. Reads and writes nothing a sync does, so no sync lock.
+    /// notebook's neither stands in for it nor is needed. The consent is read again once the run
+    /// is marked: withdrawn before that, it found no run to end. One run at a time, cancelled by
+    /// `cancel_edits` or with the consent. Reads and writes nothing a sync does, so no sync lock.
     fn propose_edits(&self, root: &Path, chat: &str) -> Result<EditProposal, CommandError> {
         self.propose(root, chat, None)
     }
@@ -1895,6 +1896,7 @@ impl AppState {
             ProviderChoice::NotebookLm => {
                 self.require_edit_model_consent(root)?;
                 let running = self.start_editing(core_sync::project_key(root)?)?;
+                self.require_edit_model_consent(root)?;
                 let runner = claude_runner(&self.edit_model_program, running.cancel.clone());
                 let model = ClaudeCodeEditModel::new(runner);
                 keep_task()
@@ -1962,8 +1964,8 @@ impl AppState {
     }
 
     /// A consent given has the open project's layers marked, if they are not yet, and the project
-    /// synced again; one withdrawn ends the marking that runs. `replace_damaged` as for the
-    /// notebook's consent.
+    /// synced again; one withdrawn ends the marking and the edits that run. `replace_damaged` as
+    /// for the notebook's consent.
     pub fn set_edit_model_consent_with(
         &self,
         root: &Path,
@@ -1981,6 +1983,7 @@ impl AppState {
         let key = core_sync::project_key(root)?;
         if !allowed {
             self.cancel_marking(|project| project == key);
+            self.cancel_edits(root);
         } else if self.auto.is_open(&key) && layers_wait_for_claude_code(root) {
             self.auto.start_over();
         }
@@ -4758,6 +4761,47 @@ mod tests {
                 .start_editing(core_sync::project_key(&root).unwrap())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn withdrawing_claude_codes_consent_ends_the_edits_of_that_project_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.set_edit_model_consent(&root, true).unwrap();
+        state.set_edit_model_consent(&elsewhere, true).unwrap();
+        let running = state
+            .start_editing(core_sync::project_key(&root).unwrap())
+            .unwrap();
+
+        state.set_edit_model_consent(&elsewhere, false).unwrap();
+        state.set_edit_model_consent(&root, true).unwrap();
+        assert!(!running.cancel.is_cancelled());
+        state.set_edit_model_consent(&root, false).unwrap();
+        assert!(
+            running.cancel.is_cancelled(),
+            "the edits go on without consent"
+        );
+    }
+
+    #[test]
+    fn a_consent_withdrawn_before_the_run_is_marked_keeps_the_edits_from_starting() {
+        let data = tempfile::tempdir().unwrap();
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
+        let chat = first_chat(&state, &root);
+        state.set_edit_model_consent(&root, true).unwrap();
+
+        let error = std::thread::scope(|scope| {
+            let unmarked = lock(&state.editing);
+            let run = scope.spawn(|| state.propose_edits(&root, &chat).unwrap_err());
+            std::thread::sleep(Duration::from_millis(500));
+            consent::write_edit_model(&root, false).unwrap();
+            drop(unmarked);
+            run.join().unwrap()
+        });
+
+        assert_eq!(error.kind, ErrorKind::NoConsent, "{}", error.message);
     }
 
     #[test]

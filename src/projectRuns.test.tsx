@@ -158,7 +158,7 @@ describe("a summary or an analysis run from the feed (С1)", () => {
   });
 
   it("holds both without consent and says why, and while a sync runs", async () => {
-    const { show } = await openFeed({}, { consentMissing: true });
+    const { show } = await openFeed({}, { notebookConsent: "missing" });
 
     expect(button("Сводка")).toBeDisabled();
     expect(button("Сводка")).toHaveAccessibleDescription(
@@ -169,7 +169,7 @@ describe("a summary or an analysis run from the feed (С1)", () => {
       "3 вопроса блокноту Анализ недоступен: отправка в Gemini Notebook не разрешена для этого проекта.",
     );
 
-    show({ consentMissing: false, syncing: true });
+    show({ notebookConsent: "given", syncing: true });
     expect(button("Сводка")).toBeDisabled();
     expect(button("Сверка")).toBeDisabled();
   });

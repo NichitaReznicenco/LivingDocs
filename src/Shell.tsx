@@ -34,7 +34,7 @@ import {
 } from "./api";
 import { ChatList } from "./ChatList";
 import { UnsavedContext, useClosing } from "./closing";
-import { AttachRequest, ChatPanel, EditModelConsent } from "./ChatPanel";
+import { AttachRequest, ChatPanel, EditModelConsent, NotebookConsent } from "./ChatPanel";
 import { ConsentPrompt } from "./ConsentPrompt";
 import { DocumentTabsContext } from "./DocumentModal";
 import { DocumentTab } from "./DocumentTab";
@@ -927,6 +927,7 @@ export function Shell() {
     answerEditModel.current = null;
   }
 
+  const notebookState: NotebookConsent = sendAllowed ? "given" : notebookKnown ? "missing" : "unknown";
   const editModelState: EditModelConsent = !editModel.needed
     ? "given"
     : editModel.consent === null
@@ -1194,7 +1195,7 @@ export function Shell() {
               provider={provider}
               blocked={blocking}
               notebookBusy={notebookBusy}
-              consentMissing={notebook.needed && !sendAllowed}
+              notebookConsent={notebookState}
               editModelConsent={editModelState}
               onAskEditModelConsent={askEditModelConsent}
               onDocumentWritten={() => {
@@ -1273,7 +1274,7 @@ export function Shell() {
               refresh={feedRefresh}
               asking={asking}
               syncing={syncing}
-              consentMissing={notebook.needed && !sendAllowed}
+              notebookConsent={notebookState}
               chatActions={chatActions}
               onActions={setFeedActions}
               onRunTold={() => openSide("right")}
