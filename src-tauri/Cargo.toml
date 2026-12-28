@@ -19,11 +19,14 @@ livingdocs-core.workspace = true
 base64 = "0.23"
 chrono.workspace = true
 dirs = "7"
+glob = "0.3"
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
 notify = "9"
+# The version and backends are those of `tauri-plugin-dialog`, which needs a running app to ask.
+rfd = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 lopdf.workspace = true
