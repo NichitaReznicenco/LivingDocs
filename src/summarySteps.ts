@@ -75,8 +75,10 @@ function nextOf(text: string): NextParts {
     if (found.length > 0 && subheading === null && outlined(node, source)) subheading = base + startOf(node);
     if (found.length > 0 && node.type === "paragraph") {
       const hidden = stepInside(source.slice(startOf(node), endOf(node)), number);
-      if (hidden !== null) {
-        base += startOf(node) + hidden;
+      const cut = hidden === null ? 0 : startOf(node) + hidden;
+      /** Parsed apart only when that moves on: a line still text at the start of `source` is no step, whatever its number. */
+      if (cut > 0) {
+        base += cut;
         source = text.slice(base);
         nodes = parseMarkdown(source).children;
         index = -1;

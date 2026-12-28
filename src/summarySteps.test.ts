@@ -104,6 +104,10 @@ describe("the steps of a summary (С5)", () => {
     ]);
   });
 
+  it("leaves a number too long for a list in the text", () => {
+    expect(stepsOf("999999999. Сверка.\n\n1000000000. Решения.")).toEqual([{ title: "Сверка", why: "1000000000. Решения." }]);
+  });
+
   it("goes on with the steps under a subheading when the numbers go on, and keeps the subheading over them", () => {
     const parts = summaryParts(saved("### Сейчас\n\n1. Сверка.\n2. Решения.\n\n### Потом\n\nКогда решено:\n\n3. Сборка.\n4. Выпуск.\n\n### Вопросы\n\n1. Кто платит?"))!;
 
