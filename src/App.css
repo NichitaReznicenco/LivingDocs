@@ -6027,7 +6027,28 @@ button.attachment-text:hover .attachment-what {
 
 .summary-step {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
+}
+
+.summary-next-text {
+  margin: 12px 0 20px;
+  color: var(--fg2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.summary-step-under {
+  flex: 0 0 100%;
+  margin: 0;
+}
+
+.summary-next-text .markdown > :first-child {
+  margin-top: 0;
+}
+
+.summary-next-text .markdown > :last-child {
+  margin-bottom: 0;
 }
 
 .summary-step-number {

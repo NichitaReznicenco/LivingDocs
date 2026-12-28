@@ -36,7 +36,7 @@ function plainText(node: Nodes, tags = false): string {
  * a list or a code block, so it starts a line where a section can be cut. An underlined line is none: YAML front matter
  * between `---` reads as one.
  */
-function outlined(node: Nodes, text: string): node is HeadingNode {
+export function outlined(node: Nodes, text: string): node is HeadingNode {
   const start = startOf(node);
   return node.type === "heading" && start !== undefined && text[start] === "#";
 }
