@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, Local};
@@ -20,6 +21,10 @@ pub const SUMMARIES_DIR: &str = "docs/summaries";
 
 const TITLE: &str = "# Сводка проекта";
 const NEXT_HEADING: &str = "## Что дальше";
+/// The summary's sections are headed `##`; anything deeper is a part of one.
+const SECTION_LEVEL: usize = 2;
+const FENCES: [&str; 2] = ["```", "~~~"];
+const QUOTED: &str = ">";
 const ASKED_FORMAT: &str = "%Y-%m-%d %H:%M %:z";
 const ASKED_PREFIX: &str = "- Составлена: ";
 
@@ -81,38 +86,95 @@ fn markdown(answer: &str, at: DateTime<FixedOffset>) -> String {
 /// as a rule: nobody answers it in a file. Told by its place, not its words. A section without
 /// numbered steps is left whole.
 fn without_closing_words(text: &str) -> String {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let Some(heading) = lines.iter().position(|line| line.trim() == NEXT_HEADING) else {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let outline = outline(&lines);
+    let Some(heading) = outline.iter().position(|line| line.trim() == NEXT_HEADING) else {
         return text.to_string();
     };
     let start = heading + 1;
-    let end = lines[start..]
+    let end = outline[start..]
         .iter()
-        .position(|line| line.starts_with("# ") || line.starts_with("## "))
+        .position(|line| {
+            indent(line) < NESTED_INDENT
+                && heading_level(line).is_some_and(|level| level <= SECTION_LEVEL)
+        })
         .map_or(lines.len(), |at| start + at);
-    let Some(tail) = closing_words(&lines[start..end]) else {
-        return text.to_string();
-    };
-    [&lines[..start + tail], &lines[end..]].concat().concat()
+    for words in closing_words(&outline[start..end]).into_iter().rev() {
+        lines.drain(start + words.start..start + words.end);
+    }
+    lines.concat()
 }
 
-/// Where the words after the last step begin: the first line past a blank one that is neither
-/// indented as the step's own text nor a bullet or a quote. The notebook may put a space before
-/// them, so any indent does not do.
-fn closing_words(section: &[&str]) -> Option<usize> {
-    let number_at = section.iter().find_map(|line| step_indent(line))?;
-    let own_text = number_at + NESTED_INDENT;
-    let last_step = section
+/// The lines by which the parts of the text are told. A line of a fenced code block stands here
+/// as a quote, which belongs to the item above it, whatever the code says.
+fn outline<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut open = None;
+    lines
         .iter()
-        .rposition(|line| step_indent(line).is_some_and(|indent| indent < own_text))?;
-    (last_step + 1..section.len()).find(|&at| {
-        let line = section[at];
-        let body = line.trim_start();
-        section[at - 1].trim().is_empty()
-            && !body.is_empty()
-            && line.len() - body.len() < own_text
-            && !LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
-    })
+        .map(|&line| {
+            let body = line.trim_start();
+            let fence = FENCES.into_iter().find(|fence| body.starts_with(fence));
+            if open.is_none() && fence.is_none() {
+                return line;
+            }
+            if open.is_none() {
+                open = fence;
+            } else if open == fence {
+                open = None;
+            }
+            QUOTED
+        })
+        .collect()
+}
+
+/// The lines of the section that are the notebook's closing words: what stands after the last
+/// step, up to a subsection if one follows, and after the last bullet of the last subsection. A
+/// subsection without bullets is left whole, since there an offer to go on stands as one more
+/// paragraph of it.
+fn closing_words(section: &[&str]) -> Vec<Range<usize>> {
+    let Some(number_at) = section.iter().find_map(|line| step_indent(line)) else {
+        return Vec::new();
+    };
+    let own_text = number_at + NESTED_INDENT;
+    let Some(last_step) = section
+        .iter()
+        .rposition(|line| step_indent(line).is_some_and(|indent| indent < own_text))
+    else {
+        return Vec::new();
+    };
+    let subsections: Vec<usize> = (last_step + 1..section.len())
+        .filter(|&at| indent(section[at]) < own_text && heading_level(section[at]).is_some())
+        .collect();
+    let steps_end = subsections.first().copied().unwrap_or(section.len());
+    let after_steps = words_after(section, last_step, steps_end, own_text);
+    let after_bullets = subsections.last().and_then(|&heading| {
+        let mut bullets = (heading..section.len()).filter(|&at| is_bullet(section[at]));
+        let first = bullets.next()?;
+        let last = bullets.next_back().unwrap_or(first);
+        let own_text = indent(section[first]) + NESTED_INDENT;
+        words_after(section, last, section.len(), own_text)
+    });
+    after_steps.into_iter().chain(after_bullets).collect()
+}
+
+/// The words between the list item at `item` and `end`: from the first line past a blank one that
+/// is neither indented as the item's own text nor a bullet or a quote. The notebook may put a
+/// space before them, so any indent does not do.
+fn words_after(section: &[&str], item: usize, end: usize, own_text: usize) -> Option<Range<usize>> {
+    (item + 1..end)
+        .find(|&at| {
+            let line = section[at];
+            let body = line.trim_start();
+            section[at - 1].trim().is_empty()
+                && !body.is_empty()
+                && indent(line) < own_text
+                && !LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
+        })
+        .map(|start| start..end)
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
 }
 
 /// The indent of a line that starts a numbered step: `1.` or `1)` and a space.
@@ -120,7 +182,20 @@ fn step_indent(line: &str) -> Option<usize> {
     let body = line.trim_start();
     let rest = body.trim_start_matches(|ch: char| ch.is_ascii_digit());
     let numbered = rest.len() < body.len() && (rest.starts_with(". ") || rest.starts_with(") "));
-    numbered.then(|| line.len() - body.len())
+    numbered.then(|| indent(line))
+}
+
+fn is_bullet(line: &str) -> bool {
+    let body = line.trim_start();
+    !body.starts_with('>') && LIST_OR_QUOTE.iter().any(|start| body.starts_with(start))
+}
+
+/// The level of a heading, `#` to `######` and a space, wherever it is indented.
+fn heading_level(line: &str) -> Option<usize> {
+    let body = line.trim_start();
+    let rest = body.trim_start_matches('#');
+    let level = body.len() - rest.len();
+    ((1..=6).contains(&level) && rest.starts_with(' ')).then_some(level)
 }
 
 /// Whether `path`, relative to the project, is a summary: a Markdown file right in
