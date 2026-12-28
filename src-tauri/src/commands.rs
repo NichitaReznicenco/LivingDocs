@@ -95,10 +95,9 @@ pub enum Reach {
     Notebook,
 }
 
-/// What came of packages built before the sync lock was taken.
+/// What a background sync did with the packages it built.
 enum Sent {
     Nothing(SyncSummary),
-    Outdated,
     Packages(SyncSummary),
 }
 
@@ -765,7 +764,7 @@ impl AppState {
                         return Duration::ZERO;
                     }
                     let result = self.lock_sync(LockWait::Wait).and_then(|lock| {
-                        let synced = self.sync_holding_lock(&root, Recovery::Repair);
+                        let synced = self.sync_holding_lock(&root);
                         drop(lock);
                         synced
                     });
@@ -1249,7 +1248,7 @@ impl AppState {
     fn sync(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         self.require_folder_of_mode(root)?;
         let _lock = self.lock_sync(LockWait::Refuse)?;
-        self.sync_holding_lock(root, Recovery::Repair)
+        self.sync_holding_lock(root)
     }
 
     pub fn consent(&self, root: &Path) -> ConsentState {
@@ -1304,14 +1303,10 @@ impl AppState {
 
     /// Checks the folder against the mode again: a sync that waited for the lock may find the
     /// mode switched meanwhile.
-    fn sync_holding_lock(
-        &self,
-        root: &Path,
-        recovery: Recovery,
-    ) -> Result<SyncSummary, CommandError> {
+    fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         self.require_folder_of_mode(root)?;
         let built_at = chrono::Local::now().fixed_offset();
-        self.with_provider(recovery, |provider, manifests, choice| {
+        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
             self.require_consent(root, choice)?;
             core_sync::sync_project(root, provider, manifests, built_at).map_err(CommandError::from)
         })
@@ -1338,62 +1333,81 @@ impl AppState {
 
     /// A sync without the window, for the `Stop` hook or a person in a console: never uses the fake
     /// provider (its notebook lives only in the window's memory). The packages are built before
-    /// the sync lock is taken, since the window holds its buttons while it is. What another sync
-    /// left behind meanwhile makes them be built anew, again without the lock; after `REBUILDS`
-    /// of that the last sync keeps the lock throughout. One such sync at a time builds, so
-    /// answers in quick succession do not build the project side by side.
+    /// the sync lock is taken, since the window holds its buttons while it is. A wait for the lock,
+    /// or another sync ended meanwhile, makes them be built anew, again without the lock; after
+    /// `REBUILDS` of that the last sync keeps the lock throughout. One such sync at a time builds,
+    /// so answers in quick succession do not build the project side by side.
     pub fn sync_in_background(&self, root: &Path, reach: Reach) -> BackgroundRun {
         let _turn = lock_file(&self.background_lock_path, LockWait::Wait);
         for _ in 0..=REBUILDS {
-            if let Some(run) = self.sync_what_was_built(root, reach) {
+            let built = self.prepare_background(root);
+            if let Some(run) = self.sync_what_was_built(root, reach, built) {
                 return run;
             }
         }
         let lock = self.lock_sync(LockWait::Wait);
-        let result = lock.as_ref().map_err(CommandError::clone).and_then(|_| {
-            self.require_background(root)?;
-            self.sync_holding_lock(root, Recovery::Off)
-        });
-        self.finish_background(root, result)
+        let built = lock
+            .as_ref()
+            .map_err(CommandError::clone)
+            .and_then(|_| self.prepare_background(root));
+        self.finish_built(root, reach, built)
     }
 
-    /// `None` when what was built no longer answers to the project or the notebook. The lock is
-    /// kept until the record is written, so records land in the order the syncs ran; with nothing
-    /// to send the last record stays.
-    fn sync_what_was_built(&self, root: &Path, reach: Reach) -> Option<BackgroundRun> {
-        let prepared = self.prepare_background(root);
-        let (lock, waited) = match self.lock_sync(LockWait::Refuse) {
-            Err(error) if error.kind == ErrorKind::Busy => (self.lock_sync(LockWait::Wait), true),
-            lock => (lock, false),
+    /// `None` when what was built may no longer answer to the project or the notebook: the lock
+    /// had to be waited for, or another sync has written the manifest since. Even a word that
+    /// there is nothing to send is then not to be believed: a file may have changed meanwhile.
+    fn sync_what_was_built(
+        &self,
+        root: &Path,
+        reach: Reach,
+        built: Result<PreparedSync, CommandError>,
+    ) -> Option<BackgroundRun> {
+        let lock = match self.lock_sync(LockWait::Refuse) {
+            Err(error) if error.kind == ErrorKind::Busy => match self.lock_sync(LockWait::Wait) {
+                Ok(_) => return None,
+                unavailable => unavailable,
+            },
+            lock => lock,
         };
-        let prepared = match (&lock, prepared) {
-            (Err(error), _) => return Some(self.finish_background(root, Err(error.clone()))),
-            (Ok(_), Err(_)) if waited => return None,
-            (Ok(_), Err(error)) => return Some(self.finish_background(root, Err(error))),
-            (Ok(_), Ok(prepared)) => prepared,
-        };
-        let sent = self.require_background(root).and_then(|_| {
+        let manifests = self.manifests_for(ProviderChoice::NotebookLm);
+        let current = lock
+            .as_ref()
+            .map_err(CommandError::clone)
+            .and(built)
+            .and_then(|built| Ok(built.is_current(&manifests)?.then_some(built)));
+        current
+            .transpose()
+            .map(|built| self.finish_built(root, reach, built))
+    }
+
+    /// Sends what was built, or ends without a word to the notebook when `reach` allows it and
+    /// there is nothing to send; the last record then stays. The caller holds the sync lock until
+    /// the record is written, so records land in the order the syncs ran.
+    fn finish_built(
+        &self,
+        root: &Path,
+        reach: Reach,
+        built: Result<PreparedSync, CommandError>,
+    ) -> BackgroundRun {
+        let sent = built.and_then(|built| {
+            self.require_background(root)?;
             self.with_provider(Recovery::Off, |provider, manifests, _| {
                 if reach == Reach::Changes
                     && !self.last_background_sync_failed(root)
-                    && let Some(summary) = prepared.nothing_to_send(manifests)?
+                    && let Some(summary) = built.nothing_to_send(manifests)?
                 {
                     return Ok(Sent::Nothing(summary));
                 }
-                if waited || !prepared.is_current(manifests)? {
-                    return Ok(Sent::Outdated);
-                }
-                Ok(Sent::Packages(prepared.send(provider, manifests)?))
+                Ok(Sent::Packages(built.send(provider, manifests)?))
             })
         });
         match sent {
-            Ok(Sent::Outdated) => None,
             Ok(Sent::Nothing(summary)) => {
                 let (exit, report) = background_outcome(root, &summary);
-                Some(BackgroundRun { exit, report })
+                BackgroundRun { exit, report }
             }
-            Ok(Sent::Packages(summary)) => Some(self.finish_background(root, Ok(summary))),
-            Err(error) => Some(self.finish_background(root, Err(error))),
+            Ok(Sent::Packages(summary)) => self.finish_background(root, Ok(summary)),
+            Err(error) => self.finish_background(root, Err(error)),
         }
     }
 
@@ -6376,24 +6390,89 @@ mod tests {
         assert!(!sent.contains("Built before the wait."), "{sent}");
     }
 
+    /// Sends the project as it is now, as the window of another process would.
+    fn sync_of_another_process(data: &Path, root: &Path) {
+        core_sync::sync_project(
+            root,
+            &FakeProvider::new(),
+            &FileManifestStore::new(
+                data.join(MANIFEST_DIR)
+                    .join(ProviderChoice::NotebookLm.key()),
+            ),
+            chrono::Local::now().fixed_offset(),
+        )
+        .unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn background_sync_sends_nothing_when_another_sent_the_same_during_the_wait() {
+        let (run, sent) = background_sync_that_waited(sync_of_another_process);
+
+        assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
+        assert_eq!(sent, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_sync_sends_an_edit_saved_after_another_sent_the_text_before_it() {
         let (run, sent) = background_sync_that_waited(|data, root| {
-            core_sync::sync_project(
-                root,
-                &FakeProvider::new(),
-                &FileManifestStore::new(
-                    data.join(MANIFEST_DIR)
-                        .join(ProviderChoice::NotebookLm.key()),
-                ),
-                chrono::Local::now().fixed_offset(),
+            sync_of_another_process(data, root);
+            fs::write(
+                root.join("CONTEXT.md"),
+                "# LivingDocs\n\nWritten during the wait.\n",
             )
             .unwrap();
         });
 
         assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
-        assert_eq!(sent, None);
+        let sent = sent.expect("nothing was sent");
+        assert!(sent.contains("Written during the wait."), "{sent}");
+    }
+
+    #[test]
+    fn background_sync_does_not_trust_packages_built_before_another_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        fs::write(root.join("CONTEXT.md"), "# LivingDocs\n\nSent by both.\n").unwrap();
+        let built = state.prepare_background(&root);
+        sync_of_another_process(data.path(), &root);
+
+        assert!(
+            state
+                .sync_what_was_built(&root, Reach::Changes, built)
+                .is_none()
+        );
+    }
+
+    /// Each time the hook gets the lock and lets it go to build anew, another process takes it.
+    #[test]
+    fn background_sync_kept_waiting_again_and_again_still_leaves_the_notebook_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = synced_project_without_cli(data.path(), &root);
+        let mut held = hold_sync_lock(data.path());
+
+        let (finished, done) = mpsc::channel();
+        let worker = {
+            let root = root.clone();
+            thread::spawn(move || {
+                finished
+                    .send(state.sync_in_background(&root, Reach::Changes))
+                    .unwrap()
+            })
+        };
+        for _ in 0..=REBUILDS {
+            assert!(done.recv_timeout(Duration::from_secs(4)).is_err());
+            drop(held);
+            held = hold_sync_lock(data.path());
+        }
+        drop(held);
+        let run = done.recv_timeout(Duration::from_secs(20)).unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(run.exit, HeadlessExit::Synced, "{}", run.report);
     }
 
     #[cfg(windows)]
