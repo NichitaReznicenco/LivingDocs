@@ -2,16 +2,18 @@ mod auto_sync;
 mod background;
 mod cli;
 mod commands;
+mod data_dir;
 mod settings;
 mod tray;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use background::HeadlessExit;
 use cli::Launch;
 use commands::{AppState, Reach};
-use tauri::Manager;
+use data_dir::DataDir;
+use tauri::{Manager, WebviewWindowBuilder};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -33,14 +35,15 @@ fn launch(launch: Launch, reach: Reach) {
     let context = || tauri::generate_context!();
     match launch {
         Launch::Window => {
-            let context = context();
-            read_pdfs_in_child(app_data_dir(&context.config().identifier).as_deref());
-            run_window(context)
+            let mut context = context();
+            let data_dir = DataDir::of_launch(&context.config().identifier)
+                .unwrap_or_else(|refusal| refuse_window(&refusal));
+            data_dir.apply_to(context.config_mut());
+            read_pdfs_in_child(data_dir.path());
+            run_window(context, data_dir)
         }
         Launch::Sync { root } => {
-            let identifier = context().config().identifier.clone();
-            read_pdfs_in_child(app_data_dir(&identifier).as_deref());
-            let exit = sync_without_window(&root, &identifier, reach);
+            let exit = sync_without_window(&root, &context().config().identifier, reach);
             std::process::exit(exit.code())
         }
         Launch::PdfPages => {
@@ -57,34 +60,50 @@ fn launch(launch: Launch, reach: Reach) {
 
 /// Client PDFs are read by this executable run as a child with a memory limit. Without a path
 /// to it the child cannot start, and every PDF is refused rather than read in this process.
-/// Refusals are remembered in `data_dir`; without one, every sync reads every PDF again.
-fn read_pdfs_in_child(data_dir: Option<&Path>) {
+/// Refusals are remembered in `data_dir`.
+fn read_pdfs_in_child(data_dir: &Path) {
     let exe = std::env::current_exe().unwrap_or_default();
     let reader = livingdocs_core::pdf::ChildReader::new(exe);
-    let reader = match data_dir {
-        Some(dir) => reader.with_refusals(dir.join(PDF_REFUSALS_FILE)),
-        None => reader,
-    };
-    livingdocs_core::pdf::read_in_child(reader);
+    livingdocs_core::pdf::read_in_child(reader.with_refusals(data_dir.join(PDF_REFUSALS_FILE)));
 }
 
 const PDF_REFUSALS_FILE: &str = "pdf-refusals.json";
 
-/// The window's data folder: Tauri's `app_data_dir` is the OS data folder plus the identifier.
-fn app_data_dir(identifier: &str) -> Option<PathBuf> {
-    dirs::data_dir().map(|dir| dir.join(identifier))
+/// Ends a launch of the window that has no folder for its data. The release build has no console,
+/// so the reason is shown in a system message as well.
+fn refuse_window(refusal: &str) -> ! {
+    eprintln!("{refusal}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("LivingDocs не запущен")
+        .set_description(refusal)
+        .show();
+    std::process::exit(HeadlessExit::NotSynced.code())
 }
 
-fn run_window(context: tauri::Context<tauri::Wry>) {
+/// Opens the configured windows with their profile in a chosen data folder; the usual profile
+/// Tauri gives them itself.
+fn open_windows(app: &tauri::App, profile: &Path) -> tauri::Result<()> {
+    for window in &app.config().app.windows {
+        WebviewWindowBuilder::from_config(app, window)?
+            .data_directory(profile.to_path_buf())
+            .build()?;
+    }
+    Ok(())
+}
+
+fn run_window(context: tauri::Context<tauri::Wry>, data_dir: DataDir) {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
-            let state = Arc::new(AppState::new(&data_dir));
+        .setup(move |app| {
+            let state = Arc::new(AppState::new(data_dir.path()));
             AppState::run_auto_sync(Arc::clone(&state));
             AppState::run_keepalive(Arc::clone(&state));
             app.manage(state);
             app.manage(tray::TrayState::default());
+            if let Some(profile) = data_dir.window_profile() {
+                open_windows(app, profile)?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -169,11 +188,15 @@ fn run_window(context: tauri::Context<tauri::Wry>) {
 }
 
 fn sync_without_window(root: &Path, identifier: &str, reach: Reach) -> HeadlessExit {
-    let Some(data_dir) = app_data_dir(identifier) else {
-        eprintln!("Папка данных приложения не найдена");
-        return HeadlessExit::NotSynced;
+    let data_dir = match DataDir::of_launch(identifier) {
+        Ok(data_dir) => data_dir,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return HeadlessExit::NotSynced;
+        }
     };
-    let run = AppState::new(&data_dir).sync_in_background(root, reach);
+    read_pdfs_in_child(data_dir.path());
+    let run = AppState::new(data_dir.path()).sync_in_background(root, reach);
     if run.exit == HeadlessExit::Synced {
         println!("{}", run.report);
     } else {
@@ -215,7 +238,7 @@ mod tests {
         )
         .unwrap();
 
-        read_pdfs_in_child(Some(data_dir.path()));
+        read_pdfs_in_child(data_dir.path());
         let outcomes = compose(&BuildContext {
             repo: project.path(),
             project: "LivingDocs",
