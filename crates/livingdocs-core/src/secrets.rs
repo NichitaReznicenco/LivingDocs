@@ -2,7 +2,8 @@
 //!
 //! Works line by line: a line that looks like it carries a credential is replaced whole, so a
 //! partial match never leaves the rest of a token behind. Private key blocks collapse into one
-//! marker; an unterminated block hides everything after it.
+//! marker; an unterminated block hides everything after it. A password is hidden whatever it
+//! looks like, for a kept one leaves the machine: a line of code or prose lost with it costs less.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -11,7 +12,8 @@ use regex::Regex;
 
 pub(crate) const REDACTED_LINE: &str = "[строка вырезана: похожа на секрет]";
 
-const SECRET_PATTERNS: &[&str] = &[
+/// What a token looks like by itself, whatever stands before it.
+const TOKENS: &[&str] = &[
     r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}",
     r"\bgithub_pat_[A-Za-z0-9_]{22,}",
     r"\bAKIA[0-9A-Z]{16}\b",
@@ -19,22 +21,93 @@ const SECRET_PATTERNS: &[&str] = &[
     r"\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}",
     r"\bAIza[0-9A-Za-z_-]{35}",
     r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-    r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}",
-    r"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s/@]+@",
-    r#"(?i)[a-z0-9_.-]*(?:key|secret|token|passw(?:or)?d|pwd)[a-z0-9_.-]*["']?\s*[:=]\s*["']?[A-Za-z0-9_\-/+=.]{16,}"#,
-    // A password or secret name carries a credential of any length; the value shape tells it
-    // apart from code and prose: a quoted ASCII literal, an unspaced `=` value that ends the
-    // line or a connection-string / query segment, or a YAML scalar holding a non-letter.
-    concat!(
-        r#"(?i)\b[a-z0-9_.-]*(?:passw(?:or)?d|pwd|secret|passphrase)[a-z0-9_.-]*["']?"#,
-        r#"(?:\s*[:=]\s*(?:"[ !#-~]+"|'[ -&(-~]+')"#,
-        r#"|=[^\s,;&"']+(?:[;&"']|\s*$)"#,
-        r#"|:[ \t]+[^\s,;"'#]*[^A-Za-z\s,;"'#][^\s,;"'#]*\s*(?:#.*)?$)"#,
-    ),
+    r"(?i:\bbearer\s+[A-Za-z0-9._~+/=-]{20,})",
+    r"(?i:\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s/@]+@)",
 ];
 
-static SECRET: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&SECRET_PATTERNS.join("|")).expect("secret patterns are valid"));
+/// A name whose value is a credential of any length: `db_password`, `client_secret`, and `pass`
+/// alone or at the end of a name, so `compass` and `bypass` are none.
+const PASSWORD_NAME: &str = concat!(
+    r#"(?:\b[a-z0-9_.-]*(?:passw(?:or)?d|pwd|secret|passphrase)[a-z0-9_.-]*"#,
+    r#"|(?:\b|_)pass|(?-i:[a-z0-9]Pass))["']?"#,
+);
+
+/// The value shapes that tell a credential after `PASSWORD_NAME` from code and prose: a quoted
+/// ASCII literal, an unspaced `=` value that ends the line or a connection-string / query
+/// segment, or a YAML scalar holding a non-letter.
+const PASSWORD_VALUE: &str = concat!(
+    r#"(?:\s*[:=]\s*(?:"[ !#-~]+"|'[ -&(-~]+')"#,
+    r#"|=[^\s,;&"']+(?:[;&"']|\s*$)"#,
+    r#"|:[ \t]+[^\s,;"'#]*[^A-Za-z\s,;"'#][^\s,;"'#]*\s*(?:#.*)?$)"#,
+);
+
+/// One bare word that ends the line, after `PASSWORD_NAME`: `password: qwerty` in YAML, and
+/// `password = hunter2` in INI, where a comment may follow.
+const PASSWORD_WORD: &str = concat!(
+    r#"(?::[ \t]+([A-Za-z]+)|(?:[ \t]+=[ \t]*|=[ \t]+)([^\s,;"'`#(){}\[\]<>=]+))"#,
+    r"(?:\s*(?:#.*)?|\s+;.*)$",
+);
+
+/// A long value after a name that speaks of a key or a token.
+const LONG_VALUE: &str = r#"(?i:[a-z0-9_.-]*(?:key|secret|token|passw(?:or)?d|pwd)[a-z0-9_.-]*["']?\s*[:=]\s*["']?([A-Za-z0-9_\-/+=.]{16,}))"#;
+
+/// Words after a password's name that name its type or stand in for it, whatever the case.
+const NO_PASSWORD_WORDS: &[&str] = &[
+    "any",
+    "bool",
+    "boolean",
+    "char",
+    "false",
+    "int",
+    "integer",
+    "never",
+    "nil",
+    "no",
+    "none",
+    "null",
+    "number",
+    "object",
+    "optional",
+    "required",
+    "str",
+    "string",
+    "text",
+    "true",
+    "undefined",
+    "unknown",
+    "varchar",
+    "yes",
+];
+
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).expect("secret patterns are valid")
+}
+
+static SURE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(
+        "{}|(?i:{PASSWORD_NAME}{PASSWORD_VALUE})",
+        TOKENS.join("|")
+    ))
+});
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!("(?i:({PASSWORD_NAME}){PASSWORD_WORD})")));
+static LONG: LazyLock<Regex> = LazyLock::new(|| pattern(LONG_VALUE));
+/// Everything the three look for, in one pass: nearly every line of a project ends here.
+static SUSPECT: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(
+        "{}|(?i:{PASSWORD_NAME}(?:{PASSWORD_VALUE}|{PASSWORD_WORD}))|{LONG_VALUE}",
+        TOKENS.join("|")
+    ))
+});
+/// A type of a password, `SecretString`, as one follows a name in Rust, Python or TypeScript.
+static PASSWORD_TYPE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^(?:[A-Z][A-Za-z]*(?:Secret|Password)[A-Za-z]*|(?:Secret|Password)[A-Za-z]+)$")
+});
+static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z_][A-Za-z0-9_.]*$"));
+/// What follows the beginning of a called function's name: the rest of its path, then `(`.
+static CALLED: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:::[A-Za-z0-9_]+)*(?:(?:::)?<[^<>]*>)?!?\("));
+
 static PRIVATE_KEY_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----").expect("valid pattern")
 });
@@ -116,7 +189,7 @@ pub(crate) fn redact_keeping_lines(text: &str) -> Redacted {
         }
         if PRIVATE_KEY_BEGIN.is_match(content) {
             inside_private_key = !PRIVATE_KEY_END.is_match(content);
-        } else if !SECRET.is_match(content) {
+        } else if !is_secret(content) {
             kept.push((start..at, redacted.len()));
             redacted.push_str(line);
             continue;
@@ -129,6 +202,59 @@ pub(crate) fn redact_keeping_lines(text: &str) -> Redacted {
         kept,
         end: split_line_ending(text).0.len(),
     }
+}
+
+fn is_secret(line: &str) -> bool {
+    SUSPECT.is_match(line)
+        && (SURE.is_match(line) || holds_password_word(line) || holds_long_value(line))
+}
+
+/// Whether a password's name has one word for its value, other than a type, a stand-in or a variable
+/// of the same name: `password = config.password`.
+fn holds_password_word(line: &str) -> bool {
+    WORD.captures(line).is_some_and(|found| {
+        let stands_in = |word: &str| {
+            NO_PASSWORD_WORDS
+                .iter()
+                .any(|plain| plain.eq_ignore_ascii_case(word))
+        };
+        let name = found.get(1).expect("a match has its name");
+        match (found.get(2), found.get(3)) {
+            (Some(word), _) => !stands_in(word.as_str()) && !PASSWORD_TYPE.is_match(word.as_str()),
+            (_, Some(word)) => {
+                let named = path_at_the_end(&line[..name.end()]);
+                !stands_in(word.as_str()) && !same_variable(named, word.as_str())
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The name a line ends with, with the path before it: `self.password`.
+fn path_at_the_end(line: &str) -> &str {
+    line.trim_end_matches(['"', '\''])
+        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || "_.-$".contains(ch)))
+        .next()
+        .unwrap_or(line)
+}
+
+/// Whether one is a field of an object and both end in the same name, as code hands a password on.
+fn same_variable(name: &str, value: &str) -> bool {
+    let last = |path: &str| path.rsplit('.').next().unwrap_or(path).to_ascii_lowercase();
+    (name.contains('.') || value.contains('.')) && last(name) == last(value)
+}
+
+/// Whether a key or a token has a value of its own rather than one a function called there gives. A
+/// call with a text among its arguments may be handed the secret itself, so its line goes.
+fn holds_long_value(line: &str) -> bool {
+    LONG.captures_iter(line).any(|found| {
+        let value = found.get(1).expect("a match has its value");
+        let after = &line[value.end()..];
+        let called = IDENTIFIER.is_match(value.as_str())
+            && CALLED.is_match(after)
+            && !after.contains(['"', '\'', '`']);
+        !called
+    })
 }
 
 fn split_line_ending(line: &str) -> (&str, &str) {
