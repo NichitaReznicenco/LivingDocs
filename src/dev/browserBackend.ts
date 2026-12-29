@@ -1013,6 +1013,7 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     default_project_root: () => ROOT,
+    remember_project: () => null,
     open_test_project: () => TEST_ROOT,
     reset_test_project: () => TEST_ROOT,
     running_operation: () => null,
@@ -1210,6 +1211,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     tray_podcast_state: () => null,
     media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
     media_generating: ({ root }) => generating.get(String(root)) ?? null,
+    media_failure: () => null,
     infographic: ({ root }) => makeMedia(root, "infographic"),
     podcast: ({ root }) => makeMedia(root, "podcast"),
     video: ({ root }) => makeMedia(root, "video"),

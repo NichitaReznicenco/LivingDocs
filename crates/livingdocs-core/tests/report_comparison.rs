@@ -1,6 +1,6 @@
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::write;
 use livingdocs_core::report_comparison::{ComparedFile, PlaceNow, compare_report};
@@ -37,7 +37,7 @@ fn place(layer: &str, package: &str, path: &str, lines: (usize, usize), cited: &
 }
 
 /// Saves a report of one checked pair, client ↔ tech docs, with one item holding `places`.
-fn save_report(root: &std::path::Path, places: Vec<Value>) {
+fn save_report(root: &Path, places: Vec<Value>) {
     let report = json!({
         "started_at": "2026-12-12T12:00:00+02:00",
         "commit": "abc1234def5678",
@@ -211,6 +211,56 @@ fn a_path_that_names_no_saved_report_is_refused_and_a_place_outside_the_project_
     let comparison = compare_report(&root, REPORT).unwrap();
     assert_eq!(comparison.places_now[0][0], vec![PlaceNow::Gone]);
     assert!(comparison.files.is_empty());
+}
+
+#[test]
+fn only_a_path_as_the_feed_tells_it_names_a_report() {
+    let (_dir, root) = project();
+    save_report(&root, Vec::new());
+
+    for path in [
+        "CONTEXT.md",
+        "docs/mismatches/../CONTEXT.md",
+        "docs/mismatches/2026-12-12-1200-2/../../../CONTEXT.md",
+        "docs/mismatches/2026-12-12-1200.json",
+        "docs\\mismatches\\2026-12-12-1200.md",
+        "/docs/mismatches/2026-12-12-1200.md",
+    ] {
+        let refused = compare_report(&root, path);
+        assert!(
+            matches!(&refused, Err(SyncError::ReportUnreadable { path: named, .. }) if named == path),
+            "{path}: {refused:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
+#[cfg(unix)]
+fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[test]
+fn a_report_folder_that_is_a_link_is_not_followed() {
+    let (dir, root) = project();
+    save_report(&root, Vec::new());
+    let outside = dir.path().join("outside");
+    std::fs::rename(root.join("docs/mismatches"), &outside).unwrap();
+    if let Err(error) = link_dir(&outside, &root.join("docs/mismatches")) {
+        eprintln!("SKIPPED a_report_folder_that_is_a_link_is_not_followed: {error}");
+        return;
+    }
+
+    let refused = compare_report(&root, REPORT);
+
+    assert!(
+        matches!(refused, Err(SyncError::ReportUnreadable { .. })),
+        "{refused:?}"
+    );
 }
 
 #[test]

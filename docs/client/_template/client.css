@@ -50,6 +50,7 @@ h1 { font-family: "Unbounded", "Segoe UI", sans-serif; font-weight: 500; font-si
 .plates i.client { background: var(--client); }
 .plates i.tech { background: var(--tech); }
 .plates i.code { background: var(--code); }
+.plates i.off { background: var(--rule); }
 
 /* Storyboard: one frame per step of the scenario, the steps are a real sequence. */
 .board { display: flex; margin: 0 0 7mm; }
@@ -96,6 +97,7 @@ ul.rows li:last-child { border-bottom: 0; }
 ul.acc { list-style: none; margin: 0; padding: 2mm 4mm; border: .45mm dashed var(--ink); border-radius: 2.5mm; }
 ul.acc li { display: grid; grid-template-columns: 7mm 1fr; padding: 1.5mm 0; break-inside: avoid; }
 ul.acc li::before { content: ""; width: 4.6mm; height: 4.6mm; margin-top: .5mm; border: .45mm solid var(--ink); border-radius: 1mm; background: #fff; }
+ul.acc li.done::before { content: '✓'; display: grid; place-items: center; background: var(--client); color: #fff; font-size: 9pt; font-weight: 800; line-height: 1; }
 ul.acc .id { color: var(--ink); margin-right: 1.5mm; }
 
 .layers-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4mm; }

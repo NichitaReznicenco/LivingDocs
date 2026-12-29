@@ -12,10 +12,9 @@ use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone, Timelike};
 use crate::analysis::{MismatchKind, MismatchReport, PairState, Place, SavedReport};
 use crate::citing;
 use crate::composer::stays_inside;
-use crate::document::{self, DocumentView};
 use crate::git::{OUTSIDE_GIT, UNCOMMITTED_SUFFIX};
 use crate::store_file::write_new;
-use crate::sync::{SyncError, project_key};
+use crate::sync::SyncError;
 
 pub const REPORTS_DIR: &str = "docs/mismatches";
 /// A report is named by the minute its analysis started: "2026-11-08-0346"; a summary by the
@@ -245,21 +244,8 @@ pub fn latest_report(root: &Path) -> Result<Option<SavedReport>, SyncError> {
     }))
 }
 
-/// Opens the report's Markdown file at `path`, as saved, with the fragment holding `cited_text`
-/// marked; the whole report unmarked when it no longer holds it. A path that names no saved
-/// report, or is reached through a link, is refused.
-pub fn open_report_citation(
-    root: &Path,
-    path: &str,
-    cited_text: &str,
-) -> Result<DocumentView, SyncError> {
-    project_key(root)?;
-    let text = report_markdown(root, path)?;
-    Ok(document::report_view(path, text, cited_text))
-}
-
 /// The text of the report's Markdown file at `path`, relative to the project: only a report of
-/// `REPORTS_DIR`, reached through no link, since the path may come from the window.
+/// `REPORTS_DIR`, reached through no link.
 pub(crate) fn report_markdown(root: &Path, path: &str) -> Result<String, SyncError> {
     if !is_report(root, path) {
         return Err(unreadable(

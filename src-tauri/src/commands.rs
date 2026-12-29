@@ -61,7 +61,7 @@ use crate::auto_sync::{
 use crate::background::{
     BackgroundOutcome, BackgroundRecord, BackgroundRun, BackgroundStore, HeadlessExit,
 };
-use crate::settings::{Mode, ProviderChoice, Settings, SettingsStore};
+use crate::settings::{LastProjectStore, Mode, ProviderChoice, Settings, SettingsStore};
 use livingdocs_core::auto_sync::{Decision, decide};
 use livingdocs_core::bounded_process::BoundedRunner;
 use livingdocs_core::provider::Account;
@@ -139,6 +139,7 @@ fn lock_file(path: &Path, wait: LockWait) -> Result<fs::File, CommandError> {
 }
 const FAKE_IN_BACKGROUND: &str = "Фейковый провайдер работает только в окне — для фоновой синхронизации выберите Gemini Notebook";
 const SETTINGS_FILE: &str = "settings.json";
+const LAST_PROJECT_FILE: &str = "last-project.json";
 const PNG_DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const MEDIA_BUSY: &str = "Медиа уже генерируется — дождитесь результата";
 const NO_EDIT_MODEL_CONSENT: &str = "Отправка в Claude Code не разрешена для этого проекта — разрешите её в настройках проекта: профиль внизу слева → «Проект»";
@@ -175,6 +176,7 @@ pub struct AppState {
     /// One folder of background sync records per provider, for the same reason.
     background_root: PathBuf,
     settings_store: SettingsStore,
+    last_project: LastProjectStore,
     settings: Mutex<Settings>,
     /// One sync at a time, across processes: the window and the `Stop` hook would otherwise race
     /// on a project's manifest. A file lock, since the hook runs in a process of its own.
@@ -187,6 +189,9 @@ pub struct AppState {
     /// The analysis running now and the last failure of each project's; both outlive a window
     /// reload, so the window asks here. Kept in memory only: a restart forgets the failures.
     analyses: Mutex<Analyses>,
+    /// Each project's last failed generation of media on each provider, until the next one of that
+    /// project starts there; kept as the failures of the analyses are.
+    media_failures: Mutex<HashMap<FailureKey, MediaFailure>>,
     /// `claude` on `PATH`; only tests point it elsewhere.
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
@@ -517,6 +522,13 @@ pub struct MediaFile {
     made_at: String,
 }
 
+/// A generation that failed: what it was making, and the error as its command returned it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MediaFailure {
+    media: MediaKind,
+    error: CommandError,
+}
+
 /// What the window shows on opening: the project's latest media, and what is being generated for
 /// it now and at which stage, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
@@ -549,11 +561,13 @@ impl AppState {
             media_root: data_dir.join(MEDIA_DIR),
             background_root: data_dir.join(BACKGROUND_DIR),
             settings_store,
+            last_project: LastProjectStore::new(data_dir.join(LAST_PROJECT_FILE)),
             settings: Mutex::new(settings),
             sync_lock_path: data_dir.join(SYNC_LOCK_FILE),
             background_lock_path: data_dir.join(BACKGROUND_LOCK_FILE),
             generating: Mutex::new(None),
             analyses: Mutex::default(),
+            media_failures: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
             marking: Mutex::new(None),
@@ -705,6 +719,7 @@ impl AppState {
         }
         let failure_key = (provider.key(), key.to_path_buf());
         lock(&self.analyses).failed.remove(&failure_key);
+        lock(&self.media_failures).remove(&failure_key);
         Ok(())
     }
 
@@ -730,6 +745,22 @@ impl AppState {
         self.auto.open(root, key, opening, watcher);
         self.cancel_marking_of_closed();
         Ok(())
+    }
+
+    /// Keeps the own folder the window shows for the next start, whether it is synced or not; one that
+    /// could not be kept is only chosen anew then. The test project is none: for a moment after the
+    /// switch to the normal mode the window still shows it.
+    pub fn remember_project(&self, root: &Path) {
+        let test = fs::canonicalize(&self.test_project).ok();
+        let own = fs::canonicalize(root).is_ok_and(|root| root.is_dir() && Some(root) != test);
+        if own && self.settings().mode == Mode::Normal {
+            let _ = self.last_project.keep(root);
+        }
+    }
+
+    /// The folder of the normal mode opened last, if it is still there.
+    pub fn last_project(&self) -> Option<PathBuf> {
+        self.last_project.load()
     }
 
     /// Steps the auto-sync of the open project for as long as the app runs.
@@ -2150,6 +2181,8 @@ impl AppState {
             |provider, manifests, choice| {
                 let media = self.media_for(choice);
                 let generating = self.start_generating(media.dir(&key), kind)?;
+                let failure_key = (choice.key(), key.clone());
+                lock(&self.media_failures).remove(&failure_key);
                 let at = chrono::Local::now().fixed_offset();
                 let path = match media::project_media(
                     root,
@@ -2163,7 +2196,9 @@ impl AppState {
                     Err(SyncError::Provider(ProviderError::Cancelled { started })) => {
                         return Ok(Err(started));
                     }
-                    made => made?,
+                    made => made.map_err(CommandError::from).inspect_err(|error| {
+                        self.keep_media_failure(failure_key, kind, error);
+                    })?,
                 };
                 let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
                 Ok::<_, CommandError>(Ok((path, kept)))
@@ -2226,6 +2261,25 @@ impl AppState {
             .as_ref()
             .filter(|running| running.folder == folder)
             .map(|running| running.now)
+    }
+
+    /// Why the project's last generation at the current provider failed, until the next one starts:
+    /// a window reloaded meanwhile did not hear it from its own command.
+    fn media_failure(&self, root: &Path) -> Option<MediaFailure> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.media_failures)
+            .get(&self.failure_key(key))
+            .cloned()
+    }
+
+    /// Kept while the generation still counts as running, so a window that sees it end finds this. One
+    /// the person stopped is no failure to tell.
+    fn keep_media_failure(&self, of: FailureKey, media: MediaKind, error: &CommandError) {
+        if error.kind == ErrorKind::Cancelled {
+            return;
+        }
+        let error = error.clone();
+        lock(&self.media_failures).insert(of, MediaFailure { media, error });
     }
 
     fn start_generating(
@@ -2750,14 +2804,18 @@ pub async fn running_operation(
 }
 
 #[tauri::command]
-pub async fn default_project_root() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let cwd = std::env::current_dir().ok()?;
-        git::toplevel(&cwd).map(|root| root.display().to_string())
+pub async fn default_project_root(state: State<'_, Arc<AppState>>) -> Result<Option<String>, ()> {
+    let state = Arc::clone(&state);
+    let root = tauri::async_runtime::spawn_blocking(move || {
+        state.last_project().or_else(|| {
+            let cwd = std::env::current_dir().ok()?;
+            git::toplevel(&cwd)
+        })
     })
     .await
     .ok()
-    .flatten()
+    .flatten();
+    Ok(root.map(|root| root.display().to_string()))
 }
 
 #[tauri::command]
@@ -3142,6 +3200,18 @@ pub async fn media_state(
 }
 
 /// What is generated for the project now and at which stage, without reading any media file.
+/// Why the project's last generation failed, for a window opened or reloaded since.
+#[tauri::command]
+pub async fn media_failure(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<MediaFailure>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.media_failure(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
 #[tauri::command]
 pub async fn media_generating(
     root: String,
@@ -3330,6 +3400,12 @@ pub async fn mark_layers_again(
 #[tauri::command]
 pub fn media_supported(state: State<'_, Arc<AppState>>) -> bool {
     state.media_supported()
+}
+
+/// Not async, so folders shown one after another are kept in that order.
+#[tauri::command]
+pub fn remember_project(root: String, state: State<'_, Arc<AppState>>) {
+    state.remember_project(Path::new(&root));
 }
 
 /// Opens the project in the window: watches its files and syncs it at once, then after each
@@ -3783,6 +3859,61 @@ mod tests {
         state.set_settings(normal_mode()).unwrap();
 
         assert!(state.open_project(&other).is_ok());
+    }
+
+    #[test]
+    fn the_folder_of_the_normal_mode_opened_last_is_known_after_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        let (_first, first) = project_with_glossary();
+        let (_second, second) = project_with_glossary();
+        let state = AppState::new(data.path());
+        assert_eq!(state.last_project(), None);
+        state.set_settings(normal_mode()).unwrap();
+        state.remember_project(&first);
+        state.remember_project(&second);
+        state.remember_project(&second.join("нет такой папки"));
+
+        assert_eq!(AppState::new(data.path()).last_project(), Some(second));
+    }
+
+    #[test]
+    fn the_test_project_never_takes_the_place_of_the_own_folder_opened_last() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+        state.remember_project(&own);
+
+        state.set_settings(Settings::default()).unwrap();
+        let test = state.open_test_project().unwrap();
+        state.remember_project(&test);
+        state.set_settings(normal_mode()).unwrap();
+        state.remember_project(&test);
+
+        assert_eq!(AppState::new(data.path()).last_project(), Some(own));
+    }
+
+    #[test]
+    fn a_folder_no_longer_there_is_not_the_last_project() {
+        let data = tempfile::tempdir().unwrap();
+        let (project, own) = project_with_glossary();
+        let state = AppState::new(data.path());
+        state.set_settings(normal_mode()).unwrap();
+        state.remember_project(&own);
+        assert_eq!(state.last_project(), Some(own.clone()));
+
+        project.close().unwrap();
+
+        assert!(!own.exists());
+        assert_eq!(AppState::new(data.path()).last_project(), None);
+    }
+
+    #[test]
+    fn a_damaged_record_of_the_last_project_is_none() {
+        let data = tempfile::tempdir().unwrap();
+        fs::write(data.path().join("last-project.json"), "{ root: ").unwrap();
+
+        assert_eq!(AppState::new(data.path()).last_project(), None);
     }
 
     #[test]
@@ -5185,6 +5316,67 @@ mod tests {
             None,
             "a folder that is not this project's"
         );
+    }
+
+    #[test]
+    fn a_failed_generation_is_told_until_the_next_one_of_the_project_starts() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, other_root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let error = state.podcast(&root).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotSynced);
+
+        assert_eq!(
+            serde_json::to_value(state.media_failure(&root)).unwrap(),
+            json!({
+                "media": "podcast",
+                "error": { "kind": "not_synced", "message": error.message }
+            })
+        );
+        assert_eq!(state.media_failure(&other_root), None, "another project");
+
+        state.sync(&root).unwrap();
+        state.infographic(&root).unwrap();
+
+        assert_eq!(state.media_failure(&root), None, "after the next one");
+    }
+
+    #[test]
+    fn a_generation_refused_or_stopped_is_no_failure_to_tell() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let generating = state
+            .start_generating(PathBuf::from("another project's media"), MediaKind::Podcast)
+            .unwrap();
+
+        let refused = state.podcast(&root).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Busy);
+        assert_eq!(state.media_failure(&root), None, "refused as busy");
+
+        drop(generating);
+        let key = core_sync::project_key(&root).unwrap();
+        let stopped = CommandError::from(SyncError::Provider(ProviderError::Cancelled {
+            started: None,
+        }));
+        state.keep_media_failure(state.failure_key(key), MediaKind::Podcast, &stopped);
+
+        assert_eq!(state.media_failure(&root), None, "stopped by the person");
+    }
+
+    #[test]
+    fn a_failed_generation_belongs_to_the_provider_it_failed_at() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.video(&root).unwrap_err();
+        assert!(state.media_failure(&root).is_some());
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert_eq!(state.media_failure(&root), None);
     }
 
     #[test]
