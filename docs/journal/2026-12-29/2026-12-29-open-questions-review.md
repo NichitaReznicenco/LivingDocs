@@ -231,4 +231,4 @@
 ### Ссылки
 
 - Тикет: `docs/issues/116-requests-check-on-real-notebook.md`
-- Тикет: `docs/issues/NNN-live-journal-questions.md`
+- Тикет: `docs/issues/119-live-journal-questions.md`
