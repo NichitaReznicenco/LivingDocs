@@ -18,6 +18,7 @@ import {
   generateVideo,
   isCommandError,
   keepDecisions,
+  mediaFailure,
   mediaGenerating,
   mediaSupported,
   projectFeed,
@@ -68,6 +69,7 @@ type KindInfo = {
 };
 
 const NO_MEDIA_TEXT = "Этот провайдер не создаёт медиа.";
+const MEDIA_COST_TEXT = "Расходует дневной лимит Gemini Notebook.";
 const SUMMARY_NO_CONSENT_TEXT = "Сводка недоступна: отправка в Gemini Notebook не разрешена для этого проекта.";
 const SUMMARY_WAITS_FOR_DOCUMENT_TEXT = "Сводка недоступна, пока пишется документ.";
 const SUMMARY_WAITS_FOR_SYNC_TEXT = "Сводка недоступна, пока обновляются знания о проекте.";
@@ -399,6 +401,7 @@ export function FeedPanel({
   }, [requestedRoot, provider, refresh, rereads]);
 
   useEffect(() => {
+    setRun((current) => (current.state === "failed" ? { state: "idle" } : current));
     if (!supported || provider === null || requestedRoot === "") {
       setRun((current) => (current.state === "resumed" ? { state: "idle" } : current));
       return;
@@ -408,6 +411,19 @@ export function FeedPanel({
     let resuming = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     const stale = () => cancelled || runsStarted.current !== runsAtStart;
+
+    /** A generation this window did not start, or started before a reload, tells its failure to the app only. */
+    function tellFailure() {
+      mediaFailure(requestedRoot)
+        .then((failure) => {
+          if (stale() || failure === null) return;
+          const { media, error } = failure;
+          const message = `${MEDIA[media].full}: ${errorMessage(error)}`;
+          const failed: Run = { state: "failed", message, notSynced: isCommandError(error, "not_synced") };
+          setRun((current) => (current.state === "generating" ? current : failed));
+        })
+        .catch(() => {});
+    }
 
     function look() {
       mediaGenerating(requestedRoot)
@@ -425,6 +441,7 @@ export function FeedPanel({
           } else {
             setRun((current) => (current.state === "resumed" ? { state: "idle" } : current));
             if (was) reread();
+            tellFailure();
           }
         })
         .catch(() => {
@@ -698,11 +715,11 @@ export function FeedPanel({
         kind: MEDIA[kind].action,
         caption: MEDIA[kind].short,
         label: MEDIA[kind].full,
-        hints: supported ? [] : [NO_MEDIA_TEXT],
+        hints: [...(supported ? [] : [NO_MEDIA_TEXT]), ...(provider === "notebooklm" ? [MEDIA_COST_TEXT] : [])],
         disabled: mediaHeld,
         run: () => void startMedia.current(kind),
       })),
-    [supported, mediaHeld],
+    [supported, mediaHeld, provider],
   );
   const ownSet = useMemo(
     (): ActionSet => ({

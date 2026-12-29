@@ -161,6 +161,7 @@ fn run_window(context: tauri::Context<tauri::Wry>, data_dir: DataDir) {
             commands::video,
             commands::media_state,
             commands::media_generating,
+            commands::media_failure,
             commands::media_supported,
             commands::project_feed,
             commands::delete_feed_item,

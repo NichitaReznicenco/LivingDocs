@@ -1233,6 +1233,70 @@ fn a_question_kept_by_another_instance_while_the_notebook_answers_is_not_lost() 
 }
 
 #[test]
+fn an_answer_the_chat_could_not_be_written_with_is_given_all_the_same_and_says_why() {
+    type Spoil = fn(&Path);
+    let spoilt: [(&str, Spoil); 2] = [
+        ("damaged", |file| {
+            fs::write(file, "{ \"chats\": [").unwrap();
+        }),
+        ("unreadable", |file| {
+            fs::remove_file(file).unwrap();
+            fs::create_dir(file).unwrap();
+        }),
+    ];
+    for (how, spoil) in spoilt {
+        let app = app();
+        let root = app.synced_project("LivingDocs");
+        let store = app.discussions("fake");
+        let id = new_chat(&root, &store, CREATED_AT);
+        let file = only_file(&app.discussions_dir("fake"));
+        let spoilt_file = file.clone();
+        let notebook = Notebook::answering_while(ANSWER, move || spoil(&spoilt_file));
+
+        let given = ask(
+            &app,
+            &root,
+            "Почему ядро на Rust?",
+            &notebook,
+            &store.chat(&id),
+            FIRST_AT,
+        )
+        .unwrap();
+
+        assert_eq!(given.answer, ANSWER, "{how}");
+        assert_eq!(given.citations, vec![decisions_citation()], "{how}");
+        let why = given.not_kept.expect(how);
+        assert!(why.contains(&file.display().to_string()), "{how}: {why}");
+    }
+}
+
+#[test]
+fn an_answer_kept_in_its_chat_has_nothing_to_warn_of() {
+    let app = app();
+    let root = app.synced_project("LivingDocs");
+    let store = app.discussions("fake");
+    let id = new_chat(&root, &store, CREATED_AT);
+
+    let given = ask(
+        &app,
+        &root,
+        "Почему ядро на Rust?",
+        &Notebook::answering(ANSWER),
+        &store.chat(&id),
+        FIRST_AT,
+    )
+    .unwrap();
+
+    assert_eq!(given.not_kept, None);
+    assert!(
+        serde_json::to_value(&given)
+            .unwrap()
+            .get("not_kept")
+            .is_none()
+    );
+}
+
+#[test]
 fn an_answer_for_a_chat_deleted_while_the_notebook_answers_is_refused_and_the_chat_stays_gone() {
     let app = app();
     let root = app.synced_project("LivingDocs");

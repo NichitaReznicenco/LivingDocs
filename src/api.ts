@@ -93,7 +93,8 @@ export type AnswerSource = {
 /**
  * `sources` group the footnotes by file, empty for a summary and an answer without footnotes; `mismatches` are those of
  * the latest report on the lines the answer stands on, absent when there are none;
- * `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out.
+ * `knowledge_may_be_stale` is true when the project's last auto-sync failed before the question went out; `not_kept`
+ * says why the chat could not be written with the answer, which is then in the window only.
  */
 export type ChatAnswer = {
   answer: string;
@@ -101,6 +102,7 @@ export type ChatAnswer = {
   sources?: AnswerSource[];
   mismatches?: Decided[];
   knowledge_may_be_stale?: boolean;
+  not_kept?: string;
 };
 
 /**
@@ -474,6 +476,9 @@ export type MediaFile = {
 
 /** A generation running now: its kind and its stage. */
 export type MediaGenerating = { kind: MediaKind; stage: CreationStage };
+
+/** The last generation of the project when it failed: what it was making and why, until the next one starts. */
+export type MediaFailure = { media: MediaKind; error: CommandError };
 
 /** The project's latest media at the current provider, and what is being generated for it now. */
 export type MediaState = {
@@ -885,6 +890,10 @@ export function mediaState(root: string): Promise<MediaState> {
 /** What is generated for the project now and at which stage; reads no media file, so it is cheap to ask each second. */
 export function mediaGenerating(root: string): Promise<MediaGenerating | null> {
   return invoke<MediaGenerating | null>("media_generating", { root });
+}
+
+export function mediaFailure(root: string): Promise<MediaFailure | null> {
+  return invoke<MediaFailure | null>("media_failure", { root });
 }
 
 export function mediaSupported(): Promise<boolean> {

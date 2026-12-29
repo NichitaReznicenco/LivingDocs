@@ -16,13 +16,16 @@ use crate::sync::{SyncError, lost_notebook, project_key, synced_notebook};
 
 /// `sources` are the answer's footnotes grouped by the file they lead to, numbered as the
 /// footnotes of `answer` and of `citations` now are; `mismatches` are those of the latest report
-/// with a place among the lines the answer stands on; both empty for a summary.
+/// with a place among the lines the answer stands on; both empty for a summary. `not_kept` tells
+/// why the chat could not be written with the answer, which the person then sees here only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ChatAnswer {
     pub answer: String,
     pub citations: Vec<Citation>,
     pub sources: Vec<AnswerSource>,
     pub mismatches: Vec<Decided>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<String>,
 }
 
 /// One file an answer stands on, numbered 1…n in order of first appearance: `path` and `lines`
@@ -136,6 +139,7 @@ pub(crate) fn ask_project_with(
         answer: answer.text,
         sources: Vec::new(),
         mismatches: Vec::new(),
+        not_kept: None,
     })
 }
 

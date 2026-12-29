@@ -78,6 +78,7 @@ export const WINDOW: Handlers = {
   project_feed: () => [],
   media_state: () => ({ infographic: null, podcast: null, video: null, generating: null }),
   media_generating: () => null,
+  media_failure: () => null,
   ask_in_discussion: () => ({ answer: "Ответ блокнота", citations: [] }),
 };
 

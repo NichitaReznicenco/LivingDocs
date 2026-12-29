@@ -189,6 +189,9 @@ pub struct AppState {
     /// The analysis running now and the last failure of each project's; both outlive a window
     /// reload, so the window asks here. Kept in memory only: a restart forgets the failures.
     analyses: Mutex<Analyses>,
+    /// Each project's last failed generation of media on each provider, until the next one of that
+    /// project starts there; kept as the failures of the analyses are.
+    media_failures: Mutex<HashMap<FailureKey, MediaFailure>>,
     /// `claude` on `PATH`; only tests point it elsewhere.
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
@@ -519,6 +522,13 @@ pub struct MediaFile {
     made_at: String,
 }
 
+/// A generation that failed: what it was making, and the error as its command returned it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MediaFailure {
+    media: MediaKind,
+    error: CommandError,
+}
+
 /// What the window shows on opening: the project's latest media, and what is being generated for
 /// it now and at which stage, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
@@ -557,6 +567,7 @@ impl AppState {
             background_lock_path: data_dir.join(BACKGROUND_LOCK_FILE),
             generating: Mutex::new(None),
             analyses: Mutex::default(),
+            media_failures: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
             marking: Mutex::new(None),
@@ -708,6 +719,7 @@ impl AppState {
         }
         let failure_key = (provider.key(), key.to_path_buf());
         lock(&self.analyses).failed.remove(&failure_key);
+        lock(&self.media_failures).remove(&failure_key);
         Ok(())
     }
 
@@ -2169,6 +2181,8 @@ impl AppState {
             |provider, manifests, choice| {
                 let media = self.media_for(choice);
                 let generating = self.start_generating(media.dir(&key), kind)?;
+                let failure_key = (choice.key(), key.clone());
+                lock(&self.media_failures).remove(&failure_key);
                 let at = chrono::Local::now().fixed_offset();
                 let path = match media::project_media(
                     root,
@@ -2182,7 +2196,9 @@ impl AppState {
                     Err(SyncError::Provider(ProviderError::Cancelled { started })) => {
                         return Ok(Err(started));
                     }
-                    made => made?,
+                    made => made.map_err(CommandError::from).inspect_err(|error| {
+                        self.keep_media_failure(failure_key, kind, error);
+                    })?,
                 };
                 let kept = media.list(&key).into_iter().find(|kept| kept.path == path);
                 Ok::<_, CommandError>(Ok((path, kept)))
@@ -2245,6 +2261,25 @@ impl AppState {
             .as_ref()
             .filter(|running| running.folder == folder)
             .map(|running| running.now)
+    }
+
+    /// Why the project's last generation at the current provider failed, until the next one starts:
+    /// a window reloaded meanwhile did not hear it from its own command.
+    fn media_failure(&self, root: &Path) -> Option<MediaFailure> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.media_failures)
+            .get(&self.failure_key(key))
+            .cloned()
+    }
+
+    /// Kept while the generation still counts as running, so a window that sees it end finds this. One
+    /// the person stopped is no failure to tell.
+    fn keep_media_failure(&self, of: FailureKey, media: MediaKind, error: &CommandError) {
+        if error.kind == ErrorKind::Cancelled {
+            return;
+        }
+        let error = error.clone();
+        lock(&self.media_failures).insert(of, MediaFailure { media, error });
     }
 
     fn start_generating(
@@ -3165,6 +3200,18 @@ pub async fn media_state(
 }
 
 /// What is generated for the project now and at which stage, without reading any media file.
+/// Why the project's last generation failed, for a window opened or reloaded since.
+#[tauri::command]
+pub async fn media_failure(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<MediaFailure>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.media_failure(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
 #[tauri::command]
 pub async fn media_generating(
     root: String,
@@ -5269,6 +5316,67 @@ mod tests {
             None,
             "a folder that is not this project's"
         );
+    }
+
+    #[test]
+    fn a_failed_generation_is_told_until_the_next_one_of_the_project_starts() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, other_root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let error = state.podcast(&root).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotSynced);
+
+        assert_eq!(
+            serde_json::to_value(state.media_failure(&root)).unwrap(),
+            json!({
+                "media": "podcast",
+                "error": { "kind": "not_synced", "message": error.message }
+            })
+        );
+        assert_eq!(state.media_failure(&other_root), None, "another project");
+
+        state.sync(&root).unwrap();
+        state.infographic(&root).unwrap();
+
+        assert_eq!(state.media_failure(&root), None, "after the next one");
+    }
+
+    #[test]
+    fn a_generation_refused_or_stopped_is_no_failure_to_tell() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let generating = state
+            .start_generating(PathBuf::from("another project's media"), MediaKind::Podcast)
+            .unwrap();
+
+        let refused = state.podcast(&root).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Busy);
+        assert_eq!(state.media_failure(&root), None, "refused as busy");
+
+        drop(generating);
+        let key = core_sync::project_key(&root).unwrap();
+        let stopped = CommandError::from(SyncError::Provider(ProviderError::Cancelled {
+            started: None,
+        }));
+        state.keep_media_failure(state.failure_key(key), MediaKind::Podcast, &stopped);
+
+        assert_eq!(state.media_failure(&root), None, "stopped by the person");
+    }
+
+    #[test]
+    fn a_failed_generation_belongs_to_the_provider_it_failed_at() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.video(&root).unwrap_err();
+        assert!(state.media_failure(&root).is_some());
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+
+        assert_eq!(state.media_failure(&root), None);
     }
 
     #[test]
