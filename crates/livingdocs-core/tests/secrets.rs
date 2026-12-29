@@ -95,6 +95,16 @@ fn a_password_of_letters_alone_is_redacted_wherever_it_is_a_value() {
         "password = p<9]x=1",
         "password = SuperLongPassword2024(!)",
         "secret = SuperLongPassphrase(x)",
+        "password = hunter2;",
+        "password = hunter2,",
+        "Password = qwerty;",
+        "password = hunter(2)",
+        "password = %Secr3t!%",
+        "password = <Xk92!>",
+        "password = ${Xk92!}",
+        "password = Xk92!(",
+        "password = \"hunter2",
+        "password = =hunter2",
     ];
 
     for line in lines {
@@ -123,6 +133,13 @@ fn a_type_or_a_placeholder_after_a_password_name_is_left_alone() {
                 password = {{ db_password }}\n\
                 password = {\n\
                 secret =>value\n\
+                password ==other\n\
+                password = %DB_PASSWORD%\n\
+                password = ${DB_PASSWORD:-}\n\
+                this.password = password;\n\
+                password = null,\n\
+                password = user.pass_of(id);\n\
+                password = readPassword(\n\
                 Password = user.Password;\n\
                 password: SecretStr\n\
                 client_secret: SecretString\n\
@@ -131,6 +148,23 @@ fn a_type_or_a_placeholder_after_a_password_name_is_left_alone() {
                 All tests pass: see the log.\n";
 
     assert_eq!(redact(text), text);
+}
+
+#[test]
+fn a_rule_about_passwords_stays_for_the_analysis_to_compare() {
+    let text = "public const int PasswordMaxLength = 256;\n\
+                private const int DefaultPasswordChangeAttempts = 5;\n\
+                password_min_length = 12\n\
+                const SECRET_TTL_SECONDS = 3_600;\n";
+
+    assert_eq!(redact(text), text);
+    for pin in [
+        "password_2 = 1234;",
+        "db_password = 1234",
+        "secret = 90210;",
+    ] {
+        assert_eq!(redact(pin), MARKER, "line: {pin}");
+    }
 }
 
 #[test]

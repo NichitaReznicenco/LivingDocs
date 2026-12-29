@@ -105,6 +105,19 @@ static PASSWORD_TYPE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SPEAKS_OF_A_PASSWORD: LazyLock<Regex> =
     LazyLock::new(|| pattern("(?i:passw(?:or)?d|pwd|secret|passphrase)"));
+/// Another place the password is in, named and not quoted: a variable or a slot to fill.
+static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(concat!(
+        r"^(?:\$\{[A-Za-z_][A-Za-z0-9_.]*(?::-)?\}|\{\{[A-Za-z_][A-Za-z0-9_.]*\}\}",
+        r"|%[A-Za-z_][A-Za-z0-9_]*%|<[\p{L}_-]+>)$",
+    ))
+});
+/// A name that measures passwords: how long one is, how often it may be tried, how long it holds.
+static MEASURES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i:(?:length|len|size|limit|count|attempts|tries|rounds|iterations|age|ttl|timeout|days|hours|minutes|seconds)$)",
+    )
+});
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z_][A-Za-z0-9_.]*$"));
 /// What follows the beginning of a called function's name: the rest of its path, then `(`.
 static CALLED: LazyLock<Regex> =
@@ -219,10 +232,14 @@ fn holds_password_word(line: &str) -> bool {
         match (found.get(2), found.get(3)) {
             (Some(word), _) => !stands_in(word.as_str()) && !PASSWORD_TYPE.is_match(word.as_str()),
             (_, Some(value)) => {
-                let value = value.as_str().trim_end_matches('`');
-                !stands_in(value)
+                let before = &line[..value.start()];
+                let value = value.as_str().trim_end_matches(['`', ';', ',']);
+                /* `==` and `=>` are signs of code, a password that begins so stands apart. */
+                !(before.ends_with('=') && value.starts_with(['=', '>']))
+                    && !stands_in(value)
                     && !is_reference_or_code(value)
                     && !same_variable(path_at_the_end(&line[..name.end()]), value)
+                    && !(MEASURES.is_match(name.as_str()) && is_number(value))
             }
             _ => false,
         }
@@ -236,19 +253,28 @@ fn stands_in(word: &str) -> bool {
 }
 
 /// Whether what follows a password's `=` says where the password comes from, or is code the line
-/// breaks off: `${DB_PASSWORD}`, `getpass()`, `{`, `user.Password;`. A quoted text is judged with
-/// its quotes, by `PASSWORD_VALUE`.
+/// breaks off: `${DB_PASSWORD}`, `getpass()`, `user.password_of(id)`, `{`. A bare word with numbers in
+/// brackets is none: `hunter(2)`. A quoted text is judged with its quotes, by `PASSWORD_VALUE`.
 fn is_reference_or_code(value: &str) -> bool {
-    let wrapped = [("${", "}"), ("{{", "}}"), ("<", ">"), ("%", "%")]
-        .iter()
-        .any(|(open, close)| {
-            value.len() > open.len() && value.starts_with(open) && value.ends_with(close)
-        });
+    let quoted = value.len() > 1
+        && ['"', '\'']
+            .iter()
+            .any(|quote| value.starts_with(*quote) && value.ends_with(*quote));
     let name = value.find('(').map_or(value, |at| &value[..at]);
-    wrapped
-        || value.starts_with(['"', '\'', '=', '>'])
-        || value.ends_with([';', ',', '{', '(', '['])
-        || (is_function_name(name) && is_plain_call(&value[name.len()..]))
+    let call = &value[name.len()..];
+    let called = is_function_name(name)
+        && is_plain_call(call)
+        && (name.contains('.') || call == "(" || call == "()");
+    quoted
+        || called
+        || value.is_empty()
+        || value == "{"
+        || value == "["
+        || REFERENCE.is_match(value)
+}
+
+fn is_number(value: &str) -> bool {
+    value.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
 }
 
 /// The name a line ends with, with the path before it: `self.password`.
