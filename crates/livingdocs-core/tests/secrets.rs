@@ -162,6 +162,9 @@ fn a_rule_about_passwords_stays_for_the_analysis_to_compare() {
         "password_2 = 1234;",
         "db_password = 1234",
         "secret = 90210;",
+        "secret_message = 90210",
+        "passwordStorage = 12345678",
+        "password_account = 83920174",
     ] {
         assert_eq!(redact(pin), MARKER, "line: {pin}");
     }

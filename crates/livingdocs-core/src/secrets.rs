@@ -113,10 +113,17 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 /// A name that measures passwords: how long one is, how often it may be tried, how long it holds.
+/// The measuring word is a part of its own, or `secret_message` would end in an age.
 static MEASURES: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
-        r"(?i:(?:length|len|size|limit|count|attempts|tries|rounds|iterations|age|ttl|timeout|days|hours|minutes|seconds)$)",
-    )
+    let words = "length|len|size|limit|count|attempts|tries|rounds|iterations|age|ttl|timeout|days|hours|minutes|seconds";
+    let capitalized: Vec<String> = words
+        .split('|')
+        .map(|word| word[..1].to_ascii_uppercase() + &word[1..])
+        .collect();
+    pattern(&format!(
+        "(?:[_.-](?i:{words})|[a-z0-9](?:{}))$",
+        capitalized.join("|")
+    ))
 });
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z_][A-Za-z0-9_.]*$"));
 /// What follows the beginning of a called function's name: the rest of its path, then `(`.
