@@ -9,6 +9,7 @@ pub mod claude_code_layer_model;
 pub mod code_files;
 pub mod composer;
 pub mod consent;
+pub mod consented;
 pub mod discussion;
 pub mod document;
 pub mod document_edit;

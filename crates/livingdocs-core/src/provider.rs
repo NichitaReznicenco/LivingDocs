@@ -88,6 +88,9 @@ pub enum ProviderError {
     /// Stopped by the person; `started` is the media the notebook had begun by then, if any.
     #[error("создание отменено")]
     Cancelled { started: Option<StartedArtifact> },
+    /// The project's consent is not there, or no longer: nothing was sent. Worded for the person.
+    #[error("{0}")]
+    NotAllowed(String),
 }
 
 /// Media the notebook began before a creation was stopped: its artifact `id`, and whether it was

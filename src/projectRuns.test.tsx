@@ -367,6 +367,20 @@ describe("a run found going when the window opens (С11)", () => {
     expect(notice("Сверка")).toHaveTextContent("Сверка: создание отменено");
   });
 
+  it("tells a run it found was stopped, not made, once the consent is withdrawn", async () => {
+    let state: AnalysisState = { state: "running", step: "вопрос 1 из 3", stage: "generating" };
+    let kinds = ["summary"];
+    const { show } = await openFeed({ analysis_state: () => state, creations_running: () => kinds });
+
+    show({ notebookConsent: "missing" });
+    state = { state: "idle" };
+    kinds = [];
+    await poll();
+
+    expect(notice("Сверка")).toHaveTextContent("Сверка: создание отменено");
+    expect(notice("Сводка")).toHaveTextContent("Сводка: создание отменено");
+  });
+
   it("does not bring back a failure that an analysis started since has cleared", async () => {
     const answers: Array<(found: AnalysisState) => void> = [];
     await openFeed({

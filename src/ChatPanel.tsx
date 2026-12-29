@@ -1283,7 +1283,8 @@ export function ChatPanel({
 
   /**
    * Proposes edits from the task typed on the chip of an empty chat. The task shows in the chat at once, as the app
-   * keeps it; a refusal before it was kept (consent, a run going on) is set right by reading the chat again.
+   * keeps it; a refusal before it was kept (consent, a run going on) is set right by reading the chat again. A run that
+   * failed or was stopped after that leaves the task in the chat, which takes its name from it.
    */
   async function proposeTask(event: FormEvent) {
     event.preventDefault();
@@ -1313,6 +1314,7 @@ export function ChatPanel({
         setEditsFailure(errorMessage(failure));
         setTask(typed);
       }
+      onChatChanged?.(proposedIn, alive.current);
       setRereads((count) => count + 1);
     } finally {
       taskRuns.current.delete(proposedFor);
