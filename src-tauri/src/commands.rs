@@ -51,7 +51,7 @@ use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, PreparedSync, SyncError,
     SyncSummary,
 };
-use livingdocs_core::test_project;
+use livingdocs_core::test_project::{self, ResetError};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -155,6 +155,8 @@ const SUMMARY_BEING_MADE: &str = "Блокнот составляет сводк
 const HELD_STILL: &str =
     "Идёт сброс тестового проекта или смена режима — повторите, когда они закончатся";
 const ANOTHER_OPERATION: &str = "Идёт другая операция";
+const TEST_PROJECT_IN_USE: &str = "Файлы тестового проекта открыты в другой программе — закройте её и повторите сброс. \
+     Проект не изменился";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook; it answers the
@@ -600,14 +602,18 @@ impl AppState {
 
     /// Brings the test project back as it was built in and forgets what the test mode kept of it
     /// (manifest, chats, media, background sync), so it opens as new. Refused while anything
-    /// runs, since that would write into what is being removed. The files go first: a reset that
-    /// cannot bring them back leaves the project as it was, its chats and knowledge with it.
+    /// runs, since that would write into what is being removed, or while another program keeps
+    /// a file of it open. The files go first: a reset that cannot bring them back leaves the
+    /// project as it was, its chats and knowledge with it.
     pub fn reset_test_project(&self) -> Result<PathBuf, CommandError> {
         self.require_test_mode()?;
         let _held = self.hold_still("сбросить тестовый проект можно после неё")?;
         let _unpacking = lock(&self.unpacking);
-        test_project::reset(&self.test_project).map_err(|error| {
-            CommandError::internal(format!("тестовый проект не сброшен: {error}"))
+        test_project::reset(&self.test_project).map_err(|error| match error {
+            ResetError::InUse => CommandError::busy(TEST_PROJECT_IN_USE),
+            ResetError::Io(error) => {
+                CommandError::internal(format!("тестовый проект не сброшен: {error}"))
+            }
         })?;
         if let Ok(key) = core_sync::project_key(&self.test_project) {
             self.auto.forget(&key);
@@ -3943,6 +3949,26 @@ mod tests {
         );
         state.discussion(&root, &chat).unwrap();
         assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Fresh);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reset_of_a_test_project_kept_open_is_refused_in_plain_words() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let chat = state.create_chat(&root).unwrap().id;
+        let _kept = fs::File::open(root.join("src/discount.ts")).unwrap();
+
+        let error = state.reset_test_project().unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "Файлы тестового проекта открыты в другой программе — закройте её и повторите сброс. \
+             Проект не изменился"
+        );
+        state.discussion(&root, &chat).unwrap();
     }
 
     #[test]

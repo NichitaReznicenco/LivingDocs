@@ -440,6 +440,49 @@ fn a_reset_that_cannot_unpack_keeps_the_project_as_it_was() {
     assert!(!dir.path().join("test-project.removed").exists());
 }
 
+/// The window lists the project's files and changes after every sync, which takes up to half a
+/// second; Windows renames no folder with a file of it open.
+#[test]
+fn a_reset_waits_for_a_file_read_for_a_moment() {
+    let (_dir, root) = unpacked();
+    let (first, original) = test_project::FILES[0];
+    fs::write(root.join(first), "правка").unwrap();
+    let read = fs::File::open(root.join("src/discount.ts")).unwrap();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(read);
+    });
+
+    test_project::reset(&root).unwrap();
+
+    reader.join().unwrap();
+    assert_eq!(fs::read_to_string(root.join(first)).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reset_of_a_project_kept_open_says_so_and_changes_nothing() {
+    let (dir, root) = unpacked();
+    fs::write(root.join("README.md"), "правка до сброса").unwrap();
+    let _kept = fs::File::open(root.join("src/discount.ts")).unwrap();
+
+    let refused = test_project::reset(&root);
+
+    assert!(
+        matches!(refused, Err(test_project::ResetError::InUse)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("README.md")).unwrap(),
+        "правка до сброса"
+    );
+    let beside: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(beside, ["test-project"]);
+}
+
 #[test]
 fn a_leftover_of_an_earlier_reset_never_stops_the_next_one() {
     let (dir, root) = unpacked();

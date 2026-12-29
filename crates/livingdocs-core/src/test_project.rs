@@ -6,6 +6,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::analysis::{Layer, MismatchKind};
 use crate::fake_edit_model::PreparedEdit;
@@ -306,6 +307,10 @@ const AUTHOR: &str = "LivingDocs";
 const AUTHOR_EMAIL: &str = "test-project@livingdocs.local";
 const FIRST_COMMIT: &str = "Тестовый проект LivingDocs";
 
+/// Longer than the window lists the project's files and changes, which it does after every sync.
+const LET_GO_WITHIN: Duration = Duration::from_secs(3);
+const LET_GO_RETRY: Duration = Duration::from_millis(20);
+
 /// Writes the test project into `root`, which must not exist yet; with git on the machine it
 /// becomes a repository with one commit, so edits show as changes. Without git it stays a plain
 /// folder. It is written beside `root` and renamed into place, so `root` is whole or absent: an
@@ -321,28 +326,65 @@ pub fn unpack(root: &Path) -> io::Result<()> {
         fs::write(target, text)?;
     }
     git::commit_everything(&staging, AUTHOR, AUTHOR_EMAIL, FIRST_COMMIT);
-    fs::rename(&staging, root)
+    rename_once_let_go(&staging, root)
+}
+
+/// Why a reset did not happen.
+#[derive(Debug, thiserror::Error)]
+pub enum ResetError {
+    /// Someone keeps a file of the project open, or works in its folder; nothing was touched.
+    #[error("файлы тестового проекта заняты")]
+    InUse,
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 /// Brings `root` back as built in, reports and summaries made there gone with the rest. The old
 /// folder is moved aside first and moved back when the new one cannot be unpacked, so a reset
 /// that fails leaves the project as it was rather than none. The folder moved aside is named
-/// afresh each time, so one an earlier reset could not delete never stops the next.
-pub fn reset(root: &Path) -> io::Result<()> {
+/// afresh each time, so one an earlier reset could not delete never stops the next. The window's
+/// own reading of the project, or another program's, is waited for.
+pub fn reset(root: &Path) -> Result<(), ResetError> {
     let removed = sibling(root, &format!("removed-{}", unique_suffix()));
-    let moved_aside = match fs::rename(root, &removed) {
+    let moved_aside = match rename_once_let_go(root, &removed) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error),
+        Err(error) if is_in_use(&error) => return Err(ResetError::InUse),
+        Err(error) => return Err(error.into()),
     };
     if let Err(error) = unpack(root) {
         if moved_aside {
-            fs::rename(&removed, root)?;
+            rename_once_let_go(&removed, root)?;
         }
-        return Err(error);
+        return Err(error.into());
     }
     let _ = fs::remove_dir_all(&removed);
     Ok(())
+}
+
+/// Renames a folder, waiting for whoever has a file of it open: Windows refuses until then.
+fn rename_once_let_go(from: &Path, to: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + LET_GO_WITHIN;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if is_in_use(&error) && Instant::now() < deadline => {
+                std::thread::sleep(LET_GO_RETRY);
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Windows tells a file open inside the folder as a denied access, and a process working in it
+/// as a sharing violation.
+fn is_in_use(error: &io::Error) -> bool {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ACCESS_DENIED | SHARING_VIOLATION)
+        )
 }
 
 fn sibling(root: &Path, suffix: &str) -> PathBuf {
