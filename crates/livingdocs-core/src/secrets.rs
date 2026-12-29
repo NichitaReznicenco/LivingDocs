@@ -41,15 +41,15 @@ const PASSWORD_VALUE: &str = concat!(
     r#"|:[ \t]+[^\s,;"'#]*[^A-Za-z\s,;"'#][^\s,;"'#]*\s*(?:#.*)?$)"#,
 );
 
-/// One bare word that ends the line, after `PASSWORD_NAME`: `password: qwerty` in YAML, and
-/// `password = hunter2` in INI, where a comment may follow.
+/// One value without a space that ends the line, after `PASSWORD_NAME`: a word in YAML,
+/// `password: qwerty`, and anything in INI, `password = hunter2`, where a comment may follow.
 const PASSWORD_WORD: &str = concat!(
-    r#"(?::[ \t]+([A-Za-z]+)|(?:[ \t]+=[ \t]*|=[ \t]+)([^\s,;"'`#(){}\[\]<>=]+))"#,
+    r"(?::[ \t]+([A-Za-z]+)|(?:[ \t]+=[ \t]*|=[ \t]+)(\S+?))",
     r"(?:\s*(?:#.*)?|\s+;.*)$",
 );
 
 /// A long value after a name that speaks of a key or a token.
-const LONG_VALUE: &str = r#"(?i:[a-z0-9_.-]*(?:key|secret|token|passw(?:or)?d|pwd)[a-z0-9_.-]*["']?\s*[:=]\s*["']?([A-Za-z0-9_\-/+=.]{16,}))"#;
+const LONG_VALUE: &str = r#"(?i:([a-z0-9_.-]*(?:key|secret|token|passw(?:or)?d|pwd)[a-z0-9_.-]*)["']?\s*[:=]\s*["']?([A-Za-z0-9_\-/+=.]{16,}))"#;
 
 /// Words after a password's name that name its type or stand in for it, whatever the case.
 const NO_PASSWORD_WORDS: &[&str] = &[
@@ -103,6 +103,8 @@ static SUSPECT: LazyLock<Regex> = LazyLock::new(|| {
 static PASSWORD_TYPE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"^(?:[A-Z][A-Za-z]*(?:Secret|Password)[A-Za-z]*|(?:Secret|Password)[A-Za-z]+)$")
 });
+static SPEAKS_OF_A_PASSWORD: LazyLock<Regex> =
+    LazyLock::new(|| pattern("(?i:passw(?:or)?d|pwd|secret|passphrase)"));
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z_][A-Za-z0-9_.]*$"));
 /// What follows the beginning of a called function's name: the rest of its path, then `(`.
 static CALLED: LazyLock<Regex> =
@@ -209,25 +211,44 @@ fn is_secret(line: &str) -> bool {
         && (SURE.is_match(line) || holds_password_word(line) || holds_long_value(line))
 }
 
-/// Whether a password's name has one word for its value, other than a type, a stand-in or a variable
-/// of the same name: `password = config.password`.
+/// Whether a password's name has one word for its value, other than a type, a stand-in, a reference
+/// or a variable of the same name: `password = config.password`.
 fn holds_password_word(line: &str) -> bool {
     WORD.captures(line).is_some_and(|found| {
-        let stands_in = |word: &str| {
-            NO_PASSWORD_WORDS
-                .iter()
-                .any(|plain| plain.eq_ignore_ascii_case(word))
-        };
         let name = found.get(1).expect("a match has its name");
         match (found.get(2), found.get(3)) {
             (Some(word), _) => !stands_in(word.as_str()) && !PASSWORD_TYPE.is_match(word.as_str()),
-            (_, Some(word)) => {
-                let named = path_at_the_end(&line[..name.end()]);
-                !stands_in(word.as_str()) && !same_variable(named, word.as_str())
+            (_, Some(value)) => {
+                let value = value.as_str().trim_end_matches('`');
+                !stands_in(value)
+                    && !is_reference_or_code(value)
+                    && !same_variable(path_at_the_end(&line[..name.end()]), value)
             }
             _ => false,
         }
     })
+}
+
+fn stands_in(word: &str) -> bool {
+    NO_PASSWORD_WORDS
+        .iter()
+        .any(|plain| plain.eq_ignore_ascii_case(word))
+}
+
+/// Whether what follows a password's `=` says where the password comes from, or is code the line
+/// breaks off: `${DB_PASSWORD}`, `getpass()`, `{`, `user.Password;`. A quoted text is judged with
+/// its quotes, by `PASSWORD_VALUE`.
+fn is_reference_or_code(value: &str) -> bool {
+    let wrapped = [("${", "}"), ("{{", "}}"), ("<", ">"), ("%", "%")]
+        .iter()
+        .any(|(open, close)| {
+            value.len() > open.len() && value.starts_with(open) && value.ends_with(close)
+        });
+    let name = value.find('(').map_or(value, |at| &value[..at]);
+    wrapped
+        || value.starts_with(['"', '\'', '=', '>'])
+        || value.ends_with([';', ',', '{', '(', '['])
+        || (is_function_name(name) && is_plain_call(&value[name.len()..]))
 }
 
 /// The name a line ends with, with the path before it: `self.password`.
@@ -244,17 +265,50 @@ fn same_variable(name: &str, value: &str) -> bool {
     (name.contains('.') || value.contains('.')) && last(name) == last(value)
 }
 
-/// Whether a key or a token has a value of its own rather than one a function called there gives. A
-/// call with a text among its arguments may be handed the secret itself, so its line goes.
+/// Whether a key or a token has a value of its own rather than one a function called there gives.
+/// What names a password is given no such benefit of the doubt.
 fn holds_long_value(line: &str) -> bool {
     LONG.captures_iter(line).any(|found| {
-        let value = found.get(1).expect("a match has its value");
-        let after = &line[value.end()..];
-        let called = IDENTIFIER.is_match(value.as_str())
-            && CALLED.is_match(after)
-            && !after.contains(['"', '\'', '`']);
-        !called
+        let value = found.get(2).expect("a match has its value");
+        let given = !SPEAKS_OF_A_PASSWORD.is_match(&found[1])
+            && is_function_name(value.as_str())
+            && is_plain_call(&line[value.end()..]);
+        !given
     })
+}
+
+/// A name with digits among its letters and nothing to part them reads as a token, not as code.
+fn is_function_name(name: &str) -> bool {
+    IDENTIFIER.is_match(name)
+        && (name.contains(['_', '.']) || !name.contains(|ch: char| ch.is_ascii_digit()))
+}
+
+/// Whether a whole call goes on from a function's name, its arguments names, numbers and calls: a text
+/// among them may be the secret itself, and any other sign is one of a password with a bracket in
+/// it. A call broken off by the line's end has them on the lines below.
+fn is_plain_call(after: &str) -> bool {
+    let Some(opened) = CALLED.find(after) else {
+        return false;
+    };
+    let arguments = &after[opened.end()..];
+    let mut depth = 1;
+    for (at, ch) in arguments.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if ch.is_ascii_alphanumeric() || " _.,:&*?<>[]=|+-/".contains(ch) => {}
+            _ => return false,
+        }
+        if depth == 0 {
+            let behind = &arguments[at + 1..];
+            return !behind.contains(['"', '\'', '`'])
+                && behind
+                    .chars()
+                    .next()
+                    .is_none_or(|next| next.is_whitespace() || ";,).?:{}]".contains(next));
+        }
+    }
+    arguments.trim().is_empty()
 }
 
 fn split_line_ending(line: &str) -> (&str, &str) {

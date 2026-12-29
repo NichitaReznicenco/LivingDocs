@@ -90,6 +90,11 @@ fn a_password_of_letters_alone_is_redacted_wherever_it_is_a_value() {
         "password = password",
         "password: mypassword",
         "password = password1",
+        "password = hunter2(!)",
+        "password = a(b)c",
+        "password = p<9]x=1",
+        "password = SuperLongPassword2024(!)",
+        "secret = SuperLongPassphrase(x)",
     ];
 
     for line in lines {
@@ -114,6 +119,10 @@ fn a_type_or_a_placeholder_after_a_password_name_is_left_alone() {
                 password = user.password\n\
                 password = getpass.getpass()\n\
                 password = ${DB_PASSWORD}\n\
+                password = <введите свой>\n\
+                password = {{ db_password }}\n\
+                password = {\n\
+                secret =>value\n\
                 Password = user.Password;\n\
                 password: SecretStr\n\
                 client_secret: SecretString\n\
@@ -130,6 +139,8 @@ fn a_call_after_a_key_or_a_token_is_code_not_a_secret() {
                 let token = cancellation_token_source();\n\
                 const cacheKey = buildProjectCacheKey(root);\n\
                 let key = project_registry::registry_key_of::<Project>(&root);\n\
+                let failure_key = self.failure_key_of_project(\n\
+                cacheKey = keyOfTheWholeProject(root, files[0], (a) => a.id).trim();\n\
                 var secretKey = await provider.LoadSecretKeyAsync(ct);\n";
 
     assert_eq!(redact(text), text);
@@ -147,6 +158,10 @@ fn a_long_value_after_a_key_or_a_token_is_still_redacted_beside_a_call() {
         r#"var key = Encoding.UTF8.GetBytes("my-signing-key");"#.to_string(),
         "const key = crypto.createSecretKey('c2lnbmluZw');".to_string(),
         "const token = signedTokenOfService(`tiny`);".to_string(),
+        "API_KEY=abcdefghijklmnop1234(x9".to_string(),
+        "API_KEY=abcdefghijklmnop1234(x9)".to_string(),
+        "api_key = abcdefghijklmnopqrst(x!9)".to_string(),
+        "api_key = abcdefghijklmnopqrst(x9)Zz".to_string(),
     ];
 
     for line in lines {
