@@ -111,6 +111,7 @@ fn run_window(context: tauri::Context<tauri::Wry>, data_dir: DataDir) {
             commands::open_test_project,
             commands::reset_test_project,
             commands::running_operation,
+            commands::remember_project,
             commands::open_project,
             commands::knowledge_status,
             commands::accounts,

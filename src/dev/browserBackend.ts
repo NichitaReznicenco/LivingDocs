@@ -1013,6 +1013,7 @@ export function installBrowserBackend(params: URLSearchParams) {
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     default_project_root: () => ROOT,
+    remember_project: () => null,
     open_test_project: () => TEST_ROOT,
     reset_test_project: () => TEST_ROOT,
     running_operation: () => null,

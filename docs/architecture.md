@@ -123,8 +123,8 @@ trait MediaGenerator {
 | `lib.rs` | Запуск: окно или `sync` без окна; регистрация команд |
 | `cli.rs` | Разбор аргументов: `sync <папка>`, `pdf-pages`, иначе окно; у консольного бинаря вместо окна — подсказка |
 | `main.rs`, `bin/livingdocs-cli.rs` | Два exe над одной `livingdocs_lib`: `livingdocs.exe` — в release GUI-подсистема, без консоли; `livingdocs-cli.exe` — console-подсистема, оболочка ждёт его и получает вывод и код выхода, окна он не открывает |
-| `commands.rs` | `AppState` и команды: `open_test_project`, `reset_test_project`, `running_operation`, `sync`, `discussion`, `ask_in_discussion`, `new_discussion`, `summarize_project`, `discussion_step`, `draft_document`, `draftable_documents`, `write_draft`, `analyze`, `analysis_state`, `latest_report`, `open_report_citation`, `infographic`, `podcast`, `video`, `media_state`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent`, `project_layers`, `set_file_layer`, `mark_layers_again` |
-| `settings.rs` | `settings.json`: режим (`normal` / `test`), путь к `notebooklm.exe`, тема; провайдер выводится из режима; файл прежних версий с `provider` переводится: `fake` → тестовый, `notebooklm` → обычный |
+| `commands.rs` | `AppState` и команды: `open_test_project`, `reset_test_project`, `running_operation`, `sync`, `discussion`, `ask_in_discussion`, `new_discussion`, `summarize_project`, `discussion_step`, `draft_document`, `draftable_documents`, `write_draft`, `analyze`, `analysis_state`, `latest_report`, `infographic`, `podcast`, `video`, `media_state`, `media_failure`, `project_files`, `notebook_freshness`, `last_background_sync`, `media_supported`, `get_settings`/`save_settings`, `get_consent`/`set_consent`, `project_layers`, `set_file_layer`, `mark_layers_again` |
+| `settings.rs` | `settings.json`: режим (`normal` / `test`), путь к `notebooklm.exe`, тема; провайдер выводится из режима; файл прежних версий с `provider` переводится: `fake` → тестовый, `notebooklm` → обычный. `last-project.json`: папка обычного режима, открытая последней; отдельно, потому что настройки окно пишет целиком |
 | `background.rs` | Итог фоновой синхронизации на диске, коды выхода |
 
 Ключевые инварианты `AppState`:
@@ -166,6 +166,7 @@ trait MediaGenerator {
 ```
 %APPDATA%\dev.livingdocs.desktop\
   settings.json                              режим, путь к CLI, тема
+  last-project.json                          последняя папка обычного режима
   test-project\                              тестовый проект тестового режима
   sync.lock                                  блокировка синхронизации
   pdf-refusals.json                          отказы PDF по SHA-256 содержимого, общие для окна и хука

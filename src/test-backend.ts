@@ -42,6 +42,7 @@ const consentAnswer =({ allowed }: Record<string, unknown>): ConsentState => ({
 
 export const WINDOW: Handlers = {
   default_project_root: () => PROJECT,
+  remember_project: () => null,
   open_test_project: () => PROJECT,
   reset_test_project: () => PROJECT,
   running_operation: () => null,

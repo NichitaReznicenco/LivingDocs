@@ -644,6 +644,11 @@ export function setEditModelConsent(root: string, allowed: boolean, replaceDamag
   return invoke<ConsentState>("set_edit_model_consent", { root, allowed, replaceDamaged });
 }
 
+/** The own folder shown now opens at the next start; the app keeps none of the test mode. */
+export function rememberProject(root: string): Promise<void> {
+  return invoke<void>("remember_project", { root });
+}
+
 export function defaultProjectRoot(): Promise<string | null> {
   return invoke<string | null>("default_project_root");
 }
