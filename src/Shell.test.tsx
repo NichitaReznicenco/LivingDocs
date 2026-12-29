@@ -754,6 +754,17 @@ describe("Shell", () => {
       expect(callsOf(calls, "open_project")).toEqual([]);
     });
 
+    it("keeps the own folder for the next start even without the notebook", async () => {
+      const calls = mockWindow(EXPIRED);
+      const user = userEvent.setup();
+      render(<Shell />);
+
+      await user.click(await screen.findByRole("button", { name: "Продолжить без блокнота" }));
+
+      await waitFor(() => expect(callsOf(calls, "remember_project")).toEqual([{ root: PROJECT }]));
+      expect(callsOf(calls, "open_project")).toEqual([]);
+    });
+
     it("without notebooklm, going on asks for a login and leads to the notebook settings", async () => {
       const calls = mockWindow({
         get_settings: () => REAL_SETTINGS,

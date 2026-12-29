@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandError, DocumentView, FeedFolder, FeedItem, MediaFile, MediaGenerating, ReportComparison } from "./api";
+import type { CommandError, DocumentView, FeedFolder, FeedItem, MediaFailure, MediaFile, MediaGenerating, ReportComparison } from "./api";
 import type { ActionSet, Creating } from "./feedActions";
 import { FeedPanel } from "./FeedPanel";
 import { Call, callsOf, mockWindow } from "./test-backend";
@@ -1224,6 +1224,80 @@ describe("FeedPanel", () => {
       expect(card.querySelector(".feed-creating-time")).toBeNull();
       stop.focus();
       expect(stop).toHaveFocus();
+    });
+
+    it("tells why a generation picked up after a reload failed", async () => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let generating: MediaGenerating | null = { kind: "podcast", stage: "generating" };
+      let failure: MediaFailure | null = null;
+      mockFeed(() => [], { media_generating: () => generating, media_failure: () => failure });
+      renderPanel();
+      await act(async () => {});
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      generating = null;
+      failure = { media: "podcast", error: { kind: "provider", message: "Gemini Notebook не закончил за 45 минут" } };
+      await act(async () => {
+        vi.advanceTimersByTime(3_100);
+      });
+
+      expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: Gemini Notebook не закончил за 45 минут");
+      expect(screen.getByRole("button", { name: "Подкаст" })).toBeEnabled();
+    });
+
+    it("tells why a generation failed before the window opened, in its folder only, until the next one starts", async () => {
+      const failure: MediaFailure = { media: "video", error: { kind: "provider", message: "нет связи" } };
+      mockFeed(() => [], {
+        media_failure: ({ root }) => (root === ROOT ? failure : null),
+        video: () => new Promise<MediaFile>(() => {}),
+      });
+      const { rerender } = renderPanel();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Видео: нет связи");
+
+      rerender(<FeedPanel root={"D:\\Другой"} provider="fake" />);
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+
+      rerender(<FeedPanel root={ROOT} provider="fake" />);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Видео: нет связи");
+      fireEvent.click(screen.getByRole("button", { name: "Видео" }));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("keeps its own generation in sight when a folder with an earlier failure is opened", async () => {
+      const failure: MediaFailure = { media: "video", error: { kind: "provider", message: "нет связи" } };
+      const calls = mockFeed(() => [], {
+        media_failure: ({ root }) => (root === ROOT ? null : failure),
+        podcast: () => new Promise<MediaFile>(() => {}),
+      });
+      const { rerender } = renderPanel();
+      fireEvent.click(await screen.findByRole("button", { name: "Подкаст" }));
+      expect(await screen.findByRole("button", { name: /Остановить создание: Подкаст/ })).toBeInTheDocument();
+
+      rerender(<FeedPanel root={"D:\\Другой"} provider="fake" />);
+      await waitFor(() => expect(callsOf(calls, "media_failure")).toContainEqual({ root: "D:\\Другой" }));
+      await act(async () => {});
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Остановить создание: Подкаст/ })).toBeInTheDocument();
+    });
+
+    it("tells that media spend the notebook's daily limit, and only with the real notebook", async () => {
+      mockFeed(() => []);
+      const { rerender } = renderPanel({ provider: "notebooklm" });
+      const cost = "Расходует дневной лимит Gemini Notebook";
+      for (const name of ["Инфографика", "Подкаст", "Видео"]) {
+        const button = await screen.findByRole("button", { name });
+        expect(button).toHaveAccessibleDescription(expect.stringContaining(cost));
+        expect(button.getAttribute("title")).toContain(cost);
+      }
+
+      rerender(<FeedPanel root={ROOT} provider="fake" />);
+
+      for (const name of ["Инфографика", "Подкаст", "Видео"]) {
+        const button = await screen.findByRole("button", { name });
+        await waitFor(() => expect(button.getAttribute("title")).not.toContain(cost));
+      }
     });
 
     it("gives a creation picked up after a reload a stopwatch without a time", async () => {

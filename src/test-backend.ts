@@ -42,6 +42,7 @@ const consentAnswer =({ allowed }: Record<string, unknown>): ConsentState => ({
 
 export const WINDOW: Handlers = {
   default_project_root: () => PROJECT,
+  remember_project: () => null,
   open_test_project: () => PROJECT,
   reset_test_project: () => PROJECT,
   running_operation: () => null,
@@ -77,6 +78,7 @@ export const WINDOW: Handlers = {
   project_feed: () => [],
   media_state: () => ({ infographic: null, podcast: null, video: null, generating: null }),
   media_generating: () => null,
+  media_failure: () => null,
   ask_in_discussion: () => ({ answer: "Ответ блокнота", citations: [] }),
 };
 

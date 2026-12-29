@@ -25,6 +25,7 @@ import {
   openTestProject,
   pickFolder,
   providerOf,
+  rememberProject,
   resetTestProject,
   runningOperation,
   saveSettings,
@@ -270,7 +271,7 @@ function useSettings() {
 /**
  * The project the mode brings: the test mode opens the test project by itself (its failure kept for «Повторить»);
  * leaving it closes the project, or opens `nextRoot` when an own folder was picked to leave it for; the normal mode
- * starts with the folder the app runs from, as before.
+ * starts with the folder opened last, else with the one the app runs from.
  */
 function useTestProject(mode: Mode | null, setRoot: Dispatch<SetStateAction<string>>, nextRoot: MutableRefObject<string | null>) {
   const [failure, setFailure] = useState<string | null>(null);
@@ -645,6 +646,10 @@ export function Shell() {
   const latestSettings = useRef({ settings, save });
   latestSettings.current = { settings, save };
   const testProject = useTestProject(mode, setRoot, ownFolder);
+  /** Kept apart from opening it in the app, which waits for the notebook's login. */
+  useEffect(() => {
+    if (mode === "normal" && root !== "") rememberProject(root).catch(() => {});
+  }, [mode, root]);
   useVisibleTheme(settings?.theme ?? null);
   const notebook = useConsent(root, provider, NOTEBOOK_CONSENT);
   const editModel = useConsent(root, provider, EDIT_MODEL_CONSENT);

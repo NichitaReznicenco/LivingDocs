@@ -69,6 +69,150 @@ fn short_credentials_after_a_password_or_secret_name_are_redacted() {
 }
 
 #[test]
+fn a_password_of_letters_alone_is_redacted_wherever_it_is_a_value() {
+    let lines = [
+        "password: qwerty",
+        "  db_password: qwerty  # временный",
+        "password = qwerty",
+        "Password= qwerty",
+        "secret: Correcthorse",
+        "pass: qwerty1",
+        "pass: qwerty",
+        "db_pass=qwerty",
+        "SMTP_PASS=qwerty1",
+        "smtpPass = 'qwerty'",
+        "mail.pass = qwerty",
+        "password = hunter2",
+        "DB_PASS = qwerty1",
+        "Password= hunter2",
+        "password = correct-horse!7 ; старый",
+        "password: password",
+        "password = password",
+        "password: mypassword",
+        "password = password1",
+        "password = hunter2(!)",
+        "password = a(b)c",
+        "password = p<9]x=1",
+        "password = SuperLongPassword2024(!)",
+        "secret = SuperLongPassphrase(x)",
+        "password = hunter2;",
+        "password = hunter2,",
+        "Password = qwerty;",
+        "password = hunter(2)",
+        "password = %Secr3t!%",
+        "password = <Xk92!>",
+        "password = ${Xk92!}",
+        "password = Xk92!(",
+        "password = \"hunter2",
+        "password = =hunter2",
+    ];
+
+    for line in lines {
+        let text = format!("до\n{line}\nпосле\n");
+
+        assert_eq!(
+            redact(&text),
+            format!("до\n{MARKER}\nпосле\n"),
+            "line: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_type_or_a_placeholder_after_a_password_name_is_left_alone() {
+    let text = "password: string\n\
+                password: required\n\
+                password = null\n\
+                secret: true\n\
+                pass: yes\n\
+                self.password = password\n\
+                password = user.password\n\
+                password = getpass.getpass()\n\
+                password = ${DB_PASSWORD}\n\
+                password = <введите свой>\n\
+                password = {{ db_password }}\n\
+                password = {\n\
+                secret =>value\n\
+                password ==other\n\
+                password = %DB_PASSWORD%\n\
+                password = ${DB_PASSWORD:-}\n\
+                this.password = password;\n\
+                password = null,\n\
+                password = user.pass_of(id);\n\
+                password = readPassword(\n\
+                Password = user.Password;\n\
+                password: SecretStr\n\
+                client_secret: SecretString\n\
+                compass: north\n\
+                bypass: allowed\n\
+                All tests pass: see the log.\n";
+
+    assert_eq!(redact(text), text);
+}
+
+#[test]
+fn a_rule_about_passwords_stays_for_the_analysis_to_compare() {
+    let text = "public const int PasswordMaxLength = 256;\n\
+                private const int DefaultPasswordChangeAttempts = 5;\n\
+                password_min_length = 12\n\
+                const SECRET_TTL_SECONDS = 3_600;\n";
+
+    assert_eq!(redact(text), text);
+    for pin in [
+        "password_2 = 1234;",
+        "db_password = 1234",
+        "secret = 90210;",
+        "secret_message = 90210",
+        "passwordStorage = 12345678",
+        "password_account = 83920174",
+    ] {
+        assert_eq!(redact(pin), MARKER, "line: {pin}");
+    }
+}
+
+#[test]
+fn a_call_after_a_key_or_a_token_is_code_not_a_secret() {
+    let text = "let failure_key = self.failure_key(key.clone());\n\
+                let token = cancellation_token_source();\n\
+                const cacheKey = buildProjectCacheKey(root);\n\
+                let key = project_registry::registry_key_of::<Project>(&root);\n\
+                let failure_key = self.failure_key_of_project(\n\
+                cacheKey = keyOfTheWholeProject(root, files[0], (a) => a.id).trim();\n\
+                var secretKey = await provider.LoadSecretKeyAsync(ct);\n";
+
+    assert_eq!(redact(text), text);
+}
+
+#[test]
+fn a_long_value_after_a_key_or_a_token_is_still_redacted_beside_a_call() {
+    let value = "k".repeat(20);
+    let lines = [
+        format!("api_key = {value}"),
+        format!("let key = {value}; let other_key = self.failure_key_of(root);"),
+        format!("let other_key = self.failure_key_of(root); let key = \"{value}\";"),
+        format!("token: \"{value}\" (старый)"),
+        format!("connect(token={value})"),
+        r#"var key = Encoding.UTF8.GetBytes("my-signing-key");"#.to_string(),
+        "const key = crypto.createSecretKey('c2lnbmluZw');".to_string(),
+        "const token = signedTokenOfService(`tiny`);".to_string(),
+        "API_KEY=abcdefghijklmnop1234(x9".to_string(),
+        "API_KEY=abcdefghijklmnop1234(x9)".to_string(),
+        "api_key = abcdefghijklmnopqrst(x!9)".to_string(),
+        "api_key = abcdefghijklmnopqrst(x9)Zz".to_string(),
+    ];
+
+    for line in lines {
+        let text = format!("до\n{line}\nпосле\n");
+
+        assert_eq!(
+            redact(&text),
+            format!("до\n{MARKER}\nпосле\n"),
+            "line: {line}"
+        );
+    }
+}
+
+#[test]
 fn code_and_prose_that_only_mention_passwords_are_left_alone() {
     let text = "Пароль от базы в чат не пишем: password хранится в vault.\n\
                 Set the password: use the system keychain.\n\

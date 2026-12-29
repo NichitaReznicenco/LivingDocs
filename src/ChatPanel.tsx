@@ -94,6 +94,7 @@ const NO_ATTACHED: Attachment[] = [];
 /** Mismatches shown under an answer before the rest is asked for. */
 const SHOWN_MISMATCHES = 2;
 const STALE_KNOWLEDGE = "Знания могли устареть: последняя синхронизация проекта не удалась.";
+const NOT_KEPT = "Ответ не сохранён в чате и пропадёт, когда вы его закроете. Скопируйте ответ, если он нужен.";
 const QUESTION_WAIT = "Блокнот думает…";
 const NOTEBOOK_BUSY = "Блокнот занят: идёт сводка или сверка";
 const MATERIALS_WAIT = "Готовлю материалы для блокнота…";
@@ -351,6 +352,11 @@ function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: O
           {STALE_KNOWLEDGE}
         </p>
       )}
+      {answer.not_kept !== undefined && (
+        <p role="alert" className="error">
+          {NOT_KEPT} Причина: {answer.not_kept}
+        </p>
+      )}
       {comparison && <p className="chat-compare">{comparison}</p>}
       <p className="chat-answer">
         <NotebookText text={answer.answer} citations={answer.citations} onOpen={open} />
@@ -576,13 +582,13 @@ function isSelectable(turn: Turn): turn is Turn & { kind: "question"; state: "an
 
 /** Whether the discussion keeps the turn, so that reading it again brings the turn back. */
 function isKept(turn: Turn): boolean {
-  return turn.kind !== "question" || turn.state === "answered";
+  return turn.kind !== "question" || (turn.state === "answered" && turn.answer.not_kept === undefined);
 }
 
 /**
- * A folder's turns with its kept ones replaced by `kept`, which come first; the questions still waiting or left
- * unanswered stay: the discussion holds none of them. A turn read again in its place keeps its id, so what stands open
- * in it stays, and so does the answer selected.
+ * A folder's turns with its kept ones replaced by `kept`, which come first; the questions still waiting, left
+ * unanswered or answered and not written stay: the discussion holds none of them. A turn read again in its place
+ * keeps its id, so what stands open in it stays, and so does the answer selected.
  */
 function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
   const before = turns.filter((turn) => turn.project === folder && isKept(turn));
@@ -1094,7 +1100,7 @@ export function ChatPanel({
         const answer = await askInDiscussion(askedFor, chat, asked, attachedTo);
         answeredIn.current[askedFor] = (answeredIn.current[askedFor] ?? 0) + 1;
         setSelectedId(null);
-        onChatChanged?.(chat, alive.current);
+        if (answer.not_kept === undefined) onChatChanged?.(chat, alive.current);
         return { state: "answered", answer };
       } catch (failure) {
         const loginRequired = isCommandError(failure, "login_required");

@@ -42,14 +42,33 @@ CI (`.github/workflows/ci.yml`) гоняет то же самое только �
 
 ## Живая проверка окна
 
-Playwright и Chrome MCP до окна Tauri не достают, поэтому окно WebView2 проверяется через Chrome DevTools Protocol:
+Playwright и Chrome MCP до окна Tauri не достают, поэтому окно WebView2 проверяется через Chrome DevTools Protocol. Готовые сценарии лежат в `scripts/live/` и работают с собранной программой:
+
+```powershell
+npm run tauri build -- --no-bundle
+npm run test:live                    # все сценарии сразу, около трёх минут
+npm run test:live -- files settings  # только эти
+```
+
+| Сценарий | Что проверяет |
+|---|---|
+| `consent` | разрешение снимают посреди синхронизации, хука, «Сводки», «Сверки» и черновика |
+| `files` | подсветка, цитата, ошибка синтаксиса, правка и несохранённое |
+| `versions` | версии письма заказчика, закрытие программы с несохранённой правкой |
+| `settings` | сброс, тема, выбор папки, последняя папка после перезапуска |
+| `reset` | сброс тестового проекта, пока его файлы заняты |
+| `failures` | чат не записался, медиа упало после перезагрузки окна, шрифты и CSP |
+
+Каждый сценарий открывает своё окно со своей папкой данных; вместо `notebooklm` и `claude` отвечает `stand-in.mjs`, наружу ничего не уходит. Его запускатель `run.mjs` собирает из `stand-in.rs` через `rustc`. Снимки и данные остаются во временной папке, её путь печатается первым. Системное окно выбора папки не открывается, его ответ подставлен. Новый сценарий — файл рядом и строка в списке `run.mjs`; что умеет драйвер, описано в `lib.mjs`.
+
+Посмотреть окно вручную:
 
 ```powershell
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
 npm run tauri dev
 ```
 
-Дальше маленький Node-скрипт открывает `http://127.0.0.1:9222/json/list` и вызывает `Runtime.evaluate` или `Page.captureScreenshot`. Для управляемых полей React значение ставится через нативный setter (`HTMLInputElement.prototype.value`), а затем отправляется событие `input`.
+Дальше Node-скрипт открывает `http://127.0.0.1:9222/json/list` и вызывает `Runtime.evaluate` или `Page.captureScreenshot`. Для управляемых полей React значение ставится через нативный setter (`HTMLInputElement.prototype.value`), а затем отправляется событие `input`.
 
 ### Отдельная папка данных
 

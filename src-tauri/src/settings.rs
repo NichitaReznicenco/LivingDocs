@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use livingdocs_core::store_file::write_json_atomically;
 use serde::{Deserialize, Serialize};
@@ -129,6 +129,46 @@ impl SettingsStore {
     /// Replaced whole, so a crash mid-write leaves the previous settings intact.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
         write_json_atomically(&self.path, settings)
+    }
+}
+
+/// The own folder opened last, in a file of its own: the window saves the settings whole as it
+/// read them, and would bring an older folder back.
+pub struct LastProjectStore {
+    path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LastProject {
+    root: PathBuf,
+}
+
+impl LastProjectStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// A convenience as well: a missing or damaged file, or a folder no longer there, is none.
+    pub fn load(&self) -> Option<PathBuf> {
+        self.recorded().filter(|root| root.is_dir())
+    }
+
+    pub fn keep(&self, root: &Path) -> io::Result<()> {
+        if self.recorded().as_deref() == Some(root) {
+            return Ok(());
+        }
+        write_json_atomically(
+            &self.path,
+            &LastProject {
+                root: root.to_path_buf(),
+            },
+        )
+    }
+
+    fn recorded(&self) -> Option<PathBuf> {
+        let text = fs::read_to_string(&self.path).ok()?;
+        let last: LastProject = serde_json::from_str(&text).ok()?;
+        Some(last.root)
     }
 }
 

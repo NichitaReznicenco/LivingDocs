@@ -687,27 +687,6 @@ fn marked(package: &str, found: Found) -> DocumentView {
     }
 }
 
-/// The mismatch report at `path` holding `text`, with the fragment that holds `cited` marked, found
-/// as in a package's Markdown file; the whole text unmarked when it holds it nowhere.
-pub(crate) fn report_view(path: &str, text: String, cited: &str) -> DocumentView {
-    let (before, marked, after) = match locate(&text, true, cited) {
-        Some((start, end)) => (
-            text[..start].to_string(),
-            Some(text[start..end].to_string()),
-            text[end..].to_string(),
-        ),
-        None => (text, None, String::new()),
-    };
-    DocumentView {
-        path: path.to_string(),
-        kind: ViewKind::Report,
-        page: None,
-        before,
-        marked,
-        after,
-    }
-}
-
 /// The pieces of a file as one text; a PDF page by page, each page under its number.
 fn joined(pieces: Vec<Piece>) -> Shown {
     let mut text = String::new();

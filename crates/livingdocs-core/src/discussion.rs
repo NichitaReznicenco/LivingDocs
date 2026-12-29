@@ -703,7 +703,11 @@ pub fn ask_in_discussion<'q>(
         mismatches: answer.mismatches.clone(),
         ..Remark::new(RemarkKind::Answer, answer.answer.clone(), at)
     };
-    chat.keep(&key, vec![question, reply])?;
+    match chat.keep(&key, vec![question, reply]) {
+        Ok(()) => {}
+        Err(gone @ DiscussionError::ChatNotFound { .. }) => return Err(gone.into()),
+        Err(error) => answer.not_kept = Some(error.to_string()),
+    }
     for decided in &mut answer.mismatches {
         decided.verdict = before.verdict_on(&decided.mismatch).cloned();
     }

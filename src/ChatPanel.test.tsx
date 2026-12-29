@@ -118,6 +118,39 @@ describe("ChatPanel", () => {
     expect(within(fresh).queryByText(/Знания могли устареть/)).not.toBeInTheDocument();
   });
 
+  it("shows an answer the chat could not keep, says why, and holds it when the chat is read again", async () => {
+    let remarks: Discussion["remarks"] = [];
+    mockIPC((cmd) => {
+      if (cmd === "ask_in_discussion") return { ...decision, not_kept: "обсуждение D:\\data\\chat.json недоступно: нет места" };
+      if (cmd === "discussion") return { remarks };
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    const onChatChanged = vi.fn();
+    const user = userEvent.setup();
+    const panel = (reread: number) => (
+      <ChatPanel chat="c1" root={"D:\\LivingDocs"} provider="fake" reread={reread} onChatChanged={onChatChanged} />
+    );
+    const { rerender } = render(panel(0));
+
+    await ask(user, "Почему ядро на Rust?");
+
+    const warning = await screen.findByRole("alert");
+    expect(warning).toHaveTextContent("Ответ не сохранён в чате");
+    expect(warning).toHaveTextContent("нет места");
+    expect(screen.getByText(/Ядро на Rust по выбору автора/)).toBeInTheDocument();
+    expect(onChatChanged).not.toHaveBeenCalled();
+
+    remarks = [
+      { kind: "question", text: "Что такое пакет?", citations: [], at: "2026-12-29T10:00:00+02:00" },
+      { kind: "answer", text: "Тематический файл.", citations: [], at: "2026-12-29T10:00:00+02:00" },
+    ];
+    rerender(panel(1));
+
+    expect(await screen.findByText("Тематический файл.")).toBeInTheDocument();
+    expect(screen.getByText(/Ядро на Rust по выбору автора/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Ответ не сохранён в чате");
+  });
+
   it("shows a provider error in the chat next to its question", async () => {
     mockAsk(() => {
       const error: CommandError = { kind: "provider", message: "Блокнот недоступен: нет связи с Gemini Notebook" };
