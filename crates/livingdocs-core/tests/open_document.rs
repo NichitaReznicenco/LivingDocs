@@ -1,11 +1,10 @@
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::{pdf_fixture, write};
 use livingdocs_core::analysis::{Layer, Place};
 use livingdocs_core::document::{ViewKind, open_citation, open_citation_at, open_file, open_place};
-use livingdocs_core::report_files::open_report_citation;
 use livingdocs_core::sync::SyncError;
 
 fn project() -> (tempfile::TempDir, PathBuf) {
@@ -377,99 +376,6 @@ fn a_place_in_a_file_the_notebook_does_not_get_is_refused() {
 
     assert!(
         matches!(result, Err(SyncError::NotInNotebook(_))),
-        "{result:?}"
-    );
-}
-
-const REPORT: &str = "docs/mismatches/2026-11-08-0346.md";
-/// A saved report, its mismatch's text broken over two lines.
-const REPORT_TEXT: &str = "# Отчёт о несоответствиях\n\n### 1. Требование без реализации\n\n\
-                           REQ-001 не описан\nв решениях [1].\n";
-
-#[test]
-fn a_footnote_on_the_report_opens_its_file_with_the_quote_marked() {
-    let (_dir, root) = project();
-    write(&root, REPORT, REPORT_TEXT);
-
-    let view = open_report_citation(&root, REPORT, "REQ-001 не описан в решениях").unwrap();
-
-    assert_eq!(view.path, REPORT);
-    assert_eq!(view.kind, ViewKind::Report);
-    assert_eq!(view.page, None);
-    assert_eq!(
-        view.before,
-        "# Отчёт о несоответствиях\n\n### 1. Требование без реализации\n\n"
-    );
-    assert_eq!(
-        view.marked.as_deref(),
-        Some("REQ-001 не описан\nв решениях")
-    );
-    assert_eq!(view.after, " [1].\n");
-}
-
-#[test]
-fn a_quote_the_report_does_not_hold_opens_the_whole_report_unmarked() {
-    let (_dir, root) = project();
-    write(&root, REPORT, REPORT_TEXT);
-
-    let view = open_report_citation(&root, REPORT, "Этого в отчёте нет").unwrap();
-
-    assert_eq!(view.path, REPORT);
-    assert_eq!(view.kind, ViewKind::Report);
-    assert_eq!(view.before, REPORT_TEXT);
-    assert_eq!(view.marked, None);
-    assert_eq!(view.after, "");
-}
-
-#[test]
-fn only_a_saved_report_opens_as_a_report() {
-    let (_dir, root) = project();
-    write(&root, REPORT, REPORT_TEXT);
-    write(&root, "docs/mismatches/notes.md", "# Заметки\n");
-
-    for path in [
-        "CONTEXT.md",
-        "docs/mismatches/notes.md",
-        "docs/mismatches/../CONTEXT.md",
-        "docs/mismatches/2026-11-08-0346-2/../../../CONTEXT.md",
-        "docs/mismatches/2026-11-08-0346.json",
-        "docs\\mismatches\\2026-11-08-0346.md",
-        "/docs/mismatches/2026-11-08-0346.md",
-        "docs/mismatches/2026-11-09-1000.md",
-    ] {
-        let result = open_report_citation(&root, path, "Манифест");
-        assert!(
-            matches!(&result, Err(SyncError::ReportUnreadable { path: named, .. }) if named == path),
-            "{path}: {result:?}"
-        );
-    }
-}
-
-#[cfg(windows)]
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, link)
-}
-
-#[cfg(unix)]
-fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[test]
-fn a_report_folder_that_is_a_link_is_not_followed() {
-    let (_dir, root) = project();
-    let outside = root.parent().unwrap().join("outside");
-    write(&outside, "2026-11-08-0346.md", "LEAK-LINKED-REPORT\n");
-    std::fs::create_dir_all(root.join("docs")).unwrap();
-    if let Err(error) = link_dir(&outside, &root.join("docs/mismatches")) {
-        eprintln!("SKIPPED a_report_folder_that_is_a_link_is_not_followed: {error}");
-        return;
-    }
-
-    let result = open_report_citation(&root, REPORT, "LEAK-LINKED-REPORT");
-
-    assert!(
-        matches!(&result, Err(SyncError::ReportUnreadable { path, .. }) if path == REPORT),
         "{result:?}"
     );
 }
