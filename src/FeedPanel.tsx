@@ -346,9 +346,9 @@ export function FeedPanel({
   const ownRun = run.state === "generating" ? run.startedAt : null;
   const reread = () => setRereads((count) => count + 1);
   const hearRun = { onMade: reread, onTold: () => onRunTold?.() };
-  const summary = useProjectRun("summary", requestedRoot, provider, hearRun);
-  const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun);
   const consentMissing = notebookConsent === "missing";
+  const summary = useProjectRun("summary", requestedRoot, provider, hearRun, consentMissing);
+  const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun, consentMissing);
   const runsHeld =
     asking || blocked || syncing || notebookConsent !== "given" || provider === null || requestedRoot === "" || summary.run !== null || analysis.run !== null;
   /** The summary and a document stand on one source of the notebook, the discussion materials, so the summary waits. */

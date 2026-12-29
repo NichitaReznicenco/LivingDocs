@@ -1091,6 +1091,26 @@ describe("Shell", () => {
       expect(await within(leftPane()).findByRole("button", { name: "Что такое пакет?" })).toBeInTheDocument();
     });
 
+    it("gives the chat the name of a task whose edits were stopped", async () => {
+      let kept = false;
+      mockWindow({
+        chats: ({ archived }) => (archived ? [] : [kept ? chat("1", "Обнови README") : chat("1", "Новый чат")]),
+        propose_task_edits: () => {
+          kept = true;
+          throw { kind: "edit_model", message: "Прогон модели правок отменён" };
+        },
+      });
+      const { user } = await renderShell();
+
+      await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+      await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Обнови README");
+      await user.click(screen.getByRole("button", { name: "Предложить правки" }));
+
+      expect(await screen.findByText("Прогон модели правок отменён")).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { level: 1, name: "Обнови README" })).toBeInTheDocument();
+      expect(await within(leftPane()).findByRole("button", { name: "Обнови README" })).toBeInTheDocument();
+    });
+
     it("opens the file of a chip over the chat, leaves the left pane on «Чаты» and numbers the file in the tree", async () => {
       const path = "crates/livingdocs-core/src/sync.rs";
       mockWindow({
