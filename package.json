@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:scripts": "node --test \"scripts/*.test.mjs\"",
+    "test:live": "node scripts/live/run.mjs",
     "renumber": "node scripts/renumber.mjs",
     "tauri": "tauri"
   },
