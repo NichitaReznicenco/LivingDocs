@@ -15,6 +15,7 @@ use livingdocs_core::claude_code::CLAUDE_ON_PATH;
 use livingdocs_core::claude_code_edit_model::{ClaudeCodeEditModel, claude_runner};
 use livingdocs_core::claude_code_layer_model::{ClaudeCodeLayerModel, layers_runner};
 use livingdocs_core::consent;
+use livingdocs_core::consented::Consented;
 use livingdocs_core::discussion::{
     self, Asked, Attachment, ChatEntry, ChatQuery, DiffBlock, Discussion, DiscussionStep,
     DocumentDraft, FileDiscussionStore, ProjectSummary,
@@ -50,7 +51,7 @@ use livingdocs_core::sync::{
     self as core_sync, Freshness, PackageStatus, PackageSummary, PreparedSync, SyncError,
     SyncSummary,
 };
-use livingdocs_core::test_project;
+use livingdocs_core::test_project::{self, ResetError};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -154,6 +155,8 @@ const SUMMARY_BEING_MADE: &str = "Блокнот составляет сводк
 const HELD_STILL: &str =
     "Идёт сброс тестового проекта или смена режима — повторите, когда они закончатся";
 const ANOTHER_OPERATION: &str = "Идёт другая операция";
+const TEST_PROJECT_IN_USE: &str = "Файлы тестового проекта открыты в другой программе — закройте её и повторите сброс. \
+     Проект не изменился";
 
 pub struct AppState {
     /// Lives as long as the app, so switching away and back keeps the fake notebook; it answers the
@@ -599,14 +602,18 @@ impl AppState {
 
     /// Brings the test project back as it was built in and forgets what the test mode kept of it
     /// (manifest, chats, media, background sync), so it opens as new. Refused while anything
-    /// runs, since that would write into what is being removed. The files go first: a reset that
-    /// cannot bring them back leaves the project as it was, its chats and knowledge with it.
+    /// runs, since that would write into what is being removed, or while another program keeps
+    /// a file of it open. The files go first: a reset that cannot bring them back leaves the
+    /// project as it was, its chats and knowledge with it.
     pub fn reset_test_project(&self) -> Result<PathBuf, CommandError> {
         self.require_test_mode()?;
         let _held = self.hold_still("сбросить тестовый проект можно после неё")?;
         let _unpacking = lock(&self.unpacking);
-        test_project::reset(&self.test_project).map_err(|error| {
-            CommandError::internal(format!("тестовый проект не сброшен: {error}"))
+        test_project::reset(&self.test_project).map_err(|error| match error {
+            ResetError::InUse => CommandError::busy(TEST_PROJECT_IN_USE),
+            ResetError::Io(error) => {
+                CommandError::internal(format!("тестовый проект не сброшен: {error}"))
+            }
         })?;
         if let Ok(key) = core_sync::project_key(&self.test_project) {
             self.auto.forget(&key);
@@ -745,7 +752,8 @@ impl AppState {
 
     /// One step of the open project's auto-sync: syncs when `decide` says so, waiting for a sync
     /// of another process (the `Stop` hook) to end first, and tells how long to wait before the
-    /// next step. Files without a layer are marked before the sync.
+    /// next step. Files without a layer are marked before the sync. One whose consent was
+    /// withdrawn meanwhile is still to be done: it goes on as soon as the consent is back.
     pub fn auto_sync_step(&self, now: Instant) -> Duration {
         let Some((root, key, mut watch)) = self.auto.watch() else {
             return IDLE_CHECK;
@@ -768,8 +776,13 @@ impl AppState {
                         drop(lock);
                         synced
                     });
+                    let refused =
+                        matches!(&result, Err(error) if error.kind == ErrorKind::NoConsent);
                     let finished_at = chrono::Local::now().fixed_offset().to_rfc3339();
                     self.auto.finish(&key, result, finished_at);
+                    if refused {
+                        self.auto.resync();
+                    }
                 }
                 Duration::ZERO
             }
@@ -1210,15 +1223,18 @@ impl AppState {
         recovery: Recovery,
         run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
     ) -> T {
-        self.with_provider_stopped_by(recovery, &Cancel::new(), run)
+        self.with_provider_stopped_by(recovery, &Cancel::new(), None, run)
     }
 
-    /// As `with_provider`, every call of the real CLI ending at once when `cancel` is set. The
-    /// fake notebook answers at once: there is nothing of it to stop.
+    /// As `with_provider`, every call of the real CLI ending at once when `cancel` is set, and
+    /// each source sent only with the consent `sender` has at that moment; a run that names no
+    /// sender sends none. The fake notebook answers at once and sends nothing anywhere: there is
+    /// nothing of it to stop.
     fn with_provider_stopped_by<T>(
         &self,
         recovery: Recovery,
         cancel: &Cancel,
+        sender: Option<&Path>,
         run: impl FnOnce(&dyn NotebookProvider, &FileManifestStore, ProviderChoice) -> T,
     ) -> T {
         let settings = self.settings();
@@ -1231,6 +1247,13 @@ impl AppState {
                 let provider = NotebookLmProvider::new(
                     ProcessRunner::new(program).with_cancel(cancel.clone()),
                 );
+                let consent = || match sender {
+                    Some(root) => self
+                        .require_consent(root, choice)
+                        .map_err(|error| error.message),
+                    None => Err(NO_CONSENT.to_string()),
+                };
+                let provider = Consented::new(&provider, &consent);
                 match recovery {
                     Recovery::Off => run(&provider, &manifests, choice),
                     Recovery::Repair => {
@@ -1261,7 +1284,9 @@ impl AppState {
     }
 
     /// `replace_damaged` is the person's yes to replacing a damaged settings file, which holds
-    /// the layers too; without it a consent over such a file is `SettingsDamaged`.
+    /// the layers too; without it a consent over such a file is `SettingsDamaged`. A consent
+    /// withdrawn ends what asks the notebook of the project; a sync, maybe of another process,
+    /// finds it out by itself before its next package.
     pub fn set_consent_with(
         &self,
         root: &Path,
@@ -1276,6 +1301,9 @@ impl AppState {
                 consent::write(root, allowed)
             }
         })?;
+        if !allowed {
+            self.stop_asking(root);
+        }
         Ok(self.consent(root))
     }
 
@@ -1306,10 +1334,16 @@ impl AppState {
     fn sync_holding_lock(&self, root: &Path) -> Result<SyncSummary, CommandError> {
         self.require_folder_of_mode(root)?;
         let built_at = chrono::Local::now().fixed_offset();
-        self.with_provider(Recovery::Repair, |provider, manifests, choice| {
-            self.require_consent(root, choice)?;
-            core_sync::sync_project(root, provider, manifests, built_at).map_err(CommandError::from)
-        })
+        self.with_provider_stopped_by(
+            Recovery::Repair,
+            &Cancel::new(),
+            Some(root),
+            |provider, manifests, choice| {
+                self.require_consent(root, choice)?;
+                core_sync::sync_project(root, provider, manifests, built_at)
+                    .map_err(CommandError::from)
+            },
+        )
     }
 
     /// One sync at a time across processes.
@@ -1391,15 +1425,20 @@ impl AppState {
     ) -> BackgroundRun {
         let sent = built.and_then(|built| {
             self.require_background(root)?;
-            self.with_provider(Recovery::Off, |provider, manifests, _| {
-                if reach == Reach::Changes
-                    && !self.last_background_sync_failed(root)
-                    && let Some(summary) = built.nothing_to_send(manifests)?
-                {
-                    return Ok(Sent::Nothing(summary));
-                }
-                Ok(Sent::Packages(built.send(provider, manifests)?))
-            })
+            self.with_provider_stopped_by(
+                Recovery::Off,
+                &Cancel::new(),
+                Some(root),
+                |provider, manifests, _| {
+                    if reach == Reach::Changes
+                        && !self.last_background_sync_failed(root)
+                        && let Some(summary) = built.nothing_to_send(manifests)?
+                    {
+                        return Ok(Sent::Nothing(summary));
+                    }
+                    Ok(Sent::Packages(built.send(provider, manifests)?))
+                },
+            )
         });
         match sent {
             Ok(Sent::Nothing(summary)) => {
@@ -1476,9 +1515,11 @@ impl AppState {
 
     /// Holds the sync lock from its sync to the last answer, so the notebook cannot change
     /// between its questions: the window is refused at once, the `Stop` hook waits. The consent
-    /// gate stands before anything is sent, as for any sync. Its step is kept for
-    /// `analysis_state` until it ends, and its failure after that. A refusal before it starts
-    /// is no failure of the project: «busy» comes while an analysis runs, maybe this very one.
+    /// gate stands before anything is sent, as for any sync, and is passed again at every step
+    /// once that step is marked: withdrawn at the sync, the consent left it to end by itself. Its
+    /// step is kept for `analysis_state` until it ends, and its failure after that. A refusal
+    /// before it starts is no failure of the project: «busy» comes while an analysis runs, maybe
+    /// this very one.
     fn analyze(&self, root: &Path) -> Result<SavedReport, CommandError> {
         self.require_folder_of_mode(root)?;
         let _lock = self.lock_sync(LockWait::Refuse)?;
@@ -1488,14 +1529,24 @@ impl AppState {
         self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
+            Some(root),
             |provider, manifests, choice| {
                 self.require_consent(root, choice)?;
                 let mark = self.start_analysis(core_sync::project_key(root)?);
+                let mut refusal = None;
                 analysis::analyze_project(root, provider, manifests, started_at, &mut |step| {
-                    mark.step(step)
+                    mark.step(step);
+                    if let Err(refused) = self.require_consent(root, choice) {
+                        creation.cancel.cancel();
+                        refusal = Some(refused);
+                    }
                 })
                 .map_err(|failure| {
-                    let error = CommandError::from(failure);
+                    let stopped = CommandError::from(failure);
+                    let error = creation_error(match refusal {
+                        Some(refused) if stopped.kind == ErrorKind::Cancelled => refused,
+                        _ => stopped,
+                    });
                     mark.fail(&error);
                     error
                 })
@@ -1685,6 +1736,7 @@ impl AppState {
         let draft = self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
+            Some(root),
             |provider, manifests, choice| {
                 self.require_consent(root, choice)?;
                 let discussions = self.discussions_for(choice);
@@ -1697,7 +1749,7 @@ impl AppState {
                     &discussions.chat(chat),
                     &mut |step| mark.step(step),
                 )
-                .map_err(CommandError::from)
+                .map_err(creation_error)
             },
         )?;
         lock(&self.finished_drafts).insert((key, chat.to_string()), draft.clone());
@@ -1716,13 +1768,14 @@ impl AppState {
         self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
+            Some(root),
             |provider, manifests, choice| {
                 self.require_consent(root, choice)?;
                 let mark = self.mark_discussion_step(core_sync::project_key(root)?);
                 discussion::summarize_project(root, provider, manifests, at, &mut |step| {
                     mark.step(step)
                 })
-                .map_err(CommandError::from)
+                .map_err(creation_error)
             },
         )
     }
@@ -1788,6 +1841,25 @@ impl AppState {
         }
     }
 
+    /// Stops what asks the notebook of the project, whose consent is withdrawn: at once, but for
+    /// an analysis still at its sync. Cut short there, it could leave two versions of a package
+    /// in the notebook; it stops by itself once the package under way is there.
+    fn stop_asking(&self, root: &Path) {
+        self.cancel_creation(root, CreationKind::Summary);
+        self.cancel_creation(root, CreationKind::Draft);
+        let syncing = core_sync::project_key(root).is_ok_and(|key| {
+            lock(&self.analyses)
+                .running
+                .as_ref()
+                .is_some_and(|running| {
+                    running.project == key && running.step == AnalysisStep::Syncing
+                })
+        });
+        if !syncing {
+            self.cancel_creation(root, CreationKind::Analysis);
+        }
+    }
+
     /// The kinds of creation running for the project now, in their declared order.
     fn creations_running(&self, root: &Path) -> Vec<CreationKind> {
         let Ok(key) = core_sync::project_key(root) else {
@@ -1849,8 +1921,9 @@ impl AppState {
 
     /// The fake edit model sends nothing anywhere, so it needs no consent. The real one sends the
     /// mirror to Anthropic, so its own consent is asked before `claude` is started, and the
-    /// notebook's neither stands in for it nor is needed. One run at a time, cancelled by
-    /// `cancel_edits`. Reads and writes nothing a sync does, so no sync lock.
+    /// notebook's neither stands in for it nor is needed. The consent is read again once the run
+    /// is marked: withdrawn before that, it found no run to end. One run at a time, cancelled by
+    /// `cancel_edits` or with the consent. Reads and writes nothing a sync does, so no sync lock.
     fn propose_edits(&self, root: &Path, chat: &str) -> Result<EditProposal, CommandError> {
         self.propose(root, chat, None)
     }
@@ -1895,6 +1968,7 @@ impl AppState {
             ProviderChoice::NotebookLm => {
                 self.require_edit_model_consent(root)?;
                 let running = self.start_editing(core_sync::project_key(root)?)?;
+                self.require_edit_model_consent(root)?;
                 let runner = claude_runner(&self.edit_model_program, running.cancel.clone());
                 let model = ClaudeCodeEditModel::new(runner);
                 keep_task()
@@ -1962,8 +2036,8 @@ impl AppState {
     }
 
     /// A consent given has the open project's layers marked, if they are not yet, and the project
-    /// synced again; one withdrawn ends the marking that runs. `replace_damaged` as for the
-    /// notebook's consent.
+    /// synced again; one withdrawn ends the marking and the edits that run. `replace_damaged` as
+    /// for the notebook's consent.
     pub fn set_edit_model_consent_with(
         &self,
         root: &Path,
@@ -1981,6 +2055,7 @@ impl AppState {
         let key = core_sync::project_key(root)?;
         if !allowed {
             self.cancel_marking(|project| project == key);
+            self.cancel_edits(root);
         } else if self.auto.is_open(&key) && layers_wait_for_claude_code(root) {
             self.auto.start_over();
         }
@@ -2071,6 +2146,7 @@ impl AppState {
         let generated = self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
+            None,
             |provider, manifests, choice| {
                 let media = self.media_for(choice);
                 let generating = self.start_generating(media.dir(&key), kind)?;
@@ -2553,11 +2629,16 @@ pub struct CommandError {
 
 impl From<SyncError> for CommandError {
     fn from(error: SyncError) -> Self {
-        if let SyncError::Provider(ProviderError::Cancelled { .. })
-        | SyncError::NotGenerated(ProviderError::Cancelled { .. }) = error
-        {
-            return Self::cancelled(CANCELLED);
-        }
+        let error = match error {
+            SyncError::Provider(ProviderError::Cancelled { .. })
+            | SyncError::NotGenerated(ProviderError::Cancelled { .. }) => {
+                return Self::cancelled(CANCELLED);
+            }
+            SyncError::Provider(ProviderError::NotAllowed(reason)) => {
+                return Self::new(ErrorKind::NoConsent, reason);
+            }
+            other => other,
+        };
         let kind = match error {
             SyncError::RootNotFound(_) => ErrorKind::RootNotFound,
             SyncError::Provider(ProviderError::AuthRequired)
@@ -2593,11 +2674,21 @@ impl From<AnalysisError> for CommandError {
     fn from(failure: AnalysisError) -> Self {
         let message = failure.to_string();
         let error = Self::from(failure.error);
-        if error.kind == ErrorKind::Cancelled {
+        if matches!(error.kind, ErrorKind::Cancelled | ErrorKind::NoConsent) {
             return error;
         }
         Self { message, ..error }
     }
+}
+
+/// How a creation under way failed; one whose consent was withdrawn meanwhile was stopped by the
+/// person, as by «Отменить». A consent that cannot be read is told as it is: nobody withdrew it.
+fn creation_error(failure: impl Into<CommandError>) -> CommandError {
+    let error = failure.into();
+    if error.kind == ErrorKind::NoConsent && error.message == NO_CONSENT {
+        return CommandError::cancelled(CANCELLED);
+    }
+    error
 }
 
 impl CommandError {
@@ -3860,6 +3951,26 @@ mod tests {
         assert_eq!(state.knowledge_status(&root).state, KnowledgeState::Fresh);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_reset_of_a_test_project_kept_open_is_refused_in_plain_words() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(data.path());
+        let root = state.open_test_project().unwrap();
+        let chat = state.create_chat(&root).unwrap().id;
+        let _kept = fs::File::open(root.join("src/discount.ts")).unwrap();
+
+        let error = state.reset_test_project().unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Busy, "{}", error.message);
+        assert_eq!(
+            error.message,
+            "Файлы тестового проекта открыты в другой программе — закройте её и повторите сброс. \
+             Проект не изменился"
+        );
+        state.discussion(&root, &chat).unwrap();
+    }
+
     #[test]
     fn the_test_project_opened_twice_at_once_opens_both_times() {
         let data = tempfile::tempdir().unwrap();
@@ -4758,6 +4869,47 @@ mod tests {
                 .start_editing(core_sync::project_key(&root).unwrap())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn withdrawing_claude_codes_consent_ends_the_edits_of_that_project_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.set_edit_model_consent(&root, true).unwrap();
+        state.set_edit_model_consent(&elsewhere, true).unwrap();
+        let running = state
+            .start_editing(core_sync::project_key(&root).unwrap())
+            .unwrap();
+
+        state.set_edit_model_consent(&elsewhere, false).unwrap();
+        state.set_edit_model_consent(&root, true).unwrap();
+        assert!(!running.cancel.is_cancelled());
+        state.set_edit_model_consent(&root, false).unwrap();
+        assert!(
+            running.cancel.is_cancelled(),
+            "the edits go on without consent"
+        );
+    }
+
+    #[test]
+    fn a_consent_withdrawn_before_the_run_is_marked_keeps_the_edits_from_starting() {
+        let data = tempfile::tempdir().unwrap();
+        let (state, _project, root) = discussed_on_the_real_notebook(data.path());
+        let chat = first_chat(&state, &root);
+        state.set_edit_model_consent(&root, true).unwrap();
+
+        let error = std::thread::scope(|scope| {
+            let unmarked = lock(&state.editing);
+            let run = scope.spawn(|| state.propose_edits(&root, &chat).unwrap_err());
+            std::thread::sleep(Duration::from_millis(500));
+            consent::write_edit_model(&root, false).unwrap();
+            drop(unmarked);
+            run.join().unwrap()
+        });
+
+        assert_eq!(error.kind, ErrorKind::NoConsent, "{}", error.message);
     }
 
     #[test]
@@ -6334,6 +6486,310 @@ mod tests {
             mode: Mode::Normal,
             notebooklm_path: Some(batch.display().to_string()),
             ..Settings::default()
+        }
+    }
+
+    /// A project with a package of each layer: three to send, and pairs for an analysis to ask of.
+    #[cfg(windows)]
+    fn project_of_three_packages() -> (tempfile::TempDir, PathBuf) {
+        let (project, root) = project_with_glossary();
+        for (path, text) in [
+            (
+                "docs/client/project.md",
+                "# Заказ\n\nНужна оплата картой.\n",
+            ),
+            ("src/payment.ts", "export const card = false;\n"),
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        (project, root)
+    }
+
+    const WITHDRAWN: &str = "{\"notebook_upload\": false}";
+    const DAMAGED: &str = "{ merge left half done";
+
+    /// A `notebooklm` during whose first call of `during` ("source add", "source list") the
+    /// notebook's consent is withdrawn in the project's file.
+    #[cfg(windows)]
+    fn cli_withdrawing_during(folder: &Path, root: &Path, during: &str, live: &[&str]) -> Settings {
+        cli_leaving(WITHDRAWN, folder, root, during, live)
+    }
+
+    /// A `notebooklm` during whose first call of `during` the project's settings become `left`. It
+    /// lists the sources `live`, answers every question, and keeps a line per source sent in
+    /// `sent.txt` and per question in `asked.txt`.
+    #[cfg(windows)]
+    fn cli_leaving(
+        left: &str,
+        folder: &Path,
+        root: &Path,
+        during: &str,
+        live: &[&str],
+    ) -> Settings {
+        let sources: Vec<_> = live
+            .iter()
+            .map(|id| json!({ "id": id, "title": "source" }))
+            .collect();
+        fs::write(
+            folder.join("sources.json"),
+            json!({ "sources": sources }).to_string(),
+        )
+        .unwrap();
+        let batch = folder.join("notebooklm.bat");
+        let settings = root.join(consent::CONSENT_FILE);
+        fs::write(
+            &batch,
+            format!(
+                "@echo off\r\n\
+                 if not \"%1 %2\"==\"{during}\" goto answer\r\n\
+                 if exist \"%~dp0withdrawn.txt\" goto answer\r\n\
+                 echo {left}> \"{}\"\r\n\
+                 echo withdrawn> \"%~dp0withdrawn.txt\"\r\n\
+                 :answer\r\n\
+                 if \"%1 %2\"==\"source list\" type \"%~dp0sources.json\"\r\n\
+                 if \"%1 %2\"==\"source wait\" echo {{}}\r\n\
+                 if \"%1\"==\"auth\" echo {{}}\r\n\
+                 if \"%1\"==\"ask\" echo asked>> \"%~dp0asked.txt\"\r\n\
+                 if \"%1\"==\"ask\" echo {{\"answer\": \"Yes.\"}}\r\n\
+                 if not \"%1 %2\"==\"source add\" exit /b 0\r\n\
+                 findstr \"^\" > nul\r\n\
+                 echo sent>> \"%~dp0sent.txt\"\r\n\
+                 echo {{\"source\": {{\"id\": \"s1\"}}}}\r\n",
+                settings.display()
+            ),
+        )
+        .unwrap();
+        Settings {
+            mode: Mode::Normal,
+            notebooklm_path: Some(batch.display().to_string()),
+            ..Settings::default()
+        }
+    }
+
+    #[cfg(windows)]
+    fn lines_of(folder: &Path, name: &str) -> usize {
+        fs::read_to_string(folder.join(name)).map_or(0, |text| text.lines().count())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn consent_withdrawn_mid_sync_lets_the_window_send_no_other_package() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_of_three_packages();
+        let state = synced_project_without_cli(data.path(), &root);
+        state
+            .set_settings(cli_withdrawing_during(cli.path(), &root, "source add", &[]))
+            .unwrap();
+
+        let ended = state.sync(&root);
+
+        assert_eq!(lines_of(cli.path(), "sent.txt"), 1);
+        let error = ended.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NoConsent, "{}", error.message);
+        assert_eq!(error.message, NO_CONSENT_SHOWN);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn consent_withdrawn_mid_sync_lets_the_hook_send_no_other_package() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_of_three_packages();
+        let state = synced_project_without_cli(data.path(), &root);
+        state
+            .set_settings(cli_withdrawing_during(cli.path(), &root, "source add", &[]))
+            .unwrap();
+
+        let run = state.sync_in_background(&root, Reach::Notebook);
+
+        assert_eq!(lines_of(cli.path(), "sent.txt"), 1);
+        assert_eq!(run.exit, HeadlessExit::NotSynced);
+        assert_eq!(run.report, NO_CONSENT_SHOWN);
+        let recorded = state.last_background_sync(&root).unwrap().outcome;
+        assert_eq!(
+            serde_json::to_value(recorded).unwrap()["error"]["kind"],
+            "no_consent"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn consent_withdrawn_mid_sync_and_given_back_in_the_file_has_the_rest_sent_at_once() {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_of_three_packages();
+        let state = synced_project_without_cli(data.path(), &root);
+        state
+            .set_settings(cli_withdrawing_during(cli.path(), &root, "source add", &[]))
+            .unwrap();
+        let start = Instant::now();
+        state.open_project(&root).unwrap();
+        state.auto_sync_step(start);
+        assert_eq!(lines_of(cli.path(), "sent.txt"), 1);
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "not_sent", "{status}");
+        let answer = state
+            .ask_in_discussion(&root, &first_chat(&state, &root), "Нужна ли оплата?")
+            .unwrap();
+        assert!(
+            answer.knowledge_may_be_stale,
+            "the notebook holds one new package of three"
+        );
+
+        consent::write(&root, true).unwrap();
+        state.auto_sync_step(start + secs(1));
+
+        let status = status_json(&state, &root);
+        assert_eq!(status["state"], "fresh", "{status}");
+        assert_eq!(
+            lines_of(cli.path(), "sent.txt"),
+            4,
+            "the one sent before, and all three to a notebook that lists none"
+        );
+    }
+
+    #[test]
+    fn consent_withdrawn_ends_what_asks_the_notebook_of_that_project_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, elsewhere) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.set_consent(&root, true).unwrap();
+        state.set_consent(&elsewhere, true).unwrap();
+        let key = core_sync::project_key(&root).unwrap();
+        let asking = [
+            CreationKind::Summary,
+            CreationKind::Draft,
+            CreationKind::Analysis,
+        ]
+        .map(|kind| state.start_creation(key.clone(), kind));
+        let media = state.start_creation(key, CreationKind::Media);
+        let ended = || asking.each_ref().map(|mark| mark.cancel.is_cancelled());
+
+        state.set_consent(&elsewhere, false).unwrap();
+        state.set_consent(&root, true).unwrap();
+        assert_eq!(ended(), [false; 3]);
+        state.set_consent(&root, false).unwrap();
+
+        assert_eq!(ended(), [true; 3], "they go on without consent");
+        assert!(
+            !media.cancel.is_cancelled(),
+            "media send nothing of the project"
+        );
+    }
+
+    #[test]
+    fn consent_withdrawn_leaves_an_analysis_at_its_sync_to_end_the_package_under_way() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let key = core_sync::project_key(&root).unwrap();
+        let creation = state.start_creation(key.clone(), CreationKind::Analysis);
+        let mark = state.start_analysis(key);
+
+        state.set_consent(&root, false).unwrap();
+        assert!(!creation.cancel.is_cancelled(), "a package is cut short");
+
+        mark.step(&AnalysisStep::Placing);
+        state.set_consent(&root, false).unwrap();
+        assert!(creation.cancel.is_cancelled());
+    }
+
+    /// How an analysis ends whose consent is withdrawn during the call `during` of its sync, with
+    /// every source there already or none; what the window is told of it then; and how many
+    /// sources and questions went out.
+    #[cfg(windows)]
+    fn analysis_withdrawn(
+        during: &str,
+        all_there: bool,
+    ) -> (
+        Result<SavedReport, CommandError>,
+        serde_json::Value,
+        usize,
+        usize,
+    ) {
+        analysis_left_with(WITHDRAWN, during, all_there)
+    }
+
+    /// As `analysis_withdrawn`, the project's settings becoming `left`.
+    #[cfg(windows)]
+    fn analysis_left_with(
+        left: &str,
+        during: &str,
+        all_there: bool,
+    ) -> (
+        Result<SavedReport, CommandError>,
+        serde_json::Value,
+        usize,
+        usize,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let cli = tempfile::tempdir().unwrap();
+        let (_project, root) = project_of_three_packages();
+        let state = synced_project_without_cli(data.path(), &root);
+        let manifest = state
+            .manifests_for(ProviderChoice::NotebookLm)
+            .load(&core_sync::project_key(&root).unwrap())
+            .unwrap();
+        let live: Vec<&str> = manifest
+            .packages
+            .values()
+            .map(|package| package.source_id.0.as_str())
+            .filter(|_| all_there)
+            .collect();
+        state
+            .set_settings(cli_leaving(left, cli.path(), &root, during, &live))
+            .unwrap();
+
+        let ended = state.analyze(&root);
+
+        (
+            ended,
+            serde_json::to_value(state.analysis_state(&root)).unwrap(),
+            lines_of(cli.path(), "sent.txt"),
+            lines_of(cli.path(), "asked.txt"),
+        )
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn consent_withdrawn_during_the_sync_of_an_analysis_lets_it_ask_nothing() {
+        for (during, all_there, expected_sent) in
+            [("source add", false, 1), ("source list", true, 0)]
+        {
+            let (ended, state, sent, asked) = analysis_withdrawn(during, all_there);
+
+            assert_eq!((sent, asked), (expected_sent, 0), "{during}");
+            let error = ended.unwrap_err();
+            assert_eq!(
+                error.kind,
+                ErrorKind::Cancelled,
+                "{during}: {}",
+                error.message
+            );
+            assert_eq!(error.message, "Создание отменено", "{during}");
+            assert_eq!(state, idle(), "{during}: told as a failure");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_damaged_during_an_analysis_stop_it_and_are_named() {
+        for (during, all_there) in [("source add", false), ("source list", true)] {
+            let (ended, state, _, asked) = analysis_left_with(DAMAGED, during, all_there);
+
+            assert_eq!(asked, 0, "{during}");
+            let error = ended.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::NoConsent, "{during}");
+            assert!(
+                error.message.contains(".livingdocs.json не читается"),
+                "{during}: {}",
+                error.message
+            );
+            assert_eq!(state["state"], "failed", "{during}: {state}");
         }
     }
 

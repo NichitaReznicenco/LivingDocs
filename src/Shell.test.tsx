@@ -1091,6 +1091,26 @@ describe("Shell", () => {
       expect(await within(leftPane()).findByRole("button", { name: "Что такое пакет?" })).toBeInTheDocument();
     });
 
+    it("gives the chat the name of a task whose edits were stopped", async () => {
+      let kept = false;
+      mockWindow({
+        chats: ({ archived }) => (archived ? [] : [kept ? chat("1", "Обнови README") : chat("1", "Новый чат")]),
+        propose_task_edits: () => {
+          kept = true;
+          throw { kind: "edit_model", message: "Прогон модели правок отменён" };
+        },
+      });
+      const { user } = await renderShell();
+
+      await user.click(screen.getByRole("button", { name: "Предложить правки…" }));
+      await user.type(screen.getByRole("textbox", { name: "Что изменить в проекте?" }), "Обнови README");
+      await user.click(screen.getByRole("button", { name: "Предложить правки" }));
+
+      expect(await screen.findByText("Прогон модели правок отменён")).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { level: 1, name: "Обнови README" })).toBeInTheDocument();
+      expect(await within(leftPane()).findByRole("button", { name: "Обнови README" })).toBeInTheDocument();
+    });
+
     it("opens the file of a chip over the chat, leaves the left pane on «Чаты» and numbers the file in the tree", async () => {
       const path = "crates/livingdocs-core/src/sync.rs";
       mockWindow({
@@ -1323,6 +1343,40 @@ describe("Shell", () => {
 
       expect(await screen.findByRole("button", { name: "Знания не отправляются — разрешить" })).toBeInTheDocument();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("holds what sends the project while the consent is still being read, and does not call it refused", async () => {
+      let answer: (consent: ConsentState) => void = () => {};
+      const read = new Promise<ConsentState>((resolve) => (answer = resolve));
+      mockWindow({ get_settings: () => REAL_SETTINGS, get_consent: () => read, discussion: () => KEPT });
+      render(<Shell />);
+      const pane = await screen.findByRole("complementary", { name: "Создать" }, WINDOW_READY);
+      const action = (name: string) => within(pane).getByRole("button", { name });
+      await within(pane).findByRole("button", { name: "Документ" }, WINDOW_READY);
+
+      for (const name of ["Сводка", "Сверка", "Документ"]) {
+        expect(action(name)).toBeDisabled();
+        expect(action(name)).not.toHaveAccessibleDescription(/не разрешена/);
+      }
+      expect(screen.queryByText(/не разрешена/)).not.toBeInTheDocument();
+
+      await act(async () => answer(GIVEN));
+
+      await waitFor(() => expect(action("Сводка")).toBeEnabled(), WINDOW_READY);
+      expect(action("Сверка")).toBeEnabled();
+      expect(action("Документ")).toBeEnabled();
+    });
+
+    it("calls the consent refused once the project is known to have refused", async () => {
+      mockWindow({ get_settings: () => REAL_SETTINGS, get_consent: () => REFUSED, discussion: () => KEPT });
+      render(<Shell />);
+      const pane = await screen.findByRole("complementary", { name: "Создать" }, WINDOW_READY);
+
+      for (const name of ["Сводка", "Сверка", "Документ"]) {
+        const held = await within(pane).findByRole("button", { name }, WINDOW_READY);
+        await waitFor(() => expect(held).toHaveAccessibleDescription(/не разрешена для этого проекта/), WINDOW_READY);
+        expect(held).toBeDisabled();
+      }
     });
 
     it("turns the refusal into consent from the settings and opens the project again", async () => {

@@ -24,6 +24,7 @@ import {
   renameFeedItem,
 } from "./api";
 import { ActionIcon, ActionKind, ActionTile } from "./ActionTile";
+import { NotebookConsent } from "./ChatPanel";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CardMenu, FolderPeek, Spot } from "./FeedCardMenu";
 import { CreatingCard } from "./CreatingCard";
@@ -247,7 +248,7 @@ const opensMenu = (event: KeyboardEvent) => (event.key === "F10" && event.shiftK
  * from disk on every show. The summary, the analysis and media run here and tell here how they ended; `chatActions` is
  * the document of the open chat with what the chat is creating now. `refresh` counts the window's requests to read the
  * feed again. One media run goes at a time whatever its kind; `blocked` holds every run while the provider choice is
- * still being saved, `asking` (a question of the chat), `syncing` and `consentMissing` hold the summary and the analysis.
+ * still being saved, `asking` (a question of the chat), `syncing` and a `notebookConsent` not given hold the summary and the analysis.
  * `onActions` hears the feed's own actions with what runs, so the window can start them with the feed folded; media
  * are told even when the provider makes none, held then, though the row does not draw them.
  */
@@ -258,7 +259,7 @@ export function FeedPanel({
   refresh = 0,
   asking = false,
   syncing = false,
-  consentMissing = false,
+  notebookConsent = "given",
   chatActions = NO_ACTIONS,
   onActions,
   onRunTold,
@@ -280,7 +281,7 @@ export function FeedPanel({
   refresh?: number;
   asking?: boolean;
   syncing?: boolean;
-  consentMissing?: boolean;
+  notebookConsent?: NotebookConsent;
   chatActions?: ActionSet;
   onActions?: (set: ActionSet) => void;
   /** A summary or an analysis ended with something to read here, a failure or a warning: the feed may be folded then. */
@@ -345,10 +346,11 @@ export function FeedPanel({
   const ownRun = run.state === "generating" ? run.startedAt : null;
   const reread = () => setRereads((count) => count + 1);
   const hearRun = { onMade: reread, onTold: () => onRunTold?.() };
-  const summary = useProjectRun("summary", requestedRoot, provider, hearRun);
-  const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun);
+  const consentMissing = notebookConsent === "missing";
+  const summary = useProjectRun("summary", requestedRoot, provider, hearRun, consentMissing);
+  const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun, consentMissing);
   const runsHeld =
-    asking || blocked || syncing || consentMissing || provider === null || requestedRoot === "" || summary.run !== null || analysis.run !== null;
+    asking || blocked || syncing || notebookConsent !== "given" || provider === null || requestedRoot === "" || summary.run !== null || analysis.run !== null;
   /** The summary and a document stand on one source of the notebook, the discussion materials, so the summary waits. */
   const writingDocument = chatActions.creating.some(({ kind }) => kind === "doc");
   const summaryHeld = runsHeld || writingDocument;

@@ -67,13 +67,15 @@ function failedEnd(failure: unknown): RunEnd {
  * The project's summary or analysis: what runs now, how the last one ended, and how to start and stop it. Each folder
  * under its provider keeps its own, so a run goes on unseen while another project is open. `onMade` hears of one made
  * for the project shown, `onTold` of one that ended with something to tell, a failure or a warning, but not of an old
- * failure found on opening.
+ * failure found on opening. `withdrawn`: the notebook's consent is not given, so a run found running that ends now was
+ * stopped with it.
  */
 export function useProjectRun(
   kind: RunKind,
   root: string,
   provider: Provider | null,
   { onMade, onTold }: { onMade: () => void; onTold: () => void },
+  withdrawn = false,
 ) {
   const key = `${provider ?? ""}\u0000${root}`;
   const [kept, setKept] = useState<Record<string, Kept>>({});
@@ -88,6 +90,8 @@ export function useProjectRun(
   shownKey.current = key;
   const tell = useRef({ onMade, onTold });
   tell.current = { onMade, onTold };
+  const withdrawnNow = useRef(withdrawn);
+  withdrawnNow.current = withdrawn;
   /** Runs started here, so the app's answer about an earlier one is known to be stale. */
   const starts = useRef(0);
 
@@ -125,7 +129,7 @@ export function useProjectRun(
           if (found.state === "running") {
             change(key, (now) => (now.run === null ? now : { ...now, run: { ...now.run, stage: found.stage } }));
           } else if (!own) {
-            const stopped = runNow.current?.stopping ?? false;
+            const stopped = runNow.current?.stopping || withdrawnNow.current;
             change(key, () => ({ run: null, end: found.end ?? (stopped ? { state: "stopped", told: CANCELLED_TEXT } : null) }));
             if (found.end !== null) tell.current.onTold();
             else if (!stopped) tell.current.onMade();

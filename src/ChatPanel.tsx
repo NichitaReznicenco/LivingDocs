@@ -61,6 +61,9 @@ export type AttachRequest = { attachment: Attachment; id: number };
 
 export type EditModelConsent = "given" | "missing" | "unknown" | "unasked";
 
+/** The notebook's consent; `unknown` holds what sends the project without claiming a refusal, as for the edit model. */
+export type NotebookConsent = Exclude<EditModelConsent, "unasked">;
+
 /** A summary an earlier version kept in the chat: its words, its moment, and its file while there is one. */
 type KeptSummary = { text: string; at: string; file: string | null; fileDeleted: boolean };
 
@@ -635,7 +638,7 @@ type PickedUp = { stage: CreationStage };
  * in it, which may rename or reorder it in the list; `reread` counts the window's requests to read the chat again, such
  * as when an answer came for it while another panel was open.
  * `blocked` holds asking while the provider choice is still being saved, `notebookBusy` holds it, drafting and edits
- * while the project's summary or analysis runs; `onAsking` hears whether a question waits, which holds those in turn. `consentMissing` holds drafting
+ * while the project's summary or analysis runs; `onAsking` hears whether a question waits, which holds those in turn. A `notebookConsent` not given holds drafting
  * a document, which sends the discussion and the project's quotes; `onDocumentWritten` hears of every document written
  * into the project. With the edit model's consent `unasked`, «Внести договорённости в проект» first awaits
  * `onAskEditModelConsent` and runs only on a yes.
@@ -649,7 +652,7 @@ export function ChatPanel({
   provider,
   blocked = false,
   notebookBusy = false,
-  consentMissing = false,
+  notebookConsent = "given",
   editModelConsent = "given",
   onAskEditModelConsent,
   onDocumentWritten,
@@ -669,7 +672,7 @@ export function ChatPanel({
   provider: Provider | null;
   blocked?: boolean;
   notebookBusy?: boolean;
-  consentMissing?: boolean;
+  notebookConsent?: NotebookConsent;
   editModelConsent?: EditModelConsent;
   onAskEditModelConsent?: () => Promise<boolean>;
   onDocumentWritten?: () => void;
@@ -686,6 +689,7 @@ export function ChatPanel({
   loginRestored?: number;
   attach?: AttachRequest;
 }) {
+  const consentMissing = notebookConsent === "missing";
   const editModelConsentMissing = editModelConsent === "missing";
   const [question, setQuestion] = useState("");
   const [attached, setAttached] = useState<Attachment[]>(NO_ATTACHED);
@@ -797,7 +801,7 @@ export function ChatPanel({
     !notebookBusy &&
     !blocked &&
     project !== "" &&
-    !consentMissing &&
+    notebookConsent === "given" &&
     !draftingAnywhere &&
     choosing === null &&
     shownDraft === null &&
@@ -1279,7 +1283,8 @@ export function ChatPanel({
 
   /**
    * Proposes edits from the task typed on the chip of an empty chat. The task shows in the chat at once, as the app
-   * keeps it; a refusal before it was kept (consent, a run going on) is set right by reading the chat again.
+   * keeps it; a refusal before it was kept (consent, a run going on) is set right by reading the chat again. A run that
+   * failed or was stopped after that leaves the task in the chat, which takes its name from it.
    */
   async function proposeTask(event: FormEvent) {
     event.preventDefault();
@@ -1309,6 +1314,7 @@ export function ChatPanel({
         setEditsFailure(errorMessage(failure));
         setTask(typed);
       }
+      onChatChanged?.(proposedIn, alive.current);
       setRereads((count) => count + 1);
     } finally {
       taskRuns.current.delete(proposedFor);
