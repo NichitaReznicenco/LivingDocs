@@ -369,6 +369,46 @@ body {
   box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
 }
 
+/* The choice slides from one item to the other: one plate under them all instead of each item's own. */
+.segmented--slides {
+  --at: 0;
+  --of: 2;
+  position: relative;
+}
+
+.segmented--slides.segmented--three {
+  --of: 3;
+}
+
+.segmented--slides:has(> :nth-child(2)[aria-checked="true"]) {
+  --at: 1;
+}
+
+.segmented--slides:has(> :nth-child(3)[aria-checked="true"]) {
+  --at: 2;
+}
+
+.segmented--slides::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px - 2px * (var(--of) - 1)) / var(--of));
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  transform: translateX(calc(var(--at) * (100% + 2px)));
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.segmented--slides > .segmented-item {
+  position: relative;
+  background: none;
+  box-shadow: none;
+  transition: color 0.22s ease;
+}
+
 .chat-list {
   margin: 0;
   padding: 4px 0;
@@ -2121,9 +2161,12 @@ body {
   margin-top: 0;
 }
 
+/* What scrolls cuts off all that goes past its edge: the sides leave room for the ring of a chosen answer and of the focus. */
 .chat-scroll {
   flex: 1;
   min-height: 0;
+  margin: 0 -6px;
+  padding: 0 6px;
   overflow-y: auto;
 }
 
@@ -2838,7 +2881,27 @@ body {
   margin-left: auto;
 }
 
-/* The file window's title: its path and, right beside it, whose word it is. */
+/* Wide enough for the bold of a chosen one, so the switch keeps its width as the choice moves. */
+.modal-looks .segmented-item {
+  min-width: 96px;
+}
+
+.modal-columns--turned .modal-text {
+  animation: fade-in 0.18s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segmented--slides::before,
+  .segmented--slides > .segmented-item {
+    transition: none;
+  }
+
+  .modal-columns--turned .modal-text {
+    animation: none;
+  }
+}
+
+/* The file window's title: its path and, right beside it, whose word it is; under it only where there is no room. */
 .modal-title {
   display: flex;
   flex-wrap: wrap;
@@ -2852,8 +2915,10 @@ body {
 }
 
 .modal-title .kind-badge {
+  flex: none;
   padding: 2px 9px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .modal-head:has(.modal-title) {
@@ -3059,15 +3124,6 @@ body {
   border: 0;
 }
 
-.modal-align {
-  flex: none;
-}
-
-/* It says why when pressed, so it is no `disabled` one. */
-.modal-align[aria-disabled="true"] {
-  opacity: 0.55;
-}
-
 .modal-trouble--changed {
   display: flex;
   flex-wrap: wrap;
@@ -3088,6 +3144,7 @@ body {
  */
 .modal--file {
   position: relative;
+  width: min(1180px, 100%);
 }
 
 /* Its height is its own, not the text's: a card opened in the text must not move the window under the pointer. */

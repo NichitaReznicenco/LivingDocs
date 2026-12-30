@@ -6,12 +6,12 @@ import type { EditorHandle } from "./CodeEditor";
 
 const NOT_THIS_LANGUAGE = "Оформить нельзя: оформляются Markdown, TypeScript, JavaScript, JSON, CSS и Vue";
 const TOO_LARGE = "Оформить нельзя: файл слишком большой";
-const TYPED_MEANWHILE = "Текст изменился, пока оформлялся, — нажмите «Оформить» ещё раз";
+const TYPED_MEANWHILE = "Текст изменился, пока оформлялся, — нажмите Shift+Alt+F ещё раз";
 
 /**
- * «Оформить» of the file typed in `editor`: aligns its text in one step of undo, as the project's own settings say, and
- * saves nothing. `refusal` is why such a file is not aligned at all, `told` what came of the last press, until the text
- * is typed over; `text` is the one the window draws, while what is aligned is read from the editor.
+ * Shift+Alt+F of the file typed in `editor`: aligns its text in one step of undo, as the project's own settings say, and
+ * saves nothing. `told` is what came of the last press, until the text is typed over; `text` is the one the window draws,
+ * while what is aligned is read from the editor.
  */
 export function useAlign({
   root,
@@ -61,5 +61,5 @@ export function useAlign({
     }
   }
 
-  return { refusal, told: last?.of === text ? last.message : "", run: () => void run() };
+  return { told: last?.of === text ? last.message : "", run: () => void run() };
 }

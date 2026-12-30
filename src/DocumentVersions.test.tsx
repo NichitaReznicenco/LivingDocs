@@ -114,7 +114,6 @@ describe("DocumentModal — the versions of an original", () => {
     expect(await within(dialog).findByRole("region", { name: "Добавлено" })).toHaveTextContent("Двенадцать столиков.");
     expect(changes(dialog)).toHaveTextContent("Правка 1: что отличается от письма, как оно пришло");
     expect(of("version_changes")).toEqual([{ root: ROOT, path: LETTER, version: FIRST.name }]);
-    expect(within(dialog).queryByRole("button", { name: "Оформить" })).toBeNull();
 
     fireEvent.click(look(dialog, "Исходник"));
     expect(changes(dialog)).toBeNull();
