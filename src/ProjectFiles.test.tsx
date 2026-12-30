@@ -79,11 +79,9 @@ describe("ProjectFiles", () => {
     expect(await fileItem("docs/issues/015-podcast-button.md")).toHaveTextContent("не в блокноте");
     expect(screen.getByText("issues")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Артефакты (вне репо)" })).not.toBeInTheDocument();
-
-    expect(screen.getByText("Обзор проекта — пропущен: нет README.md")).toBeInTheDocument();
   });
 
-  it("shows the files of a failed or skipped package in the tree, marked, beside its reason", async () => {
+  it("shows the files of a failed or skipped package in the tree, marked, and says only why one failed", async () => {
     mockFiles(() => [
       {
         name: "Архитектурные решения",
@@ -118,7 +116,7 @@ describe("ProjectFiles", () => {
       "docs/client/brief.pdf",
     ]);
     expect(screen.getByText("Архитектурные решения — ошибка: docs/adr/0002-bad.md не в кодировке UTF-8")).toBeInTheDocument();
-    expect(screen.getByText("Обзор проекта — пропущен: нет README.md")).toBeInTheDocument();
+    expect(screen.queryByText(/— пропущен:/)).not.toBeInTheDocument();
   });
 
   it("shows a file left out of a built package in its folder, marked and without a button", async () => {

@@ -346,23 +346,25 @@ export function ChatList({
                     onCancel={() => setRenaming(null)}
                   />
                 ) : (
-                  <button
-                    type="button"
-                    className="chat-list-item"
-                    aria-current={entry.id === openId ? "true" : undefined}
-                    title="Двойной клик — переименовать"
-                    onClick={() => onOpen(entry.id)}
-                    onDoubleClick={() => setRenaming({ id: entry.id, fresh: false })}
-                    onKeyDown={(event) => event.key === "F2" && setRenaming({ id: entry.id, fresh: false })}
-                  >
-                    <span className="chat-list-title">{entry.title}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="chat-list-item"
+                      aria-current={entry.id === openId ? "true" : undefined}
+                      title="Двойной клик — переименовать"
+                      onClick={() => onOpen(entry.id)}
+                      onDoubleClick={() => setRenaming({ id: entry.id, fresh: false })}
+                      onKeyDown={(event) => event.key === "F2" && setRenaming({ id: entry.id, fresh: false })}
+                    >
+                      <span className="chat-list-title">{entry.title}</span>
+                    </button>
+                    <RowMenu
+                      onRename={() => setRenaming({ id: entry.id, fresh: false })}
+                      onArchive={() => void archive(entry)}
+                      onDelete={() => setDeleting(entry)}
+                    />
+                  </>
                 )}
-                <RowMenu
-                  onRename={() => setRenaming({ id: entry.id, fresh: false })}
-                  onArchive={() => void archive(entry)}
-                  onDelete={() => setDeleting(entry)}
-                />
               </li>
             ))}
           </ul>
