@@ -369,6 +369,46 @@ body {
   box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
 }
 
+/* The choice slides from one item to the other: one plate under them all instead of each item's own. */
+.segmented--slides {
+  --at: 0;
+  --of: 2;
+  position: relative;
+}
+
+.segmented--slides.segmented--three {
+  --of: 3;
+}
+
+.segmented--slides:has(> :nth-child(2)[aria-checked="true"]) {
+  --at: 1;
+}
+
+.segmented--slides:has(> :nth-child(3)[aria-checked="true"]) {
+  --at: 2;
+}
+
+.segmented--slides::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px - 2px * (var(--of) - 1)) / var(--of));
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  transform: translateX(calc(var(--at) * (100% + 2px)));
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.segmented--slides > .segmented-item {
+  position: relative;
+  background: none;
+  box-shadow: none;
+  transition: color 0.22s ease;
+}
+
 .chat-list {
   margin: 0;
   padding: 4px 0;
@@ -587,9 +627,9 @@ body {
   color: var(--bad);
 }
 
-/* The settings' «Слои»: a row per file, its layer told by the colour of the choice. */
-.layers-settings {
-  gap: 10px;
+/* The settings' «Слои»: the shares, then a row per folder and, unfolded, per file; the choice's colour tells the layer. */
+.settings-section.layers-settings {
+  gap: 14px;
 }
 
 .layers-notice {
@@ -622,50 +662,155 @@ body {
   font-size: 13px;
 }
 
-.layers-list {
+/* The files that wait stay in sight of the folders under them. */
+.layers-notice .layer-rows {
+  align-self: stretch;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.layer-shares {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.layer-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.layer-bar span {
+  flex-basis: 0;
+  min-width: 3px;
+}
+
+.layer-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: -8px;
+}
+
+.layer-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.layer-share:hover {
+  background: var(--hover);
+}
+
+.layer-share[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.layer-folders,
+.layer-rows {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.layer-folder + .layer-folder {
+  border-top: 1px solid var(--border);
+}
+
+.layer-folder-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+}
+
+.layer-folder-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.layer-folder-name::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border-right: 1.5px solid var(--fg2);
+  border-bottom: 1.5px solid var(--fg2);
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+.layer-folder-name[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.layer-folder-path,
+.layer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layer-folder-path {
+  font-weight: 500;
+}
+
+.layer-folder-count {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--fg3);
+}
+
+.layer-stray {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.layer-folder > .layer-rows,
+.layer-folder > .settings-sub {
+  margin: 0 0 8px 23px;
 }
 
 .layer-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 0;
-}
-
-.layer-row + .layer-row {
-  border-top: 1px solid var(--border);
-}
-
-.layer-file {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.layer-name,
-.layer-folder {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-height: 36px;
 }
 
 .layer-name {
+  flex: 1;
   font-size: 13px;
-}
-
-.layer-origin {
-  display: flex;
-  font-size: 11.5px;
-  color: var(--fg3);
 }
 
 .layer-author {
   flex: none;
-  white-space: pre;
+  font-size: 11.5px;
+  color: var(--fg3);
 }
 
 .layer-select {
@@ -702,6 +847,19 @@ body {
 
 .layer-select--unmarked {
   --layer: var(--warn);
+}
+
+/* A file of its folder's layer: nothing to look at until it is pointed at. */
+.layer-select--quiet:not(:hover, :focus) {
+  border-color: transparent;
+  background: none;
+  color: var(--fg3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer-folder-name::before {
+    transition: none;
+  }
 }
 
 /* The settings' «Архив чатов». */
@@ -2121,9 +2279,12 @@ body {
   margin-top: 0;
 }
 
+/* What scrolls cuts off all that goes past its edge: the sides leave room for the ring of a chosen answer and of the focus. */
 .chat-scroll {
   flex: 1;
   min-height: 0;
+  margin: 0 -6px;
+  padding: 0 6px;
   overflow-y: auto;
 }
 
@@ -2194,49 +2355,118 @@ body {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-/* One chip per file an answer stands on, numbered as its footnotes and the badge in the tree are. */
-.source-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 0 0;
+/* Under the answer's text, in its card: a line per file it stands on, numbered as its footnotes and the badge in the tree. */
+.answer-sources {
+  margin: 0;
   padding: 0;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--hover) 45%, var(--card));
   list-style: none;
 }
 
-.source-chip {
-  padding: 1px 10px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
+.answer-source {
+  --kind: var(--fg2);
+
+  padding: 4px 0;
+}
+
+.answer-source--client {
+  --kind: var(--client);
+}
+
+.answer-source--docs {
+  --kind: var(--docs);
+}
+
+.answer-source--code {
+  --kind: var(--code);
+}
+
+.answer-source + .answer-source {
+  border-top: 1px solid var(--border);
+}
+
+.answer-source-file,
+.answer-quote button {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  text-align: left;
   cursor: pointer;
 }
 
-.source-chip--docs {
-  color: var(--docs);
+.answer-source-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  padding: 6px 16px 2px;
 }
 
-.source-chip--client {
-  color: var(--client);
-}
-
-.source-chip--code {
-  color: var(--code);
-}
-
-.source-chip--unbound,
-.source-chip:disabled {
-  border-style: dashed;
-  color: var(--muted);
+.answer-source-file:disabled {
+  color: inherit;
   cursor: default;
 }
 
-.source-chip:not(:disabled):hover {
-  background: color-mix(in srgb, currentColor 14%, transparent);
+.answer-source-file:not(:disabled):hover,
+.answer-quote button:hover {
+  background: var(--hover);
+}
+
+/* The card cuts what leaves it, so the focus ring is drawn inside. */
+.answer-source-file:focus-visible,
+.answer-quote button:focus-visible {
+  outline-offset: -2px;
+}
+
+.answer-source-number {
+  flex: none;
+  min-width: 20px;
+  margin-right: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--kind) 14%, transparent);
+  color: var(--kind);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+
+.answer-source-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.answer-source-kind {
+  color: var(--kind);
+  font-size: 12px;
+}
+
+.answer-quote {
+  margin: 0;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.answer-quote button,
+.answer-quote > .answer-quote-text {
+  padding: 2px 16px 6px 48px;
+}
+
+.answer-quote-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.answer-quote-page {
+  color: var(--fg3);
+  font-weight: 600;
 }
 
 .chat-history {
@@ -2259,15 +2489,14 @@ body {
   max-width: 80%;
   margin: 0;
   padding: 10px 14px;
-  border-radius: 16px 16px 4px 16px;
+  border-radius: 14px;
   background: var(--accent);
   color: #fff;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.chat-answer code,
-.citation code {
+.chat-answer code {
   padding: 0 4px;
   border-radius: 4px;
   background: var(--bg);
@@ -2276,11 +2505,16 @@ body {
 }
 
 .chat-answer {
-  margin: 0;
-  padding: 10px 14px;
+  overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 16px 16px 16px 4px;
+  border-radius: 14px;
   background: var(--card);
+}
+
+.chat-answer-text {
+  margin: 0;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
@@ -2304,32 +2538,6 @@ body {
 
 .chat-turn .error {
   margin-top: 0;
-}
-
-.citations {
-  margin: 8px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.citation {
-  margin-bottom: 6px;
-  font-size: 13px;
-}
-
-.citation-label {
-  color: var(--muted);
-}
-
-.citation blockquote {
-  margin: 4px 0 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--border);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
 }
 
 /* The infographic viewer: the versions on the left, newest on top, the chosen one large beside them. */
@@ -2619,44 +2827,6 @@ body {
   font-weight: 600;
 }
 
-.citation .kind-badge {
-  margin-right: 6px;
-}
-
-.citation--docs {
-  border-left: 3px solid var(--docs);
-  padding-left: 6px;
-}
-
-.citation--client {
-  border-left: 3px solid var(--client);
-  padding-left: 6px;
-}
-
-.citation--code {
-  border-left: 3px solid var(--code);
-  padding-left: 6px;
-}
-
-.citation--report {
-  border-left: 3px solid var(--report);
-  padding-left: 6px;
-}
-
-.citation-open {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.citation-open:hover {
-  text-decoration: underline;
-}
-
 /* The chips above the question field keep clear of the hairline over it. */
 .chat-prepared {
   display: flex;
@@ -2838,7 +3008,27 @@ body {
   margin-left: auto;
 }
 
-/* The file window's title: its path and, right beside it, whose word it is. */
+/* Wide enough for the bold of a chosen one, so the switch keeps its width as the choice moves. */
+.modal-looks .segmented-item {
+  min-width: 96px;
+}
+
+.modal-columns--turned .modal-text {
+  animation: fade-in 0.18s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segmented--slides::before,
+  .segmented--slides > .segmented-item {
+    transition: none;
+  }
+
+  .modal-columns--turned .modal-text {
+    animation: none;
+  }
+}
+
+/* The file window's title: its path and, right beside it, whose word it is; under it only where there is no room. */
 .modal-title {
   display: flex;
   flex-wrap: wrap;
@@ -2852,8 +3042,10 @@ body {
 }
 
 .modal-title .kind-badge {
+  flex: none;
   padding: 2px 9px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .modal-head:has(.modal-title) {
@@ -3059,15 +3251,6 @@ body {
   border: 0;
 }
 
-.modal-align {
-  flex: none;
-}
-
-/* It says why when pressed, so it is no `disabled` one. */
-.modal-align[aria-disabled="true"] {
-  opacity: 0.55;
-}
-
 .modal-trouble--changed {
   display: flex;
   flex-wrap: wrap;
@@ -3088,6 +3271,7 @@ body {
  */
 .modal--file {
   position: relative;
+  width: min(1180px, 100%);
 }
 
 /* Its height is its own, not the text's: a card opened in the text must not move the window under the pointer. */
@@ -4186,6 +4370,10 @@ button.tree-open:hover {
 
 .layer-dot--code {
   background: var(--code);
+}
+
+.layer-dot--none {
+  background: var(--fg3);
 }
 
 .files-left {

@@ -93,7 +93,7 @@ describe("SettingsPopover", () => {
     ["folder", "Проект, который открыт сейчас."],
     [
       "layers",
-      "Приложение сверяет три части проекта: что просил заказчик, что записала команда и что сделано в коде. Это и есть слои. Здесь видно, к какому слою отнесён каждый файл, и слой можно сменить.",
+      "Слой говорит, чьё это слово: заказчика, команды или кода. «Сверка» ищет, где они расходятся. Файлы раскладывает Claude Code, вы правите, если он ошибся.",
     ],
     ["consents", "Куда можно отправлять файлы этого проекта. Пока разрешения нет, они остаются на этом компьютере."],
     ["archive", "Чаты, убранные из списка. Их можно вернуть или удалить навсегда."],
@@ -503,74 +503,236 @@ describe("SettingsPopover", () => {
       layers,
     });
 
+    /** The layers as the backend answers once the person has marked `paths`. */
+    const marked = (files: FileMark[], paths: unknown, layer: unknown) =>
+      files.map((file): FileMark => ((paths as string[]).includes(file.path) ? { path: file.path, layer: layer as FileLayer, by: "person" } : file));
+
     async function openLayers(overrides: Partial<Props> = {}, files: FileMark[] = FILES) {
       let kept = files;
       const calls = mockWindow({
         project_layers: () => kept,
-        set_file_layer: ({ path, layer }) =>
-          (kept = kept.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file))),
+        set_files_layer: ({ paths, layer }) => (kept = marked(kept, paths, layer)),
         mark_layers_again: () => null,
       });
       const rendered = renderPopover({ tab: "layers", knowledge: knowledge(), ...overrides });
       const panel = within(rendered.dialog).getByRole("tabpanel", { name: "Слои" });
-      const list = await within(panel).findByRole("list", { name: "Файлы по слоям" });
+      const list = await within(panel).findByRole("list", { name: "Слои по папкам" });
       return { ...rendered, calls, panel, list };
     }
-    const rows = (list: HTMLElement) => within(list).getAllByRole("listitem");
+    const folders = (list: HTMLElement) => within(list).queryAllByRole("button").map((button) => button.textContent);
+    const folder = (list: HTMLElement, name: string) =>
+      within(list)
+        .getAllByRole("button")
+        .find((button) => button.textContent!.startsWith(`${name} `))!;
+    const filesOf = (list: HTMLElement, name: string) =>
+      within(within(folder(list, name).closest("li")!).getByRole("list"))
+        .getAllByRole("listitem")
+        .map((row) => row.querySelector("span")!.textContent);
+    const layerOf = (within_: HTMLElement, name: string) => within(within_).getByRole("combobox", { name: `Слой ${name}` });
 
-    it("lists every file with its layer and who set it, the unmarked first, under the counts", async () => {
-      const { panel, list } = await openLayers();
+    const SHOP: FileMark[] = [
+      { path: "README.md", layer: "docs", by: "claude_code" },
+      { path: "docs/adr/0001.md", layer: "docs", by: "claude_code" },
+      { path: "docs/client/brief.md", layer: "client", by: "claude_code" },
+      { path: "docs/client/meetings/kickoff.md", layer: "client", by: "claude_code" },
+      { path: "docs/plan.md", layer: "docs", by: "claude_code" },
+      { path: "src/main.rs", layer: "code", by: "claude_code" },
+      { path: "src/notes.md", layer: "client", by: "person" },
+      { path: "src/shop.rs", layer: "code", by: "claude_code" },
+    ];
 
-      expect(rows(list).map((row) => row.textContent)).toEqual([
-        expect.stringContaining("new.md"),
-        expect.stringContaining("plan.md"),
-        expect.stringContaining("tz.md"),
-        expect.stringContaining("brief.pdf"),
-        expect.stringContaining("LICENSE.md"),
+    it("folds the files into the fewest folders that tell the layers, the files of the root last", async () => {
+      const { list } = await openLayers({}, SHOP);
+
+      expect(folders(list)).toEqual([
+        "docs — сами файлы 1 файл",
+        "docs/adr 1 файл",
+        "docs/client 2 файла",
+        "src 3 файла · 1 в другом слое",
+        "Файлы в корне проекта 1 файл",
       ]);
-      expect(within(rows(list)[0]).getByText(/ждёт разметки/)).toBeInTheDocument();
-      expect(within(rows(list)[1]).getByText(/Claude Code/)).toBeInTheDocument();
-      expect(within(rows(list)[2]).getByText(/вручную/)).toBeInTheDocument();
-      expect(within(rows(list)[4]).getByText(/по папке/)).toBeInTheDocument();
-      expect(within(list).getByRole("combobox", { name: "Слой docs/tz.md" })).toHaveDisplayValue("Заказчик");
-      expect(within(list).getByRole("combobox", { name: "Слой notes/new.md" })).toHaveDisplayValue("Не размечен");
-      expect(within(panel).getByText("Заказчик: 2, техдок: 1, код: 0, вне слоёв: 1, не размечено: 1")).toBeInTheDocument();
+      expect(layerOf(list, "папки docs/client")).toHaveDisplayValue("Заказчик");
+      expect(layerOf(list, "папки src")).toHaveDisplayValue("Код");
+      expect(layerOf(list, "файлов в папке docs")).toHaveDisplayValue("Техдок");
+      expect(layerOf(list, "файлов в корне проекта")).toHaveDisplayValue("Техдок");
     });
 
-    it("finds files by a part of the path", async () => {
-      const { user, panel, list } = await openLayers();
+    it("unfolds a folder to its files with who set each layer, those of another layer first", async () => {
+      const { user, list } = await openLayers({}, SHOP);
+      expect(within(list).queryByRole("combobox", { name: "Слой src/main.rs" })).not.toBeInTheDocument();
 
-      await user.type(within(panel).getByRole("searchbox", { name: "Поиск по пути" }), "DOCS/");
+      await user.click(folder(list, "src"));
 
-      expect(rows(list)).toHaveLength(2);
-      await user.type(within(panel).getByRole("searchbox", { name: "Поиск по пути" }), "nothing");
+      expect(folder(list, "src")).toHaveAttribute("aria-expanded", "true");
+      expect(filesOf(list, "src")).toEqual(["notes.md", "main.rs", "shop.rs"]);
+      const row = (path: string) => layerOf(list, path).closest("li")!;
+      expect(layerOf(list, "src/notes.md")).toHaveDisplayValue("Заказчик");
+      expect(within(row("src/notes.md")).getByText("вручную")).toBeInTheDocument();
+      expect(within(row("src/main.rs")).getByText("Claude Code")).toBeInTheDocument();
+
+      await user.click(folder(list, "src"));
+      expect(within(list).queryByRole("combobox", { name: "Слой src/main.rs" })).not.toBeInTheDocument();
+    });
+
+    it("sets the layer of a whole folder in one change", async () => {
+      const { user, calls, list } = await openLayers({}, SHOP);
+
+      await user.selectOptions(layerOf(list, "папки docs/client"), "Техдок");
+
+      expect(callsOf(calls, "set_files_layer")).toEqual([
+        { root: "D:\\LivingDocs", paths: ["docs/client/brief.md", "docs/client/meetings/kickoff.md"], layer: "docs" },
+      ]);
+      await waitFor(() => expect(layerOf(list, "папки docs/client")).toHaveDisplayValue("Техдок"));
+    });
+
+    it("brings the files of another layer and those without one to the layer the folder already shows", async () => {
+      const files: FileMark[] = [...SHOP, { path: "src/new.rs", layer: null, by: null }];
+      const { user, calls, list } = await openLayers({}, files);
+      expect(folder(list, "src")).toHaveTextContent("4 файла · 1 в другом слое · 1 без слоя");
+      expect(layerOf(list, "папки src")).toHaveDisplayValue("Код");
+      /* A browser tells of no change when the option chosen is the current one; user-event does, so it is checked here. */
+      expect(layerOf(list, "папки src")).not.toHaveValue("code");
+
+      await user.selectOptions(layerOf(list, "папки src"), "Код");
+
+      expect(callsOf(calls, "set_files_layer")).toEqual([
+        { root: "D:\\LivingDocs", paths: ["src/main.rs", "src/notes.md", "src/shop.rs", "src/new.rs"], layer: "code" },
+      ]);
+      await waitFor(() => expect(folder(list, "src").textContent).toBe("src 4 файла"));
+      expect(layerOf(list, "папки src")).toHaveValue("code");
+    });
+
+    it("reads the layers again after a refusal, so a file gone from a folder does not hold the folder back", async () => {
+      const { user, panel, list } = await openLayers({}, SHOP);
+      const left = SHOP.filter(({ path }) => path !== "docs/client/brief.md");
+      const calls = mockWindow({
+        project_layers: () => left,
+        set_files_layer: ({ paths, layer }) => {
+          if ((paths as string[]).includes("docs/client/brief.md")) throw { kind: "internal", message: "«docs/client/brief.md» нет среди файлов" };
+          return marked(left, paths, layer);
+        },
+      });
+
+      await user.selectOptions(layerOf(list, "папки docs/client"), "Техдок");
+      expect(await within(panel).findByRole("alert")).toHaveTextContent("«docs/client/brief.md» нет среди файлов");
+      await waitFor(() => expect(folder(list, "docs/client")).toHaveTextContent("1 файл"));
+      await user.selectOptions(layerOf(list, "папки docs/client"), "Техдок");
+
+      await waitFor(() => expect(layerOf(list, "папки docs/client")).toHaveDisplayValue("Техдок"));
+      expect(callsOf(calls, "set_files_layer")).toHaveLength(2);
+      expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("keeps the folders where they are when a file in one gets another layer", async () => {
+      const { user, calls, list } = await openLayers({}, SHOP);
+      await user.click(folder(list, "docs/client"));
+
+      await user.selectOptions(layerOf(list, "docs/client/meetings/kickoff.md"), "Вне слоёв");
+
+      expect(callsOf(calls, "set_files_layer")).toEqual([
+        { root: "D:\\LivingDocs", paths: ["docs/client/meetings/kickoff.md"], layer: "none" },
+      ]);
+      await waitFor(() => expect(layerOf(list, "docs/client/meetings/kickoff.md")).toHaveDisplayValue("Вне слоёв"));
+      expect(within(layerOf(list, "docs/client/meetings/kickoff.md").closest("li")!).getByText("вручную")).toBeInTheDocument();
+      expect(folders(list)).toHaveLength(5);
+      expect(folder(list, "docs/client")).toHaveTextContent("2 файла · 1 в другом слое");
+      expect(folder(list, "docs/client")).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("folds the files anew once Claude Code has marked them otherwise", async () => {
+      const { list, rendered, props } = await openLayers({}, SHOP);
+      mockWindow({ project_layers: () => SHOP.map((file): FileMark => ({ ...file, layer: "docs", by: "claude_code" })) });
+
+      rendered.rerender(<SettingsPopover {...props} knowledge={{ ...knowledge(), finished_at: "2026-12-14T12:00:00+02:00" }} />);
+
+      await waitFor(() => expect(folders(list)).toEqual(["docs 4 файла", "src 3 файла", "Файлы в корне проекта 1 файл"]));
+    });
+
+    it("tells how many files each layer holds, and a layer chosen leaves only its files", async () => {
+      const { user, calls, panel, list } = await openLayers({}, SHOP);
+      const share = (name: string) => within(panel).getByRole("button", { name });
+      expect(share("Заказчик 3")).toHaveAttribute("aria-pressed", "false");
+      expect(share("Техдок 3")).toBeInTheDocument();
+      expect(share("Код 2")).toBeInTheDocument();
+      expect(share("Вне слоёв 0")).toBeInTheDocument();
+
+      await user.click(share("Заказчик 3"));
+
+      expect(share("Заказчик 3")).toHaveAttribute("aria-pressed", "true");
+      expect(folders(list)).toEqual(["docs/client 2 файла", "src 1 из 3"]);
+      expect(layerOf(list, "папки src")).toHaveDisplayValue("Заказчик");
+      await user.selectOptions(layerOf(list, "папки src"), "Код");
+      expect(callsOf(calls, "set_files_layer")).toEqual([{ root: "D:\\LivingDocs", paths: ["src/notes.md"], layer: "code" }]);
+      await waitFor(() => expect(folders(list)).toEqual(["docs/client 2 файла"]));
+
+      await user.click(share("Заказчик 2"));
+      expect(folders(list)).toHaveLength(5);
+    });
+
+    it("finds files by a part of the path, unfolded, and a folder's layer goes only to those found", async () => {
+      const { user, calls, panel, list } = await openLayers({}, SHOP);
+      const search = within(panel).getByRole("searchbox", { name: "Поиск по пути" });
+
+      await user.type(search, "SRC/M");
+
+      expect(folders(list)).toEqual(["src 1 из 3"]);
+      expect(filesOf(list, "src")).toEqual(["main.rs"]);
+      await user.selectOptions(layerOf(list, "папки src"), "Техдок");
+      expect(callsOf(calls, "set_files_layer")).toEqual([{ root: "D:\\LivingDocs", paths: ["src/main.rs"], layer: "docs" }]);
+      await user.type(search, "nothing");
       expect(within(panel).getByText("Ничего не найдено")).toBeInTheDocument();
     });
 
-    it("keeps a changed layer at once, «Вне слоёв» too, and shows it as set by hand", async () => {
-      const { user, calls, list } = await openLayers();
+    it("lists the files that wait for a layer where it tells why, and takes a layer for each", async () => {
+      const { user, calls, panel } = await openLayers();
+      const waiting = within(panel).getByRole("list", { name: "Ждут слоя" });
+      expect(within(waiting).getAllByRole("listitem")).toHaveLength(1);
+      expect(layerOf(waiting, "notes/new.md")).toHaveDisplayValue("Не размечен");
 
-      await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Вне слоёв");
+      await user.selectOptions(layerOf(waiting, "notes/new.md"), "Заказчик");
 
-      expect(callsOf(calls, "set_file_layer")).toEqual([{ root: "D:\\LivingDocs", path: "docs/plan.md", layer: "none" }]);
-      await waitFor(() =>
-        expect(within(list).getByRole("combobox", { name: "Слой docs/plan.md" })).toHaveDisplayValue("Вне слоёв"),
-      );
-      expect(within(rows(list)[1]).getByText(/вручную/)).toBeInTheDocument();
+      expect(callsOf(calls, "set_files_layer")).toEqual([{ root: "D:\\LivingDocs", paths: ["notes/new.md"], layer: "client" }]);
+      await waitFor(() => expect(within(panel).queryByRole("list", { name: "Ждут слоя" })).not.toBeInTheDocument());
     });
 
-    it("offers no code layer for a PDF", async () => {
-      const { list } = await openLayers();
+    it("takes a layer for a folder whose files wait for one", async () => {
+      const files: FileMark[] = [
+        { path: "notes/a.md", layer: null, by: null },
+        { path: "notes/b.md", layer: null, by: null },
+        { path: "src/main.rs", layer: "code", by: "claude_code" },
+      ];
+      const { user, calls, list } = await openLayers({}, files);
+      expect(folders(list)).toEqual(["notes 2 файла · 2 без слоя", "src 1 файл"]);
+      expect(layerOf(list, "папки notes")).toHaveDisplayValue("Не размечен");
 
-      const options = within(within(list).getByRole("combobox", { name: "Слой letters/brief.pdf" })).getAllByRole("option");
-      expect(options.map((option) => option.textContent)).toEqual(["Заказчик", "Техдок", "Вне слоёв"]);
+      await user.selectOptions(layerOf(list, "папки notes"), "Заказчик");
+
+      expect(callsOf(calls, "set_files_layer")).toEqual([{ root: "D:\\LivingDocs", paths: ["notes/a.md", "notes/b.md"], layer: "client" }]);
+    });
+
+    it("offers no code layer for a PDF nor for a folder of PDFs", async () => {
+      const { user, list } = await openLayers({}, [
+        { path: "letters/brief.pdf", layer: "client", by: "claude_code" },
+        { path: "src/chip.pdf", layer: "docs", by: "claude_code" },
+        { path: "src/main.rs", layer: "code", by: "claude_code" },
+      ]);
+      await user.click(folder(list, "src"));
+
+      const offered = (name: string) =>
+        within(layerOf(list, name))
+          .getAllByRole("option")
+          .map((option) => option.textContent);
+      expect(offered("папки letters")).toEqual(["Заказчик", "Техдок", "Вне слоёв"]);
+      expect(offered("src/chip.pdf")).toEqual(["Заказчик", "Техдок", "Вне слоёв"]);
+      expect(offered("папки src")).toEqual(["Заказчик", "Техдок", "Код", "Вне слоёв"]);
     });
 
     it("tells why a layer was not kept and shows the one it has", async () => {
       const { user, panel, list } = await openLayers();
+      await user.click(folder(list, "docs"));
       mockWindow({
         project_layers: () => FILES,
-        set_file_layer: () => {
+        set_files_layer: () => {
           throw { kind: "internal", message: ".livingdocs.json не записан: занят" };
         },
       });
@@ -583,14 +745,15 @@ describe("SettingsPopover", () => {
 
     it("changes layers one after another, so an answer never undoes a later change", async () => {
       const { user, list } = await openLayers();
+      await user.click(folder(list, "docs"));
       let kept = FILES;
       const done: (() => void)[] = [];
       const calls = mockWindow({
         project_layers: () => kept,
-        set_file_layer: ({ path, layer }) =>
+        set_files_layer: ({ paths, layer }) =>
           new Promise((resolve) =>
             done.push(() => {
-              kept = kept.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file));
+              kept = marked(kept, paths, layer);
               resolve(kept);
             }),
           ),
@@ -598,9 +761,9 @@ describe("SettingsPopover", () => {
 
       await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Код");
       await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/tz.md" }), "Техдок");
-      expect(callsOf(calls, "set_file_layer")).toHaveLength(1);
+      expect(callsOf(calls, "set_files_layer")).toHaveLength(1);
       done[0]();
-      await waitFor(() => expect(callsOf(calls, "set_file_layer")).toHaveLength(2));
+      await waitFor(() => expect(callsOf(calls, "set_files_layer")).toHaveLength(2));
       done[1]();
 
       await waitFor(() =>
@@ -611,10 +774,11 @@ describe("SettingsPopover", () => {
 
     it("keeps telling that a layer was not kept when the layers are read again", async () => {
       const { user, panel, list, rendered, props } = await openLayers();
+      await user.click(folder(list, "docs"));
       let fail: (reason: unknown) => void = () => {};
       const calls = mockWindow({
         project_layers: () => FILES,
-        set_file_layer: () => new Promise((_, reject) => (fail = reject)),
+        set_files_layer: () => new Promise((_, reject) => (fail = reject)),
       });
 
       await user.selectOptions(within(list).getByRole("combobox", { name: "Слой docs/plan.md" }), "Код");
@@ -623,7 +787,7 @@ describe("SettingsPopover", () => {
       );
       fail({ kind: "internal", message: ".livingdocs.json не записан: занят" });
 
-      await waitFor(() => expect(callsOf(calls, "project_layers")).toHaveLength(1));
+      await waitFor(() => expect(callsOf(calls, "project_layers")).toHaveLength(2));
       expect(await within(panel).findByRole("alert")).toHaveTextContent(".livingdocs.json не записан: занят");
     });
 
@@ -696,12 +860,29 @@ describe("SettingsPopover", () => {
       await waitFor(() => expect(callsOf(calls, "project_layers")).toHaveLength(2));
     });
 
-    it("shows the first files of a large project and asks to narrow the search", async () => {
+    it("shows the first files of a large folder and asks to narrow the search", async () => {
       const many = Array.from({ length: 250 }, (_, n): FileMark => ({ path: `src/${n}.ts`, layer: "code", by: "claude_code" }));
-      const { panel, list } = await openLayers({}, many);
+      const { user, list } = await openLayers({}, many);
+      expect(folders(list)).toEqual(["src 250 файлов"]);
 
-      expect(rows(list)).toHaveLength(200);
-      expect(within(panel).getByText("Показаны первые 200 из 250 — уточните поиск")).toBeInTheDocument();
+      await user.click(folder(list, "src"));
+
+      expect(filesOf(list, "src")).toHaveLength(200);
+      expect(within(list).getByText("Ещё 50 — уточните поиск")).toBeInTheDocument();
+    });
+
+    it("shows no more files for a search that finds many in several folders, yet each folder opened by hand in full", async () => {
+      const many = (folder: string, layer: FileLayer) =>
+        Array.from({ length: 150 }, (_, n): FileMark => ({ path: `${folder}/${n}.md`, layer, by: "claude_code" }));
+      const { user, panel, list } = await openLayers({}, [...many("a", "docs"), ...many("b", "client")]);
+      await user.click(folder(list, "a"));
+      await user.click(folder(list, "b"));
+      expect([filesOf(list, "a").length, filesOf(list, "b").length]).toEqual([150, 150]);
+
+      await user.type(within(panel).getByRole("searchbox", { name: "Поиск по пути" }), "md");
+
+      expect([filesOf(list, "a").length, filesOf(list, "b").length]).toEqual([150, 50]);
+      expect(within(list).getByText("Ещё 100 — уточните поиск")).toBeInTheDocument();
     });
 
     it("tells why the layers cannot be read", async () => {

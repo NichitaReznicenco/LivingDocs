@@ -536,9 +536,9 @@ fn without_claude_codes_marks_the_persons_word_goes_over_the_folders() {
         .file(".github/check.ts", "export {};\n");
     let by_folders = project.packages();
 
-    layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::Client).unwrap();
-    layers::set_by_person(&project.repo, "notes/letter.md", FileLayer::Client).unwrap();
-    layers::set_by_person(&project.repo, "docs/client/draft.md", FileLayer::None).unwrap();
+    layers::set_by_person(&project.repo, &["docs/tz.md"], FileLayer::Client).unwrap();
+    layers::set_by_person(&project.repo, &["notes/letter.md"], FileLayer::Client).unwrap();
+    layers::set_by_person(&project.repo, &["docs/client/draft.md"], FileLayer::None).unwrap();
 
     assert_eq!(
         project.files_of(CLIENT),
@@ -617,8 +617,8 @@ fn the_persons_word_is_kept_beside_everything_else_and_may_change() {
         "layers": { "claude_code": { "docs": ["docs/tz.md"] } }
     }));
 
-    layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::None).unwrap();
-    layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::Client).unwrap();
+    layers::set_by_person(&project.repo, &["docs/tz.md"], FileLayer::None).unwrap();
+    layers::set_by_person(&project.repo, &["docs/tz.md"], FileLayer::Client).unwrap();
 
     assert_eq!(
         kept_settings(&project),
@@ -630,6 +630,43 @@ fn the_persons_word_is_kept_beside_everything_else_and_may_change() {
             }
         })
     );
+}
+
+#[test]
+fn a_whole_folder_is_marked_at_once_and_its_pdf_never_becomes_code() {
+    let project = Project::new();
+    project
+        .file("parts/motor.rs", "fn main() {}\n")
+        .file("parts/notes.md", "# Заметки\n")
+        .file("parts/datasheet.pdf", "%PDF-1.4\n")
+        .file("docs/tz.md", "# ТЗ\n");
+    layers::set_by_person(&project.repo, &["docs/tz.md"], FileLayer::Client).unwrap();
+
+    let folder = ["parts/datasheet.pdf", "parts/motor.rs", "parts/notes.md"];
+    layers::set_by_person(&project.repo, &folder, FileLayer::Code).unwrap();
+
+    assert_eq!(
+        kept_settings(&project)["layers"]["person"],
+        json!({
+            "client": ["docs/tz.md"],
+            "docs": ["parts/datasheet.pdf"],
+            "code": ["parts/motor.rs", "parts/notes.md"]
+        })
+    );
+}
+
+#[test]
+fn a_folder_with_a_file_the_project_does_not_offer_is_not_marked_in_part() {
+    let project = Project::new();
+    project
+        .file("docs/plan.md", "# План\n")
+        .file("docs/tz.md", "# ТЗ\n");
+
+    let folder = ["docs/plan.md", "docs/gone.md", "docs/tz.md"];
+    let refused = layers::set_by_person(&project.repo, &folder, FileLayer::Client).unwrap_err();
+
+    assert!(refused.to_string().contains("docs/gone.md"), "{refused}");
+    assert!(!project.repo.join(".livingdocs.json").exists());
 }
 
 #[test]
@@ -646,14 +683,14 @@ fn the_person_marks_only_files_the_project_offers_and_never_over_unreadable_mark
         "docs/mismatches/report.md",
         "gone.md",
     ] {
-        let refused = layers::set_by_person(&project.repo, path, FileLayer::Client);
+        let refused = layers::set_by_person(&project.repo, &[path], FileLayer::Client);
         assert!(refused.is_err(), "{path}");
     }
     assert!(!project.repo.join(".livingdocs.json").exists());
 
     let damaged = r#"{ "layers": { "person": "docs/tz.md" } }"#;
     project.file(".livingdocs.json", damaged);
-    assert!(layers::set_by_person(&project.repo, "docs/tz.md", FileLayer::Client).is_err());
+    assert!(layers::set_by_person(&project.repo, &["docs/tz.md"], FileLayer::Client).is_err());
     assert_eq!(
         fs::read_to_string(project.repo.join(".livingdocs.json")).unwrap(),
         damaged

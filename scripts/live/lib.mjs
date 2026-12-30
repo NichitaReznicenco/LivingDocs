@@ -53,7 +53,7 @@ export function prepare(settings) {
   );
 }
 
-/** `cpSync` of Node 24 garbles a folder's name on Windows once it is not ASCII. */
+/** `cpSync` garbles the name of the folder it makes on Windows once that is not ASCII, in Node 22.24 at least. */
 export function copyFolder(from, to) {
   mkdirSync(to, { recursive: true });
   for (const entry of readdirSync(from, { withFileTypes: true })) {

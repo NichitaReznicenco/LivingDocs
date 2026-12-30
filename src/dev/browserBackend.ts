@@ -107,7 +107,7 @@ const DEMO_BRIEF = "# Бриф\n\nПостоянным гостям — скид
 const DEMO_ACCESS_PATH = "docs/access.md";
 const DEMO_ACCESS = "# Доступ к кассе\n\npassword: hunter2!\n\nПароль меняем каждый месяц. Смотрите [план](plan.md).\n";
 
-/** Files badly aligned, one of each language «Оформить» knows; the script of the last one has a mistake. */
+/** Files badly aligned, one of each language Shift+Alt+F knows; the script of the last one has a mistake. */
 const DEMO_CROOKED: Record<string, string> = {
   "docs/crooked.md": "# Кофейня\n\n| ID | Требование |\n|--|--|\n| **REQ-004** | Постоянный гость — тот, у кого уже было пять заказов |\n| REQ-5 | Скидка 10% |\n",
   "src/crooked.ts": "const  prices:number[] = [1,2 ,3]\nif(prices.length>2){ console.log( 'много' ) }\n",
@@ -1042,8 +1042,10 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     knowledge_status: ({ root }) => status(root as string),
     project_layers: () => layerFiles,
-    set_file_layer: ({ path, layer }) => {
-      layerFiles = layerFiles.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file));
+    set_files_layer: ({ paths, layer }) => {
+      const wanted = new Set(paths as string[]);
+      const fitting = (path: string) => (layer === "code" && path.endsWith(".pdf") ? "docs" : (layer as FileLayer));
+      layerFiles = layerFiles.map((file) => (wanted.has(file.path) ? { path: file.path, layer: fitting(file.path), by: "person" } : file));
       return layerFiles;
     },
     mark_layers_again: () => {

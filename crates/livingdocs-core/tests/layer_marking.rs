@@ -396,7 +396,7 @@ fn acc_16_new_files_are_marked_and_the_marks_before_stay() {
             ("notes/letter.md", FileLayer::Client),
         ],
     );
-    layers::set_by_person(&root, "docs/tz.md", FileLayer::Client).unwrap();
+    layers::set_by_person(&root, &["docs/tz.md"], FileLayer::Client).unwrap();
     common::write(&root, "notes/second.md", "# Второе письмо\n");
     common::write(&root, "src/main.rs", "fn main() {}\n");
     let model = ScriptedModel::answering(&[
@@ -487,7 +487,7 @@ fn a_renamed_file_is_marked_anew_and_only_the_persons_word_stays_for_the_old_pat
             ("notes/stays.md", FileLayer::Docs),
         ],
     );
-    layers::set_by_person(&root, "notes/b.md", FileLayer::Client).unwrap();
+    layers::set_by_person(&root, &["notes/b.md"], FileLayer::Client).unwrap();
     fs::rename(root.join("notes/a.md"), root.join("notes/a2.md")).unwrap();
     fs::rename(root.join("notes/b.md"), root.join("notes/b2.md")).unwrap();
     let model = ScriptedModel::answering(&[("notes", FileLayer::Client)]);

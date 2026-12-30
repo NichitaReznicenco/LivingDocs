@@ -177,7 +177,7 @@ fn run_window(context: tauri::Context<tauri::Wry>, data_dir: DataDir) {
             commands::get_edit_model_consent,
             commands::set_edit_model_consent,
             commands::project_layers,
-            commands::set_file_layer,
+            commands::set_files_layer,
             commands::mark_layers_again,
             commands::get_settings,
             commands::save_settings,

@@ -959,17 +959,18 @@ impl AppState {
         layers::files(root).map_err(CommandError::internal)
     }
 
-    /// Keeps the person's word on a file's layer and has the project synced by it after the quiet
-    /// period, so several files set in a row cost one sync. Tells all the layers anew.
-    pub fn set_file_layer(
+    /// Keeps the person's word on the layer of a file or of a folder's files, all of them or none,
+    /// and has the project synced by it after the quiet period, so changes in a row cost one sync.
+    /// Tells all the layers anew.
+    pub fn set_files_layer(
         &self,
         root: &Path,
-        path: &str,
+        paths: &[impl AsRef<str>],
         layer: FileLayer,
     ) -> Result<Vec<FileMark>, CommandError> {
         self.require_folder_of_mode(root)?;
         let _stay = self.stay()?;
-        layers::set_by_person(root, path, layer).map_err(|error| {
+        layers::set_by_person(root, paths, layer).map_err(|error| {
             CommandError::internal(format!("{} не записан: {error}", consent::CONSENT_FILE))
         })?;
         self.project_changed(root, Instant::now());
@@ -3372,15 +3373,15 @@ pub async fn project_layers(
 }
 
 #[tauri::command]
-pub async fn set_file_layer(
+pub async fn set_files_layer(
     root: String,
-    path: String,
+    paths: Vec<String>,
     layer: FileLayer,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<FileMark>, CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.set_file_layer(Path::new(&root), &path, layer)
+        state.set_files_layer(Path::new(&root), &paths, layer)
     })
     .await
     .map_err(CommandError::internal)?
@@ -8208,13 +8209,13 @@ mod tests {
         asked.try_iter().count();
 
         state
-            .set_file_layer(&root, "notes/second.md", FileLayer::Client)
+            .set_files_layer(&root, &["notes/second.md"], FileLayer::Client)
             .unwrap();
         state.project_changed(&root, start + secs(40));
         state.auto_sync_step(start + secs(80));
         let one_left = status_json(&state, &root);
         state
-            .set_file_layer(&root, "notes/third.md", FileLayer::None)
+            .set_files_layer(&root, &["notes/third.md"], FileLayer::None)
             .unwrap();
         state.project_changed(&root, start + secs(90));
         state.auto_sync_step(start + secs(130));
@@ -8274,11 +8275,38 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_the_person_marks_is_kept_as_one_change() {
+        let (_data, _project, root, state, _asked, _answer, _start) = marked_project();
+        fs::write(root.join("notes/second.md"), "# Второе\n").unwrap();
+
+        let files = state
+            .set_files_layer(
+                &root,
+                &["notes/letter.md", "notes/second.md"],
+                FileLayer::Docs,
+            )
+            .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&files).unwrap(),
+            json!([
+                { "path": "CONTEXT.md", "layer": "docs", "by": "claude_code" },
+                { "path": "notes/letter.md", "layer": "docs", "by": "person" },
+                { "path": "notes/second.md", "layer": "docs", "by": "person" }
+            ])
+        );
+        assert_eq!(
+            kept_layers(&root)["person"],
+            json!({ "docs": ["notes/letter.md", "notes/second.md"] })
+        );
+    }
+
+    #[test]
     fn a_layer_set_by_the_person_is_kept_at_once_and_synced_after_the_quiet_period() {
         let (_data, _project, root, state, asked, _answer, _start) = marked_project();
 
         let files = state
-            .set_file_layer(&root, "notes/letter.md", FileLayer::None)
+            .set_files_layer(&root, &["notes/letter.md"], FileLayer::None)
             .unwrap();
 
         assert_eq!(

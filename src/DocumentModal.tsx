@@ -125,6 +125,8 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   const dialog = useRef<HTMLDivElement>(null);
   const shownText = useRef<HTMLDivElement>(null);
   const [look, setLook] = useState<Look>("laid-out");
+  /** The person has turned the file to another look: only then does its text fade in, not each time a file is opened. */
+  const [turned, setTurned] = useState(false);
   const view = opened.state === "shown" ? opened.view : null;
   const root = opened.state === "shown" ? opened.root : undefined;
   const tabs = useContext(DocumentTabsContext);
@@ -191,6 +193,11 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
   useEffect(() => {
     if (unsavedPath !== null) return keep({ path: unsavedPath, save: () => saveLatest.current() });
   }, [unsavedPath, keep]);
+
+  function turnTo(name: Look) {
+    setLook(name);
+    setTurned(true);
+  }
 
   function restore(version: OriginalVersion) {
     leave(async () => {
@@ -307,7 +314,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
             </button>
           )}
           {looks.length > 0 && (
-            <div role="radiogroup" aria-label="Вид файла" className={`segmented modal-looks${versions.length > 0 && looks.length > 1 ? " segmented--three" : ""}`}>
+            <div role="radiogroup" aria-label="Вид файла" className={`segmented segmented--slides modal-looks${versions.length > 0 && looks.length > 1 ? " segmented--three" : ""}`}>
               {(versions.length > 0 ? [...looks, CHANGES] : looks).map(([name, label]) => (
                 <button
                   key={name}
@@ -315,7 +322,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   role="radio"
                   aria-checked={name === (compared !== null ? "changes" : laidOut ? "laid-out" : "source")}
                   className="segmented-item"
-                  onClick={() => setLook(name)}
+                  onClick={() => turnTo(name)}
                 >
                   {label}
                 </button>
@@ -335,17 +342,6 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   "Версия возвращена"
                 ) : null}
               </span>
-              {typing && (
-                <button
-                  type="button"
-                  className="button-quiet modal-align"
-                  title={formatting.refusal ?? "Shift+Alt+F"}
-                  aria-disabled={formatting.refusal !== null}
-                  onClick={() => alignNow.current()}
-                >
-                  Оформить
-                </button>
-              )}
               <button type="button" className="button-primary modal-save" title="Ctrl+S" disabled={!edit.dirty || held || edit.saving} onClick={() => void edit.save()}>
                 Сохранить
               </button>
@@ -391,7 +387,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
             {typing && plain && (
               <p className="modal-hint">Файл слишком большой: правится без подсветки и проверки синтаксиса</p>
             )}
-            <div className="modal-columns">
+            <div className={`modal-columns${turned ? " modal-columns--turned" : ""}`}>
               <div className="modal-body">
                 {edit.read.state === "open" && typedIn && (
                   <div ref={typing ? shownText : null} className="modal-text modal-text--source" hidden={!typing} onScroll={hover.hide}>
@@ -415,15 +411,15 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   </div>
                 )}
                 {compared !== null && edit.source !== null && root !== undefined ? (
-                  <div className="modal-text modal-text--changes">
+                  <div key="changes" className="modal-text modal-text--changes">
                     <VersionChanges root={root} path={opened.view.path} version={compared} sha256={edit.source.sha256} />
                   </div>
                 ) : laidOut ? (
-                  <div ref={shownText} className="modal-text modal-text--laid-out" {...hover.text}>
+                  <div key="laid-out" ref={shownText} className="modal-text modal-text--laid-out" {...hover.text}>
                     <MarkdownView text={text} marks={marks} cards={cards} />
                   </div>
                 ) : editable ? null : !isPdf(opened.view) ? (
-                  <div ref={shownText} className="modal-text modal-text--source" {...hover.text}>
+                  <div key="source" ref={shownText} className="modal-text modal-text--source" {...hover.text}>
                     <SourceView text={text} path={opened.view.path} marks={marks} cards={cards} />
                   </div>
                 ) : (
@@ -447,7 +443,7 @@ export function DocumentModal({ opened, onClose, leaving }: { opened: Opened; on
                   busy={edit.saving || held}
                   onChoose={(version) => {
                     setChosen(version.name);
-                    setLook("changes");
+                    turnTo("changes");
                   }}
                   onRestore={restore}
                 />

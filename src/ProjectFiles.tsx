@@ -435,16 +435,14 @@ export function ProjectFiles({
     (item.querySelector("button") ?? item).focus();
   });
 
-  const left =
-    answer?.state === "listed"
-      ? answer.packages.flatMap((item) =>
-          item.state === "skipped" ? [`${item.name} — пропущен: ${item.reason}`] : item.state === "failed" ? [`${item.name} — ошибка: ${item.reason}`] : [],
-        )
-      : [];
+  const failures =
+    answer?.state === "listed" ? answer.packages.flatMap((item) => (item.state === "failed" ? [`${item.name} — ошибка: ${item.reason}`] : [])) : [];
   const folderName = requestedRoot.split(/[\\/]/).filter(Boolean).pop() ?? requestedRoot;
   const empty: { title: string; sub: string } | null =
     leaves.length === 0
-      ? null
+      ? listed !== null && failures.length === 0
+        ? { title: "Файлов пока нет", sub: "Добавьте в папку документы или код" }
+        : null
       : filter === "answer" && counts.answer === 0
         ? { title: "Источников нет", sub: "В последнем ответе нет сносок на файлы" }
         : filter === "changed" && counts.changed === 0
@@ -560,9 +558,9 @@ export function ProjectFiles({
           <p className="files-empty-sub">{empty.sub}</p>
         </div>
       )}
-      {left.length > 0 && (
+      {failures.length > 0 && (
         <ul className="files-left">
-          {left.map((line) => (
+          {failures.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
