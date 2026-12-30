@@ -119,6 +119,18 @@ describe("ProjectFiles", () => {
     expect(screen.queryByText(/— пропущен:/)).not.toBeInTheDocument();
   });
 
+  it("says what to add when the folder holds nothing for the notebook", async () => {
+    mockFiles(() => [
+      { name: "Обзор проекта", kind: "docs", files: [], state: "skipped", reason: "нет README.md" },
+      { name: "История разработки", kind: "docs", files: [], state: "skipped", reason: "нет журналов в docs/journal" },
+    ]);
+    render(<ProjectFiles root={SHOWN} provider="fake" refresh={0} />);
+
+    expect(await screen.findByText("Файлов пока нет")).toBeInTheDocument();
+    expect(screen.getByText("Добавьте в папку документы или код")).toBeInTheDocument();
+    expect(screen.queryByText(/пропущен/)).not.toBeInTheDocument();
+  });
+
   it("shows a file left out of a built package in its folder, marked and without a button", async () => {
     mockFiles(() => [
       {

@@ -440,7 +440,9 @@ export function ProjectFiles({
   const folderName = requestedRoot.split(/[\\/]/).filter(Boolean).pop() ?? requestedRoot;
   const empty: { title: string; sub: string } | null =
     leaves.length === 0
-      ? null
+      ? listed !== null && failures.length === 0
+        ? { title: "Файлов пока нет", sub: "Добавьте в папку документы или код" }
+        : null
       : filter === "answer" && counts.answer === 0
         ? { title: "Источников нет", sub: "В последнем ответе нет сносок на файлы" }
         : filter === "changed" && counts.changed === 0
