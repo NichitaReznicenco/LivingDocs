@@ -44,7 +44,7 @@ import { EditsModal } from "./EditsModal";
 import { ActionSet, CANCELLED_TEXT, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
 import { KIND_NAMES } from "./kinds";
 import { DecisionCard } from "./MismatchDecision";
-import { dayAndTime } from "./moments";
+import { dateAndTime, dayAndTime } from "./moments";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
@@ -209,18 +209,13 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
 /** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
 function citedSource(citation: Citation): string | null {
   if (citation.page === null) return citation.package;
-  const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
-  return `${fileName}, стр. ${citation.page.page}`;
+  return `${fileName(citation.page.path)}, стр. ${citation.page.page}`;
 }
 
-/** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
-function citationLabel(citation: Citation): string {
-  if (citation.package === null) return `[${citation.number}] источник вне проекта`;
-  return [
-    `[${citation.number}] ${citedSource(citation)}`,
-    citation.commit === null ? "коммит неизвестен" : `коммит ${citation.commit}`,
-    citation.built_at,
-  ]
+/** «Архитектурные решения · коммит abc1234 · 09.11.2026, 10:00»: the package a quote was in and when it was built. */
+function quoteOrigin({ package: pkg, commit, built_at: builtAt }: Citation): string | undefined {
+  if (pkg === null) return undefined;
+  return [pkg, commit === null ? "коммит неизвестен" : `коммит ${commit}`, builtAt === null ? null : dateAndTime(builtAt)]
     .filter((part) => part !== null)
     .join(" · ");
 }
@@ -245,36 +240,78 @@ function sourceLines(source: AnswerSource): string {
   return first === undefined ? "" : `:${first.from}-${first.to}`;
 }
 
+/** A file an answer stands on and what the answer quotes of it; an answer of an earlier version has no `source`. */
+type CitedFile = { number: number; source?: AnswerSource; quotes: Citation[] };
+
+function citedFiles({ sources = NO_SOURCES, citations }: ChatAnswer): CitedFile[] {
+  const numbers = new Set([...sources, ...citations].map(({ number }) => number));
+  return [...numbers]
+    .sort((a, b) => a - b)
+    .map((number) => ({
+      number,
+      source: sources.find((source) => source.number === number),
+      quotes: citations.filter((citation) => citation.number === number),
+    }));
+}
+
+/** The file's name; the package's when no file is known. */
+function citedName({ source, quotes }: CitedFile): string {
+  const path = source === undefined ? quotes[0].page?.path : source.path;
+  return path ? fileName(path) : (source?.package ?? quotes[0]?.package ?? "вне проекта");
+}
+
 /**
- * One chip per file an answer stands on, numbered as its footnotes are in the text: «1 sync.rs». A click opens the file
- * at the first of its lines; a source without a file has an idle chip.
+ * The files an answer stands on, numbered as the footnotes in its text, each named once with its quotes under it. The
+ * name opens the file at the first of its lines, a quote opens it at that quote; what leads to no file is idle.
  */
-function SourceChips({ sources, onOpen }: { sources: AnswerSource[]; onOpen: (source: AnswerSource) => void }) {
-  if (sources.length === 0) return null;
+function AnswerSources({ files, onOpenFile, onOpenQuote }: { files: CitedFile[]; onOpenFile: (source: AnswerSource) => void; onOpenQuote: (quote: Citation) => void }) {
   return (
-    <ul className="source-chips" aria-label="Источники ответа">
-      {sources.map((source) => {
-        const { path } = source;
+    <ol className="answer-sources" aria-label="Источники ответа">
+      {files.map((file) => {
+        const { number, source, quotes } = file;
+        const kind = source?.kind ?? quotes[0]?.kind ?? null;
+        const bound = source === undefined ? kind !== null : source.path !== null;
+        const title = !bound ? UNBOUND_SOURCE : source === undefined ? quoteOrigin(quotes[0]) : `${source.path}${sourceLines(source)}`;
         return (
-          <li key={source.number}>
-            {path === null ? (
-              <button type="button" className="source-chip source-chip--unbound" disabled title={UNBOUND_SOURCE}>
-                {`${source.number} ${source.package ?? "вне проекта"}`}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={`source-chip source-chip--${source.kind ?? "outside"}`}
-                title={`${path}${sourceLines(source)}`}
-                onClick={() => onOpen(source)}
-              >
-                {`${source.number} ${fileName(path)}`}
-              </button>
-            )}
+          <li key={number} className={`answer-source answer-source--${bound && kind !== null ? kind : "outside"}`}>
+            <button
+              type="button"
+              className="answer-source-file"
+              disabled={!bound}
+              title={title}
+              onClick={() => (source === undefined ? onOpenQuote(quotes[0]) : onOpenFile(source))}
+            >
+              <span className="answer-source-number">{number}</span> <span className="answer-source-name">{citedName(file)}</span>{" "}
+              {kind !== null && <span className="answer-source-kind">{KIND_NAMES[kind]}</span>}
+            </button>
+            {quotes.map((quote, index) => (
+              <Quote key={index} quote={quote} onOpen={onOpenQuote} />
+            ))}
           </li>
         );
       })}
-    </ul>
+    </ol>
+  );
+}
+
+function Quote({ quote, onOpen }: { quote: Citation; onOpen: (quote: Citation) => void }) {
+  const words = (
+    <span className="answer-quote-text">
+      {quote.page !== null && <span className="answer-quote-page">стр. {quote.page.page}</span>}
+      {quote.page !== null && " "}
+      <NotebookText text={quote.cited_text} />
+    </span>
+  );
+  return (
+    <blockquote className="answer-quote">
+      {quote.kind === null ? (
+        words
+      ) : (
+        <button type="button" title={quoteOrigin(quote)} onClick={() => onOpen(quote)}>
+          {words}
+        </button>
+      )}
+    </blockquote>
   );
 }
 
@@ -345,6 +382,7 @@ function questionHint(attached: Attachment[]): string {
 function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: OpenCitation; actions: MismatchActions }) {
   const open = (citation: Citation) => onOpen(citation, answer.sources?.find(({ number }) => number === citation.number)?.path);
   const comparison = comparisonLine(answer.citations);
+  const files = citedFiles(answer);
   return (
     <>
       {answer.knowledge_may_be_stale && (
@@ -358,39 +396,22 @@ function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: O
         </p>
       )}
       {comparison && <p className="chat-compare">{comparison}</p>}
-      <p className="chat-answer">
-        <NotebookText text={answer.answer} citations={answer.citations} onOpen={open} />
-      </p>
-      <SourceChips
-        sources={answer.sources ?? NO_SOURCES}
-        onOpen={(source) => {
-          const place = placeOfSource(source, answer.citations);
-          if (place !== null) actions.onOpen(place);
-        }}
-      />
+      <div className="chat-answer">
+        <p className="chat-answer-text">
+          <NotebookText text={answer.answer} citations={answer.citations} onOpen={open} />
+        </p>
+        {files.length > 0 && (
+          <AnswerSources
+            files={files}
+            onOpenFile={(source) => {
+              const place = placeOfSource(source, answer.citations);
+              if (place !== null) actions.onOpen(place);
+            }}
+            onOpenQuote={open}
+          />
+        )}
+      </div>
       {answer.mismatches !== undefined && answer.mismatches.length > 0 && <AnswerMismatches mismatches={answer.mismatches} actions={actions} />}
-      {answer.citations.length > 0 && (
-        <ol className="citations">
-          {answer.citations.map((citation, index) => {
-            const { kind } = citation;
-            return (
-              <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
-                {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
-                {kind ? (
-                  <button type="button" className="citation-label citation-open" onClick={() => open(citation)}>
-                    {citationLabel(citation)}
-                  </button>
-                ) : (
-                  <span className="citation-label">{citationLabel(citation)}</span>
-                )}
-                <blockquote>
-                  <NotebookText text={citation.cited_text} />
-                </blockquote>
-              </li>
-            );
-          })}
-        </ol>
-      )}
     </>
   );
 }

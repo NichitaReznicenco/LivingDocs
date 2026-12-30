@@ -1138,7 +1138,7 @@ describe("Shell", () => {
       await user.type(screen.getByLabelText("Вопрос"), "Как синхронизируется проект?");
       await user.click(screen.getByRole("button", { name: "Спросить" }));
 
-      await user.click(await screen.findByRole("button", { name: "1 sync.rs" }));
+      await user.click(await screen.findByRole("button", { name: "1 sync.rs код" }));
 
       expect(await screen.findByRole("dialog", { name: path })).toBeInTheDocument();
       expect(within(leftPane()).getByRole("tab", { name: "Чаты" })).toHaveAttribute("aria-selected", "true");

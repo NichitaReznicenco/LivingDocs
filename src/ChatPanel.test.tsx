@@ -66,7 +66,7 @@ function renderPanel() {
 }
 
 describe("ChatPanel", () => {
-  it("shows the wait, then the answer with package, commit and build date of each citation", async () => {
+  it("shows the wait, then the answer with its quotes, each telling its package, commit and build date when pointed at", async () => {
     let release: (answer: ChatAnswer) => void = () => {};
     const calls = mockAsk(() => new Promise((resolve) => (release = resolve)));
     const user = renderPanel();
@@ -80,8 +80,11 @@ describe("ChatPanel", () => {
     release(decision);
 
     expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
-    expect(screen.getByText("[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00")).toBeInTheDocument();
-    expect(screen.getByText("Ядро на Rust, блокнот через notebooklm-py.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 Архитектурные решения документация" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Ядро на Rust, блокнот через notebooklm-py." })).toHaveAttribute(
+      "title",
+      "Архитектурные решения · коммит abc1234 · 09.11.2026, 10:00",
+    );
     expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
     expect(questionBox()).toHaveValue("");
   });
@@ -210,7 +213,7 @@ describe("ChatPanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("labels a citation of a source outside the project", async () => {
+  it("names a quote from outside the project «вне проекта» and offers nothing to open", async () => {
     mockAsk(() => ({
       answer: "Так решил автор [1].",
       citations: [{ number: 1, package: null, kind: null, commit: null, built_at: null, cited_text: "Заметка пользователя.", page: null }],
@@ -219,7 +222,9 @@ describe("ChatPanel", () => {
 
     await ask(user, "Почему ядро на Rust?");
 
-    expect(await screen.findByText("[1] источник вне проекта")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "1 вне проекта" })).toBeDisabled();
+    expect(screen.getByRole("blockquote")).toHaveTextContent("Заметка пользователя.");
+    expect(screen.queryByRole("button", { name: "Заметка пользователя." })).not.toBeInTheDocument();
   });
 
   it("captions every question with the project and provider it was asked of", async () => {
@@ -258,7 +263,7 @@ describe("ChatPanel", () => {
 
     await ask(user, "Что такое манифест?");
 
-    const answer = await screen.findByText((_, element) => element?.classList.contains("chat-answer") ?? false);
+    const answer = await screen.findByText((_, element) => element?.classList.contains("chat-answer-text") ?? false);
     expect(answer.querySelector("strong")).toHaveTextContent("Манифест");
     expect(answer.querySelector("code")).toHaveTextContent("manifest.json");
     expect(answer.textContent).toBe("Манифест — запись manifest.json [1].\nИтог\nВсё.");
@@ -407,9 +412,8 @@ describe("ChatPanel footnotes", () => {
     expect(
       screen.getByText("Сверка: документация заказчика [1] ↔ документация [2] ↔ код [3]"),
     ).toBeInTheDocument();
-    const cited = screen.getByRole("button", { name: /^\[1\] Документация заказчика/ }).closest("li")!;
-    expect(cited).toHaveClass("citation--client");
-    expect(within(cited).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+    const cited = screen.getByRole("button", { name: "1 Документация заказчика документация заказчика" }).closest("li")!;
+    expect(cited).toHaveClass("answer-source--client");
   });
 
   it("compares the client's documentation with code when the answer leans on just these two", async () => {
@@ -462,7 +466,7 @@ describe("ChatPanel footnotes", () => {
     expect(within(dialog).getByText("документация заказчика")).toHaveClass("kind-badge--client");
   });
 
-  it("signs a citation of a client PDF with its file and page and opens that page with the quote marked", async () => {
+  it("names the file of a client PDF, gives the quote its page and opens that page with the quote marked", async () => {
     const brief = "docs/client/originals/2026-11-11-brief.pdf";
     const calls = mockCommands({
       ask_in_discussion: () => ({
@@ -493,9 +497,11 @@ describe("ChatPanel footnotes", () => {
 
     const footnote = (await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0];
     expect(footnote).toHaveAttribute("title", "2026-11-11-brief.pdf, стр. 2 — открыть");
-    expect(
-      screen.getByRole("button", { name: "[1] 2026-11-11-brief.pdf, стр. 2 · коммит abc1234 · 2026-11-16 10:00 +02:00" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 2026-11-11-brief.pdf документация заказчика" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "стр. 2 Отчёт о несоответствиях пишется на" })).toHaveAttribute(
+      "title",
+      "Документация заказчика · коммит abc1234 · 16.11.2026, 10:00",
+    );
     await user.click(footnote);
 
     const dialog = await screen.findByRole("dialog", { name: `${brief}, стр. 2` });
@@ -2096,7 +2102,7 @@ const OTHER_SOURCES: AnswerSource[] = [
   { number: 1, path: "src/Shell.tsx", package: "Код: src", kind: "code", lines: [{ from: 1, to: 5 }], footnotes: [1] },
 ];
 
-const sourceChips = () => screen.queryByRole("list", { name: "Источники ответа" });
+const answerSources = () => screen.queryByRole("list", { name: "Источники ответа" });
 
 describe("ChatPanel answer sources", () => {
   it("asks every chat command for the chat the panel is opened for", async () => {
@@ -2110,21 +2116,46 @@ describe("ChatPanel answer sources", () => {
     expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: PROJECT, chat: "c1", question: "Почему ядро на Rust?", attached: [] } });
   });
 
-  it("shows a numbered chip per source under the answer: a file's chip is colored by its kind, one without a file is idle", async () => {
+  it("lists the numbered sources in the answer's own card: a file in the colour of its kind, one without a file idle", async () => {
     mockCommands({ ask_in_discussion: () => SOURCED });
     const user = renderPanel();
 
     await ask(user, "Как синхронизируется проект?");
 
-    const chips = await screen.findByRole("list", { name: "Источники ответа" });
-    const code = within(chips).getByRole("button", { name: "1 sync.rs" });
-    expect(code).toHaveClass("source-chip--code");
+    const sources = await screen.findByRole("list", { name: "Источники ответа" });
+    expect(sources.closest(".chat-answer")).toHaveTextContent("Синхронизация [1] описана в архитектуре [2]");
+    const code = within(sources).getByRole("button", { name: "1 sync.rs код" });
+    expect(code.closest("li")).toHaveClass("answer-source--code");
     expect(code).toHaveAttribute("title", `${SYNC_PATH}:10-20`);
-    expect(within(chips).getByRole("button", { name: "2 architecture.md" })).toHaveClass("source-chip--docs");
-    const unbound = within(chips).getByRole("button", { name: "3 Глоссарий домена" });
+    expect(within(sources).getByRole("button", { name: "2 architecture.md документация" }).closest("li")).toHaveClass("answer-source--docs");
+    const unbound = within(sources).getByRole("button", { name: "3 Глоссарий домена" });
     expect(unbound).toBeDisabled();
     expect(unbound).toHaveAttribute("title", "Сноска не привязана к файлу");
-    expect(unbound).not.toHaveClass("source-chip--docs", "source-chip--code", "source-chip--client");
+    expect(unbound.closest("li")).toHaveClass("answer-source--outside");
+  });
+
+  it("names a file once however many quotes the answer takes from it, and opens the quote clicked", async () => {
+    const quote = (number: number, cited_text: string) => ({ ...decision.citations[0], number, package: "Код: crates", kind: "code" as const, cited_text });
+    const calls = mockCommands({
+      ask_in_discussion: () => ({ ...SOURCED, citations: [quote(1, "fn sync()"), quote(2, "другой файл"), quote(1, "fn later()")] }),
+      open_citation: () => ({ path: SYNC_PATH, kind: "code", page: null, before: "", marked: "fn later()", after: "" }),
+      file_problems: () => ({ text: "", problems: [], notes: [] }),
+    });
+    const user = renderPanel();
+    await ask(user, "Как синхронизируется проект?");
+
+    const sources = await screen.findByRole("list", { name: "Источники ответа" });
+    expect(within(sources).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(sources).getAllByText("sync.rs")).toHaveLength(1);
+    const first = within(sources).getAllByRole("listitem")[0];
+    expect(within(first).getAllByRole("blockquote").map((cited) => cited.textContent)).toEqual(["fn sync()", "fn later()"]);
+    await user.click(within(first).getByRole("button", { name: "fn later()" }));
+
+    expect(await screen.findByRole("dialog", { name: SYNC_PATH })).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: PROJECT, package: "Код: crates", path: SYNC_PATH, citedText: "fn later()" },
+    });
   });
 
   it("names the source of a footnote outside the project «вне проекта»", async () => {
@@ -2137,7 +2168,7 @@ describe("ChatPanel answer sources", () => {
     expect(await screen.findByRole("button", { name: "1 вне проекта" })).toBeDisabled();
   });
 
-  it("shows no chips under an answer without footnotes", async () => {
+  it("lists no sources in an answer without footnotes", async () => {
     const onSourcesChange = vi.fn();
     mockCommands({ ask_in_discussion: () => ({ answer: "Просто ответ.", citations: [], sources: [] }) });
     const user = userEvent.setup();
@@ -2146,11 +2177,11 @@ describe("ChatPanel answer sources", () => {
     await ask(user, "Что нового?");
 
     await screen.findByText("Просто ответ.");
-    expect(sourceChips()).not.toBeInTheDocument();
+    expect(answerSources()).not.toBeInTheDocument();
     expect(onSourcesChange).toHaveBeenLastCalledWith([]);
   });
 
-  it("opens the file over the chat at the first of its lines on a click of its chip", async () => {
+  it("opens the file over the chat at the first of its lines on a click of its name", async () => {
     const quote = (number: number, cited_text: string) => ({ ...decision.citations[0], number, package: "Код: crates", kind: "code" as const, cited_text });
     const calls = mockCommands({
       ask_in_discussion: () => ({ ...SOURCED, citations: [quote(2, "другой файл"), quote(1, "fn sync()"), quote(1, "fn later()")] }),
@@ -2160,7 +2191,7 @@ describe("ChatPanel answer sources", () => {
     const user = renderPanel();
     await ask(user, "Как синхронизируется проект?");
 
-    await user.click(await screen.findByRole("button", { name: "1 sync.rs" }));
+    await user.click(await screen.findByRole("button", { name: "1 sync.rs код" }));
 
     expect(await screen.findByRole("dialog", { name: SYNC_PATH })).toBeInTheDocument();
     expect(calls).toContainEqual({

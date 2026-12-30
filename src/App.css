@@ -2355,49 +2355,118 @@ body {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-/* One chip per file an answer stands on, numbered as its footnotes and the badge in the tree are. */
-.source-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 0 0;
+/* Under the answer's text, in its card: a line per file it stands on, numbered as its footnotes and the badge in the tree. */
+.answer-sources {
+  margin: 0;
   padding: 0;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--hover) 45%, var(--card));
   list-style: none;
 }
 
-.source-chip {
-  padding: 1px 10px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
+.answer-source {
+  --kind: var(--fg2);
+
+  padding: 4px 0;
+}
+
+.answer-source--client {
+  --kind: var(--client);
+}
+
+.answer-source--docs {
+  --kind: var(--docs);
+}
+
+.answer-source--code {
+  --kind: var(--code);
+}
+
+.answer-source + .answer-source {
+  border-top: 1px solid var(--border);
+}
+
+.answer-source-file,
+.answer-quote button {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  text-align: left;
   cursor: pointer;
 }
 
-.source-chip--docs {
-  color: var(--docs);
+.answer-source-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  padding: 6px 16px 2px;
 }
 
-.source-chip--client {
-  color: var(--client);
-}
-
-.source-chip--code {
-  color: var(--code);
-}
-
-.source-chip--unbound,
-.source-chip:disabled {
-  border-style: dashed;
-  color: var(--muted);
+.answer-source-file:disabled {
+  color: inherit;
   cursor: default;
 }
 
-.source-chip:not(:disabled):hover {
-  background: color-mix(in srgb, currentColor 14%, transparent);
+.answer-source-file:not(:disabled):hover,
+.answer-quote button:hover {
+  background: var(--hover);
+}
+
+/* The card cuts what leaves it, so the focus ring is drawn inside. */
+.answer-source-file:focus-visible,
+.answer-quote button:focus-visible {
+  outline-offset: -2px;
+}
+
+.answer-source-number {
+  flex: none;
+  min-width: 20px;
+  margin-right: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--kind) 14%, transparent);
+  color: var(--kind);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+
+.answer-source-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.answer-source-kind {
+  color: var(--kind);
+  font-size: 12px;
+}
+
+.answer-quote {
+  margin: 0;
+  color: var(--fg2);
+  font-size: 13px;
+}
+
+.answer-quote button,
+.answer-quote > .answer-quote-text {
+  padding: 2px 16px 6px 48px;
+}
+
+.answer-quote-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.answer-quote-page {
+  color: var(--fg3);
+  font-weight: 600;
 }
 
 .chat-history {
@@ -2420,15 +2489,14 @@ body {
   max-width: 80%;
   margin: 0;
   padding: 10px 14px;
-  border-radius: 16px 16px 4px 16px;
+  border-radius: 14px;
   background: var(--accent);
   color: #fff;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.chat-answer code,
-.citation code {
+.chat-answer code {
   padding: 0 4px;
   border-radius: 4px;
   background: var(--bg);
@@ -2437,11 +2505,16 @@ body {
 }
 
 .chat-answer {
-  margin: 0;
-  padding: 10px 14px;
+  overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 16px 16px 16px 4px;
+  border-radius: 14px;
   background: var(--card);
+}
+
+.chat-answer-text {
+  margin: 0;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
@@ -2465,32 +2538,6 @@ body {
 
 .chat-turn .error {
   margin-top: 0;
-}
-
-.citations {
-  margin: 8px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.citation {
-  margin-bottom: 6px;
-  font-size: 13px;
-}
-
-.citation-label {
-  color: var(--muted);
-}
-
-.citation blockquote {
-  margin: 4px 0 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--border);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
 }
 
 /* The infographic viewer: the versions on the left, newest on top, the chosen one large beside them. */
@@ -2778,44 +2825,6 @@ body {
   background: color-mix(in srgb, var(--docs) 10%, transparent);
   font-size: 13px;
   font-weight: 600;
-}
-
-.citation .kind-badge {
-  margin-right: 6px;
-}
-
-.citation--docs {
-  border-left: 3px solid var(--docs);
-  padding-left: 6px;
-}
-
-.citation--client {
-  border-left: 3px solid var(--client);
-  padding-left: 6px;
-}
-
-.citation--code {
-  border-left: 3px solid var(--code);
-  padding-left: 6px;
-}
-
-.citation--report {
-  border-left: 3px solid var(--report);
-  padding-left: 6px;
-}
-
-.citation-open {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.citation-open:hover {
-  text-decoration: underline;
 }
 
 /* The chips above the question field keep clear of the hairline over it. */

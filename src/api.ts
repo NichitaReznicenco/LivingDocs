@@ -78,7 +78,7 @@ export type Citation = {
 
 /**
  * One file an answer stands on, numbered 1…n in order of first appearance: the number of its footnotes in the answer's
- * text and citations, of its chip and of its badge in the tree. `path` is null for footnotes that lead to no file;
+ * text and citations, of its line under the text and of its badge in the tree. `path` is null for footnotes that lead to no file;
  * `lines` are 1-based and inclusive; `footnotes` are the notebook's own numbers it gathers.
  */
 export type AnswerSource = {
