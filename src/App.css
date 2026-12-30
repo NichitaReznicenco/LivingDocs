@@ -627,9 +627,9 @@ body {
   color: var(--bad);
 }
 
-/* The settings' «Слои»: a row per file, its layer told by the colour of the choice. */
-.layers-settings {
-  gap: 10px;
+/* The settings' «Слои»: the shares, then a row per folder and, unfolded, per file; the choice's colour tells the layer. */
+.settings-section.layers-settings {
+  gap: 14px;
 }
 
 .layers-notice {
@@ -662,50 +662,155 @@ body {
   font-size: 13px;
 }
 
-.layers-list {
+/* The files that wait stay in sight of the folders under them. */
+.layers-notice .layer-rows {
+  align-self: stretch;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.layer-shares {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.layer-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.layer-bar span {
+  flex-basis: 0;
+  min-width: 3px;
+}
+
+.layer-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: -8px;
+}
+
+.layer-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.layer-share:hover {
+  background: var(--hover);
+}
+
+.layer-share[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.layer-folders,
+.layer-rows {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.layer-folder + .layer-folder {
+  border-top: 1px solid var(--border);
+}
+
+.layer-folder-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+}
+
+.layer-folder-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.layer-folder-name::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border-right: 1.5px solid var(--fg2);
+  border-bottom: 1.5px solid var(--fg2);
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+.layer-folder-name[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.layer-folder-path,
+.layer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layer-folder-path {
+  font-weight: 500;
+}
+
+.layer-folder-count {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--fg3);
+}
+
+.layer-stray {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.layer-folder > .layer-rows,
+.layer-folder > .settings-sub {
+  margin: 0 0 8px 23px;
 }
 
 .layer-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 0;
-}
-
-.layer-row + .layer-row {
-  border-top: 1px solid var(--border);
-}
-
-.layer-file {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.layer-name,
-.layer-folder {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-height: 36px;
 }
 
 .layer-name {
+  flex: 1;
   font-size: 13px;
-}
-
-.layer-origin {
-  display: flex;
-  font-size: 11.5px;
-  color: var(--fg3);
 }
 
 .layer-author {
   flex: none;
-  white-space: pre;
+  font-size: 11.5px;
+  color: var(--fg3);
 }
 
 .layer-select {
@@ -742,6 +847,19 @@ body {
 
 .layer-select--unmarked {
   --layer: var(--warn);
+}
+
+/* A file of its folder's layer: nothing to look at until it is pointed at. */
+.layer-select--quiet:not(:hover, :focus) {
+  border-color: transparent;
+  background: none;
+  color: var(--fg3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer-folder-name::before {
+    transition: none;
+  }
 }
 
 /* The settings' «Архив чатов». */
@@ -4243,6 +4361,10 @@ button.tree-open:hover {
 
 .layer-dot--code {
   background: var(--code);
+}
+
+.layer-dot--none {
+  background: var(--fg3);
 }
 
 .files-left {

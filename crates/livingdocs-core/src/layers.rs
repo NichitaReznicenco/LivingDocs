@@ -208,16 +208,19 @@ pub fn add_claude_code(root: &Path, marks: &BTreeMap<String, FileLayer>) -> io::
     })
 }
 
-/// Keeps the person's word on the layer of a file, stronger than Claude Code's and the folder's.
-pub fn set_by_person(root: &Path, path: &str, layer: FileLayer) -> io::Result<()> {
-    if !candidates(root).contains(path) {
+/// Keeps the person's word on the layer of the files, stronger than Claude Code's and the folder's:
+/// of all of them at once, or of none when the project does not offer one.
+pub fn set_by_person(root: &Path, paths: &[impl AsRef<str>], layer: FileLayer) -> io::Result<()> {
+    let candidates = candidates(root);
+    let paths = || paths.iter().map(AsRef::as_ref);
+    if let Some(path) = paths().find(|path| !candidates.contains(*path)) {
         return Err(io::Error::other(format!(
             "«{path}» нет среди файлов, которым можно поставить слой"
         )));
     }
     change_marks(root, |kept| {
         let mut person = kept.person;
-        person.insert(path.to_string(), layer.fitting(path));
+        person.extend(paths().map(|path| (path.to_string(), layer.fitting(path))));
         Ok((PERSON_KEY, person))
     })
 }

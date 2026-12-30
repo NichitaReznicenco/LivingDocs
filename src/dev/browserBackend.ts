@@ -1042,8 +1042,10 @@ export function installBrowserBackend(params: URLSearchParams) {
     },
     knowledge_status: ({ root }) => status(root as string),
     project_layers: () => layerFiles,
-    set_file_layer: ({ path, layer }) => {
-      layerFiles = layerFiles.map((file) => (file.path === path ? { path, layer: layer as FileLayer, by: "person" } : file));
+    set_files_layer: ({ paths, layer }) => {
+      const wanted = new Set(paths as string[]);
+      const fitting = (path: string) => (layer === "code" && path.endsWith(".pdf") ? "docs" : (layer as FileLayer));
+      layerFiles = layerFiles.map((file) => (wanted.has(file.path) ? { path: file.path, layer: fitting(file.path), by: "person" } : file));
       return layerFiles;
     },
     mark_layers_again: () => {

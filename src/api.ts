@@ -556,9 +556,12 @@ export function projectLayers(root: string): Promise<FileMark[]> {
   return invoke<FileMark[]>("project_layers", { root });
 }
 
-/** Keeps the person's word on a file's layer, stronger than Claude Code's, and answers with all the layers anew. */
-export function setFileLayer(root: string, path: string, layer: FileLayer): Promise<FileMark[]> {
-  return invoke<FileMark[]>("set_file_layer", { root, path, layer });
+/**
+ * Keeps the person's word on the layer of these files, all of them or none; it is stronger than Claude Code's. A PDF
+ * never becomes code: the core keeps it as technical documentation. Answers with all the layers anew.
+ */
+export function setFilesLayer(root: string, paths: string[], layer: FileLayer): Promise<FileMark[]> {
+  return invoke<FileMark[]>("set_files_layer", { root, paths, layer });
 }
 
 /** Lets Claude Code try once more what it could not mark. */
