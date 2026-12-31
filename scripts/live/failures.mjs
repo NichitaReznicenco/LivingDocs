@@ -20,7 +20,19 @@ await scenario(async () => {
   /* Another dialog, the one asking to let Claude Code read the project, may be on the screen too. */
   const DOC_WINDOW = `document.querySelector('[role="dialog"][aria-label="Документ из этого чата"]')`;
   const docWindow = () =>
-    app.run(`const w = ${DOC_WINDOW}; return w && { words: w.innerText, file: w.querySelector("input:checked[aria-label$='.md']")?.getAttribute("aria-label") ?? null };`);
+    app.run(`
+      const w = ${DOC_WINDOW};
+      if (!w) return null;
+      const reason = w.querySelector('[role="alert"]');
+      const box = reason?.getBoundingClientRect();
+      const seen = w.querySelector(".doc-window-body")?.getBoundingClientRect();
+      return {
+        file: w.querySelector("input:checked[aria-label$='.md']")?.getAttribute("aria-label") ?? null,
+        reason: reason?.innerText ?? null,
+        box: box && [box.top, box.bottom],
+        seen: seen && [seen.top, seen.bottom],
+        inSight: !!box && !!seen && box.height > 0 && box.top >= seen.top && box.bottom <= Math.min(seen.bottom, innerHeight),
+      };`);
   /* `Page.reload` may answer before the old page is gone, where what is waited for after it may stand already. */
   const reload = async () => {
     await app.run(`window.beforeReload = true;`);
@@ -118,7 +130,8 @@ await scenario(async () => {
     /* The window opens before the list of the files it offers is read. */
     check("открылось окно документа", await app.until(`return ${DOC_WINDOW}?.querySelector("input:checked[aria-label$='.md']") != null;`, 10_000));
     const refused = await docWindow();
-    check("в нём выбранный файл и причина", refused?.file === "docs/architecture.md" && refused.words.includes("Блокнот недоступен"), refused);
+    check("в нём выбранный файл и причина", refused?.file === "docs/architecture.md" && refused.reason?.includes("Блокнот недоступен"), refused);
+    check("причина видна без прокрутки", refused?.inSight, refused);
     await app.shot("document-failed");
 
     await app.run(`${DOC_WINDOW}?.querySelector('[aria-label="Закрыть"]')?.click();`);
@@ -126,6 +139,33 @@ await scenario(async () => {
     check("чат прочитан после перезагрузки", await app.sees("Ответ подставного блокнота", 40_000));
     await wait(2_000);
     check("закрытое окно документа не возвращается", (await docWindow()) === null, await docWindow());
+
+    console.log("— сводка не получилась, пока окно загружалось, а лента свёрнута");
+    const PANE = `document.querySelector('aside[aria-label="Создать"]')`;
+    const folded = () => app.run(`return ${PANE}?.classList.contains("pane--collapsed") ?? null;`);
+    check("лента свёрнута", (await app.click("Свернуть правую панель")) && (await folded()) === true);
+    /* The login is checked for longer than the question takes, so the refusal comes before the window can ask. */
+    standInsTake({ login: 2_500, ask: 1_500, refuse: true });
+    calls.mark();
+    check("«Сводка» нажата", await app.click("Сводка"));
+    check("блокнот делает сводку", await happens(() => calls.since("ask-start").length === 1));
+    calls.mark();
+    await reload();
+    check("окно проверило вход", await happens(() => calls.since("auth-end").length > 0, 20_000));
+    check(
+      "блокнот отказал, пока окно загружалось",
+      calls.since("ask-end")[0]?.at <= calls.since("auth-end")[0]?.at,
+      { отказ: calls.since("ask-end")[0]?.at, вход: calls.since("auth-end")[0]?.at },
+    );
+    check("лента раскрылась", await app.until(`return ${PANE}?.classList.contains("pane--collapsed") === false;`, 20_000), await folded());
+    check("в ней причина", await app.sees("Сводка. Блокнот недоступен", 10_000), await runEnds());
+    await app.shot("summary-failed-while-loading");
+
+    check("лента снова свёрнута", (await app.click("Свернуть правую панель")) && (await folded()) === true);
+    await reload();
+    check("окно узнало о прежней ошибке", await app.until(`return document.querySelector('[aria-label^="Итог запуска"]') !== null;`, 20_000));
+    await wait(1_000);
+    check("прежняя ошибка ленту не раскрывает", (await folded()) === true, await folded());
     check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
   } finally {
     await app.stop();

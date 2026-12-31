@@ -42,6 +42,8 @@ async function notebooklm() {
   if (verb.startsWith("auth check")) {
     const checks = { storage_exists: true, json_valid: true, cookies_present: true, sid_cookie: true };
     const account = { email: "owner@example.com", authuser: 0 };
+    await wait(speed.login);
+    log({ event: "auth-end" });
     say({ status: "ok", account, profile: null, checks: { ...checks, token_fetch: args.includes("--test") ? true : null } });
   } else if (verb.startsWith("auth refresh")) {
     say({ status: "ok", verified: true });
