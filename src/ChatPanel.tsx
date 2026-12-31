@@ -640,8 +640,7 @@ function decisionTurn(id: number, project: string, text: string, decision: Turn[
 }
 
 /** «Док» open at the choice of a document: the path it starts from and why the last try was refused. */
-/** `failedIn`: the chat whose failed draft the window tells of, which the app forgets once the window is closed. */
-type Choosing = { path: string; failure: string | null; failedIn?: string };
+type Choosing = { path: string; failure: string | null };
 
 /** The documents the chat's turns speak of, in the order they come up: quoted, decided on, attached or written. */
 function mentionedIn(turns: Turn[]): string[] {
@@ -974,16 +973,16 @@ export function ChatPanel({
    * Opens «Док» with why the chat's last draft failed, as the panel that waited for it would have. Asked only once no
    * draft runs: kept while it still counted as running, a failure asked for beside that would be missed.
    */
-  function showKeptFailure(folder: string, failedIn: string) {
+  function showKeptFailure(folder: string, kept: string) {
     const startsAtAsk = draftStarts.current;
     creationsRunning(folder)
       .then(async (kinds) => {
         if (kinds.includes("draft")) return;
-        const failed = await draftFailure(folder, failedIn);
+        const failed = await draftFailure(folder, kept);
         if (failed === null || draftStarts.current !== startsAtAsk || choosingNow.current !== null) return;
-        if (shownProject.current !== folder || shownChat.current !== failedIn) return;
+        if (shownProject.current !== folder || shownChat.current !== kept) return;
         nextPath.current = failed.path;
-        setChoosing({ path: failed.path, failure: errorMessage(failed.error), failedIn });
+        setChoosing({ path: failed.path, failure: errorMessage(failed.error) });
         listDraftable();
       })
       .catch(() => {});
@@ -993,10 +992,7 @@ export function ChatPanel({
     if (project !== "") showKeptFailure(project, chat);
   }, [project, chat, provider]);
 
-  /**
-   * Follows the draft picked up, each second: its stage from the discussion's step, and its end, the draft or why there
-   * is none, kept for its chat and asked for the one shown then.
-   */
+  /** Follows the draft picked up, each second: its stage from the discussion's step, and its end: kept for its chat. */
   useEffect(() => {
     if (!followsDraft || project === "") return;
     let stopped = false;
@@ -1007,8 +1003,8 @@ export function ChatPanel({
           if (stopped) return;
           if (!kinds.includes("draft")) {
             setPickedUp(null);
-            showKeptDraft(project, shownChat.current);
-            showKeptFailure(project, shownChat.current);
+            showKeptDraft(project, chat);
+            showKeptFailure(project, chat);
             return;
           }
           setPickedUp((current) => current && { stage: discussionStage(step, current.stage) });
@@ -1271,7 +1267,7 @@ export function ChatPanel({
       setDraftStage((current) => discussionStage(step, current));
     });
     const chooseAgain = (failure: string | null) => {
-      setChoosing({ path, failure, failedIn: chat });
+      setChoosing({ path, failure });
       listDraftable();
     };
     try {
@@ -1296,7 +1292,7 @@ export function ChatPanel({
       draftHiddenNow.current = true;
       setDraftHidden(true);
     } else {
-      if (choosing?.failure && choosing.failedIn !== undefined) void forgetDraft(project, choosing.failedIn).catch(() => {});
+      if (choosing?.failure) void forgetDraft(project, chat).catch(() => {});
       setChoosing(null);
     }
   }

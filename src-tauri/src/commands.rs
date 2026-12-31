@@ -1691,9 +1691,11 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
-        discussion::start_chats_over(root, &discussions)
-            .map(|kept| kept.display().to_string())
-            .map_err(CommandError::from)
+        let kept = discussion::start_chats_over(root, &discussions).map_err(CommandError::from)?;
+        // The new chats are numbered from the start: a failure kept for an old one is not theirs.
+        let failure_key = self.failure_key(core_sync::project_key(root)?);
+        lock(&self.draft_failures).retain(|(of, _), _| *of != failure_key);
+        Ok(kept.display().to_string())
     }
 
     /// No sync lock: the manifest is replaced by an atomic rename, so a read never sees half of it.
@@ -5236,8 +5238,22 @@ mod tests {
             error.message
         );
 
+        let key = core_sync::project_key(&root).unwrap();
+        state.keep_draft_failure(
+            state.failure_key(key),
+            "1",
+            "docs/decision.md",
+            &Cancel::new(),
+            &CommandError::internal("the notebook refused"),
+        );
+
         let kept = state.start_chats_over(&root).unwrap();
 
+        assert_eq!(
+            state.draft_failure(&root, "1"),
+            None,
+            "the new chats are numbered from the start"
+        );
         assert_eq!(fs::read_to_string(&kept).unwrap(), "{ \"remarks\": [");
         assert_eq!(state.chats(&root, "", false).unwrap(), Vec::new());
     }

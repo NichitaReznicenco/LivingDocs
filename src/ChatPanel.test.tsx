@@ -1286,7 +1286,10 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
     expect(calls).toContainEqual({ cmd: "forget_draft", args: { root: PROJECT, chat: "c1" } });
   });
 
-  it("keeps the window for the failed draft's own chat, also when it ends while that chat is opened (С3а)", async () => {
+  /** The window mounts a panel anew for each chat, as its key tells. */
+  const panelOf = (chat: string) => <ChatPanel key={chat} chat={chat} root={PROJECT} provider="fake" />;
+
+  it("keeps the window for the failed draft's own chat, also when it ends after that chat is opened again (С3а)", async () => {
     vi.useFakeTimers();
     let running = ["draft"];
     mockCommands({
@@ -1295,9 +1298,9 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
       creations_running: () => running,
       draft_failure: (args) => (running.length === 0 && (args as { chat: string }).chat === "c1" ? FAILED : null),
     });
-    const { rerender } = render(<ChatPanel chat="c2" root={PROJECT} provider="fake" />);
+    const { rerender } = render(panelOf("c2"));
     await nextPoll();
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    rerender(panelOf("c1"));
     await nextPoll();
     expect(docWindow()).not.toBeInTheDocument();
 
@@ -1313,12 +1316,12 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
       draftable_documents: DOCUMENTS,
       draft_failure: (args) => ((args as { chat: string }).chat === "c1" ? FAILED : null),
     });
-    const { rerender } = render(<ChatPanel chat="c2" root={PROJECT} provider="fake" />);
+    const { rerender } = render(panelOf("c2"));
     await act(async () => {});
     await act(async () => {});
     expect(docWindow()).not.toBeInTheDocument();
 
-    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    rerender(panelOf("c1"));
     await act(async () => {});
     await act(async () => {});
 
