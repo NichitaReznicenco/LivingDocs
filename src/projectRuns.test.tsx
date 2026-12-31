@@ -569,6 +569,33 @@ describe("a run that ended while the window loaded (С1)", () => {
     expect(later.onRunTold, "that run is over and heard of").not.toHaveBeenCalled();
   });
 
+  it("keeps it for the run's own mode: the other one tells nothing of it", async () => {
+    await openFeed({ summarize_project: never });
+    await press("Сводка");
+
+    const { onRunTold } = await reload({ summary_failure: () => UNAVAILABLE }, { provider: "notebooklm" });
+
+    expect(onRunTold).not.toHaveBeenCalled();
+  });
+
+  it("leaves a run still waiting here to tell of its own end, once", async () => {
+    const summary = hanging<ProjectSummary>();
+    let failure: CommandError | null = null;
+    const onRunTold = vi.fn();
+    const { show } = await openFeed({ summarize_project: summary.run, summary_failure: () => failure }, { onRunTold });
+    await press("Сводка");
+    show({ root: OTHER });
+    await settle();
+
+    /* The app keeps the failure before the command answers. */
+    failure = UNAVAILABLE;
+    show({ root: ROOT });
+    await settle();
+    await act(async () => summary.refuse(UNAVAILABLE));
+
+    expect(onRunTold).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps it for the run's own project, told once that one is shown", async () => {
     await openFeed({ summarize_project: never });
     await press("Сводка");

@@ -92,8 +92,8 @@ function failedEnd(failure: unknown): RunEnd {
  * The project's summary or analysis: what runs now, how the last one ended, and how to start and stop it. Each folder
  * under its provider keeps its own, so a run goes on unseen while another project is open. `onMade` hears of one made
  * for the project shown, `onTold` of one that ended with something to tell, a failure or a warning, but not of an old
- * failure found on opening: one that came while the window was being reloaded is not old. `withdrawn`: the notebook's consent is not given, so a run found running that ends now was
- * stopped with it.
+ * failure found on opening: one that came while the window was being reloaded is not old. `withdrawn`: the notebook's
+ * consent is not given, so a run found running that ends now was stopped with it.
  */
 export function useProjectRun(
   kind: RunKind,
