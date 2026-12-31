@@ -72,6 +72,7 @@ export const WINDOW: Handlers = {
   creations_running: () => [],
   finished_draft: () => null,
   draft_failure: () => null,
+  chat_question: () => null,
   summary_failure: () => null,
   forget_draft: () => null,
   media_supported: () => true,

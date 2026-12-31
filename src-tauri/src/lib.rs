@@ -137,6 +137,7 @@ fn run_window(context: tauri::Context<tauri::Wry>, data_dir: DataDir) {
             commands::last_background_sync,
             commands::discussion,
             commands::ask_in_discussion,
+            commands::chat_question,
             commands::keep_decisions,
             commands::chats,
             commands::create_chat,

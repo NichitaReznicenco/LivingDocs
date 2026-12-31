@@ -12,6 +12,8 @@ import {
   askInDiscussion,
   cancelCreation,
   cancelEdits,
+  chatQuestion,
+  ChatQuestion,
   creationsRunning,
   Decided,
   Decision,
@@ -82,6 +84,8 @@ type Turn = {
   summary?: KeptSummary;
   attached?: Attachment[];
   decision?: Decision & { replaced: boolean };
+  /** On a question the app told of and this panel did not ask: the time it was asked at. */
+  pickedUp?: string;
 } & ({ state: "pending" } | Outcome);
 
 const PROVIDER_NAMES: Record<Provider, string> = {
@@ -608,15 +612,33 @@ function isKept(turn: Turn): boolean {
 }
 
 /**
- * A folder's turns with its kept ones replaced by `kept`, which come first; the questions still waiting, left
- * unanswered or answered and not written stay: the discussion holds none of them. A turn read again in its place
- * keeps its id, so what stands open in it stays, and so does the answer selected.
+ * A folder's turns with its kept ones replaced by `kept`, which come first, and the question picked up by `picked`,
+ * which comes last; this panel's own questions still waiting, left unanswered or answered and not written stay: the
+ * discussion holds none of them. A turn read again in its place keeps its id, so what stands open in it stays, and so
+ * does the answer selected.
  */
-function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
+function withKept(turns: Turn[], folder: string, kept: Turn[], picked: Turn[]): Turn[] {
   const before = turns.filter((turn) => turn.project === folder && isKept(turn));
-  const stays = turns.filter((turn) => turn.project !== folder || !isKept(turn));
+  const stays = turns.filter((turn) => turn.project !== folder || (!isKept(turn) && turn.pickedUp === undefined));
   const same = (turn: Turn, index: number) => before[index]?.kind === turn.kind && before[index].question === turn.question;
-  return [...kept.map((turn, index) => (same(turn, index) ? { ...turn, id: before[index].id } : turn)), ...stays];
+  return [...kept.map((turn, index) => (same(turn, index) ? { ...turn, id: before[index].id } : turn)), ...stays, ...picked];
+}
+
+/** What a question the app refused tells in the feed. */
+function failedOutcome(failure: unknown): Outcome {
+  return { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") };
+}
+
+/**
+ * The turn of a question this panel did not ask. None for one refused for the login, which waits in the field, or for
+ * one whose answer the discussion holds already.
+ */
+function pickedTurns(id: number, project: string, asked: ChatQuestion | null, discussion: Discussion, caption: string): Turn[] {
+  if (asked === null || (asked.error !== null && isCommandError(asked.error, "login_required"))) return [];
+  if (discussion.remarks.some((remark) => remark.kind === "question" && remark.at === asked.at)) return [];
+  const { question, attached, at, error } = asked;
+  const turn = { id, kind: "question" as const, project, question, attached, askedOf: caption, pickedUp: at };
+  return [error === null ? { ...turn, state: "pending" } : { ...turn, ...failedOutcome(error) }];
 }
 
 function documentTurn(id: number, project: string, path: string, caption: string): Turn {
@@ -800,6 +822,10 @@ export function ChatPanel({
   shownChat.current = chat;
   /** The folders whose task is on its way to the edit model: a read of their discussion waits for it. */
   const taskRuns = useRef(new Set<string>());
+  /** The folders this panel asked a question in: it hears of that question from its own command, not from the app. */
+  const askedIn = useRef(new Set<string>());
+  /** The question picked up that was last given back to the field, so reading the chat again does not do it twice. */
+  const givenBack = useRef<string | null>(null);
   /** The project and chat whose discussion was last read, so an empty chat is told from one still loading. */
   const [readFor, setReadFor] = useState<string | null>(null);
   const shownTurns = turns.filter((turn) => turn.project === project);
@@ -1038,8 +1064,13 @@ export function ChatPanel({
     let cancelled = false;
     const caption = askedOf(project, provider);
     const answeredBefore = answeredIn.current[project] ?? 0;
-    readDiscussion(project, chat)
-      .then((discussion) => {
+    /* The question first: answered between the two reads, it is in the discussion, never in neither. */
+    const readBoth = async () => {
+      const asked = await chatQuestion(project, chat).catch(() => null);
+      return { asked, discussion: await readDiscussion(project, chat) };
+    };
+    readBoth()
+      .then(({ asked, discussion }) => {
         if (cancelled) return;
         if ((answeredIn.current[project] ?? 0) !== answeredBefore) {
           setRereads((count) => count + 1);
@@ -1047,7 +1078,7 @@ export function ChatPanel({
         }
         const waitsHere =
           taskRuns.current.has(project) ||
-          turnsNow.current.some((turn) => turn.project === project && turn.state === "pending");
+          turnsNow.current.some((turn) => turn.project === project && turn.state === "pending" && turn.pickedUp === undefined);
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
@@ -1072,12 +1103,16 @@ export function ChatPanel({
             answer: remark.answer,
           };
         });
-        setTurns((current) => withKept(current, project, kept));
+        const elsewhere = askedIn.current.has(project) ? null : asked;
+        const before = turnsNow.current.find((turn) => turn.project === project && turn.pickedUp === elsewhere?.at);
+        const picked = pickedTurns(before?.id ?? ++lastId.current, project, elsewhere, discussion, caption);
+        setTurns((current) => withKept(current, project, kept, picked));
+        if (elsewhere !== null) giveBackPickedUp(elsewhere);
         setReadFor(`${project}\n${chat}`);
       })
       .catch((failure) => {
         if (cancelled) return;
-        setTurns((current) => withKept(current, project, []));
+        setTurns((current) => withKept(current, project, [], []));
         setReadFor(`${project}\n${chat}`);
         if (!isCommandError(failure, "root_not_found")) setDiscussionError(errorMessage(failure));
       });
@@ -1098,6 +1133,46 @@ export function ChatPanel({
     if (history && attached.length > 0) history.scrollTop = history.scrollHeight;
   }, [attached.length]);
 
+  /** A question this panel did not ask that was refused for the login or for its length goes back to the field, once. */
+  function giveBackPickedUp({ question: asked, attached: attachedTo, at, error }: ChatQuestion) {
+    if (error === null || givenBack.current === at) return;
+    if (!isCommandError(error, "login_required") && !isCommandError(error, "refused")) return;
+    givenBack.current = at;
+    giveBack(asked, attachedTo);
+  }
+
+  /**
+   * Follows the question picked up, each second, until it stops waiting; the chat is then read again, which brings the
+   * answer or the refusal. A login it was refused for is asked for only here, as it comes: one told at the opening of
+   * the panel may be long made.
+   */
+  const followed = shownTurns.find((turn) => turn.pickedUp !== undefined && turn.state === "pending")?.pickedUp;
+  useEffect(() => {
+    if (followed === undefined) return;
+    let stopped = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function look() {
+      poll = setTimeout(() => {
+        chatQuestion(project, chat)
+          .then((now) => {
+            if (stopped) return;
+            if (now?.at === followed && now?.error === null) return look();
+            if (now === null) onChatChanged?.(chat, alive.current);
+            else if (now.error !== null && isCommandError(now.error, "login_required")) onLoginRequired?.();
+            setRereads((count) => count + 1);
+          })
+          .catch(() => {
+            if (!stopped) look();
+          });
+      }, STEP_POLL_MS);
+    }
+    look();
+    return () => {
+      stopped = true;
+      clearTimeout(poll);
+    };
+  }, [followed, project]);
+
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
@@ -1109,8 +1184,10 @@ export function ChatPanel({
   async function start(shown: string, attached: Attachment[], run: () => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
+    askedIn.current.add(project);
     setTurns((current) => [
-      ...current,
+      /* A refusal picked up is forgotten once the next question starts. */
+      ...current.filter((turn) => turn.project !== project || turn.pickedUp === undefined),
       { id, kind: "question", project, question: shown, attached, askedOf: askedOf(project, provider), state: "pending" },
     ]);
     try {
@@ -1120,7 +1197,7 @@ export function ChatPanel({
         setTurns((current) => current.filter((turn) => turn.id !== id));
         return;
       }
-      settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
+      settle(id, failedOutcome(failure));
     }
   }
 

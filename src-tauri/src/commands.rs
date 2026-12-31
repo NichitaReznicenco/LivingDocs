@@ -197,7 +197,10 @@ pub struct AppState {
     summary_failures: Mutex<HashMap<FailureKey, CommandError>>,
     /// The last failed draft of each project's chats, until the next one of that chat starts or the
     /// person closes the window that told it.
-    draft_failures: Mutex<HashMap<(FailureKey, String), DraftFailure>>,
+    draft_failures: Mutex<HashMap<ChatKey, DraftFailure>>,
+    /// The chats' questions not answered yet, so a window that did not ask them still tells of
+    /// them.
+    questions: Mutex<HashMap<ChatKey, ChatQuestion>>,
     /// `claude` on `PATH`; only tests point it elsewhere.
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
@@ -416,6 +419,9 @@ struct Analyses {
 /// cross providers.
 type FailureKey = (&'static str, PathBuf);
 
+/// A chat of a project at a provider: each provider numbers its chats from the start.
+type ChatKey = (FailureKey, String);
+
 /// The project an analysis runs for and the step it is at.
 struct RunningAnalysis {
     project: PathBuf,
@@ -487,6 +493,40 @@ impl Drop for AskingMark<'_> {
     }
 }
 
+/// Ends the telling of a waiting question, unless another of the chat took its place or the chat
+/// was forgotten meanwhile.
+struct QuestionMark<'a> {
+    questions: &'a Mutex<HashMap<ChatKey, ChatQuestion>>,
+    of: ChatKey,
+    at: String,
+}
+
+impl QuestionMark<'_> {
+    /// Keeps why the question was refused; one stopped is no refusal to tell.
+    fn refuse(&self, error: &CommandError) {
+        if error.kind == ErrorKind::Cancelled {
+            return;
+        }
+        if let Some(question) = lock(self.questions).get_mut(&self.of)
+            && question.at == self.at
+        {
+            question.error = Some(error.clone());
+        }
+    }
+}
+
+impl Drop for QuestionMark<'_> {
+    fn drop(&mut self) {
+        let mut questions = lock(self.questions);
+        if questions
+            .get(&self.of)
+            .is_some_and(|question| question.at == self.at && question.error.is_none())
+        {
+            questions.remove(&self.of);
+        }
+    }
+}
+
 /// Clears the running generation when it ends, however it ends.
 struct GeneratingMark<'a>(&'a Mutex<Option<Generating>>);
 
@@ -542,6 +582,18 @@ pub struct DraftFailure {
     error: CommandError,
 }
 
+/// A question the notebook has not answered: still waiting, or refused. Told until the answer is
+/// in the chat, the next question of the chat starts, or the app closes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChatQuestion {
+    question: String,
+    attached: Vec<Attachment>,
+    /// When it was asked, as its remark in the chat tells it once answered.
+    at: String,
+    /// `None` while it waits.
+    error: Option<CommandError>,
+}
+
 /// What the window shows on opening: the project's latest media, and what is being generated for
 /// it now and at which stage, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
@@ -583,6 +635,7 @@ impl AppState {
             media_failures: Mutex::default(),
             summary_failures: Mutex::default(),
             draft_failures: Mutex::default(),
+            questions: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
             marking: Mutex::new(None),
@@ -737,6 +790,7 @@ impl AppState {
         lock(&self.media_failures).remove(&failure_key);
         lock(&self.summary_failures).remove(&failure_key);
         lock(&self.draft_failures).retain(|(of, _), _| *of != failure_key);
+        lock(&self.questions).retain(|(of, _), _| *of != failure_key);
         Ok(())
     }
 
@@ -1684,7 +1738,10 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
-        discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)
+        discussion::delete_chat(root, &discussions, chat).map_err(CommandError::from)?;
+        let failure_key = self.failure_key(core_sync::project_key(root)?);
+        lock(&self.questions).remove(&(failure_key, chat.to_string()));
+        Ok(())
     }
 
     fn start_chats_over(&self, root: &Path) -> Result<String, CommandError> {
@@ -1692,9 +1749,10 @@ impl AppState {
         self.require_folder_of_mode(root)?;
         let discussions = self.discussions_for(self.settings().provider());
         let kept = discussion::start_chats_over(root, &discussions).map_err(CommandError::from)?;
-        // The new chats are numbered from the start: a failure kept for an old one is not theirs.
+        // The new chats are numbered from the start: what is kept for an old one is not theirs.
         let failure_key = self.failure_key(core_sync::project_key(root)?);
         lock(&self.draft_failures).retain(|(of, _), _| *of != failure_key);
+        lock(&self.questions).retain(|(of, _), _| *of != failure_key);
         Ok(kept.display().to_string())
     }
 
@@ -1713,19 +1771,45 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let _asking = self.mark_asking();
+        let asked = asked.into();
+        let at = chrono::Local::now().fixed_offset();
+        // Told until this returns: by then the answer is in the chat or the refusal is kept.
+        let told = core_sync::project_key(root).ok().map(|key| {
+            let question = ChatQuestion {
+                question: asked.question.to_string(),
+                attached: asked.attached.clone(),
+                at: at.to_rfc3339(),
+                error: None,
+            };
+            self.mark_question((self.failure_key(key), chat.to_string()), question)
+        });
+        self.answer_in_discussion(root, chat, asked, at)
+            .inspect_err(|error| {
+                if let Some(told) = &told {
+                    told.refuse(error);
+                }
+            })
+    }
+
+    fn answer_in_discussion(
+        &self,
+        root: &Path,
+        chat: &str,
+        asked: Asked<'_>,
+        at: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Result<AskedAnswer, CommandError> {
         if lock(&self.analyses).running.is_none() {
             drop(self.lock_sync(LockWait::Wait)?);
         }
         let knowledge_may_be_stale = self
             .latest_knowledge(root)
             .is_some_and(|latest| latest.error.is_some());
-        let at = chrono::Local::now().fixed_offset();
         let answer = self
             .with_provider(Recovery::Repair, |provider, manifests, choice| {
                 let discussions = self.discussions_for(choice);
                 discussion::ask_in_discussion(
                     root,
-                    asked,
+                    asked.clone(),
                     provider,
                     manifests,
                     &discussions.chat(chat),
@@ -1737,6 +1821,26 @@ impl AppState {
             answer,
             knowledge_may_be_stale,
         })
+    }
+
+    /// The chat's question at the current provider that is waiting or was refused; `None` once it is
+    /// answered, so whoever sees it gone finds the answer in the chat.
+    fn chat_question(&self, root: &Path, chat: &str) -> Option<ChatQuestion> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.questions)
+            .get(&(self.failure_key(key), chat.to_string()))
+            .cloned()
+    }
+
+    /// Tells the question as waiting until the mark ends, in place of the chat's last one.
+    fn mark_question(&self, of: ChatKey, question: ChatQuestion) -> QuestionMark<'_> {
+        let at = question.at.clone();
+        lock(&self.questions).insert(of.clone(), question);
+        QuestionMark {
+            questions: &self.questions,
+            of,
+            at,
+        }
     }
 
     /// Writes the chat only and sends nothing, so it needs no consent.
@@ -3048,6 +3152,19 @@ pub async fn ask_in_discussion(
     })
     .await
     .map_err(CommandError::internal)?
+}
+
+/// The chat's question still waiting or refused, so a window that did not ask it tells of it.
+#[tauri::command]
+pub async fn chat_question(
+    root: String,
+    chat: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<ChatQuestion>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.chat_question(Path::new(&root), &chat))
+        .await
+        .map_err(CommandError::internal)
 }
 
 /// The step of this project's summary or draft running now, `null` while none runs; the window
@@ -5579,6 +5696,166 @@ mod tests {
         state.forget_project(ProviderChoice::Fake, &key).unwrap();
         assert_eq!(state.summary_failure(&root), None, "data reset");
         assert_eq!(state.draft_failure(&root, &chat), None, "data reset");
+    }
+
+    /// Looks until the question of the chat is told as waiting.
+    fn told_waiting(state: &AppState, root: &Path, chat: &str) -> ChatQuestion {
+        for _ in 0..500 {
+            if let Some(question) = state.chat_question(root, chat) {
+                return question;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the question was never told");
+    }
+
+    #[test]
+    fn a_question_is_told_as_waiting_until_its_answer_is_in_the_chat() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let attached = vec![Attachment::Step {
+            title: None,
+            text: "Проверить оплату".into(),
+        }];
+        let held = state.lock_sync(LockWait::Wait).unwrap();
+
+        thread::scope(|scope| {
+            let asking = scope.spawn(|| {
+                let asked = Asked {
+                    question: "Что такое пакет?",
+                    attached: attached.clone(),
+                };
+                state.ask_in_discussion(&root, &chat, asked)
+            });
+            let told = told_waiting(&state, &root, &chat);
+            let elsewhere = state.chat_question(&root, "another-chat");
+            drop(held);
+            asking.join().unwrap().unwrap();
+
+            assert_eq!(told.question, "Что такое пакет?");
+            assert_eq!(told.attached, attached);
+            assert_eq!(told.error, None);
+            assert_eq!(elsewhere, None);
+            let kept = state.discussion(&root, &chat).unwrap();
+            assert_eq!(
+                kept.remarks[0].at, told.at,
+                "the remark tells the same time"
+            );
+        });
+
+        assert_eq!(state.chat_question(&root, &chat), None, "answered");
+    }
+
+    #[test]
+    fn a_refused_question_is_told_with_why_until_the_next_one_of_its_chat() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let long = "а".repeat(100_000);
+
+        let error = state
+            .ask_in_discussion(&root, &chat, long.as_str())
+            .unwrap_err();
+
+        let told = serde_json::to_value(state.chat_question(&root, &chat)).unwrap();
+        assert_eq!(told["question"], json!(long));
+        assert_eq!(told["error"], serde_json::to_value(&error).unwrap());
+
+        let other = state.create_chat(&root).unwrap().id;
+        state
+            .ask_in_discussion(&root, &other, "Что такое меню?")
+            .unwrap();
+        assert!(
+            state.chat_question(&root, &chat).is_some(),
+            "another chat's"
+        );
+
+        state
+            .ask_in_discussion(&root, &chat, "Что такое пакет?")
+            .unwrap();
+        assert_eq!(
+            state.chat_question(&root, &chat),
+            None,
+            "after the next one"
+        );
+    }
+
+    #[test]
+    fn a_refused_question_belongs_to_its_provider_and_goes_with_its_chat_and_data() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let long = "а".repeat(100_000);
+        let refused_in = |chat: &str| {
+            state
+                .ask_in_discussion(&root, chat, long.as_str())
+                .unwrap_err();
+            assert!(state.chat_question(&root, chat).is_some(), "told");
+        };
+        let fake = state.settings().clone();
+
+        let chat = first_chat(&state, &root);
+        refused_in(&chat);
+        state.set_settings(real_provider_without_cli()).unwrap();
+        assert_eq!(state.chat_question(&root, &chat), None, "another provider");
+        state.set_settings(fake).unwrap();
+        state.delete_chat(&root, &chat).unwrap();
+        assert_eq!(state.chat_question(&root, &chat), None, "deleted chat");
+
+        let chat = state.create_chat(&root).unwrap().id;
+        refused_in(&chat);
+        let key = core_sync::project_key(&root).unwrap();
+        state.forget_project(ProviderChoice::Fake, &key).unwrap();
+        assert_eq!(state.chat_question(&root, &chat), None, "data reset");
+
+        let chat = state.create_chat(&root).unwrap().id;
+        refused_in(&chat);
+        damage_chats(data.path());
+        state.start_chats_over(&root).unwrap();
+        assert_eq!(
+            state.chat_question(&root, &chat),
+            None,
+            "chats started over"
+        );
+    }
+
+    #[test]
+    fn a_question_of_a_chat_deleted_while_it_waits_leaves_nothing_to_tell() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        let held = state.lock_sync(LockWait::Wait).unwrap();
+
+        thread::scope(|scope| {
+            let asking = scope.spawn(|| state.ask_in_discussion(&root, &chat, "Что такое пакет?"));
+            told_waiting(&state, &root, &chat);
+            state.delete_chat(&root, &chat).unwrap();
+            drop(held);
+            asking.join().unwrap().unwrap_err();
+        });
+
+        assert_eq!(state.chat_question(&root, &chat), None);
+    }
+
+    /// Spoils the record of the fake notebook's chats, as `start_chats_over` requires.
+    fn damage_chats(data: &Path) {
+        let files: Vec<PathBuf> = fs::read_dir(data.join(DISCUSSION_DIR).join("fake"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .collect();
+        fs::write(&files[0], "{ \"remarks\": [").unwrap();
     }
 
     #[test]
