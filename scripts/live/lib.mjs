@@ -77,10 +77,11 @@ export function ownProject(name) {
 
 /**
  * How long in ms the stand-ins take over a source (`add`), a question (`ask`), media (`media`) and the check of the
- * login (`login`), which holds a window that loads; `refuse` has the notebook refuse the question once its time is over.
+ * login (`login`), which holds a window that loads; `refuse` has the notebook refuse the question once its time is over,
+ * `expired` turns the login away, read as each answer is given, until `login` is run.
  */
-export function standInsTake({ add = 0, ask = 0, media = 0, login = 0, refuse = false }) {
-  writeFileSync(join(state, "speed.json"), JSON.stringify({ add, ask, media, login, refuse }));
+export function standInsTake({ add = 0, ask = 0, media = 0, login = 0, refuse = false, expired = false }) {
+  writeFileSync(join(state, "speed.json"), JSON.stringify({ add, ask, media, login, refuse, expired }));
 }
 
 /** What the stand-ins were asked, from the first call or from the last `mark` on. */

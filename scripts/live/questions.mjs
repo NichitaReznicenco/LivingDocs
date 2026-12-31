@@ -140,6 +140,36 @@ await scenario(async () => {
     await shownAs("вопрос и причина видны", question, refused, 20_000);
     check("второй раз блокнот не спрошен", asks() === 0, { вопросов: asks() });
 
+    /* The login runs out only once the question waits in the reloaded window, or the window would ask for it first. */
+    const loginRunsOutAfterReload = async (question, typed) => {
+      standInsTake({ ask: 9_000 });
+      await ask(question);
+      await wait(400);
+      await reload();
+      await openChat();
+      await shownAs("после F5 вопрос ждёт", question, waits);
+      if (typed !== "") await app.fill('[placeholder="Вопрос о проекте"]', typed, 15_000);
+      standInsTake({ expired: true });
+      check("окно говорит, что вход истёк", await app.until(`return document.querySelector(".startup-title")?.innerText.includes("истёк") ?? false;`, 20_000));
+      check("вход выполнен", (await app.click("Войти в браузере")) && (await app.until(`return document.querySelector(".startup-overlay") === null;`, 30_000)));
+      await wait(3_000);
+      check("после входа вопрос сам не ушёл", asks() === 1, { вопросов: asks() });
+    };
+    const field = () => app.run(`return [...document.querySelectorAll("#chat-question")].find((e) => e.offsetParent)?.value ?? null;`);
+
+    console.log("— вход истёк после F5, поле пустое");
+    question = "Есть ли завтраки?";
+    await loginRunsOutAfterReload(question, "");
+    check("вопрос вернулся в поле", (await field()) === question, await field());
+    check("строки в чате нет", (await turns(question)).length === 0, await turns(question));
+
+    console.log("— вход истёк после F5, в поле набран следующий вопрос");
+    question = "Где взять меню?";
+    await loginRunsOutAfterReload(question, "Что в меню?");
+    check("набранное на месте", (await field()) === "Что в меню?", await field());
+    await shownAs("вопрос и причина видны в чате", question, (turn) => turn.question && turn.reasonInSight && turn.reason.includes("истёк"));
+    await app.shot("login-expired-field-taken");
+
     console.log("— «Стоп» у сводки и сразу F5");
     standInsTake({ ask: 9_000 });
     calls.mark();
