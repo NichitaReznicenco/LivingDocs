@@ -1,6 +1,6 @@
 # Причина отказа не теряется при перезагрузке окна: сводка и документ
 
-**Дата:** 2026-12-31 · **Проект:** LivingDocs · fix/failures-after-reload · PR #177 — ждёт слияния · Бриф failures-after-reload — принят
+**Дата:** 2026-12-31 · **Проект:** LivingDocs · fix/failures-after-reload · PR #177 — слит в develop · Бриф failures-after-reload — принят
 
 - **Коммиты:** 10 (с 3e713f8)
 - **Файлы:** 21
