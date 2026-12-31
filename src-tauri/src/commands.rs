@@ -216,7 +216,7 @@ pub struct AppState {
     creations: Mutex<Creations>,
     /// The draft the notebook finished for each project and chat, kept until written or
     /// forgotten: the window that asked may have moved to another chat or been reloaded since.
-    finished_drafts: Mutex<HashMap<(PathBuf, String), DocumentDraft>>,
+    finished_drafts: Mutex<HashMap<ChatKey, DocumentDraft>>,
     /// The notebook login as this app keeps it: live, or awaiting a person after a failed repair.
     login: LoginGate,
     /// When the keepalive last refreshed the login, on the wall clock.
@@ -791,6 +791,7 @@ impl AppState {
         lock(&self.summary_failures).remove(&failure_key);
         lock(&self.draft_failures).retain(|(of, _), _| *of != failure_key);
         lock(&self.questions).retain(|(of, _), _| *of != failure_key);
+        lock(&self.finished_drafts).retain(|(of, _), _| *of != failure_key);
         Ok(())
     }
 
@@ -1753,6 +1754,7 @@ impl AppState {
         let failure_key = self.failure_key(core_sync::project_key(root)?);
         lock(&self.draft_failures).retain(|(of, _), _| *of != failure_key);
         lock(&self.questions).retain(|(of, _), _| *of != failure_key);
+        lock(&self.finished_drafts).retain(|(of, _), _| *of != failure_key);
         Ok(kept.display().to_string())
     }
 
@@ -1911,9 +1913,10 @@ impl AppState {
                 },
             )
             .inspect_err(|error| {
-                self.keep_draft_failure(failure_key, chat, path, &creation.cancel, error);
+                let of = failure_key.clone();
+                self.keep_draft_failure(of, chat, path, &creation.cancel, error);
             })?;
-        lock(&self.finished_drafts).insert((key, chat.to_string()), draft.clone());
+        lock(&self.finished_drafts).insert((failure_key, chat.to_string()), draft.clone());
         Ok(draft)
     }
 
@@ -2096,7 +2099,7 @@ impl AppState {
     fn finished_draft(&self, root: &Path, chat: &str) -> Option<DocumentDraft> {
         let key = core_sync::project_key(root).ok()?;
         lock(&self.finished_drafts)
-            .get(&(key, chat.to_string()))
+            .get(&(self.failure_key(key), chat.to_string()))
             .cloned()
     }
 
@@ -2104,8 +2107,9 @@ impl AppState {
     /// none.
     fn forget_draft(&self, root: &Path, chat: &str) {
         if let Ok(key) = core_sync::project_key(root) {
-            lock(&self.draft_failures).remove(&(self.failure_key(key.clone()), chat.to_string()));
-            lock(&self.finished_drafts).remove(&(key, chat.to_string()));
+            let of = (self.failure_key(key), chat.to_string());
+            lock(&self.draft_failures).remove(&of);
+            lock(&self.finished_drafts).remove(&of);
         }
     }
 
@@ -5856,6 +5860,64 @@ mod tests {
             })
             .collect();
         fs::write(&files[0], "{ \"remarks\": [").unwrap();
+    }
+
+    #[test]
+    fn a_finished_draft_goes_with_the_chats_started_over_and_the_projects_data() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let drafted = || {
+            let chat = first_chat(&state, &root);
+            state
+                .ask_in_discussion(&root, &chat, "Что такое пакет?")
+                .unwrap();
+            state
+                .draft_document(&root, &chat, "docs/decision.md")
+                .unwrap();
+            assert!(state.finished_draft(&root, &chat).is_some(), "kept");
+            chat
+        };
+
+        let chat = drafted();
+        damage_chats(data.path());
+        state.start_chats_over(&root).unwrap();
+        assert_eq!(
+            state.finished_draft(&root, &chat),
+            None,
+            "chats started over"
+        );
+
+        let chat = drafted();
+        let key = core_sync::project_key(&root).unwrap();
+        state.forget_project(ProviderChoice::Fake, &key).unwrap();
+        assert_eq!(state.finished_draft(&root, &chat), None, "data reset");
+    }
+
+    #[test]
+    fn a_finished_draft_belongs_to_its_provider() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        state
+            .ask_in_discussion(&root, &chat, "Что такое пакет?")
+            .unwrap();
+        state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap();
+        let fake = state.settings().clone();
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+        assert_eq!(state.finished_draft(&root, &chat), None, "another provider");
+
+        state.set_settings(fake).unwrap();
+        assert!(
+            state.finished_draft(&root, &chat).is_some(),
+            "back at its own"
+        );
     }
 
     #[test]
