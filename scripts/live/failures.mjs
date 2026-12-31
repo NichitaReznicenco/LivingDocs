@@ -5,7 +5,10 @@ import { calls, check, data, happens, ownProject, prepare, scenario, standInsTak
 const COST = "Расходует дневной лимит Gemini Notebook";
 const MEDIA = ["Инфографика", "Подкаст", "Видео"];
 
-/** What the notebook answered or refused is not lost: a chat that cannot be written, a window reloaded under media. */
+/**
+ * What the notebook answered or refused is not lost: a chat that cannot be written, a window reloaded under media, a
+ * summary or a document.
+ */
 await scenario(async () => {
   prepare({ mode: "normal" });
   const project = ownProject("zerno");
@@ -13,6 +16,11 @@ await scenario(async () => {
   const titles = () =>
     app.run(`return ${JSON.stringify(MEDIA)}.map((name) => [...document.querySelectorAll("button")].find((e) => e.offsetParent && e.getAttribute("aria-label") === name)?.title ?? null);`);
   const alerts = () => app.run(`return [...document.querySelectorAll('[role="alert"]')].map((e) => e.innerText);`);
+  const runEnds = () => app.run(`return [...document.querySelectorAll('[aria-label^="Итог запуска"]')].map((e) => e.innerText);`);
+  /* Another dialog, the one asking to let Claude Code read the project, may be on the screen too. */
+  const DOC_WINDOW = `document.querySelector('[role="dialog"][aria-label="Документ из этого чата"]')`;
+  const docWindow = () =>
+    app.run(`const w = ${DOC_WINDOW}; return w && { words: w.innerText, file: w.querySelector("input:checked[aria-label$='.md']")?.getAttribute("aria-label") ?? null };`);
   try {
     check("разрешён Gemini Notebook", await app.click("Разрешить", { ms: 40_000 }));
     check("знания актуальны", await app.sees("Знания актуальны", 40_000));
@@ -61,6 +69,56 @@ await scenario(async () => {
     await happens(() => calls.since("media-start").length === 1);
     await wait(300);
     check("новая генерация её убирает", !(await alerts()).some((words) => words.includes("подкаст не сгенерирован")), await alerts());
+
+    console.log("— сводка не получилась, пока окно перезагружали");
+    standInsTake({});
+    calls.mark();
+    await app.fill('[placeholder="Вопрос о проекте"]', "Какая скидка у гостя?");
+    check("в чате есть о чём писать документ", (await app.click("Спросить")) && (await happens(() => calls.since("ask-end").length === 1)));
+
+    standInsTake({ ask: 9_000, refuse: true });
+    calls.mark();
+    check("«Сводка» нажата", await app.click("Сводка"));
+    check("блокнот делает сводку", await happens(() => calls.since("ask-start").length === 1));
+    await app.send("Page.reload");
+    check("окно подхватило идущую сводку", await app.sees("Остановить создание: Сводка", 20_000));
+    check("блокнот отказал в сводке", await happens(() => calls.since("ask-end").length === 1, 20_000));
+    check("окно говорит, что сводка не получилась и почему", await app.sees("Сводка. Блокнот недоступен", 10_000), await runEnds());
+    await app.shot("summary-failed");
+
+    await app.send("Page.reload");
+    check("после новой перезагрузки причина у сводки на месте", await app.sees("Сводка. Блокнот недоступен", 20_000), await runEnds());
+    standInsTake({ ask: 4_000 });
+    calls.mark();
+    await app.click("Сводка");
+    await happens(() => calls.since("ask-start").length === 1);
+    await wait(300);
+    check("новая сводка её убирает", !(await runEnds()).some((words) => words.includes("Блокнот недоступен")), await runEnds());
+    check("новая сводка готова", await happens(() => calls.since("ask-end").length === 1, 20_000));
+
+    console.log("— документ не получился, пока окно перезагружали");
+    standInsTake({ ask: 9_000, refuse: true });
+    calls.mark();
+    check("«Документ» нажат", await app.click("Документ", { ms: 30_000 }));
+    check(
+      "выбран файл",
+      await app.until(`const e = ${DOC_WINDOW}?.querySelector('input[aria-label="docs/architecture.md"]'); e?.click(); return e != null;`, 8_000),
+    );
+    await app.run(`${DOC_WINDOW}?.querySelector('button[type="submit"]')?.click();`);
+    check("блокнот пишет документ", await happens(() => calls.since("ask-start").length === 1));
+    await app.send("Page.reload");
+    check("окно подхватило идущий документ", await app.sees("Остановить создание: Документ", 20_000));
+    check("блокнот отказал в документе", await happens(() => calls.since("ask-end").length === 1, 20_000));
+    check("открылось окно документа", await app.until(`return ${DOC_WINDOW} !== null;`, 10_000));
+    const refused = await docWindow();
+    check("в нём выбранный файл и причина", refused?.file === "docs/architecture.md" && refused.words.includes("Блокнот недоступен"), refused);
+    await app.shot("document-failed");
+
+    await app.run(`${DOC_WINDOW}?.querySelector('[aria-label="Закрыть"]')?.click();`);
+    await app.send("Page.reload");
+    check("знания актуальны после перезагрузки", await app.sees("Знания актуальны", 40_000));
+    await wait(2_000);
+    check("закрытое окно документа не возвращается", (await docWindow()) === null, await docWindow());
     check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
   } finally {
     await app.stop();
