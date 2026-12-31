@@ -45,7 +45,14 @@ await scenario(async () => {
   const waits = (turn) => turn.question && turn.waits;
   const answered = (turn) => turn.answer === ANSWER;
   const refused = (turn) => turn.question && turn.reasonInSight && turn.reason.includes("Блокнот недоступен");
-  const askingHeld = () => app.run(`return [...document.querySelectorAll("button")].find((e) => e.offsetParent && e.innerText.trim() === "Спросить")?.disabled ?? null;`);
+  /* With the field empty «Спросить» is off anyway, so something is typed first. */
+  const askingHeld = async () => {
+    await app.fill('[placeholder="Вопрос о проекте"]', "Ещё вопрос", 15_000);
+    await wait(100);
+    return app.run(`return [...document.querySelectorAll("button")].find((e) => e.offsetParent && e.innerText.trim() === "Спросить")?.disabled ?? null;`);
+  };
+  /* The label of the button ends with the time the creation runs. */
+  const STOP_SUMMARY = `[aria-label^="Остановить создание: Сводка"]`;
   const ask = async (question) => {
     calls.mark();
     await app.fill('[placeholder="Вопрос о проекте"]', question, 15_000);
@@ -138,12 +145,12 @@ await scenario(async () => {
     calls.mark();
     check("«Сводка» нажата", await app.click("Сводка"));
     check("блокнот делает сводку", await happens(() => asks() === 1, 15_000));
-    check("«Стоп» нажат", await app.click("Остановить создание: Сводка"));
+    check("«Стоп» нажат", await app.until(`const e = document.querySelector('${STOP_SUMMARY}'); e?.click(); return e !== null;`));
     await reload();
     await openChat();
     await wait(4_000);
     check("сводка не началась заново", asks() === 1, { вопросов: asks() });
-    check("и не идёт", await app.run(`return document.querySelector('[aria-label="Остановить создание: Сводка"]') === null;`));
+    check("и не идёт", await app.run(`return document.querySelector('${STOP_SUMMARY}') === null;`));
     check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
   } finally {
     await app.stop();

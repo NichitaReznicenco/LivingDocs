@@ -3060,6 +3060,16 @@ describe("ChatPanel question it did not ask", () => {
     expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
   });
 
+  it("shows a question waiting though the same words were asked and answered before", async () => {
+    mockCommands({ chat_question: () => ({ ...waitingFor(), at: "2026-12-31T11:00:00+02:00" }), discussion: () => WITH_ANSWER });
+    renderPanel();
+
+    await screen.findByText("В таблице заказов.");
+
+    expect(turnsOf(ASKED)).toHaveLength(2);
+    expect(screen.getByText("Блокнот думает…")).toBeInTheDocument();
+  });
+
   it("does not show again its own refused question when the chat is read again", async () => {
     let asked = false;
     mockCommands({
