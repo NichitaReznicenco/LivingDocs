@@ -207,6 +207,13 @@ export async function start({ cwd = out } = {}) {
        return true;`,
       ms,
     );
+  /** Loads the page anew, as F5 does, and tells whether it came. */
+  self.reload = async () => {
+    /* `Page.reload` may answer before the old page is gone, where what is waited for after it may stand already. */
+    await self.run(`window.beforeReload = true;`);
+    await self.send("Page.reload");
+    return self.until(`return window.beforeReload === undefined;`, 20_000);
+  };
   self.shot = async (name) => {
     const { result } = await self.send("Page.captureScreenshot", { format: "png" });
     if (result) writeFileSync(join(out, `${name}.png`), Buffer.from(result.data, "base64"));

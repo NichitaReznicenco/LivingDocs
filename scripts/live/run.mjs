@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SCENARIOS = ["consent", "files", "versions", "settings", "reset", "failures"];
+const SCENARIOS = ["consent", "files", "versions", "settings", "reset", "failures", "questions"];
 const FIRST_PORT = 9341;
 
 const here = dirname(fileURLToPath(import.meta.url));

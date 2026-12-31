@@ -1,0 +1,151 @@
+import { calls, check, happens, ownProject, prepare, scenario, standInsTake, start, wait } from "./lib.mjs";
+
+/** The chat the questions are asked in is named by the first of them. */
+const CHAT = "Какая скидка у гостя?";
+const ANSWER = "Ответ подставного блокнота.";
+
+/**
+ * A question the notebook has not answered yet, or refused, is asked once and stays in its chat: through a reload and
+ * through another chat. A summary stopped right before a reload does not start again.
+ */
+await scenario(async () => {
+  prepare({ mode: "normal" });
+  const project = ownProject("zerno");
+  const app = await start({ cwd: project });
+  const asks = () => calls.since("ask-start").length;
+  /* By where it stands, not by `innerText`, which holds what is scrolled out of sight too. */
+  const turns = (question) =>
+    app.run(`
+      const pane = [...document.querySelectorAll(".chat-scroll")].find((e) => e.offsetParent);
+      if (!pane) return [];
+      const view = pane.getBoundingClientRect();
+      const inSight = (e) => {
+        const box = e?.getBoundingClientRect();
+        return !!box && box.height > 0 && box.top >= view.top - 1 && box.bottom <= Math.min(view.bottom, innerHeight) + 1;
+      };
+      return [...pane.querySelectorAll(".chat-turn")]
+        .filter((turn) => turn.querySelector(".chat-question")?.innerText === ${JSON.stringify(question)})
+        .map((turn) => ({
+          question: inSight(turn.querySelector(".chat-question")),
+          waits: inSight(turn.querySelector(".chat-wait")),
+          answer: turn.querySelector(".chat-answer-text")?.innerText ?? null,
+          reason: turn.querySelector('[role="alert"]')?.innerText ?? null,
+          reasonInSight: inSight(turn.querySelector('[role="alert"]')),
+        }));`);
+  const shownAs = async (name, question, fits, ms = 10_000) => {
+    const end = Date.now() + ms;
+    let seen;
+    do {
+      seen = await turns(question);
+      if (seen.length === 1 && fits(seen[0])) break;
+      await wait(60);
+    } while (Date.now() < end);
+    check(name, seen.length === 1 && fits(seen[0]), seen);
+  };
+  const waits = (turn) => turn.question && turn.waits;
+  const answered = (turn) => turn.answer === ANSWER;
+  const refused = (turn) => turn.question && turn.reasonInSight && turn.reason.includes("Блокнот недоступен");
+  const askingHeld = () => app.run(`return [...document.querySelectorAll("button")].find((e) => e.offsetParent && e.innerText.trim() === "Спросить")?.disabled ?? null;`);
+  const ask = async (question) => {
+    calls.mark();
+    await app.fill('[placeholder="Вопрос о проекте"]', question, 15_000);
+    check(`«${question}» отправлен`, (await app.click("Спросить")) && (await happens(() => asks() === 1, 15_000)));
+  };
+  const reload = async () => check("окно перезагрузилось", await app.reload());
+  /* After a reload the newest chat opens, which may be the empty one. */
+  const openChat = () => app.click(CHAT, { ms: 20_000 });
+  const leaveChat = async (question) => {
+    check("открыт другой чат", await app.click("Новый чат"));
+    await wait(500);
+    check("чужой вопрос в нём не виден", (await turns(question)).length === 0, await turns(question));
+  };
+  try {
+    check("разрешён Gemini Notebook", await app.click("Разрешить", { ms: 40_000 }));
+    await app.click("Не сейчас", { ms: 6_000 });
+    check("знания актуальны", await app.sees("Знания актуальны", 40_000));
+    await ask(CHAT);
+    check("первый ответ получен", await app.sees(ANSWER, 15_000));
+
+    console.log("— F5, пока блокнот отвечает");
+    let question = "Где хранится заказ?";
+    standInsTake({ ask: 9_000 });
+    await ask(question);
+    await wait(400);
+    await reload();
+    await openChat();
+    await shownAs("после F5 вопрос виден и ждёт", question, waits);
+    check("«Спросить» недоступна", (await askingHeld()) === true);
+    await wait(4_000);
+    check("блокнот спрошен один раз", asks() === 1, { вопросов: asks() });
+    await app.shot("waiting-after-reload");
+    await shownAs("ответ пришёл сам и стоит один раз", question, answered, 20_000);
+
+    console.log("— другой чат и обратно");
+    question = "Кто готовит заказ?";
+    standInsTake({ ask: 8_000 });
+    await ask(question);
+    await leaveChat(question);
+    await openChat();
+    await shownAs("по возвращении вопрос виден и ждёт", question, waits);
+    check("«Спросить» недоступна", (await askingHeld()) === true);
+    await shownAs("ответ пришёл сам и стоит один раз", question, answered, 20_000);
+    await wait(1_500);
+    check("второй такой же строки нет", (await turns(question)).length === 1, await turns(question));
+
+    console.log("— отказ после F5");
+    question = "Когда закрывается кофейня?";
+    standInsTake({ ask: 7_000, refuse: true });
+    await ask(question);
+    await wait(400);
+    await reload();
+    await openChat();
+    await shownAs("после F5 вопрос ждёт", question, waits);
+    await shownAs("отказ: вопрос и причина видны", question, refused, 20_000);
+    check("блокнот спрошен один раз", asks() === 1, { вопросов: asks() });
+    await app.shot("refused-after-reload");
+    await reload();
+    await openChat();
+    await shownAs("после новой перезагрузки они на месте", question, refused, 20_000);
+
+    console.log("— отказ, пока открыт другой чат");
+    question = "Есть ли доставка?";
+    standInsTake({ ask: 5_000, refuse: true });
+    await ask(question);
+    await leaveChat(question);
+    check("блокнот отказал", await happens(() => calls.since("ask-end").length === 1, 15_000));
+    await openChat();
+    await shownAs("по возвращении вопрос и причина видны", question, refused);
+
+    console.log("— отказ, пока окно загружалось");
+    question = "Можно ли оплатить картой?";
+    /* The login is checked for longer than the question takes, so the refusal comes before the window can ask. */
+    standInsTake({ login: 2_500, ask: 1_500, refuse: true });
+    await ask(question);
+    calls.mark();
+    await reload();
+    check("окно проверило вход", await happens(() => calls.since("auth-end").length > 0, 20_000));
+    check(
+      "блокнот отказал, пока окно загружалось",
+      calls.since("ask-end")[0]?.at <= calls.since("auth-end")[0]?.at,
+      { отказ: calls.since("ask-end")[0]?.at, вход: calls.since("auth-end")[0]?.at },
+    );
+    await openChat();
+    await shownAs("вопрос и причина видны", question, refused, 20_000);
+    check("второй раз блокнот не спрошен", asks() === 0, { вопросов: asks() });
+
+    console.log("— «Стоп» у сводки и сразу F5");
+    standInsTake({ ask: 9_000 });
+    calls.mark();
+    check("«Сводка» нажата", await app.click("Сводка"));
+    check("блокнот делает сводку", await happens(() => asks() === 1, 15_000));
+    check("«Стоп» нажат", await app.click("Остановить создание: Сводка"));
+    await reload();
+    await openChat();
+    await wait(4_000);
+    check("сводка не началась заново", asks() === 1, { вопросов: asks() });
+    check("и не идёт", await app.run(`return document.querySelector('[aria-label="Остановить создание: Сводка"]') === null;`));
+    check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
+  } finally {
+    await app.stop();
+  }
+});
