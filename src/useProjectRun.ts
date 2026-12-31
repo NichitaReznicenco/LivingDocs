@@ -10,6 +10,7 @@ import {
   errorMessage,
   isCommandError,
   summarizeProject,
+  summaryFailure,
 } from "./api";
 import type { Provider } from "./api";
 import { CANCELLED_TEXT, NOTICE_MS, discussionStage } from "./feedActions";
@@ -48,9 +49,10 @@ const MAKE: Record<RunKind, (root: string) => Promise<string[]>> = {
 const LOOK: Record<RunKind, (root: string, stage: CreationStage) => Promise<Found>> = {
   summary: async (root, stage) => {
     const [kinds, step] = await Promise.all([creationsRunning(root), discussionStep(root)]);
-    return kinds.includes("summary")
-      ? { state: "running", stage: discussionStage(step, stage) }
-      : { state: "over", end: null };
+    if (kinds.includes("summary")) return { state: "running", stage: discussionStage(step, stage) };
+    // Asked only now: kept while the summary still counted as running, a failure asked for beside that would be missed.
+    const failure = await summaryFailure(root);
+    return { state: "over", end: failure === null ? null : failedEnd(failure) };
   },
   analysis: async (root) => {
     const found = await analysisState(root);

@@ -169,6 +169,8 @@ fn run_window(context: tauri::Context<tauri::Wry>, data_dir: DataDir) {
             commands::creations_running,
             commands::finished_draft,
             commands::forget_draft,
+            commands::summary_failure,
+            commands::draft_failure,
             commands::rename_feed_item,
             commands::feed_folder,
             commands::open_created,

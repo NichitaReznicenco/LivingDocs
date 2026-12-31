@@ -381,6 +381,82 @@ describe("a run found going when the window opens (С11)", () => {
     expect(notice("Сводка")).toHaveTextContent("Сводка: создание отменено");
   });
 
+  const UNAVAILABLE: CommandError = { kind: "provider", message: "Блокнот недоступен: отказ" };
+
+  it("tells why the summary it found running failed, and runs it again from there", async () => {
+    let running: CreationKind[] = ["summary"];
+    let failure: CommandError | null = null;
+    const onRunTold = vi.fn();
+    const { calls } = await openFeed(
+      { creations_running: () => running, summary_failure: () => failure, summarize_project: () => SUMMARY },
+      { onRunTold },
+    );
+
+    running = [];
+    failure = UNAVAILABLE;
+    await poll();
+
+    expect(creating()).toBeNull();
+    expect(within(notice("Сводка")).getByRole("alert")).toHaveTextContent(`Сводка. ${UNAVAILABLE.message}`);
+    expect(onRunTold, "the folded feed unfolds").toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(notice("Сводка")).getByRole("button", { name: "Запустить снова" }));
+    await settle();
+    expect(callsOf(calls, "summarize_project")).toHaveLength(1);
+    expectNoNotice("Сводка");
+  });
+
+  it("hints to sync first when the summary it found running was never synced", async () => {
+    let running: CreationKind[] = ["summary"];
+    const message = "Проект ещё не синхронизирован — дождитесь «Знания актуальны» в шапке чата";
+    await openFeed({
+      creations_running: () => running,
+      summary_failure: () => (running.length === 0 ? { kind: "not_synced", message } : null),
+    });
+
+    running = [];
+    await poll();
+
+    expect(within(notice("Сводка")).getByRole("status")).toHaveTextContent(message);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("tells why a summary failed before the window opened, in its folder and mode only, until the next one", async () => {
+    const onRunTold = vi.fn();
+    const { show } = await openFeed(
+      {
+        summary_failure: ({ root }) => (root === ROOT ? UNAVAILABLE : null),
+        summarize_project: () => new Promise(() => {}),
+      },
+      { onRunTold },
+    );
+    expect(within(notice("Сводка")).getByRole("alert")).toHaveTextContent(UNAVAILABLE.message);
+    expect(onRunTold, "an old failure does not unfold the feed").not.toHaveBeenCalled();
+
+    show({ root: OTHER });
+    await settle();
+    expectNoNotice("Сводка");
+    show({ root: ROOT });
+    await settle();
+    expect(notice("Сводка")).toHaveTextContent(UNAVAILABLE.message);
+
+    await press("Сводка");
+    expectNoNotice("Сводка");
+  });
+
+  it("asks why the summary ended only once told it no longer runs", async () => {
+    let answer: (kinds: CreationKind[]) => void = () => {};
+    const { calls } = await openFeed({
+      creations_running: () => new Promise<CreationKind[]>((resolve) => (answer = resolve)),
+    });
+    expect(callsOf(calls, "summary_failure"), "a failure kept meanwhile would be missed").toEqual([]);
+
+    await act(async () => answer([]));
+    await settle();
+
+    expect(callsOf(calls, "summary_failure")).toEqual([{ root: ROOT }]);
+  });
+
   it("does not bring back a failure that an analysis started since has cleared", async () => {
     const answers: Array<(found: AnalysisState) => void> = [];
     await openFeed({

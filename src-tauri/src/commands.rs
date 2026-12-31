@@ -192,6 +192,12 @@ pub struct AppState {
     /// Each project's last failed generation of media on each provider, until the next one of that
     /// project starts there; kept as the failures of the analyses are.
     media_failures: Mutex<HashMap<FailureKey, MediaFailure>>,
+    /// Each project's last failed summary on each provider, until the next one of that project
+    /// starts there; kept as the failures of the analyses are.
+    summary_failures: Mutex<HashMap<FailureKey, CommandError>>,
+    /// The last failed draft of each project's chats, until the next one of that chat starts or the
+    /// person closes the window that told it.
+    draft_failures: Mutex<HashMap<(FailureKey, String), DraftFailure>>,
     /// `claude` on `PATH`; only tests point it elsewhere.
     edit_model_program: PathBuf,
     /// The edit model's run now, if one runs: one at a time, since each spends the subscription.
@@ -529,6 +535,13 @@ pub struct MediaFailure {
     error: CommandError,
 }
 
+/// A document that was not drafted: the file asked for, and the error as its command returned it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DraftFailure {
+    path: String,
+    error: CommandError,
+}
+
 /// What the window shows on opening: the project's latest media, and what is being generated for
 /// it now and at which stage, since a generation outlives a window reload.
 #[derive(Debug, Serialize)]
@@ -568,6 +581,8 @@ impl AppState {
             generating: Mutex::new(None),
             analyses: Mutex::default(),
             media_failures: Mutex::default(),
+            summary_failures: Mutex::default(),
+            draft_failures: Mutex::default(),
             edit_model_program: PathBuf::from(CLAUDE_ON_PATH),
             editing: Mutex::new(None),
             marking: Mutex::new(None),
@@ -720,6 +735,8 @@ impl AppState {
         let failure_key = (provider.key(), key.to_path_buf());
         lock(&self.analyses).failed.remove(&failure_key);
         lock(&self.media_failures).remove(&failure_key);
+        lock(&self.summary_failures).remove(&failure_key);
+        lock(&self.draft_failures).retain(|(of, _), _| *of != failure_key);
         Ok(())
     }
 
@@ -1765,25 +1782,31 @@ impl AppState {
         self.require_folder_of_mode(root)?;
         let key = core_sync::project_key(root)?;
         let creation = self.start_over_materials(key.clone(), CreationKind::Draft)?;
-        let draft = self.with_provider_stopped_by(
-            Recovery::Repair,
-            &creation.cancel,
-            Some(root),
-            |provider, manifests, choice| {
-                self.require_consent(root, choice)?;
-                let discussions = self.discussions_for(choice);
-                let mark = self.mark_discussion_step(core_sync::project_key(root)?);
-                discussion::draft_document(
-                    root,
-                    path,
-                    provider,
-                    manifests,
-                    &discussions.chat(chat),
-                    &mut |step| mark.step(step),
-                )
-                .map_err(creation_error)
-            },
-        )?;
+        let failure_key = self.failure_key(key.clone());
+        lock(&self.draft_failures).remove(&(failure_key.clone(), chat.to_string()));
+        let draft = self
+            .with_provider_stopped_by(
+                Recovery::Repair,
+                &creation.cancel,
+                Some(root),
+                |provider, manifests, choice| {
+                    self.require_consent(root, choice)?;
+                    let discussions = self.discussions_for(choice);
+                    let mark = self.mark_discussion_step(core_sync::project_key(root)?);
+                    discussion::draft_document(
+                        root,
+                        path,
+                        provider,
+                        manifests,
+                        &discussions.chat(chat),
+                        &mut |step| mark.step(step),
+                    )
+                    .map_err(creation_error)
+                },
+            )
+            .inspect_err(|error| {
+                self.keep_draft_failure(failure_key, chat, path, &creation.cancel, error);
+            })?;
         lock(&self.finished_drafts).insert((key, chat.to_string()), draft.clone());
         Ok(draft)
     }
@@ -1795,8 +1818,10 @@ impl AppState {
         let _stay = self.stay()?;
         self.require_folder_of_mode(root)?;
         let at = chrono::Local::now().fixed_offset();
-        let creation =
-            self.start_over_materials(core_sync::project_key(root)?, CreationKind::Summary)?;
+        let key = core_sync::project_key(root)?;
+        let creation = self.start_over_materials(key.clone(), CreationKind::Summary)?;
+        let failure_key = self.failure_key(key);
+        lock(&self.summary_failures).remove(&failure_key);
         self.with_provider_stopped_by(
             Recovery::Repair,
             &creation.cancel,
@@ -1810,6 +1835,60 @@ impl AppState {
                 .map_err(creation_error)
             },
         )
+        .inspect_err(|error| {
+            self.keep_summary_failure(failure_key, &creation.cancel, error);
+        })
+    }
+
+    /// Why the project's last summary at the current provider failed, until the next one starts.
+    fn summary_failure(&self, root: &Path) -> Option<CommandError> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.summary_failures)
+            .get(&self.failure_key(key))
+            .cloned()
+    }
+
+    /// Kept while the summary still counts as running, so a window that sees it end finds this.
+    fn keep_summary_failure(&self, of: FailureKey, cancel: &Cancel, error: &CommandError) {
+        self.unless_stopped(cancel, error, || {
+            lock(&self.summary_failures).insert(of, error.clone());
+        });
+    }
+
+    /// Why the chat's last draft at the current provider failed, until the next one starts or the
+    /// person closes the window telling it.
+    fn draft_failure(&self, root: &Path, chat: &str) -> Option<DraftFailure> {
+        let key = core_sync::project_key(root).ok()?;
+        lock(&self.draft_failures)
+            .get(&(self.failure_key(key), chat.to_string()))
+            .cloned()
+    }
+
+    /// Kept while the draft still counts as running, as a summary's failure is.
+    fn keep_draft_failure(
+        &self,
+        of: FailureKey,
+        chat: &str,
+        path: &str,
+        cancel: &Cancel,
+        error: &CommandError,
+    ) {
+        self.unless_stopped(cancel, error, || {
+            let failure = DraftFailure {
+                path: path.to_string(),
+                error: error.clone(),
+            };
+            lock(&self.draft_failures).insert((of, chat.to_string()), failure);
+        });
+    }
+
+    /// One the person stopped is no failure to tell, however it ended: the next one may have started
+    /// already. The lock on the creations keeps a stop, and so that next one, out until it is kept.
+    fn unless_stopped(&self, cancel: &Cancel, error: &CommandError, keep: impl FnOnce()) {
+        let _no_stop_meanwhile = lock(&self.creations);
+        if error.kind != ErrorKind::Cancelled && !cancel.is_cancelled() {
+            keep();
+        }
     }
 
     /// A creation starts with a way to stop it of its own, kept beside any other of the project
@@ -1915,9 +1994,11 @@ impl AppState {
             .cloned()
     }
 
-    /// The person closed the finished draft without writing it.
+    /// The person closed the finished draft without writing it, or the window telling why there is
+    /// none.
     fn forget_draft(&self, root: &Path, chat: &str) {
         if let Ok(key) = core_sync::project_key(root) {
+            lock(&self.draft_failures).remove(&(self.failure_key(key.clone()), chat.to_string()));
             lock(&self.finished_drafts).remove(&(key, chat.to_string()));
         }
     }
@@ -3091,7 +3172,7 @@ pub async fn finished_draft(
         .map_err(CommandError::internal)
 }
 
-/// Forgets the finished draft of this chat: the person closed it without writing it.
+/// Forgets the finished draft of this chat, or why there is none: the person closed it.
 #[tauri::command]
 pub async fn forget_draft(
     root: String,
@@ -3100,6 +3181,31 @@ pub async fn forget_draft(
 ) -> Result<(), CommandError> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.forget_draft(Path::new(&root), &chat))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Why the project's last summary failed, for a window opened or reloaded since.
+#[tauri::command]
+pub async fn summary_failure(
+    root: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<CommandError>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.summary_failure(Path::new(&root)))
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Why this chat's last draft failed, for a window opened or reloaded since.
+#[tauri::command]
+pub async fn draft_failure(
+    root: String,
+    chat: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<DraftFailure>, CommandError> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.draft_failure(Path::new(&root), &chat))
         .await
         .map_err(CommandError::internal)
 }
@@ -5378,6 +5484,129 @@ mod tests {
         state.set_settings(real_provider_without_cli()).unwrap();
 
         assert_eq!(state.media_failure(&root), None);
+    }
+
+    #[test]
+    fn a_failed_summary_is_told_until_the_next_one_of_the_project_starts() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let (_other, other_root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let error = state.summarize_project(&root).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::NotSynced);
+
+        assert_eq!(state.summary_failure(&root), Some(error), "of this project");
+        assert_eq!(state.summary_failure(&other_root), None, "another project");
+
+        state.sync(&root).unwrap();
+        state.summarize_project(&root).unwrap();
+
+        assert_eq!(state.summary_failure(&root), None, "after the next one");
+    }
+
+    #[test]
+    fn a_failed_summary_stays_while_the_next_one_is_refused_as_busy() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let error = state.summarize_project(&root).unwrap_err();
+        let key = core_sync::project_key(&root).unwrap();
+        let _drafting = state.start_creation(key, CreationKind::Draft);
+
+        let refused = state.summarize_project(&root).unwrap_err();
+
+        assert_eq!(refused.kind, ErrorKind::Busy);
+        assert_eq!(state.summary_failure(&root), Some(error));
+    }
+
+    #[test]
+    fn a_summary_stopped_by_the_person_is_no_failure_to_tell() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        let key = core_sync::project_key(&root).unwrap();
+        let running = Cancel::new();
+
+        let cancelled = CommandError::cancelled(CANCELLED);
+        state.keep_summary_failure(state.failure_key(key.clone()), &running, &cancelled);
+        assert_eq!(state.summary_failure(&root), None, "told as cancelled");
+
+        let stopped = Cancel::new();
+        stopped.cancel();
+        let late = CommandError::internal("the notebook failed while unwinding");
+        state.keep_summary_failure(state.failure_key(key), &stopped, &late);
+        assert_eq!(state.summary_failure(&root), None, "failed after its stop");
+    }
+
+    #[test]
+    fn a_failed_summary_belongs_to_its_provider_and_goes_with_the_projects_data() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.summarize_project(&root).unwrap_err();
+        let chat = first_chat(&state, &root);
+        state.draft_document(&root, &chat, "src/x.md").unwrap_err();
+        let fake = state.settings().clone();
+
+        state.set_settings(real_provider_without_cli()).unwrap();
+        assert_eq!(state.summary_failure(&root), None, "another provider");
+        assert_eq!(state.draft_failure(&root, &chat), None, "another provider");
+
+        state.set_settings(fake).unwrap();
+        assert!(state.summary_failure(&root).is_some(), "back at its own");
+        assert!(
+            state.draft_failure(&root, &chat).is_some(),
+            "back at its own"
+        );
+
+        let key = core_sync::project_key(&root).unwrap();
+        state.forget_project(ProviderChoice::Fake, &key).unwrap();
+        assert_eq!(state.summary_failure(&root), None, "data reset");
+        assert_eq!(state.draft_failure(&root, &chat), None, "data reset");
+    }
+
+    #[test]
+    fn a_failed_draft_is_told_for_its_chat_until_the_next_one_or_forgotten() {
+        let data = tempfile::tempdir().unwrap();
+        let (_project, root) = project_with_glossary();
+        let state = AppState::new(data.path()).with_any_folder();
+        state.sync(&root).unwrap();
+        let chat = first_chat(&state, &root);
+        state
+            .ask_in_discussion(&root, &chat, "Что такое пакет?")
+            .unwrap();
+        let error = state.draft_document(&root, &chat, "src/x.md").unwrap_err();
+
+        assert_eq!(
+            serde_json::to_value(state.draft_failure(&root, &chat)).unwrap(),
+            json!({ "path": "src/x.md", "error": serde_json::to_value(&error).unwrap() })
+        );
+        assert_eq!(state.draft_failure(&root, "another-chat"), None);
+
+        let key = core_sync::project_key(&root).unwrap();
+        let summarizing = state.start_creation(key, CreationKind::Summary);
+        state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap_err();
+        assert_eq!(
+            state.draft_failure(&root, &chat).unwrap().path,
+            "src/x.md",
+            "refused as busy"
+        );
+        drop(summarizing);
+
+        state
+            .draft_document(&root, &chat, "docs/decision.md")
+            .unwrap();
+        assert_eq!(
+            state.draft_failure(&root, &chat),
+            None,
+            "after the next one"
+        );
+
+        state.draft_document(&root, &chat, "src/x.md").unwrap_err();
+        state.forget_draft(&root, &chat);
+        assert_eq!(state.draft_failure(&root, &chat), None, "forgotten");
     }
 
     #[test]
