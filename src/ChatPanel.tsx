@@ -630,11 +630,11 @@ function failedOutcome(failure: unknown): Outcome {
 }
 
 /**
- * The turn of a question this panel did not ask. None for one refused for the login, which waits in the field, or for
- * one whose answer the discussion holds already.
+ * The turn of a question this panel did not ask. None for one that is `inField` whole, or for one whose answer the
+ * discussion holds already.
  */
-function pickedTurns(id: number, project: string, asked: ChatQuestion | null, discussion: Discussion, caption: string): Turn[] {
-  if (asked === null || (asked.error !== null && isCommandError(asked.error, "login_required"))) return [];
+function pickedTurns(id: number, project: string, asked: ChatQuestion | null, inField: boolean, discussion: Discussion, caption: string): Turn[] {
+  if (asked === null || inField) return [];
   if (discussion.remarks.some((remark) => remark.kind === "question" && remark.at === asked.at)) return [];
   const { question, attached, at, error } = asked;
   const turn = { id, kind: "question" as const, project, question, attached, askedOf: caption, pickedUp: at };
@@ -824,8 +824,15 @@ export function ChatPanel({
   const taskRuns = useRef(new Set<string>());
   /** The folders this panel asked a question in: it hears of that question from its own command, not from the app. */
   const askedIn = useRef(new Set<string>());
-  /** The question picked up that was last given back to the field, so reading the chat again does not do it twice. */
-  const givenBack = useRef<string | null>(null);
+  /**
+   * Where the refused question picked up last went, settled once: reading the chat again neither gives it to the field
+   * twice nor moves it there from the chat once the field is free.
+   */
+  const settledRefusal = useRef<{ at: string; inField: boolean } | null>(null);
+  const questionNow = useRef(question);
+  questionNow.current = question;
+  const attachedNow = useRef(attached);
+  attachedNow.current = attached;
   /** The project and chat whose discussion was last read, so an empty chat is told from one still loading. */
   const [readFor, setReadFor] = useState<string | null>(null);
   const shownTurns = turns.filter((turn) => turn.project === project);
@@ -1105,9 +1112,9 @@ export function ChatPanel({
         });
         const elsewhere = askedIn.current.has(project) ? null : asked;
         const before = turnsNow.current.find((turn) => turn.project === project && turn.pickedUp === elsewhere?.at);
-        const picked = pickedTurns(before?.id ?? ++lastId.current, project, elsewhere, discussion, caption);
+        const inField = elsewhere !== null && giveBackPickedUp(elsewhere);
+        const picked = pickedTurns(before?.id ?? ++lastId.current, project, elsewhere, inField, discussion, caption);
         setTurns((current) => withKept(current, project, kept, picked));
-        if (elsewhere !== null) giveBackPickedUp(elsewhere);
         setReadFor(`${project}\n${chat}`);
       })
       .catch((failure) => {
@@ -1133,12 +1140,23 @@ export function ChatPanel({
     if (history && attached.length > 0) history.scrollTop = history.scrollHeight;
   }, [attached.length]);
 
-  /** A question this panel did not ask that was refused for the login or for its length goes back to the field, once. */
-  function giveBackPickedUp({ question: asked, attached: attachedTo, at, error }: ChatQuestion) {
-    if (error === null || givenBack.current === at) return;
-    if (!isCommandError(error, "login_required") && !isCommandError(error, "refused")) return;
-    givenBack.current = at;
-    giveBack(asked, attachedTo);
+  /**
+   * A question this panel did not ask that was refused for the login or for its length goes back to the field, once.
+   * Tells whether it stands there instead of in the chat: only one refused for the login, and only whole, so with
+   * nothing typed and nothing else attached. Otherwise the chat keeps it, or it would be seen nowhere.
+   */
+  function giveBackPickedUp({ question: asked, attached: attachedTo, at, error }: ChatQuestion): boolean {
+    if (error === null) return false;
+    const login = isCommandError(error, "login_required");
+    if (!login && !isCommandError(error, "refused")) return false;
+    if (settledRefusal.current?.at === at) return settledRefusal.current.inField;
+    const free =
+      questionNow.current === "" &&
+      (attachedNow.current.length === 0 || JSON.stringify(attachedNow.current) === JSON.stringify(attachedTo));
+    const inField = login && free;
+    settledRefusal.current = { at, inField };
+    if (inField || !login) giveBack(asked, attachedTo);
+    return inField;
   }
 
   /**
