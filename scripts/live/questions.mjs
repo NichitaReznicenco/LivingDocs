@@ -151,9 +151,15 @@ await scenario(async () => {
       if (typed !== "") await app.fill('[placeholder="Вопрос о проекте"]', typed, 15_000);
       standInsTake({ expired: true });
       check("окно говорит, что вход истёк", await app.until(`return document.querySelector(".startup-title")?.innerText.includes("истёк") ?? false;`, 20_000));
+      /* The window may learn of the login before the notebook is done with the question: a login made then is live by the
+         answer. And the app itself repeats a call turned away once, so only what is asked after the login counts. */
+      const settles = Date.now() + 20_000;
+      while ((await turns(question)).some((turn) => turn.waits) && Date.now() < settles) await wait(100);
+      check("блокнот отказал из-за входа", calls.since("ask-end").length > 0 && !(await turns(question)).some((turn) => turn.waits), await turns(question));
+      calls.mark();
       check("вход выполнен", (await app.click("Войти в браузере")) && (await app.until(`return document.querySelector(".startup-overlay") === null;`, 30_000)));
       await wait(3_000);
-      check("после входа вопрос сам не ушёл", asks() === 1, { вопросов: asks() });
+      check("после входа вопрос сам не ушёл", asks() === 0, { вопросов: asks() });
     };
     const field = () => app.run(`return [...document.querySelectorAll("#chat-question")].find((e) => e.offsetParent)?.value ?? null;`);
 
