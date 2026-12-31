@@ -33,12 +33,7 @@ await scenario(async () => {
         seen: seen && [seen.top, seen.bottom],
         inSight: !!box && !!seen && box.height > 0 && box.top >= seen.top && box.bottom <= Math.min(seen.bottom, innerHeight),
       };`);
-  /* `Page.reload` may answer before the old page is gone, where what is waited for after it may stand already. */
-  const reload = async () => {
-    await app.run(`window.beforeReload = true;`);
-    await app.send("Page.reload");
-    check("окно перезагрузилось", await app.until(`return window.beforeReload === undefined;`, 20_000));
-  };
+  const reload = async () => check("окно перезагрузилось", await app.reload());
   try {
     check("разрешён Gemini Notebook", await app.click("Разрешить", { ms: 40_000 }));
     check("знания актуальны", await app.sees("Знания актуальны", 40_000));

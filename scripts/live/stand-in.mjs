@@ -1,6 +1,7 @@
 // Answers for `claude` and `notebooklm` in a live check and writes down what they were asked: calls.jsonl in the folder
 // named by STAND_IN_STATE. How long an answer takes is read there from speed.json, so a scenario slows down only what
-// it watches. Media always fail once they were awaited; a question is refused when speed.json says so.
+// it watches. Media always fail once they were awaited; a question is refused when speed.json says so. While it says
+// `expired`, the login is turned away, until `login`.
 
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,7 +11,8 @@ const EDITS_TAKE_MS = 20_000;
 
 const [name, ...args] = process.argv.slice(2);
 const dir = process.env.STAND_IN_STATE;
-const speed = JSON.parse(readFileSync(join(dir, "speed.json"), "utf8"));
+const told = () => JSON.parse(readFileSync(join(dir, "speed.json"), "utf8"));
+const speed = told();
 const log = (event) => appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ at: Date.now(), name, ...event }) + "\n");
 const say = (value) => process.stdout.write(JSON.stringify(value));
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -39,13 +41,26 @@ async function notebooklm() {
   const sources = () => (existsSync(kept) ? JSON.parse(readFileSync(kept, "utf8")) : []);
   const keep = (next) => writeFileSync(kept, JSON.stringify(next));
   const verb = args.filter((arg) => !arg.startsWith("-")).slice(0, 2).join(" ");
-  if (verb.startsWith("auth check")) {
+  /* Read as the answer is given: the login may run out while a question waits. */
+  const turnedAway = () => {
+    if (!told().expired) return false;
+    say({ error: true, code: "AUTH_ERROR", message: "Authentication expired or invalid" });
+    process.exitCode = 1;
+    return true;
+  };
+  if (args[0] === "login") {
+    writeFileSync(join(dir, "speed.json"), JSON.stringify({ ...told(), expired: false }));
+    log({ event: "login" });
+    process.stdout.write("Logged in\n");
+  } else if (verb.startsWith("auth check")) {
     const checks = { storage_exists: true, json_valid: true, cookies_present: true, sid_cookie: true };
     const account = { email: "owner@example.com", authuser: 0 };
     await wait(speed.login);
     log({ event: "auth-end" });
+    if (turnedAway()) return;
     say({ status: "ok", account, profile: null, checks: { ...checks, token_fetch: args.includes("--test") ? true : null } });
   } else if (verb.startsWith("auth refresh")) {
+    if (turnedAway()) return;
     say({ status: "ok", verified: true });
   } else if (args[0] === "create") {
     log({ event: "create" });
@@ -72,6 +87,7 @@ async function notebooklm() {
     log({ event: "ask-start", pid: process.pid });
     await wait(speed.ask);
     log({ event: "ask-end" });
+    if (turnedAway()) return;
     if (speed.refuse) {
       say({ error: true, code: "NOTEBOOKLM_ERROR", message: "Отказ подставного блокнота" });
       process.exitCode = 1;

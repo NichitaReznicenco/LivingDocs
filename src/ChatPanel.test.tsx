@@ -365,6 +365,7 @@ const NOTHING_SAVED_OR_RUNNING: Handlers = {
   creations_running: () => [],
   finished_draft: () => null,
   draft_failure: () => null,
+  chat_question: () => null,
   forget_draft: () => null,
 };
 
@@ -1515,7 +1516,7 @@ const PROPOSAL: EditProposal = {
 const EDITS_WAIT = "Модель правок ищет правки…";
 const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
 /** What opening the project reads, which proposing and closing the list must not add to. */
-const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft", "draft_failure"];
+const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft", "draft_failure", "chat_question"];
 
 describe("ChatPanel edits from the discussion", () => {
   it("starts an empty chat with three chips instead of «Внести договорённости в проект»", async () => {
@@ -2917,5 +2918,273 @@ describe("ChatPanel mismatches and decisions", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(reason);
     expect(questionBox()).toHaveValue("Как поступить?");
     expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
+  });
+});
+
+/** A question the panel finds asked already: after a reload, or on coming back from another chat. */
+describe("ChatPanel question it did not ask", () => {
+  const ASKED_AT = "2026-12-31T10:00:00.123456789+02:00";
+  const ASKED = "Где хранится заказ?";
+  const STEP = { kind: "step", title: "Согласовать скидку", text: "Слои говорят разное." } as const;
+  const EARLIER: Discussion = {
+    remarks: [
+      { kind: "question", text: "Кто выбрал Rust?", citations: [], at: "2026-12-31T09:00:00+02:00" },
+      { kind: "answer", text: "Автор.", citations: [], at: "2026-12-31T09:00:00+02:00" },
+    ],
+  };
+  const WITH_ANSWER: Discussion = {
+    remarks: [
+      ...EARLIER.remarks,
+      { kind: "question", text: ASKED, citations: [], at: ASKED_AT },
+      { kind: "answer", text: "В таблице заказов.", citations: [], at: ASKED_AT },
+    ],
+  };
+  const waitingFor = (error: CommandError | null = null) => ({ question: ASKED, attached: [STEP], at: ASKED_AT, error });
+  const PROVIDER_ERROR: CommandError = { kind: "provider", message: "Блокнот недоступен" };
+  const LOGIN: CommandError = { kind: "login_required", message: "Нужен вход" };
+  const LATER = { timeout: 3_000 };
+
+  /** The app's side: what it tells of the question, and the discussion as the answer left it. */
+  function appWith(first: CommandError | null = null, handlers: Handlers = {}) {
+    const app = { question: waitingFor(first) as ReturnType<typeof waitingFor> | null, discussion: EARLIER };
+    const calls = mockCommands({ chat_question: () => app.question, discussion: () => app.discussion, ...handlers });
+    return { app, calls };
+  }
+
+  const turnsOf = (words: string) => screen.queryAllByText(words);
+
+  it("shows it waiting, with what was attached, and holds what its own would", async () => {
+    appWith();
+    const onAsking = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onAsking={onAsking} />);
+
+    const turn = (await screen.findByText(ASKED)).closest(".chat-turn") as HTMLElement;
+    expect(within(turn).getByRole("status")).toHaveTextContent("Блокнот думает…");
+    expect(within(turn).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Согласовать скидку");
+    expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+    await user.type(questionBox(), "Ещё вопрос");
+    expect(askButton()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Оформить документ" })).toBeDisabled();
+    await vi.waitFor(() => expect(onAsking).toHaveBeenLastCalledWith(true));
+  });
+
+  it("shows the answer by itself, the question once, and tells the chat changed", async () => {
+    const { app } = appWith();
+    const onChatChanged = vi.fn();
+    const onAsking = vi.fn();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onChatChanged={onChatChanged} onAsking={onAsking} />);
+    await screen.findByText("Блокнот думает…");
+
+    app.discussion = WITH_ANSWER;
+    app.question = null;
+
+    expect(await screen.findByText("В таблице заказов.", {}, LATER)).toBeInTheDocument();
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+    expect(onChatChanged).toHaveBeenCalledWith("c1", true);
+    await vi.waitFor(() => expect(onAsking).toHaveBeenLastCalledWith(false));
+  });
+
+  it("shows why it was refused, when the refusal comes while it is shown waiting", async () => {
+    const { app } = appWith();
+    renderPanel();
+    await screen.findByText("Блокнот думает…");
+
+    app.question = waitingFor(PROVIDER_ERROR);
+
+    expect(await screen.findByRole("alert", {}, LATER)).toHaveTextContent("Блокнот недоступен");
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+  });
+
+  it("shows a question refused already with why, until the next one is asked", async () => {
+    appWith(PROVIDER_ERROR, { ask_in_discussion: () => ({ answer: "Ответ на новый.", citations: [] }) });
+    const user = renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Блокнот недоступен");
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(questionBox()).toHaveValue("");
+    await ask(user, "Что в меню?");
+
+    expect(await screen.findByText("Ответ на новый.")).toBeInTheDocument();
+    expect(turnsOf(ASKED)).toHaveLength(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("gives a question refused as too long back to the field too, with what was attached", async () => {
+    appWith({ kind: "refused", message: "Вопрос слишком длинный" });
+    renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Вопрос слишком длинный");
+    expect(questionBox()).toHaveValue(ASKED);
+    expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
+  });
+
+  it("puts a question refused for the login in the field, and leaves it there after a login", async () => {
+    const { calls } = appWith(LOGIN);
+    const onLoginRequired = vi.fn();
+    /* The same card attached already is no obstacle: the field still holds the question whole. */
+    const attach = { attachment: STEP, id: 1 };
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} attach={attach} />);
+
+    await vi.waitFor(() => expect(questionBox()).toHaveValue(ASKED));
+    expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} loginRestored={1} />);
+
+    await vi.waitFor(() => expect(askButton()).toBeEnabled());
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+    /* The login may have been made since: only a refusal seen as it comes asks for one. */
+    expect(onLoginRequired).not.toHaveBeenCalled();
+  });
+
+  it("asks for a login when the refusal for it comes while it is shown waiting", async () => {
+    const { app } = appWith();
+    const onLoginRequired = vi.fn();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} />);
+    await screen.findByText("Блокнот думает…");
+
+    app.question = waitingFor(LOGIN);
+
+    await vi.waitFor(() => expect(questionBox()).toHaveValue(ASKED), LATER);
+    expect(onLoginRequired).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+  });
+
+  const OTHER = { kind: "step", title: "Проверить доставку", text: "Нет в коде." } as const;
+  const attachedCards = () => screen.getAllByRole("button", { name: /^Убрать: / }).map((card) => card.getAttribute("aria-label"));
+  const turnOf = async (words: string) => (await screen.findByText(words, { selector: ".chat-question" })).closest(".chat-turn") as HTMLElement;
+
+  /** The refused question stands in the chat with its card and why, and is not sent, a login made or not. */
+  async function expectKeptInChat() {
+    const turn = await turnOf(ASKED);
+    expect(within(turn).getByRole("alert")).toHaveTextContent("Нужен вход");
+    expect(within(turn).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Согласовать скидку");
+  }
+
+  it("keeps a question refused for the login in the chat when something is typed already", async () => {
+    let tell: () => void = () => {};
+    const told = new Promise((done) => (tell = () => done(waitingFor(LOGIN))));
+    const calls = mockCommands({ chat_question: () => told, discussion: () => EARLIER });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+
+    await user.type(questionBox(), "Что в меню?");
+    tell();
+
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("Что в меню?");
+    expect(screen.queryByRole("button", { name: /^Убрать: / })).not.toBeInTheDocument();
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" loginRestored={1} />);
+    await vi.waitFor(() => expect(askButton()).toBeEnabled());
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+  });
+
+  it("keeps it in the chat when something else is attached already, though the field is empty", async () => {
+    const { calls } = appWith(LOGIN);
+    const attach = { attachment: OTHER, id: 1 };
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} />);
+
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("");
+    expect(attachedCards()).toEqual(["Убрать: Проверить доставку"]);
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={1} />);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+  });
+
+  it("keeps it in the chat when the refusal comes while something is typed, until the next question", async () => {
+    const { app, calls } = appWith(null, { ask_in_discussion: () => ({ answer: "Ответ на новый.", citations: [] }) });
+    const onLoginRequired = vi.fn();
+    const user = userEvent.setup();
+    const panel = (more: { loginRestored?: number; reread?: number }) => (
+      <ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} {...more} />
+    );
+    const { rerender } = render(panel({}));
+    await screen.findByText("Блокнот думает…");
+    await user.type(questionBox(), "Что в меню?");
+
+    app.question = waitingFor(LOGIN);
+
+    await screen.findByRole("alert", {}, LATER);
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("Что в меню?");
+    expect(onLoginRequired).toHaveBeenCalledOnce();
+
+    /* Where it stands is settled: an emptied field does not take it from the chat when the chat is read again. */
+    await user.clear(questionBox());
+    rerender(panel({ loginRestored: 1, reread: 1 }));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("");
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+
+    await ask(user, "Что в меню?");
+    expect(await screen.findByText("Ответ на новый.")).toBeInTheDocument();
+    expect(turnsOf(ASKED)).toHaveLength(0);
+  });
+
+  it("keeps it in the chat when the refusal comes while something else is attached", async () => {
+    const { app, calls } = appWith();
+    const panel = (attach?: { attachment: typeof OTHER; id: number }, loginRestored?: number) => (
+      <ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={loginRestored} />
+    );
+    const { rerender } = render(panel());
+    await screen.findByText("Блокнот думает…");
+    rerender(panel({ attachment: OTHER, id: 1 }));
+
+    app.question = waitingFor(LOGIN);
+
+    await screen.findByRole("alert", {}, LATER);
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("");
+    expect(attachedCards()).toEqual(["Убрать: Проверить доставку"]);
+    rerender(panel({ attachment: OTHER, id: 1 }, 1));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+  });
+
+  it("does not show twice a question whose answer is in the chat already", async () => {
+    mockCommands({ chat_question: () => waitingFor(), discussion: () => WITH_ANSWER });
+    renderPanel();
+
+    await screen.findByText("В таблице заказов.");
+
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+  });
+
+  it("shows a question waiting though the same words were asked and answered before", async () => {
+    mockCommands({ chat_question: () => ({ ...waitingFor(), at: "2026-12-31T11:00:00+02:00" }), discussion: () => WITH_ANSWER });
+    renderPanel();
+
+    await screen.findByText("В таблице заказов.");
+
+    expect(turnsOf(ASKED)).toHaveLength(2);
+    expect(screen.getByText("Блокнот думает…")).toBeInTheDocument();
+  });
+
+  it("does not show again its own refused question when the chat is read again", async () => {
+    let asked = false;
+    mockCommands({
+      discussion: () => EARLIER,
+      chat_question: () => (asked ? waitingFor(PROVIDER_ERROR) : null),
+      ask_in_discussion: () => {
+        asked = true;
+        throw PROVIDER_ERROR;
+      },
+    });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await screen.findByText("Кто выбрал Rust?");
+    await ask(user, ASKED);
+    await screen.findByRole("alert");
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" reread={1} />);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 });

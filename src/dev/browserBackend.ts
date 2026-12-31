@@ -1216,6 +1216,7 @@ export function installBrowserBackend(params: URLSearchParams) {
     media_failure: () => null,
     summary_failure: () => null,
     draft_failure: () => null,
+    chat_question: () => null,
     infographic: ({ root }) => makeMedia(root, "infographic"),
     podcast: ({ root }) => makeMedia(root, "podcast"),
     video: ({ root }) => makeMedia(root, "video"),

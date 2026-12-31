@@ -704,6 +704,17 @@ export function readDiscussion(root: string, chat: string): Promise<Discussion> 
   return invoke<Discussion>("discussion", { root, chat });
 }
 
+/** A question of a chat not answered: waiting while `error` is null, refused otherwise. */
+export type ChatQuestion = { question: string; attached: Attachment[]; at: string; error: CommandError | null };
+
+/**
+ * The chat's question waiting or refused, for a panel that did not ask it; null once it is answered, so the discussion
+ * read afterwards holds the answer. `at` is the time its remark is kept with.
+ */
+export function chatQuestion(root: string, chat: string): Promise<ChatQuestion | null> {
+  return invoke<ChatQuestion | null>("chat_question", { root, chat });
+}
+
 /**
  * Asks the notebook with what is attached, the decisions of this chat and its last pairs as context, and keeps the
  * question and its answer in the chat; an archived chat comes back among the active.
