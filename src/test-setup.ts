@@ -10,4 +10,5 @@ Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
 afterEach(() => {
   cleanup();
   clearMocks();
+  sessionStorage.clear();
 });

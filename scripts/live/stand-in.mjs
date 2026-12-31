@@ -1,6 +1,6 @@
 // Answers for `claude` and `notebooklm` in a live check and writes down what they were asked: calls.jsonl in the folder
 // named by STAND_IN_STATE. How long an answer takes is read there from speed.json, so a scenario slows down only what
-// it watches. Media always fail once they were awaited.
+// it watches. Media always fail once they were awaited; a question is refused when speed.json says so.
 
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,6 +42,8 @@ async function notebooklm() {
   if (verb.startsWith("auth check")) {
     const checks = { storage_exists: true, json_valid: true, cookies_present: true, sid_cookie: true };
     const account = { email: "owner@example.com", authuser: 0 };
+    await wait(speed.login);
+    log({ event: "auth-end" });
     say({ status: "ok", account, profile: null, checks: { ...checks, token_fetch: args.includes("--test") ? true : null } });
   } else if (verb.startsWith("auth refresh")) {
     say({ status: "ok", verified: true });
@@ -70,7 +72,10 @@ async function notebooklm() {
     log({ event: "ask-start", pid: process.pid });
     await wait(speed.ask);
     log({ event: "ask-end" });
-    say({ answer: "Ответ подставного блокнота.", conversation_id: "c", references: [] });
+    if (speed.refuse) {
+      say({ error: true, code: "NOTEBOOKLM_ERROR", message: "Отказ подставного блокнота" });
+      process.exitCode = 1;
+    } else say({ answer: "Ответ подставного блокнота.", conversation_id: "c", references: [] });
   } else if (args[0] === "generate") {
     log({ event: "media-start", kind: args[1] });
     say({ task_id: randomUUID(), status: "in_progress" });

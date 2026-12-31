@@ -4418,6 +4418,10 @@ button.tree-open:hover {
   border-top: 1px solid var(--border);
 }
 
+.doc-window-body > .error:first-child {
+  margin: 0 0 16px;
+}
+
 .doc-actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

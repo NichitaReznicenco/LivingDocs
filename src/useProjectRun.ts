@@ -10,6 +10,7 @@ import {
   errorMessage,
   isCommandError,
   summarizeProject,
+  summaryFailure,
 } from "./api";
 import type { Provider } from "./api";
 import { CANCELLED_TEXT, NOTICE_MS, discussionStage } from "./feedActions";
@@ -48,9 +49,10 @@ const MAKE: Record<RunKind, (root: string) => Promise<string[]>> = {
 const LOOK: Record<RunKind, (root: string, stage: CreationStage) => Promise<Found>> = {
   summary: async (root, stage) => {
     const [kinds, step] = await Promise.all([creationsRunning(root), discussionStep(root)]);
-    return kinds.includes("summary")
-      ? { state: "running", stage: discussionStage(step, stage) }
-      : { state: "over", end: null };
+    if (kinds.includes("summary")) return { state: "running", stage: discussionStage(step, stage) };
+    // Asked only now: kept while the summary still counted as running, a failure asked for beside that would be missed.
+    const failure = await summaryFailure(root);
+    return { state: "over", end: failure === null ? null : failedEnd(failure) };
   },
   analysis: async (root) => {
     const found = await analysisState(root);
@@ -58,6 +60,29 @@ const LOOK: Record<RunKind, (root: string, stage: CreationStage) => Promise<Foun
     return { state: "over", end: found.state === "failed" ? failedEnd(found) : null };
   },
 };
+
+/**
+ * A mark of a run this window started or found going and has not heard the end of. In `sessionStorage`, which outlives
+ * a reload and goes with the program, as the failures the app keeps do.
+ */
+function unheard(mark: string): boolean {
+  try {
+    return sessionStorage.getItem(mark) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function setUnheard(mark: string, now: boolean) {
+  try {
+    if (now) sessionStorage.setItem(mark, "1");
+    else sessionStorage.removeItem(mark);
+  } catch {
+    // A window without storage tells an end met after a reload as an old one.
+  }
+}
+
+const markOf = (kind: RunKind, key: string) => `livingdocs.run\u0000${kind}\u0000${key}`;
 
 function failedEnd(failure: unknown): RunEnd {
   return { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") };
@@ -67,8 +92,8 @@ function failedEnd(failure: unknown): RunEnd {
  * The project's summary or analysis: what runs now, how the last one ended, and how to start and stop it. Each folder
  * under its provider keeps its own, so a run goes on unseen while another project is open. `onMade` hears of one made
  * for the project shown, `onTold` of one that ended with something to tell, a failure or a warning, but not of an old
- * failure found on opening. `withdrawn`: the notebook's consent is not given, so a run found running that ends now was
- * stopped with it.
+ * failure found on opening: one that came while the window was being reloaded is not old. `withdrawn`: the notebook's
+ * consent is not given, so a run found running that ends now was stopped with it.
  */
 export function useProjectRun(
   kind: RunKind,
@@ -102,6 +127,15 @@ export function useProjectRun(
     LOOK[kind](root, "sending")
       .then((found) => {
         if (left || starts.current !== startsAtOpen) return;
+        const mark = markOf(kind, key);
+        if (found.state === "running") setUnheard(mark, true);
+        /* A run still kept here hears of its end itself; a mark without one is left of the window before a reload. */
+        else if (runNow.current === null && unheard(mark)) {
+          setUnheard(mark, false);
+          if (found.end !== null) tell.current.onTold();
+          /* The feed may have been read before the file was there. */
+          else tell.current.onMade();
+        }
         change(key, (now) => {
           if (now.run !== null) return now;
           return found.state === "running"
@@ -129,6 +163,7 @@ export function useProjectRun(
           if (found.state === "running") {
             change(key, (now) => (now.run === null ? now : { ...now, run: { ...now.run, stage: found.stage } }));
           } else if (!own) {
+            setUnheard(markOf(kind, key), false);
             const stopped = runNow.current?.stopping || withdrawnNow.current;
             change(key, () => ({ run: null, end: found.end ?? (stopped ? { state: "stopped", told: CANCELLED_TEXT } : null) }));
             if (found.end !== null) tell.current.onTold();
@@ -158,6 +193,7 @@ export function useProjectRun(
     if (root === "" || run !== null) return;
     starts.current += 1;
     change(key, () => ({ run: { stage: "sending", startedAt: Date.now(), own: true, stopping: false }, end: null }));
+    setUnheard(markOf(kind, key), true);
     try {
       const warnings = await MAKE[kind](root);
       change(key, () => ({ run: null, end: warnings.length === 0 ? null : { state: "warned", warnings } }));
@@ -168,6 +204,9 @@ export function useProjectRun(
       const cancelled = isCommandError(failure, "cancelled");
       change(key, () => ({ run: null, end: cancelled ? { state: "stopped", told: errorMessage(failure) } : failedEnd(failure) }));
       if (!cancelled && shownKey.current === key) tell.current.onTold();
+    } finally {
+      /* However it ended, this window has heard. */
+      setUnheard(markOf(kind, key), false);
     }
   }
 
@@ -178,6 +217,8 @@ export function useProjectRun(
   function stop() {
     cancelCreation(root, kind)
       .then(() => {
+        /* A summary found running is let go of here, so its end is heard of now. */
+        if (kind === "summary" && runNow.current?.own === false) setUnheard(markOf(kind, key), false);
         change(key, (now) => {
           if (now.run === null || now.run.own) return now;
           return kind === "summary"

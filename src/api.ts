@@ -869,7 +869,20 @@ export function finishedDraft(root: string, chat: string): Promise<DocumentDraft
   return invoke<DocumentDraft | null>("finished_draft", { root, chat });
 }
 
-/** The finished draft of the chat was closed without writing it; the app forgets it. */
+/** A document that was not drafted: the file asked for and why. */
+export type DraftFailure = { path: string; error: CommandError };
+
+/** Why the chat's last draft failed, until the next one starts or `forgetDraft`, for a window reloaded meanwhile. */
+export function draftFailure(root: string, chat: string): Promise<DraftFailure | null> {
+  return invoke<DraftFailure | null>("draft_failure", { root, chat });
+}
+
+/** Why the project's last summary failed, until the next one starts, for a window opened or reloaded since. */
+export function summaryFailure(root: string): Promise<CommandError | null> {
+  return invoke<CommandError | null>("summary_failure", { root });
+}
+
+/** The finished draft of the chat, or the word of why there is none, was closed; the app forgets it. */
 export function forgetDraft(root: string, chat: string): Promise<void> {
   return invoke<void>("forget_draft", { root, chat });
 }

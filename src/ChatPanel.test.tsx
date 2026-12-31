@@ -12,6 +12,7 @@ import type {
   Discussion,
   DiscussionStep,
   DocumentDraft,
+  DraftFailure,
   EditProposal,
   EditsWritten,
   Mismatch,
@@ -363,6 +364,7 @@ const NOTHING_SAVED_OR_RUNNING: Handlers = {
   discussion_step: () => null,
   creations_running: () => [],
   finished_draft: () => null,
+  draft_failure: () => null,
   forget_draft: () => null,
 };
 
@@ -1247,6 +1249,123 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  const REFUSAL = "Блокнот недоступен: отказ";
+  const FAILED: DraftFailure = { path: "docs/architecture.md", error: { kind: "provider", message: REFUSAL } };
+  const DOCUMENTS = () => ["README.md", "docs/architecture.md"];
+  const expectFailureShown = () => {
+    const shown = within(docWindow()!);
+    expect(shown.getByRole("alert")).toHaveTextContent(REFUSAL);
+    expect(shown.getByRole("radio", { name: "docs/architecture.md" })).toBeChecked();
+  };
+
+  it("opens «Док» with the file and the reason once the draft it picked up fails (С3)", async () => {
+    vi.useFakeTimers();
+    let running = ["draft"];
+    await openPanel({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      creations_running: () => running,
+      draft_failure: () => (running.length === 0 ? FAILED : null),
+    });
+    expect(docWindow()).not.toBeInTheDocument();
+
+    running = [];
+    await nextPoll();
+
+    expectFailureShown();
+  });
+
+  it("shows a draft's failure kept from before, and has the app forget it once the window is closed (С3)", async () => {
+    const { calls } = await openPanel({ discussion: () => kept, draftable_documents: DOCUMENTS, draft_failure: () => FAILED });
+    expectFailureShown();
+    expect(calls).toContainEqual({ cmd: "draft_failure", args: { root: PROJECT, chat: "c1" } });
+
+    fireEvent.click(within(docWindow()!).getByRole("button", { name: "Закрыть" }));
+    await act(async () => {});
+
+    expect(docWindow()).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "forget_draft", args: { root: PROJECT, chat: "c1" } });
+  });
+
+  /** The window mounts a panel anew for each chat, as its key tells. */
+  const panelOf = (chat: string) => <ChatPanel key={chat} chat={chat} root={PROJECT} provider="fake" />;
+
+  it("keeps the window for the failed draft's own chat, also when it ends after that chat is opened again (С3а)", async () => {
+    vi.useFakeTimers();
+    let running = ["draft"];
+    mockCommands({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      creations_running: () => running,
+      draft_failure: (args) => (running.length === 0 && (args as { chat: string }).chat === "c1" ? FAILED : null),
+    });
+    const { rerender } = render(panelOf("c2"));
+    await nextPoll();
+    rerender(panelOf("c1"));
+    await nextPoll();
+    expect(docWindow()).not.toBeInTheDocument();
+
+    running = [];
+    await nextPoll();
+
+    expectFailureShown();
+  });
+
+  it("does not open «Док» in another chat for a failed draft, only back in its own (С3а)", async () => {
+    mockCommands({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      draft_failure: (args) => ((args as { chat: string }).chat === "c1" ? FAILED : null),
+    });
+    const { rerender } = render(panelOf("c2"));
+    await act(async () => {});
+    await act(async () => {});
+    expect(docWindow()).not.toBeInTheDocument();
+
+    rerender(panelOf("c1"));
+    await act(async () => {});
+    await act(async () => {});
+
+    expectFailureShown();
+  });
+
+  it("asks why the draft ended only once told it no longer runs", async () => {
+    let answer: (kinds: string[]) => void = () => {};
+    const { calls } = await openPanel({
+      discussion: () => kept,
+      creations_running: () => new Promise<string[]>((resolve) => (answer = resolve)),
+    });
+    expect(calls.map((call) => call.cmd), "a failure kept meanwhile would be missed").not.toContain("draft_failure");
+
+    await act(async () => answer([]));
+    await act(async () => {});
+
+    expect(calls.map((call) => call.cmd)).toContain("draft_failure");
+  });
+
+  it("has the app forget the failure its own command told, once the window is closed (С3)", async () => {
+    const { calls, lastSet } = await openPanel({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      draft_document: () => {
+        throw FAILED.error;
+      },
+    });
+    await act(async () => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
+    await act(async () => {});
+    fireEvent.click(within(docWindow()!).getByRole("radio", { name: "docs/architecture.md" }));
+    fireEvent.submit(docWindow()!.querySelector("form")!);
+    await act(async () => {});
+    await act(async () => {});
+    expectFailureShown();
+    expect(calls.filter((call) => call.cmd === "forget_draft")).toEqual([]);
+
+    fireEvent.click(within(docWindow()!).getByRole("button", { name: "Закрыть" }));
+    await act(async () => {});
+
+    expect(calls).toContainEqual({ cmd: "forget_draft", args: { root: PROJECT, chat: "c1" } });
+  });
+
   it("leaves forgetting to the app when the kept draft is written", async () => {
     const { calls } = await openPanel({ discussion: () => kept, finished_draft: () => DRAFT, write_draft: () => null });
 
@@ -1396,7 +1515,7 @@ const PROPOSAL: EditProposal = {
 const EDITS_WAIT = "Модель правок ищет правки…";
 const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
 /** What opening the project reads, which proposing and closing the list must not add to. */
-const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft"];
+const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft", "draft_failure"];
 
 describe("ChatPanel edits from the discussion", () => {
   it("starts an empty chat with three chips instead of «Внести договорённости в проект»", async () => {

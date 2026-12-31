@@ -1214,6 +1214,8 @@ export function installBrowserBackend(params: URLSearchParams) {
     media_state: ({ root }) => ({ infographic: null, podcast: null, video: null, generating: generating.get(String(root)) ?? null }),
     media_generating: ({ root }) => generating.get(String(root)) ?? null,
     media_failure: () => null,
+    summary_failure: () => null,
+    draft_failure: () => null,
     infographic: ({ root }) => makeMedia(root, "infographic"),
     podcast: ({ root }) => makeMedia(root, "podcast"),
     video: ({ root }) => makeMedia(root, "video"),

@@ -21,6 +21,15 @@ function open(props: Partial<Parameters<typeof DocWindow>[0]> = {}) {
   return { user, onDraft, onClose, view: screen.getByRole("dialog") };
 }
 
+describe("«Док» after a refused try", () => {
+  it("tells why above the choice, where it is seen without scrolling", () => {
+    open({ step: { state: "choosing", path: "", failure: "Блокнот недоступен" } });
+
+    const choice = screen.getByRole("radiogroup", { name: "Что сделать" });
+    expect(screen.getByRole("alert").compareDocumentPosition(choice)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
+
 const draftButton = () => screen.getByRole("button", { name: "Оформить" });
 const pathField = () => screen.getByRole("textbox", { name: "Путь документа" });
 const kindOf = (name: string) => within(screen.getByRole("radiogroup", { name: "Вид документа" })).getByRole("radio", { name });
