@@ -3082,12 +3082,16 @@ describe("ChatPanel question it did not ask", () => {
   });
 
   it("keeps it in the chat when something else is attached already, though the field is empty", async () => {
-    appWith(LOGIN);
-    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={{ attachment: OTHER, id: 1 }} />);
+    const { calls } = appWith(LOGIN);
+    const attach = { attachment: OTHER, id: 1 };
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} />);
 
     await expectKeptInChat();
     expect(questionBox()).toHaveValue("");
     expect(attachedCards()).toEqual(["Убрать: Проверить доставку"]);
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={1} />);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
   });
 
   it("keeps it in the chat when the refusal comes while something is typed, until the next question", async () => {
@@ -3122,8 +3126,10 @@ describe("ChatPanel question it did not ask", () => {
   });
 
   it("keeps it in the chat when the refusal comes while something else is attached", async () => {
-    const { app } = appWith();
-    const panel = (attach?: { attachment: typeof OTHER; id: number }) => <ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} />;
+    const { app, calls } = appWith();
+    const panel = (attach?: { attachment: typeof OTHER; id: number }, loginRestored?: number) => (
+      <ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={loginRestored} />
+    );
     const { rerender } = render(panel());
     await screen.findByText("Блокнот думает…");
     rerender(panel({ attachment: OTHER, id: 1 }));
@@ -3134,6 +3140,9 @@ describe("ChatPanel question it did not ask", () => {
     await expectKeptInChat();
     expect(questionBox()).toHaveValue("");
     expect(attachedCards()).toEqual(["Убрать: Проверить доставку"]);
+    rerender(panel({ attachment: OTHER, id: 1 }, 1));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
   });
 
   it("does not show twice a question whose answer is in the chat already", async () => {
