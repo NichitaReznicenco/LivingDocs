@@ -123,7 +123,7 @@ await scenario(async () => {
 
     await app.run(`${DOC_WINDOW}?.querySelector('[aria-label="Закрыть"]')?.click();`);
     await reload();
-    check("знания актуальны после перезагрузки", await app.sees("Знания актуальны", 40_000));
+    check("чат прочитан после перезагрузки", await app.sees("Ответ подставного блокнота", 40_000));
     await wait(2_000);
     check("закрытое окно документа не возвращается", (await docWindow()) === null, await docWindow());
     check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
