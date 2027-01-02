@@ -387,7 +387,7 @@ mod cancelled_process {
         let stopped = runner.run(&PING_FOR_29_S, None);
 
         assert_eq!(stopped, Err(ProviderError::Cancelled { started: None }));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < PROMPTLY, "{:?}", started.elapsed());
     }
 }
 

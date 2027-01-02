@@ -4414,7 +4414,7 @@ mod tests {
                     .map(|_| ()),
                 state.generate(root, MediaKind::Infographic).map(|_| ()),
             ];
-            let asked = receiver.recv_timeout(Duration::from_secs(3));
+            let asked = receiver.recv_timeout(ENDS_WITHIN);
             drop(held);
             (others, asked)
         });
@@ -7033,8 +7033,13 @@ mod tests {
         assert!(!data.path().join("background").exists());
     }
 
-    /// A fake sync of a small folder spawns a few `git` processes; well under this when unlocked.
-    const UNLOCKED_SYNC_TAKES_LESS_THAN: Duration = Duration::from_secs(2);
+    /// For what must end though the lock is held: waiting for it would take for ever, so only a broken
+    /// run takes this long. A short limit would judge the machine, which may stand still for seconds.
+    const ENDS_WITHIN: Duration = Duration::from_secs(30);
+
+    /// For what must wait for the lock: how long it is watched to be still waiting. Unlocked, a fake
+    /// sync of a small folder spawns a few `git` processes and ends well under this.
+    const SEEN_WAITING_FOR: Duration = Duration::from_secs(2);
 
     /// The sync lock as another process — the `Stop` hook or the window — would hold it.
     fn hold_sync_lock(data: &Path) -> fs::File {
@@ -7061,7 +7066,7 @@ mod tests {
             thread::spawn(move || finished.send(state.sync(&root).map(|_| ())).unwrap())
         };
 
-        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        let outcome = done.recv_timeout(ENDS_WITHIN);
         drop(held);
         worker.join().unwrap();
         assert_eq!(
@@ -7085,7 +7090,7 @@ mod tests {
             thread::spawn(move || finished.send(state.analyze(&root).map(|_| ())).unwrap())
         };
 
-        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        let outcome = done.recv_timeout(ENDS_WITHIN);
         drop(held);
         worker.join().unwrap();
         assert_eq!(
@@ -7113,7 +7118,7 @@ mod tests {
         };
 
         assert!(
-            done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN).is_err(),
+            done.recv_timeout(SEEN_WAITING_FOR).is_err(),
             "background sync finished while another process held the lock"
         );
         drop(held);
@@ -9092,7 +9097,7 @@ mod tests {
         };
 
         assert!(
-            done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN).is_err(),
+            done.recv_timeout(SEEN_WAITING_FOR).is_err(),
             "the window synced while another process held the lock"
         );
         assert_eq!(status_json(&state, &root)["state"], "syncing");
@@ -9266,7 +9271,7 @@ mod tests {
             })
         };
 
-        let outcome = done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN);
+        let outcome = done.recv_timeout(ENDS_WITHIN);
         drop(held);
         worker.join().unwrap();
         assert_eq!(
@@ -9716,7 +9721,7 @@ mod tests {
         };
 
         assert!(
-            done.recv_timeout(UNLOCKED_SYNC_TAKES_LESS_THAN).is_err(),
+            done.recv_timeout(SEEN_WAITING_FOR).is_err(),
             "the question went out while a sync held the lock"
         );
         drop(held);
