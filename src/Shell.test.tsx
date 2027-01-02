@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
@@ -409,6 +409,20 @@ describe("Shell", () => {
       await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
 
       await user.click(within(rightPane()).getByRole("button", { name: "Сводка" }));
+
+      expect(await within(rightPane()).findByRole("alert")).toHaveTextContent("Блокнот недоступен");
+    });
+
+    it("unfolds «Создать» to tell why a podcast started from the rail failed", async () => {
+      mockWindow({
+        podcast: () => {
+          throw { kind: "provider", message: "Блокнот недоступен" } satisfies CommandError;
+        },
+      });
+      const { user } = await renderShell();
+      await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Подкаст" }));
 
       expect(await within(rightPane()).findByRole("alert")).toHaveTextContent("Блокнот недоступен");
     });
@@ -1034,6 +1048,98 @@ describe("Shell", () => {
         { root: PROJECT, chat: "7" },
         { root: PROJECT, chat: "8" },
       ]);
+    });
+
+    describe("after the window is reloaded", () => {
+      /** The window reloaded: all it held is gone, what it kept in `sessionStorage` stays. */
+      const reload = () => {
+        cleanup();
+        return render(<Shell />);
+      };
+
+      async function openManifest(handlers: Parameters<typeof mockWindow>[0] = {}) {
+        const calls = mockWindow({
+          chats: ({ archived }) => (archived ? [] : [RUST, MANIFEST]),
+          discussion: ({ chat: id }) => history[id as string],
+          ...handlers,
+        });
+        const user = userEvent.setup();
+        render(<Shell />);
+        await screen.findByText("Так решил автор.");
+        await user.click(await within(leftPane()).findByRole("button", { name: "Что такое манифест?" }));
+        await screen.findByText("Манифест — запись пакетов.");
+        return { calls, user };
+      }
+
+      it("opens the chat that was open, not the newest one", async () => {
+        const { calls } = await openManifest();
+        const before = callsOf(calls, "discussion").length;
+
+        reload();
+
+        expect(await screen.findByText("Манифест — запись пакетов.")).toBeInTheDocument();
+        expect(centerTitle()).toHaveTextContent("Что такое манифест?");
+        expect(callsOf(calls, "discussion").slice(before)).toEqual([{ root: PROJECT, chat: "8" }]);
+      });
+
+      it("opens it from the archive too", async () => {
+        let archivedNow = false;
+        await openManifest({
+          chats: ({ archived }) => {
+            if (!archivedNow) return archived ? [] : [RUST, MANIFEST];
+            return archived ? [{ ...MANIFEST, archived: true }] : [RUST];
+          },
+        });
+        archivedNow = true;
+
+        reload();
+
+        expect(await screen.findByText("Манифест — запись пакетов.")).toBeInTheDocument();
+      });
+
+      it("opens the newest one once the open one is gone", async () => {
+        let chats = [RUST, MANIFEST];
+        await openManifest({ chats: ({ archived }) => (archived ? [] : chats) });
+        chats = [RUST];
+
+        reload();
+
+        expect(await screen.findByText("Так решил автор.")).toBeInTheDocument();
+      });
+
+      it("keeps to the project: another one opens its newest chat, whatever its ids", async () => {
+        let project = PROJECT;
+        const { calls } = await openManifest({ open_test_project: () => project });
+        project = "D:\\Other";
+
+        reload();
+
+        await waitFor(() => expect(callsOf(calls, "discussion")).toContainEqual({ root: "D:\\Other", chat: "7" }));
+        expect(callsOf(calls, "discussion")).not.toContainEqual({ root: "D:\\Other", chat: "8" });
+      });
+
+      it("keeps to the mode: the other one opens its newest chat", async () => {
+        let settings = FAKE_SETTINGS;
+        await openManifest({ get_settings: () => settings });
+        settings = REAL_SETTINGS;
+
+        reload();
+
+        expect(await screen.findByText("Так решил автор.")).toBeInTheDocument();
+      });
+
+      it("opens it once: the project opened anew later shows its newest chat", async () => {
+        const { user } = await openManifest();
+        reload();
+        await screen.findByText("Манифест — запись пакетов.");
+
+        const settings = await openSettings(user);
+        await user.click(within(settings).getByRole("tab", { name: "Папка" }));
+        await user.click(within(settings).getByRole("button", { name: "Сбросить тестовый проект" }));
+        await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Сбросить" }));
+
+        expect(await screen.findByText("Так решил автор.")).toBeInTheDocument();
+      });
     });
 
     it("opens the next active chat once the open one is deleted", async () => {

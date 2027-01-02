@@ -5,13 +5,13 @@ const CHAT = "Какая скидка у гостя?";
 const ANSWER = "Ответ подставного блокнота.";
 
 /**
- * A question the notebook has not answered yet, or refused, is asked once and stays in its chat: through a reload and
- * through another chat. A summary stopped right before a reload does not start again.
+ * A question the notebook has not answered yet, or refused, is asked once and stays in its chat: through a reload,
+ * which opens that chat again, and through another chat. A summary stopped right before a reload does not start again.
  */
 await scenario(async () => {
   prepare({ mode: "normal" });
   const project = ownProject("zerno");
-  const app = await start({ cwd: project });
+  let app = await start({ cwd: project });
   const asks = () => calls.since("ask-start").length;
   /* By where it stands, not by `innerText`, which holds what is scrolled out of sight too. */
   const turns = (question) =>
@@ -58,8 +58,14 @@ await scenario(async () => {
     await app.fill('[placeholder="Вопрос о проекте"]', question, 15_000);
     check(`«${question}» отправлен`, (await app.click("Спросить")) && (await happens(() => asks() === 1, 15_000)));
   };
-  const reload = async () => check("окно перезагрузилось", await app.reload());
-  /* After a reload the newest chat opens, which may be the empty one. */
+  const title = () => app.run(`return document.querySelector(".center-title")?.innerText ?? null;`);
+  const opens = async (name, chat) =>
+    check(name, await app.until(`return document.querySelector(".center-title")?.innerText === ${JSON.stringify(chat)};`, 20_000), await title());
+  /* A chat just made is the newest one until a question of this one is answered: a refused question is not kept. */
+  const reload = async () => {
+    check("окно перезагрузилось", await app.reload());
+    await opens("открыт тот же чат", CHAT);
+  };
   const openChat = () => app.click(CHAT, { ms: 20_000 });
   const leaveChat = async (question) => {
     check("открыт другой чат", await app.click("Новый чат"));
@@ -79,7 +85,6 @@ await scenario(async () => {
     await ask(question);
     await wait(400);
     await reload();
-    await openChat();
     await shownAs("после F5 вопрос виден и ждёт", question, waits);
     check("«Спросить» недоступна", (await askingHeld()) === true);
     await wait(4_000);
@@ -105,13 +110,11 @@ await scenario(async () => {
     await ask(question);
     await wait(400);
     await reload();
-    await openChat();
     await shownAs("после F5 вопрос ждёт", question, waits);
     await shownAs("отказ: вопрос и причина видны", question, refused, 20_000);
     check("блокнот спрошен один раз", asks() === 1, { вопросов: asks() });
     await app.shot("refused-after-reload");
     await reload();
-    await openChat();
     await shownAs("после новой перезагрузки они на месте", question, refused, 20_000);
 
     console.log("— отказ, пока открыт другой чат");
@@ -136,7 +139,6 @@ await scenario(async () => {
       calls.since("ask-end")[0]?.at <= calls.since("auth-end")[0]?.at,
       { отказ: calls.since("ask-end")[0]?.at, вход: calls.since("auth-end")[0]?.at },
     );
-    await openChat();
     await shownAs("вопрос и причина видны", question, refused, 20_000);
     check("второй раз блокнот не спрошен", asks() === 0, { вопросов: asks() });
 
@@ -146,7 +148,6 @@ await scenario(async () => {
       await ask(question);
       await wait(400);
       await reload();
-      await openChat();
       await shownAs("после F5 вопрос ждёт", question, waits);
       if (typed !== "") await app.fill('[placeholder="Вопрос о проекте"]', typed, 15_000);
       standInsTake({ expired: true });
@@ -183,10 +184,14 @@ await scenario(async () => {
     check("блокнот делает сводку", await happens(() => asks() === 1, 15_000));
     check("«Стоп» нажат", await app.until(`const e = document.querySelector('${STOP_SUMMARY}'); e?.click(); return e !== null;`));
     await reload();
-    await openChat();
     await wait(4_000);
     check("сводка не началась заново", asks() === 1, { вопросов: asks() });
     check("и не идёт", await app.run(`return document.querySelector('${STOP_SUMMARY}') === null;`));
+
+    console.log("— программу закрыли и открыли");
+    await app.stop();
+    app = await start({ cwd: project });
+    await opens("открыт самый новый чат", "Новый чат");
     check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
   } finally {
     await app.stop();

@@ -161,6 +161,43 @@ await scenario(async () => {
     check("окно узнало о прежней ошибке", await app.until(`return document.querySelector('[aria-label^="Итог запуска"]') !== null;`, 20_000));
     await wait(1_000);
     check("прежняя ошибка ленту не раскрывает", (await folded()) === true, await folded());
+
+    console.log("— подкаст не получился, а лента свёрнута");
+    const unfolds = async () => {
+      check("лента раскрылась", await app.until(`return ${PANE}?.classList.contains("pane--collapsed") === false;`, 20_000), await folded());
+      check("в ней причина", await app.sees("подкаст не сгенерирован", 10_000), await alerts());
+      check("лента снова свёрнута", (await app.click("Свернуть правую панель")) && (await folded()) === true);
+    };
+    const startsPodcast = async () => {
+      calls.mark();
+      check("«Подкаст» нажат", await app.click("Подкаст"));
+      check("блокнот делает подкаст", await happens(() => calls.since("media-start").length === 1));
+    };
+    standInsTake({ media: 1_500 });
+    await startsPodcast();
+    await unfolds();
+
+    console.log("— подкаст не получился, пока окно загружалось, а лента свёрнута");
+    standInsTake({ login: 3_500, media: 1_500 });
+    await startsPodcast();
+    calls.mark();
+    await reload();
+    check("окно проверило вход", await happens(() => calls.since("auth-end").length > 0, 20_000));
+    check(
+      "блокнот отказал, пока окно загружалось",
+      calls.since("media-end")[0]?.at <= calls.since("auth-end")[0]?.at,
+      { отказ: calls.since("media-end")[0]?.at, вход: calls.since("auth-end")[0]?.at },
+    );
+    await unfolds();
+
+    standInsTake({});
+    await reload();
+    check(
+      "окно узнало о прежней ошибке подкаста",
+      await app.until(`return [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("подкаст не сгенерирован"));`, 20_000),
+    );
+    await wait(1_000);
+    check("и она ленту не раскрывает", (await folded()) === true, await folded());
     check("неожиданных вызовов нет", calls.all().every(({ event }) => event !== "unexpected"), calls.all().filter(({ event }) => event === "unexpected"));
   } finally {
     await app.stop();

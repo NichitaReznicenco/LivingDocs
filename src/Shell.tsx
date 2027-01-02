@@ -54,6 +54,7 @@ import { usePodcast } from "./usePodcast";
 const STATUS_POLL_MS = 1000;
 const LEFT_OPEN_KEY = "livingdocs.left-open";
 const RIGHT_OPEN_KEY = "livingdocs.right-open";
+const OPEN_CHAT_KEY = "livingdocs.open-chat";
 const NO_CHAT_TITLE = "Чат";
 
 const ICONS = {
@@ -402,28 +403,47 @@ function useKnowledge(root: string, ready: boolean, provider: Provider | null, s
 }
 
 /**
- * The chat to open in a project: its newest active one, else (only when `fromArchive`) its newest archived one, else a
- * new one.
+ * The chat to open in a project: the one `wanted`, active or archived, if it is still there, else its newest active
+ * one, else (only when `fromArchive`) its newest archived one, else a new one.
  */
-async function chatToOpen(root: string, fromArchive: boolean): Promise<ChatEntry> {
-  const [newest] = await listChats(root, "", false);
-  if (newest) return newest;
-  if (fromArchive) {
-    const [archived] = await listChats(root, "", true);
-    if (archived) return archived;
+async function chatToOpen(root: string, fromArchive: boolean, wanted: string | null = null): Promise<ChatEntry> {
+  const isWanted = ({ id }: ChatEntry) => id === wanted;
+  const active = await listChats(root, "", false);
+  const open = wanted === null ? active[0] : active.find(isWanted);
+  if (open) return open;
+  const archived = fromArchive ? await listChats(root, "", true) : [];
+  return archived.find(isWanted) ?? active[0] ?? archived[0] ?? createChat(root);
+}
+
+type ChatPlace = { root: string; provider: Provider; id: string };
+
+/** The chat the window had open before it was reloaded. In `sessionStorage`, which outlives a reload and goes with the program. */
+function chatBeforeReload(): ChatPlace | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(OPEN_CHAT_KEY) ?? "null") as ChatPlace | null;
+  } catch {
+    return null;
   }
-  return createChat(root);
+}
+
+function keepOpenChat({ root, provider, id }: ChatPlace) {
+  try {
+    sessionStorage.setItem(OPEN_CHAT_KEY, JSON.stringify({ root, provider, id }));
+  } catch {
+    // A window without storage opens the newest chat after a reload.
+  }
 }
 
 /** The chat open in a project under a provider: its id, and its name until the list brings the current one. */
-type OpenChat = { root: string; provider: Provider; id: string; title: string };
+type OpenChat = ChatPlace & { title: string };
 
 /**
  * The chats of the open project: which one is open, and the project's chats (active and archived) for its name.
- * Each provider keeps chats of its own, so opening a project or changing the provider opens its newest chat anew;
- * nothing is read until the provider is known. `bump` asks the list and the name again; `deleted` moves on from the
- * open chat once it is gone. A record of chats that cannot be read is told as `failure`; `startOver` sets it aside
- * and opens a new one, and `moved` tells where it is kept.
+ * Each provider keeps chats of its own, so opening a project or changing the provider opens its newest chat anew; only
+ * the first one a reloaded window opens is the chat it had open. Nothing is read until the provider is known. `bump`
+ * asks the list and the name again; `deleted` moves on from the open chat once it is gone. A record of chats that
+ * cannot be read is told as `failure`; `startOver` sets it aside and opens a new one, and `moved` tells where it is
+ * kept.
  */
 function useChats(root: string, provider: Provider | null) {
   const [open, setOpen] = useState<OpenChat | null>(null);
@@ -433,6 +453,9 @@ function useChats(root: string, provider: Provider | null) {
   const [failure, setFailure] = useState<string | null>(null);
   const [setAside, setSetAside] = useState<{ root: string; provider: Provider; path: string } | null>(null);
   const choosing = useRef<{ key: string; chat: Promise<ChatEntry> } | null>(null);
+  /** Undefined until read, null once the first project is opened. */
+  const beforeReload = useRef<ChatPlace | null | undefined>(undefined);
+  if (beforeReload.current === undefined) beforeReload.current = chatBeforeReload();
   const shownRoot = useRef(root);
   shownRoot.current = root;
   const openId = useRef<string | null>(null);
@@ -450,7 +473,12 @@ function useChats(root: string, provider: Provider | null) {
     let cancelled = false;
     const key = `${root}\u0000${provider}`;
     setFailure(null);
-    if (choosing.current?.key !== key) choosing.current = { key, chat: chatToOpen(root, true) };
+    if (choosing.current?.key !== key) {
+      const before = beforeReload.current;
+      beforeReload.current = null;
+      const wanted = before?.root === root && before.provider === provider ? before.id : null;
+      choosing.current = { key, chat: chatToOpen(root, true, wanted) };
+    }
     const { chat } = choosing.current;
     chat
       .then((entry) => {
@@ -486,6 +514,9 @@ function useChats(root: string, provider: Provider | null) {
 
   const current = open !== null && open.root === root && open.provider === provider ? open : null;
   openId.current = current?.id ?? null;
+  useEffect(() => {
+    if (current !== null) keepOpenChat(current);
+  }, [current]);
   const knownNow = known !== null && known.root === root && known.provider === provider ? known.chats : null;
 
   const select = useCallback(
