@@ -32,14 +32,23 @@ static SCRIPT_TYPE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Valid code the grammar does not know, by extension: each first group is parsed as the byte given,
-/// repeated over it. A bare `&` breaks the text of JSX, and `|` may stand wherever `&` may.
+/// repeated over it. A bare `&` breaks the text of JSX, and `|` may stand wherever `&` may. In Java
+/// `super(` is read as a call of any other method, and a name before `(` needs no qualifier.
 static MASKED: LazyLock<Vec<(&[&str], Regex, &str)>> = LazyLock::new(|| {
-    let masked: [(&[&str], &str, &str); 7] = [
+    let masked: [(&[&str], &str, &str); 11] = [
         (&["js", "jsx", "ts", "tsx"], r"(&)", "|"),
         (&["ts", "tsx"], r"[<,]\s*((?:in\s+out|in|out)\s+)[A-Z]", " "),
         (&["rs"], r"\b(safe\s+)(?:fn|static)\b", " "),
         (&["kt"], r"\b(fun\s+)interface\b", " "),
         (&["kt"], r"\binterface\b[^{}\n]*\{[^{}\n]*\S( )\}", ";"),
+        (&["java"], r"\bimport\s+(module)\s+[\w.]+\s*;", " "),
+        (&["java"], r"(?m)(?:^|[^>\s])[ \t]*\b(super|this)\s*\(", "s"),
+        (&["java"], r"\b((?:\w+\.)+)[A-Z]\w*\s*\(", " "),
+        (
+            &["java"],
+            r"\bcase\s+((?:[\w.]+(?:<[^()\n]*>)?(?:\[\])*(?:\s+_|\s*\([\w\s.,<>?\[\]]*\))\s*,\s*)+)\w",
+            " ",
+        ),
         (&["css"], r#"(?i)\burl\(\s*([^"'()\s][^"'()]*)\)"#, "u"),
         (
             &["css"],

@@ -494,6 +494,27 @@ fn valid_code_the_grammars_do_not_know_has_no_syntax_problems() {
         ("src/a.ts", "interface A<in out T, out U> { a: T }\n"),
         ("src/a.rs", "unsafe extern \"C\" { safe fn a(); }\n"),
         ("src/a.kt", "fun interface A { fun b(): Int }\n"),
+        ("src/a.java", "import module java.base;\nclass A { }\n"),
+        (
+            "src/b.java",
+            "class A { A(int b) { b++; super(b); } A() { int b = 1; // ->\n this(b); } }\n",
+        ),
+        (
+            "src/c.java",
+            "class A { int b(Object c) { return switch (c) { case D.E(String f) -> 1; default -> 0; }; } }\n",
+        ),
+        (
+            "src/d.java",
+            "class A { boolean b(Object c) { return c instanceof D.E(D.F(D.G(int h)), var i); } }\n",
+        ),
+        (
+            "src/e.java",
+            "class A { void b(Object c) { switch (c) { case int[] _, D<?> _: break; default: } } }\n",
+        ),
+        (
+            "src/f.java",
+            "class A { int b(Object c) { return switch (c) { case D(E _), F.G(_, _) -> 1; default -> 0; }; } }\n",
+        ),
         ("tsconfig.json", "{ \"a\": { \"b\": true, }, }\n"),
         (
             "src/a.vue",
@@ -508,6 +529,38 @@ fn valid_code_the_grammars_do_not_know_has_no_syntax_problems() {
         write(&root, path, text);
         let found = problems_of(&root, path);
         assert!(found.problems.is_empty(), "{path}: {:?}", found.problems);
+    }
+}
+
+#[test]
+fn an_error_in_java_code_its_grammar_does_not_know_is_still_told() {
+    for (text, line, shown) in [
+        (
+            "import module java.base;\nclass A { int b() { return 1 } }\n",
+            2,
+            "1",
+        ),
+        (
+            "class A {\n    A(int b) {\n        b++;\n        super(b;\n    }\n}\n",
+            4,
+            "super(b",
+        ),
+        (
+            "class A { int b(Object c) { return switch (c) {\n    case D.E(String f) -> g(1;\n    default -> 0;\n}; } }\n",
+            2,
+            "g(1",
+        ),
+        (
+            "class A { int b(Object c) { return switch (c) {\n    case D(_), E(_) -> g(1;\n    default -> 0;\n}; } }\n",
+            2,
+            "g(1",
+        ),
+    ] {
+        let found = problems_of_code("java", text);
+
+        let problem = only(&found);
+        assert_eq!(problem.spots[0].line, line, "{text}");
+        assert_eq!(underlined(&found, problem), shown, "{text}");
     }
 }
 
