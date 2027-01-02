@@ -65,7 +65,7 @@ const LOOK: Record<RunKind, (root: string, stage: CreationStage) => Promise<Foun
  * A mark of a run this window started or found going and has not heard the end of. In `sessionStorage`, which outlives
  * a reload and goes with the program, as the failures the app keeps do.
  */
-function unheard(mark: string): boolean {
+export function unheard(mark: string): boolean {
   try {
     return sessionStorage.getItem(mark) !== null;
   } catch {
@@ -73,7 +73,7 @@ function unheard(mark: string): boolean {
   }
 }
 
-function setUnheard(mark: string, now: boolean) {
+export function setUnheard(mark: string, now: boolean) {
   try {
     if (now) sessionStorage.setItem(mark, "1");
     else sessionStorage.removeItem(mark);
@@ -82,7 +82,10 @@ function setUnheard(mark: string, now: boolean) {
   }
 }
 
-const markOf = (kind: RunKind, key: string) => `livingdocs.run\u0000${kind}\u0000${key}`;
+export const markOf = (kind: RunKind | "media", key: string) => `livingdocs.run\u0000${kind}\u0000${key}`;
+
+/** What a run belongs to: each folder under its provider keeps its own. */
+export const runKey = (provider: Provider | null, root: string) => `${provider ?? ""}\u0000${root}`;
 
 function failedEnd(failure: unknown): RunEnd {
   return { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") };
@@ -102,7 +105,7 @@ export function useProjectRun(
   { onMade, onTold }: { onMade: () => void; onTold: () => void },
   withdrawn = false,
 ) {
-  const key = `${provider ?? ""}\u0000${root}`;
+  const key = runKey(provider, root);
   const [kept, setKept] = useState<Record<string, Kept>>({});
   const change = useCallback(
     (of: string, next: (now: Kept) => Kept) => setKept((all) => ({ ...all, [of]: next(all[of] ?? NOTHING) })),

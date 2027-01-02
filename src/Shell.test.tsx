@@ -413,6 +413,20 @@ describe("Shell", () => {
       expect(await within(rightPane()).findByRole("alert")).toHaveTextContent("Блокнот недоступен");
     });
 
+    it("unfolds «Создать» to tell why a podcast started from the rail failed", async () => {
+      mockWindow({
+        podcast: () => {
+          throw { kind: "provider", message: "Блокнот недоступен" } satisfies CommandError;
+        },
+      });
+      const { user } = await renderShell();
+      await user.click(screen.getByRole("button", { name: "Свернуть правую панель" }));
+
+      await user.click(within(rightPane()).getByRole("button", { name: "Подкаст" }));
+
+      expect(await within(rightPane()).findByRole("alert")).toHaveTextContent("Блокнот недоступен");
+    });
+
     it("holds the summary and the analysis while a question of the chat waits, and the question while they run", async () => {
       let answer: (value: unknown) => void = () => {};
       mockWindow({ ask_in_discussion: () => new Promise((resolve) => (answer = resolve)), summarize_project: () => new Promise(() => {}) });

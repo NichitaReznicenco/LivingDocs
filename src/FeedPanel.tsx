@@ -48,7 +48,7 @@ import { momentOf, whenOf } from "./moments";
 import { RenameDialog } from "./RenameDialog";
 import { Picks, ReportDiffView, ReportVerdict } from "./ReportDiffView";
 import { SummaryDrawer, SummaryVerdict } from "./SummaryDrawer";
-import { RunEnd, useProjectRun } from "./useProjectRun";
+import { RunEnd, markOf, runKey, setUnheard, unheard, useProjectRun } from "./useProjectRun";
 import { VideoPlayer } from "./VideoPlayer";
 
 /**
@@ -286,7 +286,7 @@ export function FeedPanel({
   notebookConsent?: NotebookConsent;
   chatActions?: ActionSet;
   onActions?: (set: ActionSet) => void;
-  /** A summary or an analysis ended with something to read here, a failure or a warning: the feed may be folded then. */
+  /** A summary, an analysis or media ended with something to read here, a failure or a warning: the feed may be folded then. */
   onRunTold?: () => void;
   /** A summary the window asks to show in its panel, by its file; `id` tells a repeated request. */
   summaryRequest?: SummaryRequest;
@@ -342,12 +342,21 @@ export function FeedPanel({
    */
   const [feedReads, setFeedReads] = useState(0);
   const [failedAt, setFailedAt] = useState<number | null>(null);
-  const runsStarted = useRef(0);
+  /** Starts and ends of the media runs of this window, so an answer asked for before one is known to be stale. */
+  const ownRunTurns = useRef(0);
   const requestedRoot = root.trim();
   const busy = run.state === "generating" || run.state === "resumed";
   const ownRun = run.state === "generating" ? run.startedAt : null;
+  const ownRunNow = useRef(ownRun);
+  ownRunNow.current = ownRun;
+  const mediaMark = markOf("media", runKey(provider, requestedRoot));
+  const shownMediaMark = useRef(mediaMark);
+  shownMediaMark.current = mediaMark;
   const reread = () => setRereads((count) => count + 1);
-  const hearRun = { onMade: reread, onTold: () => onRunTold?.() };
+  /** The media run hears of its end long after the render that started it. */
+  const tellRun = useRef(onRunTold);
+  tellRun.current = onRunTold;
+  const hearRun = { onMade: reread, onTold: () => tellRun.current?.() };
   const consentMissing = notebookConsent === "missing";
   const summary = useProjectRun("summary", requestedRoot, provider, hearRun, consentMissing);
   const analysis = useProjectRun("analysis", requestedRoot, provider, hearRun, consentMissing);
@@ -406,21 +415,28 @@ export function FeedPanel({
       setRun((current) => (current.state === "resumed" ? { state: "idle" } : current));
       return;
     }
-    const runsAtStart = runsStarted.current;
+    const turnsAtStart = ownRunTurns.current;
     let cancelled = false;
     let resuming = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
-    const stale = () => cancelled || runsStarted.current !== runsAtStart;
+    const stale = () => cancelled || ownRunTurns.current !== turnsAtStart;
 
-    /** A generation this window did not start, or started before a reload, tells its failure to the app only. */
+    /**
+     * A generation this window did not start, or started before a reload, tells its failure to the app only. The folded
+     * feed unfolds for one not heard of yet; a generation still waiting here hears of its end itself.
+     */
     function tellFailure() {
       mediaFailure(requestedRoot)
         .then((failure) => {
-          if (stale() || failure === null) return;
+          if (stale() || ownRunNow.current !== null) return;
+          const news = unheard(mediaMark);
+          setUnheard(mediaMark, false);
+          if (failure === null) return;
           const { media, error } = failure;
           const message = `${MEDIA[media].full}: ${errorMessage(error)}`;
           const failed: Run = { state: "failed", message, notSynced: isCommandError(error, "not_synced") };
           setRun((current) => (current.state === "generating" ? current : failed));
+          if (news) tellRun.current?.();
         })
         .catch(() => {});
     }
@@ -432,6 +448,7 @@ export function FeedPanel({
           const was = resuming;
           resuming = going !== null;
           if (going !== null) {
+            setUnheard(mediaMark, true);
             setRun((current) =>
               current.state === "generating"
                 ? current
@@ -491,21 +508,34 @@ export function FeedPanel({
 
   async function generate(kind: MediaKind) {
     if (blocked || provider === null || busy) return;
-    runsStarted.current += 1;
+    ownRunTurns.current += 1;
     setNotice(null);
     setRun({ state: "generating", root: requestedRoot, kind, stage: "sending", startedAt: Date.now() });
+    setUnheard(mediaMark, true);
+    const heard = () => setUnheard(mediaMark, false);
     try {
       await MEDIA[kind].generate(requestedRoot);
+      heard();
       setRun({ state: "idle" });
       reread();
     } catch (failure) {
       if (isCommandError(failure, "cancelled")) {
+        heard();
         setRun({ state: "idle" });
         setNotice(stoppedMedia(kind, errorMessage(failure)));
         reread();
         return;
       }
+      /* Another project is shown by now: this one tells its failure, kept by the app, once it is shown again. */
+      if (shownMediaMark.current !== mediaMark) {
+        setRun({ state: "idle" });
+        return;
+      }
+      heard();
       setRun({ state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
+      tellRun.current?.();
+    } finally {
+      ownRunTurns.current += 1;
     }
   }
 
