@@ -78,7 +78,7 @@ export type Citation = {
 
 /**
  * One file an answer stands on, numbered 1…n in order of first appearance: the number of its footnotes in the answer's
- * text and citations, of its chip and of its badge in the tree. `path` is null for footnotes that lead to no file;
+ * text and citations, of its line under the text and of its badge in the tree. `path` is null for footnotes that lead to no file;
  * `lines` are 1-based and inclusive; `footnotes` are the notebook's own numbers it gathers.
  */
 export type AnswerSource = {
@@ -556,9 +556,12 @@ export function projectLayers(root: string): Promise<FileMark[]> {
   return invoke<FileMark[]>("project_layers", { root });
 }
 
-/** Keeps the person's word on a file's layer, stronger than Claude Code's, and answers with all the layers anew. */
-export function setFileLayer(root: string, path: string, layer: FileLayer): Promise<FileMark[]> {
-  return invoke<FileMark[]>("set_file_layer", { root, path, layer });
+/**
+ * Keeps the person's word on the layer of these files, all of them or none; it is stronger than Claude Code's. A PDF
+ * never becomes code: the core keeps it as technical documentation. Answers with all the layers anew.
+ */
+export function setFilesLayer(root: string, paths: string[], layer: FileLayer): Promise<FileMark[]> {
+  return invoke<FileMark[]>("set_files_layer", { root, paths, layer });
 }
 
 /** Lets Claude Code try once more what it could not mark. */
@@ -699,6 +702,17 @@ export function notebookFreshness(root: string): Promise<Freshness> {
 
 export function readDiscussion(root: string, chat: string): Promise<Discussion> {
   return invoke<Discussion>("discussion", { root, chat });
+}
+
+/** A question of a chat not answered: waiting while `error` is null, refused otherwise. */
+export type ChatQuestion = { question: string; attached: Attachment[]; at: string; error: CommandError | null };
+
+/**
+ * The chat's question waiting or refused, for a panel that did not ask it; null once it is answered, so the discussion
+ * read afterwards holds the answer. `at` is the time its remark is kept with.
+ */
+export function chatQuestion(root: string, chat: string): Promise<ChatQuestion | null> {
+  return invoke<ChatQuestion | null>("chat_question", { root, chat });
 }
 
 /**
@@ -866,7 +880,20 @@ export function finishedDraft(root: string, chat: string): Promise<DocumentDraft
   return invoke<DocumentDraft | null>("finished_draft", { root, chat });
 }
 
-/** The finished draft of the chat was closed without writing it; the app forgets it. */
+/** A document that was not drafted: the file asked for and why. */
+export type DraftFailure = { path: string; error: CommandError };
+
+/** Why the chat's last draft failed, until the next one starts or `forgetDraft`, for a window reloaded meanwhile. */
+export function draftFailure(root: string, chat: string): Promise<DraftFailure | null> {
+  return invoke<DraftFailure | null>("draft_failure", { root, chat });
+}
+
+/** Why the project's last summary failed, until the next one starts, for a window opened or reloaded since. */
+export function summaryFailure(root: string): Promise<CommandError | null> {
+  return invoke<CommandError | null>("summary_failure", { root });
+}
+
+/** The finished draft of the chat, or the word of why there is none, was closed; the app forgets it. */
 export function forgetDraft(root: string, chat: string): Promise<void> {
   return invoke<void>("forget_draft", { root, chat });
 }

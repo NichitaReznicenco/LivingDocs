@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1280,6 +1280,201 @@ describe("FeedPanel", () => {
 
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Остановить создание: Подкаст/ })).toBeInTheDocument();
+    });
+
+    describe("a failure the folded feed unfolds for", () => {
+      const OTHER = "D:\\Другой";
+      const REFUSED: CommandError = { kind: "provider", message: "нет связи" };
+      const FAILED: MediaFailure = { media: "podcast", error: REFUSED };
+      const never = () => new Promise<never>(() => {});
+      const settle = async () => {
+        await act(async () => {});
+        await act(async () => {});
+      };
+
+      async function open(handlers: Parameters<typeof mockFeed>[1], props: Parameters<typeof renderPanel>[0] = {}) {
+        const onRunTold = vi.fn();
+        mockFeed(() => [], handlers);
+        const view = renderPanel({ onRunTold, ...props });
+        await settle();
+        const show = async (root: string) => {
+          view.rerender(<FeedPanel root={root} provider="fake" onRunTold={onRunTold} />);
+          await settle();
+        };
+        return { onRunTold, show };
+      }
+
+      /** The window reloaded: all it held is gone, what it kept in `sessionStorage` stays. */
+      async function reload(...[handlers, props]: Parameters<typeof open>) {
+        cleanup();
+        return open(handlers, props);
+      }
+
+      async function startPodcast() {
+        fireEvent.click(screen.getByRole("button", { name: "Подкаст" }));
+        await settle();
+      }
+
+      it("tells of its own failed generation once, and not again after a reload", async () => {
+        const { onRunTold } = await open({
+          podcast: () => {
+            throw REFUSED;
+          },
+        });
+        await startPodcast();
+        expect(screen.getByRole("alert")).toHaveTextContent("нет связи");
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+
+        const later = await reload({ media_failure: () => FAILED });
+        expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: нет связи");
+        expect(later.onRunTold, "an old failure by now").not.toHaveBeenCalled();
+      });
+
+      it("tells of one that failed while the window loaded, once", async () => {
+        await open({ podcast: never });
+        await startPodcast();
+
+        const first = await reload({ media_failure: () => FAILED });
+        expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: нет связи");
+        expect(first.onRunTold).toHaveBeenCalledTimes(1);
+
+        const second = await reload({ media_failure: () => FAILED });
+        expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: нет связи");
+        expect(second.onRunTold, "an old failure by now").not.toHaveBeenCalled();
+      });
+
+      it("tells of one picked up after a reload once it fails, and not again after the next reload", async () => {
+        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        let generating: MediaGenerating | null = { kind: "podcast", stage: "generating" };
+        const { onRunTold } = await open({ media_generating: () => generating, media_failure: () => (generating === null ? FAILED : null) });
+        expect(onRunTold).not.toHaveBeenCalled();
+
+        generating = null;
+        await act(async () => {
+          vi.advanceTimersByTime(3_100);
+        });
+        await settle();
+        expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: нет связи");
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+
+        const later = await reload({ media_failure: () => FAILED });
+        expect(later.onRunTold, "an old failure by now").not.toHaveBeenCalled();
+      });
+
+      it("keeps quiet about one the person stopped, before a reload and after it", async () => {
+        const { onRunTold } = await open({
+          podcast: () => {
+            throw { kind: "cancelled", message: "Создание отменено" } satisfies CommandError;
+          },
+        });
+        await startPodcast();
+        expect(onRunTold).not.toHaveBeenCalled();
+
+        const later = await reload({ media_failure: () => FAILED });
+        expect(later.onRunTold).not.toHaveBeenCalled();
+      });
+
+      it("keeps quiet about a failure met by a window that started nothing", async () => {
+        const { onRunTold } = await open({ media_failure: () => FAILED });
+
+        expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: нет связи");
+        expect(onRunTold).not.toHaveBeenCalled();
+      });
+
+      it("keeps it for the generation's own project and mode, told once that project is shown", async () => {
+        await open({ podcast: never });
+        await startPodcast();
+
+        const failure = ({ root }: Record<string, unknown>) => (root === ROOT ? FAILED : null);
+        const real = await reload({ media_failure: () => FAILED }, { provider: "notebooklm" });
+        expect(real.onRunTold, "the other mode").not.toHaveBeenCalled();
+        const { onRunTold, show } = await reload({ media_failure: failure }, { root: OTHER });
+        expect(onRunTold, "another project").not.toHaveBeenCalled();
+
+        await show(ROOT);
+
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+      });
+
+      it("keeps its own failure from the project shown instead, and tells it once back in its own", async () => {
+        let refuse: (error: CommandError) => void = () => {};
+        let failure: MediaFailure | null = null;
+        const { onRunTold, show } = await open({
+          podcast: () => new Promise<MediaFile>((_, reject) => (refuse = reject)),
+          media_failure: ({ root }) => (root === ROOT ? failure : null),
+        });
+        await startPodcast();
+        await show(OTHER);
+
+        failure = FAILED;
+        await act(async () => refuse(REFUSED));
+        await settle();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Подкаст" })).toBeEnabled();
+        expect(onRunTold, "another project is shown").not.toHaveBeenCalled();
+
+        await show(ROOT);
+
+        expect(screen.getByRole("alert")).toHaveTextContent("Подкаст: нет связи");
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not take a late word that it still goes on for a new generation", async () => {
+        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const GOING: MediaGenerating = { kind: "podcast", stage: "generating" };
+        let refuse: (error: CommandError) => void = () => {};
+        let failure: MediaFailure | null = null;
+        let answers: ((going: MediaGenerating | null) => void)[] = [];
+        let asked: () => unknown = () => null;
+        const { onRunTold, show } = await open({
+          podcast: () => new Promise<MediaFile>((_, reject) => (refuse = reject)),
+          media_generating: () => asked(),
+          media_failure: ({ root }) => (root === ROOT ? failure : null),
+        });
+        await startPodcast();
+        await show(OTHER);
+        asked = () => new Promise((resolve) => answers.push(resolve));
+        await show(ROOT);
+
+        failure = FAILED;
+        await act(async () => refuse(REFUSED));
+        await settle();
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+        expect(answers, "asked before the end, not answered yet").not.toHaveLength(0);
+
+        asked = () => null;
+        await act(async () => answers.forEach((answer) => answer(GOING)));
+        await settle();
+        expect(screen.getByRole("alert")).toHaveTextContent("нет связи");
+        await act(async () => {
+          vi.advanceTimersByTime(3_100);
+        });
+        await settle();
+
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+      });
+
+      it("leaves a generation still waiting here to tell of its own end, once", async () => {
+        let refuse: (error: CommandError) => void = () => {};
+        let failure: MediaFailure | null = null;
+        const { onRunTold, show } = await open({
+          podcast: () => new Promise<MediaFile>((_, reject) => (refuse = reject)),
+          media_failure: () => failure,
+        });
+        await startPodcast();
+        await show(OTHER);
+
+        /* The app keeps the failure before the command answers. */
+        failure = FAILED;
+        await show(ROOT);
+        expect(onRunTold).not.toHaveBeenCalled();
+        await act(async () => refuse(REFUSED));
+        await settle();
+
+        expect(onRunTold).toHaveBeenCalledTimes(1);
+      });
     });
 
     it("tells that media spend the notebook's daily limit, and only with the real notebook", async () => {

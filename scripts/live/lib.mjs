@@ -53,7 +53,7 @@ export function prepare(settings) {
   );
 }
 
-/** `cpSync` of Node 24 garbles a folder's name on Windows once it is not ASCII. */
+/** `cpSync` garbles the name of the folder it makes on Windows once that is not ASCII, in Node 22.24 at least. */
 export function copyFolder(from, to) {
   mkdirSync(to, { recursive: true });
   for (const entry of readdirSync(from, { withFileTypes: true })) {
@@ -75,9 +75,13 @@ export function ownProject(name) {
   return root;
 }
 
-/** How long in ms the stand-ins take over a source (`add`), a question (`ask`) and media (`media`). */
-export function standInsTake({ add = 0, ask = 0, media = 0 }) {
-  writeFileSync(join(state, "speed.json"), JSON.stringify({ add, ask, media }));
+/**
+ * How long in ms the stand-ins take over a source (`add`), a question (`ask`), media (`media`) and the check of the
+ * login (`login`), which holds a window that loads; `refuse` has the notebook refuse the question once its time is over,
+ * `expired` turns the login away, read as each answer is given, until `login` is run.
+ */
+export function standInsTake({ add = 0, ask = 0, media = 0, login = 0, refuse = false, expired = false }) {
+  writeFileSync(join(state, "speed.json"), JSON.stringify({ add, ask, media, login, refuse, expired }));
 }
 
 /** What the stand-ins were asked, from the first call or from the last `mark` on. */
@@ -204,6 +208,13 @@ export async function start({ cwd = out } = {}) {
        return true;`,
       ms,
     );
+  /** Loads the page anew, as F5 does, and tells whether it came. */
+  self.reload = async () => {
+    /* `Page.reload` may answer before the old page is gone, where what is waited for after it may stand already. */
+    await self.run(`window.beforeReload = true;`);
+    await self.send("Page.reload");
+    return self.until(`return window.beforeReload === undefined;`, 20_000);
+  };
   self.shot = async (name) => {
     const { result } = await self.send("Page.captureScreenshot", { format: "png" });
     if (result) writeFileSync(join(out, `${name}.png`), Buffer.from(result.data, "base64"));

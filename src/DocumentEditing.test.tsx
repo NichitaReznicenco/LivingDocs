@@ -772,7 +772,7 @@ describe("DocumentModal — the keyboard stays inside", () => {
   it("goes round through the text when it is the last control", async () => {
     const { dialog } = await open(viewOf(CODE, CODE_TEXT));
     await editing(dialog);
-    const first = button(dialog, "Оформить");
+    const first = button(dialog, "Закрыть");
 
     first.focus();
     fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
@@ -826,8 +826,8 @@ describe("DocumentModal — another file shown in the same window", () => {
   });
 });
 
-describe("DocumentModal — «Оформить»", () => {
-  const format = (dialog: HTMLElement) => button(dialog, "Оформить");
+describe("DocumentModal — Shift+Alt+F", () => {
+  const format = () => fireEvent.keyDown(document, { key: "F", code: "KeyF", altKey: true, shiftKey: true });
   const told = (dialog: HTMLElement) => within(dialog).queryByRole("status", { name: "Оформление" });
   const opened = async (path: string, text: string, options: Parameters<typeof open>[1] = {}) => {
     const shown = await open(viewOf(path, text), options);
@@ -852,7 +852,7 @@ describe("DocumentModal — «Оформить»", () => {
   ])("aligns %s and saves nothing by itself", async (path, text, aligned) => {
     const { dialog, saves } = await opened(path, text);
 
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(textIn(dialog)).toBe(aligned), LONG);
     expect(told(dialog)).toHaveTextContent("Оформлено");
@@ -865,7 +865,7 @@ describe("DocumentModal — «Оформить»", () => {
     act(() => editorIn(dialog).dispatch({ changes: { from: 0, insert: "// x\n" }, userEvent: "input.type" }));
     const typed = textIn(dialog);
 
-    fireEvent.click(format(dialog));
+    format();
     await waitFor(() => expect(textIn(dialog)).toBe("// x\nconst a = { b: 1 };\nconst c = { d: 2 };\n"), LONG);
 
     act(() => void undo(editorIn(dialog)));
@@ -883,7 +883,7 @@ describe("DocumentModal — «Оформить»", () => {
     const view = editorIn(dialog);
     act(() => view.dispatch({ selection: { anchor: text.indexOf("0.15") } }));
 
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(textIn(dialog)).toBe("const a = { b: 1 };\nconst DISCOUNT = 0.15;\nf(DISCOUNT);\n"), LONG);
     expect(quoted(dialog)).toBe("DISCOUNT = 0.15");
@@ -911,7 +911,7 @@ describe("DocumentModal — «Оформить»", () => {
   ])("touches nothing in %s with a mistake, and says where it is", async (path, text, line, at) => {
     const { dialog } = await opened(path, text);
 
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(told(dialog)).toHaveTextContent(`Оформить не вышло: ошибка в строке ${line}, текст не изменён`), LONG);
     expect(textIn(dialog)).toBe(text);
@@ -924,7 +924,7 @@ describe("DocumentModal — «Оформить»", () => {
     const text = "<script>\nlet  a=1\n</script>\n<template>\n<p>{{ a + }}</p>\n</template>\n";
     const { dialog } = await opened("src/a.vue", text);
 
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(told(dialog)).toHaveTextContent("Оформить не вышло: ошибка в строке 5, текст не изменён"), LONG);
     expect(textIn(dialog)).toBe(text);
@@ -933,13 +933,10 @@ describe("DocumentModal — «Оформить»", () => {
   it.each([
     ["src/main.rs", "fn main() {}\n", /^Оформить нельзя: .*Markdown, TypeScript, JavaScript, JSON, CSS и Vue/],
     ["src/big.ts", "let a=1\n".repeat(5_001), /^Оформить нельзя: файл слишком большой/],
-  ])("stays within reach of the keyboard and tells why %s is not aligned", async (path, text, reason) => {
+  ])("tells why %s is not aligned", async (path, text, reason) => {
     const { dialog } = await opened(path, text);
-    expect(format(dialog)).toHaveAttribute("aria-disabled", "true");
-    expect(format(dialog)).toBeEnabled();
-    expect(format(dialog).title).toMatch(reason);
 
-    fireEvent.click(format(dialog));
+    format();
 
     expect(told(dialog)).toHaveTextContent(reason);
     expect(textIn(dialog)).toBe(text);
@@ -949,7 +946,7 @@ describe("DocumentModal — «Оформить»", () => {
     const options = { singleQuote: true, tabWidth: 4, semi: false, endOfLine: "crlf", parser: "babel", plugins: ["prettier-plugin-x"] };
     const { dialog } = await opened("src/a.ts", 'if(a){f("b" as string)}\n', { settings: () => ({ options, file: "package.json", unread: null }) });
 
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(textIn(dialog)).toBe("if (a) {\n    f('b' as string)\n}\n"), LONG);
   }, 20_000);
@@ -961,10 +958,10 @@ describe("DocumentModal — «Оформить»", () => {
     ];
     const { dialog } = await opened(CODE, "const a=1\n", { settings: () => answers.shift()! });
 
-    fireEvent.click(format(dialog));
+    format();
     await waitFor(() => expect(told(dialog)).toHaveTextContent("Оформлено без настроек проекта: prettier.config.js приложение не читает"), LONG);
     typeOver(dialog, "1", " 2");
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(told(dialog)).toHaveTextContent(/^Оформить не вышло: настройки web\/\.prettierrc не подходят .*tabWidth/), LONG);
     expect(textIn(dialog)).toBe("const a =  2;\n");
@@ -973,11 +970,11 @@ describe("DocumentModal — «Оформить»", () => {
   it("does not put an aligned old text over what was typed meanwhile", async () => {
     let answer: (settings: FormatSettings) => void = () => {};
     const { dialog } = await opened(CODE, "const a=1\n", { settings: () => new Promise((resolve) => (answer = resolve)) });
-    fireEvent.click(format(dialog));
+    format();
     typeOver(dialog, "a=1", "a=12");
     await act(async () => answer({ options: {}, file: null, unread: null }));
 
-    await waitFor(() => expect(told(dialog)).toHaveTextContent("Текст изменился, пока оформлялся"), LONG);
+    await waitFor(() => expect(told(dialog)).toHaveTextContent("Текст изменился, пока оформлялся, — нажмите Shift+Alt+F ещё раз"), LONG);
     expect(textIn(dialog)).toBe("const a=12\n");
   }, 20_000);
 
@@ -985,20 +982,29 @@ describe("DocumentModal — «Оформить»", () => {
     const { dialog } = await opened(CODE, "const a=1\n");
 
     editorIn(dialog).dispatch({ changes: { from: "const a=1".length, insert: "2" } });
-    fireEvent.click(format(dialog));
+    format();
 
     await waitFor(() => expect(told(dialog)).toHaveTextContent(/^(Оформлено|Текст)/), LONG);
     expect(textIn(dialog)).toBe("const a = 12;\n");
   }, 20_000);
 
-  it("is offered only where the file is typed in", async () => {
-    const { dialog } = await open(viewOf(CLIENT, "#  Скидка\n", null, { kind: "client" }));
+  it("works only where the file is typed in, and has no button in the header", async () => {
+    let asked = 0;
+    const settings = () => {
+      asked += 1;
+      return { options: {}, file: null, unread: null };
+    };
+    const { dialog } = await open(viewOf(CLIENT, "#  Скидка\n", null, { kind: "client" }), { settings });
     await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Сохранить" })).not.toBeNull());
 
-    expect(within(dialog).queryByRole("button", { name: "Оформить" })).toBeNull();
+    format();
+    expect(asked).toBe(0);
     fireEvent.click(within(dialog).getByRole("radio", { name: "Исходник" }));
-    expect(format(dialog)).toBeInTheDocument();
-  });
+    await editing(dialog);
+    expect(within(dialog).queryByRole("button", { name: "Оформить" })).toBeNull();
+    format();
+    await waitFor(() => expect(textIn(dialog)).toBe("# Скидка\n"), LONG);
+  }, 20_000);
 });
 
 describe("DocumentModal — a very large file", () => {

@@ -171,6 +171,18 @@ describe("ChatList", () => {
     await waitFor(() => expect(callsOf(calls, "rename_chat")).toEqual([{ root: PROJECT, chat: "1", title: "Выбор языка" }]));
   });
 
+  it("gives the whole row to the rename field: the «⋯» button is back once it is closed", async () => {
+    mockWindow({ chats: listing([TODAY]) });
+    const { user } = renderList();
+    await user.dblClick(await screen.findByRole("button", { name: "Почему ядро на Rust?" }));
+
+    expect(await nameField()).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Действия с чатом" })).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Действия с чатом" })).toBeInTheDocument();
+  });
+
   it("renames a chat in place on a double click: Enter saves, Escape cancels", async () => {
     const calls = mockWindow({ chats: listing([TODAY]) });
     const { user, onChanged } = renderList();

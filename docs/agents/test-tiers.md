@@ -14,4 +14,4 @@
 - **scripts:** изменения в `scripts/` — `npm run test:scripts` (встроенный раннер Node, без `npm install`) на любом уровне; `node scripts/renumber.mjs --check` — перед PR
 - **ticket → integration:** изменились команды Tauri (`src-tauri/src/commands.rs`) или типы IPC (`src/api.ts`) — полный `cargo test --workspace` и `npm test` уже на тикете
 
-Те же проверки гоняет CI (`.github/workflows/ci.yml`): fmt, clippy `-D warnings`, `cargo test --workspace`, `tsc --noEmit`, `npm test`; нумерацию — `.github/workflows/docs.yml`. End-to-end тестов пока нет: приёмку в живом окне доказывает агент сам (Playwright или CDP).
+Те же проверки гоняет CI (`.github/workflows/ci.yml`), но только на PR в `main`: fmt, clippy `-D warnings`, `cargo test --workspace`, `tsc --noEmit`, `npm test`; нумерацию — `.github/workflows/docs.yml`. End-to-end — `npm run test:live` (`scripts/live/`, см. [docs/development.md](../development.md)): ему нужна собранная программа под Windows, CI его не гоняет.

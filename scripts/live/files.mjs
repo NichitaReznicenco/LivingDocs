@@ -94,7 +94,7 @@ await scenario(async () => {
     await app.click("Исходник");
     await wait(500);
     const crooked = await app.editor();
-    await app.click("Оформить");
+    await app.key("f", 70, 9);
     await app.until(`return $$(".modal--file .cm-line").some((line) => line.textContent.startsWith("| новый  "));`);
     const straight = await app.editor();
     await app.shot("formatted");
@@ -103,7 +103,7 @@ await scenario(async () => {
     await app.key("z", 90, 2);
     await wait(500);
     const back = await app.editor();
-    check("«Оформить» выравнивает таблицу, Ctrl+Z возвращает", straight !== crooked && widths.size === 1 && back === crooked, { "строки таблицы": straight.split("\n").filter((line) => /^\| (Гость|новый|постоянный)/.test(line)), "вернулось как было": back === crooked });
+    check("Shift+Alt+F выравнивает таблицу, Ctrl+Z возвращает", straight !== crooked && widths.size === 1 && back === crooked, { "строки таблицы": straight.split("\n").filter((line) => /^\| (Гость|новый|постоянный)/.test(line)), "вернулось как было": back === crooked });
   } finally {
     await app.stop();
   }

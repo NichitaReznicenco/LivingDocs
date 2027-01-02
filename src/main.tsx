@@ -8,6 +8,10 @@ import "@fontsource/fraunces/500-italic.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { holdIpcFailuresWhileLeaving } from "./ipcOnLeaving";
+
+/* Before the first command of the window. */
+holdIpcFailuresWhileLeaving();
 
 /** In `vite dev` outside Tauri the window talks to an in-memory backend, so it can be opened in a browser. */
 async function prepareBackend() {

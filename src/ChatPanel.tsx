@@ -12,12 +12,15 @@ import {
   askInDiscussion,
   cancelCreation,
   cancelEdits,
+  chatQuestion,
+  ChatQuestion,
   creationsRunning,
   Decided,
   Decision,
   discussionStep,
   DiscussionStep,
   draftDocument,
+  draftFailure,
   draftableDocuments,
   EditProposal,
   errorMessage,
@@ -44,7 +47,7 @@ import { EditsModal } from "./EditsModal";
 import { ActionSet, CANCELLED_TEXT, Creating, NO_ACTIONS, NOTICE_MS, StopNotice, discussionStage } from "./feedActions";
 import { KIND_NAMES } from "./kinds";
 import { DecisionCard } from "./MismatchDecision";
-import { dayAndTime } from "./moments";
+import { dateAndTime, dayAndTime } from "./moments";
 
 type Outcome =
   | { state: "answered"; answer: ChatAnswer }
@@ -81,6 +84,8 @@ type Turn = {
   summary?: KeptSummary;
   attached?: Attachment[];
   decision?: Decision & { replaced: boolean };
+  /** On a question the app told of and this panel did not ask: the time it was asked at. */
+  pickedUp?: string;
 } & ({ state: "pending" } | Outcome);
 
 const PROVIDER_NAMES: Record<Provider, string> = {
@@ -209,18 +214,13 @@ function NotebookText({ text, citations = [], onOpen }: { text: string; citation
 /** The package a citation comes from, or "2026-11-11-brief.pdf, стр. 2" for a page of a client PDF. */
 function citedSource(citation: Citation): string | null {
   if (citation.page === null) return citation.package;
-  const fileName = citation.page.path.slice(citation.page.path.lastIndexOf("/") + 1);
-  return `${fileName}, стр. ${citation.page.page}`;
+  return `${fileName(citation.page.path)}, стр. ${citation.page.page}`;
 }
 
-/** "[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00" */
-function citationLabel(citation: Citation): string {
-  if (citation.package === null) return `[${citation.number}] источник вне проекта`;
-  return [
-    `[${citation.number}] ${citedSource(citation)}`,
-    citation.commit === null ? "коммит неизвестен" : `коммит ${citation.commit}`,
-    citation.built_at,
-  ]
+/** «Архитектурные решения · коммит abc1234 · 09.11.2026, 10:00»: the package a quote was in and when it was built. */
+function quoteOrigin({ package: pkg, commit, built_at: builtAt }: Citation): string | undefined {
+  if (pkg === null) return undefined;
+  return [pkg, commit === null ? "коммит неизвестен" : `коммит ${commit}`, builtAt === null ? null : dateAndTime(builtAt)]
     .filter((part) => part !== null)
     .join(" · ");
 }
@@ -245,36 +245,78 @@ function sourceLines(source: AnswerSource): string {
   return first === undefined ? "" : `:${first.from}-${first.to}`;
 }
 
+/** A file an answer stands on and what the answer quotes of it; an answer of an earlier version has no `source`. */
+type CitedFile = { number: number; source?: AnswerSource; quotes: Citation[] };
+
+function citedFiles({ sources = NO_SOURCES, citations }: ChatAnswer): CitedFile[] {
+  const numbers = new Set([...sources, ...citations].map(({ number }) => number));
+  return [...numbers]
+    .sort((a, b) => a - b)
+    .map((number) => ({
+      number,
+      source: sources.find((source) => source.number === number),
+      quotes: citations.filter((citation) => citation.number === number),
+    }));
+}
+
+/** The file's name; the package's when no file is known. */
+function citedName({ source, quotes }: CitedFile): string {
+  const path = source === undefined ? quotes[0].page?.path : source.path;
+  return path ? fileName(path) : (source?.package ?? quotes[0]?.package ?? "вне проекта");
+}
+
 /**
- * One chip per file an answer stands on, numbered as its footnotes are in the text: «1 sync.rs». A click opens the file
- * at the first of its lines; a source without a file has an idle chip.
+ * The files an answer stands on, numbered as the footnotes in its text, each named once with its quotes under it. The
+ * name opens the file at the first of its lines, a quote opens it at that quote; what leads to no file is idle.
  */
-function SourceChips({ sources, onOpen }: { sources: AnswerSource[]; onOpen: (source: AnswerSource) => void }) {
-  if (sources.length === 0) return null;
+function AnswerSources({ files, onOpenFile, onOpenQuote }: { files: CitedFile[]; onOpenFile: (source: AnswerSource) => void; onOpenQuote: (quote: Citation) => void }) {
   return (
-    <ul className="source-chips" aria-label="Источники ответа">
-      {sources.map((source) => {
-        const { path } = source;
+    <ol className="answer-sources" aria-label="Источники ответа">
+      {files.map((file) => {
+        const { number, source, quotes } = file;
+        const kind = source?.kind ?? quotes[0]?.kind ?? null;
+        const bound = source === undefined ? kind !== null : source.path !== null;
+        const title = !bound ? UNBOUND_SOURCE : source === undefined ? quoteOrigin(quotes[0]) : `${source.path}${sourceLines(source)}`;
         return (
-          <li key={source.number}>
-            {path === null ? (
-              <button type="button" className="source-chip source-chip--unbound" disabled title={UNBOUND_SOURCE}>
-                {`${source.number} ${source.package ?? "вне проекта"}`}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={`source-chip source-chip--${source.kind ?? "outside"}`}
-                title={`${path}${sourceLines(source)}`}
-                onClick={() => onOpen(source)}
-              >
-                {`${source.number} ${fileName(path)}`}
-              </button>
-            )}
+          <li key={number} className={`answer-source answer-source--${bound && kind !== null ? kind : "outside"}`}>
+            <button
+              type="button"
+              className="answer-source-file"
+              disabled={!bound}
+              title={title}
+              onClick={() => (source === undefined ? onOpenQuote(quotes[0]) : onOpenFile(source))}
+            >
+              <span className="answer-source-number">{number}</span> <span className="answer-source-name">{citedName(file)}</span>{" "}
+              {kind !== null && <span className="answer-source-kind">{KIND_NAMES[kind]}</span>}
+            </button>
+            {quotes.map((quote, index) => (
+              <Quote key={index} quote={quote} onOpen={onOpenQuote} />
+            ))}
           </li>
         );
       })}
-    </ul>
+    </ol>
+  );
+}
+
+function Quote({ quote, onOpen }: { quote: Citation; onOpen: (quote: Citation) => void }) {
+  const words = (
+    <span className="answer-quote-text">
+      {quote.page !== null && <span className="answer-quote-page">стр. {quote.page.page}</span>}
+      {quote.page !== null && " "}
+      <NotebookText text={quote.cited_text} />
+    </span>
+  );
+  return (
+    <blockquote className="answer-quote">
+      {quote.kind === null ? (
+        words
+      ) : (
+        <button type="button" title={quoteOrigin(quote)} onClick={() => onOpen(quote)}>
+          {words}
+        </button>
+      )}
+    </blockquote>
   );
 }
 
@@ -345,6 +387,7 @@ function questionHint(attached: Attachment[]): string {
 function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: OpenCitation; actions: MismatchActions }) {
   const open = (citation: Citation) => onOpen(citation, answer.sources?.find(({ number }) => number === citation.number)?.path);
   const comparison = comparisonLine(answer.citations);
+  const files = citedFiles(answer);
   return (
     <>
       {answer.knowledge_may_be_stale && (
@@ -358,39 +401,22 @@ function AnswerView({ answer, onOpen, actions }: { answer: ChatAnswer; onOpen: O
         </p>
       )}
       {comparison && <p className="chat-compare">{comparison}</p>}
-      <p className="chat-answer">
-        <NotebookText text={answer.answer} citations={answer.citations} onOpen={open} />
-      </p>
-      <SourceChips
-        sources={answer.sources ?? NO_SOURCES}
-        onOpen={(source) => {
-          const place = placeOfSource(source, answer.citations);
-          if (place !== null) actions.onOpen(place);
-        }}
-      />
+      <div className="chat-answer">
+        <p className="chat-answer-text">
+          <NotebookText text={answer.answer} citations={answer.citations} onOpen={open} />
+        </p>
+        {files.length > 0 && (
+          <AnswerSources
+            files={files}
+            onOpenFile={(source) => {
+              const place = placeOfSource(source, answer.citations);
+              if (place !== null) actions.onOpen(place);
+            }}
+            onOpenQuote={open}
+          />
+        )}
+      </div>
       {answer.mismatches !== undefined && answer.mismatches.length > 0 && <AnswerMismatches mismatches={answer.mismatches} actions={actions} />}
-      {answer.citations.length > 0 && (
-        <ol className="citations">
-          {answer.citations.map((citation, index) => {
-            const { kind } = citation;
-            return (
-              <li key={`${citation.number}-${index}`} className={`citation citation--${kind ?? "outside"}`}>
-                {kind && <span className={`kind-badge kind-badge--${kind}`}>{KIND_NAMES[kind]}</span>}
-                {kind ? (
-                  <button type="button" className="citation-label citation-open" onClick={() => open(citation)}>
-                    {citationLabel(citation)}
-                  </button>
-                ) : (
-                  <span className="citation-label">{citationLabel(citation)}</span>
-                )}
-                <blockquote>
-                  <NotebookText text={citation.cited_text} />
-                </blockquote>
-              </li>
-            );
-          })}
-        </ol>
-      )}
     </>
   );
 }
@@ -586,15 +612,33 @@ function isKept(turn: Turn): boolean {
 }
 
 /**
- * A folder's turns with its kept ones replaced by `kept`, which come first; the questions still waiting, left
- * unanswered or answered and not written stay: the discussion holds none of them. A turn read again in its place
- * keeps its id, so what stands open in it stays, and so does the answer selected.
+ * A folder's turns with its kept ones replaced by `kept`, which come first, and the question picked up by `picked`,
+ * which comes last; this panel's own questions still waiting, left unanswered or answered and not written stay: the
+ * discussion holds none of them. A turn read again in its place keeps its id, so what stands open in it stays, and so
+ * does the answer selected.
  */
-function withKept(turns: Turn[], folder: string, kept: Turn[]): Turn[] {
+function withKept(turns: Turn[], folder: string, kept: Turn[], picked: Turn[]): Turn[] {
   const before = turns.filter((turn) => turn.project === folder && isKept(turn));
-  const stays = turns.filter((turn) => turn.project !== folder || !isKept(turn));
+  const stays = turns.filter((turn) => turn.project !== folder || (!isKept(turn) && turn.pickedUp === undefined));
   const same = (turn: Turn, index: number) => before[index]?.kind === turn.kind && before[index].question === turn.question;
-  return [...kept.map((turn, index) => (same(turn, index) ? { ...turn, id: before[index].id } : turn)), ...stays];
+  return [...kept.map((turn, index) => (same(turn, index) ? { ...turn, id: before[index].id } : turn)), ...stays, ...picked];
+}
+
+/** What a question the app refused tells in the feed. */
+function failedOutcome(failure: unknown): Outcome {
+  return { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") };
+}
+
+/**
+ * The turn of a question this panel did not ask. None for one that is `inField` whole, or for one whose answer the
+ * discussion holds already.
+ */
+function pickedTurns(id: number, project: string, asked: ChatQuestion | null, inField: boolean, discussion: Discussion, caption: string): Turn[] {
+  if (asked === null || inField) return [];
+  if (discussion.remarks.some((remark) => remark.kind === "question" && remark.at === asked.at)) return [];
+  const { question, attached, at, error } = asked;
+  const turn = { id, kind: "question" as const, project, question, attached, askedOf: caption, pickedUp: at };
+  return [error === null ? { ...turn, state: "pending" } : { ...turn, ...failedOutcome(error) }];
 }
 
 function documentTurn(id: number, project: string, path: string, caption: string): Turn {
@@ -778,6 +822,17 @@ export function ChatPanel({
   shownChat.current = chat;
   /** The folders whose task is on its way to the edit model: a read of their discussion waits for it. */
   const taskRuns = useRef(new Set<string>());
+  /** The folders this panel asked a question in: it hears of that question from its own command, not from the app. */
+  const askedIn = useRef(new Set<string>());
+  /**
+   * Where the refused question picked up last went, settled once: reading the chat again neither gives it to the field
+   * twice nor moves it there from the chat once the field is free.
+   */
+  const settledRefusal = useRef<{ at: string; inField: boolean } | null>(null);
+  const questionNow = useRef(question);
+  questionNow.current = question;
+  const attachedNow = useRef(attached);
+  attachedNow.current = attached;
   /** The project and chat whose discussion was last read, so an empty chat is told from one still loading. */
   const [readFor, setReadFor] = useState<string | null>(null);
   const shownTurns = turns.filter((turn) => turn.project === project);
@@ -944,6 +999,32 @@ export function ChatPanel({
     if (project !== "") showKeptDraft(project, chat);
   }, [project, chat]);
 
+  const choosingNow = useRef(choosing);
+  choosingNow.current = choosing;
+
+  /**
+   * Opens «Док» with why the chat's last draft failed, as the panel that waited for it would have. Asked only once no
+   * draft runs: kept while it still counted as running, a failure asked for beside that would be missed.
+   */
+  function showKeptFailure(folder: string, kept: string) {
+    const startsAtAsk = draftStarts.current;
+    creationsRunning(folder)
+      .then(async (kinds) => {
+        if (kinds.includes("draft")) return;
+        const failed = await draftFailure(folder, kept);
+        if (failed === null || draftStarts.current !== startsAtAsk || choosingNow.current !== null) return;
+        if (shownProject.current !== folder || shownChat.current !== kept) return;
+        nextPath.current = failed.path;
+        setChoosing({ path: failed.path, failure: errorMessage(failed.error) });
+        listDraftable();
+      })
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    if (project !== "") showKeptFailure(project, chat);
+  }, [project, chat, provider]);
+
   /** Follows the draft picked up, each second: its stage from the discussion's step, and its end: kept for its chat. */
   useEffect(() => {
     if (!followsDraft || project === "") return;
@@ -956,6 +1037,7 @@ export function ChatPanel({
           if (!kinds.includes("draft")) {
             setPickedUp(null);
             showKeptDraft(project, chat);
+            showKeptFailure(project, chat);
             return;
           }
           setPickedUp((current) => current && { stage: discussionStage(step, current.stage) });
@@ -989,8 +1071,13 @@ export function ChatPanel({
     let cancelled = false;
     const caption = askedOf(project, provider);
     const answeredBefore = answeredIn.current[project] ?? 0;
-    readDiscussion(project, chat)
-      .then((discussion) => {
+    /* The question first: answered between the two reads, it is in the discussion, never in neither. */
+    const readBoth = async () => {
+      const asked = await chatQuestion(project, chat).catch(() => null);
+      return { asked, discussion: await readDiscussion(project, chat) };
+    };
+    readBoth()
+      .then(({ asked, discussion }) => {
         if (cancelled) return;
         if ((answeredIn.current[project] ?? 0) !== answeredBefore) {
           setRereads((count) => count + 1);
@@ -998,7 +1085,7 @@ export function ChatPanel({
         }
         const waitsHere =
           taskRuns.current.has(project) ||
-          turnsNow.current.some((turn) => turn.project === project && turn.state === "pending");
+          turnsNow.current.some((turn) => turn.project === project && turn.state === "pending" && turn.pickedUp === undefined);
         if (waitsHere) {
           deferredReads.current.add(project);
           return;
@@ -1023,12 +1110,16 @@ export function ChatPanel({
             answer: remark.answer,
           };
         });
-        setTurns((current) => withKept(current, project, kept));
+        const elsewhere = askedIn.current.has(project) ? null : asked;
+        const before = turnsNow.current.find((turn) => turn.project === project && turn.pickedUp === elsewhere?.at);
+        const inField = elsewhere !== null && giveBackPickedUp(elsewhere);
+        const picked = pickedTurns(before?.id ?? ++lastId.current, project, elsewhere, inField, discussion, caption);
+        setTurns((current) => withKept(current, project, kept, picked));
         setReadFor(`${project}\n${chat}`);
       })
       .catch((failure) => {
         if (cancelled) return;
-        setTurns((current) => withKept(current, project, []));
+        setTurns((current) => withKept(current, project, [], []));
         setReadFor(`${project}\n${chat}`);
         if (!isCommandError(failure, "root_not_found")) setDiscussionError(errorMessage(failure));
       });
@@ -1049,6 +1140,57 @@ export function ChatPanel({
     if (history && attached.length > 0) history.scrollTop = history.scrollHeight;
   }, [attached.length]);
 
+  /**
+   * A question this panel did not ask that was refused for the login or for its length goes back to the field, once.
+   * Tells whether it stands there instead of in the chat: only one refused for the login, and only whole, so with
+   * nothing typed and nothing else attached. Otherwise the chat keeps it, or it would be seen nowhere.
+   */
+  function giveBackPickedUp({ question: asked, attached: attachedTo, at, error }: ChatQuestion): boolean {
+    if (error === null) return false;
+    const login = isCommandError(error, "login_required");
+    if (!login && !isCommandError(error, "refused")) return false;
+    if (settledRefusal.current?.at === at) return settledRefusal.current.inField;
+    const free =
+      questionNow.current === "" &&
+      (attachedNow.current.length === 0 || JSON.stringify(attachedNow.current) === JSON.stringify(attachedTo));
+    const inField = login && free;
+    settledRefusal.current = { at, inField };
+    if (inField || !login) giveBack(asked, attachedTo);
+    return inField;
+  }
+
+  /**
+   * Follows the question picked up, each second, until it stops waiting; the chat is then read again, which brings the
+   * answer or the refusal. A login it was refused for is asked for only here, as it comes: one told at the opening of
+   * the panel may be long made.
+   */
+  const followed = shownTurns.find((turn) => turn.pickedUp !== undefined && turn.state === "pending")?.pickedUp;
+  useEffect(() => {
+    if (followed === undefined) return;
+    let stopped = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    function look() {
+      poll = setTimeout(() => {
+        chatQuestion(project, chat)
+          .then((now) => {
+            if (stopped) return;
+            if (now?.at === followed && now?.error === null) return look();
+            if (now === null) onChatChanged?.(chat, alive.current);
+            else if (now.error !== null && isCommandError(now.error, "login_required")) onLoginRequired?.();
+            setRereads((count) => count + 1);
+          })
+          .catch(() => {
+            if (!stopped) look();
+          });
+      }, STEP_POLL_MS);
+    }
+    look();
+    return () => {
+      stopped = true;
+      clearTimeout(poll);
+    };
+  }, [followed, project]);
+
   function settle(id: number, outcome: Outcome) {
     setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...outcome } : turn)));
   }
@@ -1060,8 +1202,10 @@ export function ChatPanel({
   async function start(shown: string, attached: Attachment[], run: () => Promise<Outcome>) {
     const id = ++lastId.current;
     setEditsFailure(null);
+    askedIn.current.add(project);
     setTurns((current) => [
-      ...current,
+      /* A refusal picked up is forgotten once the next question starts. */
+      ...current.filter((turn) => turn.project !== project || turn.pickedUp === undefined),
       { id, kind: "question", project, question: shown, attached, askedOf: askedOf(project, provider), state: "pending" },
     ]);
     try {
@@ -1071,7 +1215,7 @@ export function ChatPanel({
         setTurns((current) => current.filter((turn) => turn.id !== id));
         return;
       }
-      settle(id, { state: "failed", message: errorMessage(failure), notSynced: isCommandError(failure, "not_synced") });
+      settle(id, failedOutcome(failure));
     }
   }
 
@@ -1242,7 +1386,10 @@ export function ChatPanel({
     else if (drafting) {
       draftHiddenNow.current = true;
       setDraftHidden(true);
-    } else setChoosing(null);
+    } else {
+      if (choosing?.failure) void forgetDraft(project, chat).catch(() => {});
+      setChoosing(null);
+    }
   }
 
   const docStep: DocStep | null =

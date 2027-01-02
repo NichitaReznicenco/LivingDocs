@@ -12,6 +12,7 @@ import type {
   Discussion,
   DiscussionStep,
   DocumentDraft,
+  DraftFailure,
   EditProposal,
   EditsWritten,
   Mismatch,
@@ -66,7 +67,7 @@ function renderPanel() {
 }
 
 describe("ChatPanel", () => {
-  it("shows the wait, then the answer with package, commit and build date of each citation", async () => {
+  it("shows the wait, then the answer with its quotes, each telling its package, commit and build date when pointed at", async () => {
     let release: (answer: ChatAnswer) => void = () => {};
     const calls = mockAsk(() => new Promise((resolve) => (release = resolve)));
     const user = renderPanel();
@@ -80,8 +81,11 @@ describe("ChatPanel", () => {
     release(decision);
 
     expect(await screen.findByText(/Ядро на Rust по выбору автора/)).toHaveTextContent("Ядро на Rust по выбору автора [1].");
-    expect(screen.getByText("[1] Архитектурные решения · коммит abc1234 · 2026-11-09 10:00 +02:00")).toBeInTheDocument();
-    expect(screen.getByText("Ядро на Rust, блокнот через notebooklm-py.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 Архитектурные решения документация" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Ядро на Rust, блокнот через notebooklm-py." })).toHaveAttribute(
+      "title",
+      "Архитектурные решения · коммит abc1234 · 09.11.2026, 10:00",
+    );
     expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
     expect(questionBox()).toHaveValue("");
   });
@@ -210,7 +214,7 @@ describe("ChatPanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("labels a citation of a source outside the project", async () => {
+  it("names a quote from outside the project «вне проекта» and offers nothing to open", async () => {
     mockAsk(() => ({
       answer: "Так решил автор [1].",
       citations: [{ number: 1, package: null, kind: null, commit: null, built_at: null, cited_text: "Заметка пользователя.", page: null }],
@@ -219,7 +223,9 @@ describe("ChatPanel", () => {
 
     await ask(user, "Почему ядро на Rust?");
 
-    expect(await screen.findByText("[1] источник вне проекта")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "1 вне проекта" })).toBeDisabled();
+    expect(screen.getByRole("blockquote")).toHaveTextContent("Заметка пользователя.");
+    expect(screen.queryByRole("button", { name: "Заметка пользователя." })).not.toBeInTheDocument();
   });
 
   it("captions every question with the project and provider it was asked of", async () => {
@@ -258,7 +264,7 @@ describe("ChatPanel", () => {
 
     await ask(user, "Что такое манифест?");
 
-    const answer = await screen.findByText((_, element) => element?.classList.contains("chat-answer") ?? false);
+    const answer = await screen.findByText((_, element) => element?.classList.contains("chat-answer-text") ?? false);
     expect(answer.querySelector("strong")).toHaveTextContent("Манифест");
     expect(answer.querySelector("code")).toHaveTextContent("manifest.json");
     expect(answer.textContent).toBe("Манифест — запись manifest.json [1].\nИтог\nВсё.");
@@ -358,6 +364,8 @@ const NOTHING_SAVED_OR_RUNNING: Handlers = {
   discussion_step: () => null,
   creations_running: () => [],
   finished_draft: () => null,
+  draft_failure: () => null,
+  chat_question: () => null,
   forget_draft: () => null,
 };
 
@@ -407,9 +415,8 @@ describe("ChatPanel footnotes", () => {
     expect(
       screen.getByText("Сверка: документация заказчика [1] ↔ документация [2] ↔ код [3]"),
     ).toBeInTheDocument();
-    const cited = screen.getByRole("button", { name: /^\[1\] Документация заказчика/ }).closest("li")!;
-    expect(cited).toHaveClass("citation--client");
-    expect(within(cited).getByText("документация заказчика")).toHaveClass("kind-badge--client");
+    const cited = screen.getByRole("button", { name: "1 Документация заказчика документация заказчика" }).closest("li")!;
+    expect(cited).toHaveClass("answer-source--client");
   });
 
   it("compares the client's documentation with code when the answer leans on just these two", async () => {
@@ -462,7 +469,7 @@ describe("ChatPanel footnotes", () => {
     expect(within(dialog).getByText("документация заказчика")).toHaveClass("kind-badge--client");
   });
 
-  it("signs a citation of a client PDF with its file and page and opens that page with the quote marked", async () => {
+  it("names the file of a client PDF, gives the quote its page and opens that page with the quote marked", async () => {
     const brief = "docs/client/originals/2026-11-11-brief.pdf";
     const calls = mockCommands({
       ask_in_discussion: () => ({
@@ -493,9 +500,11 @@ describe("ChatPanel footnotes", () => {
 
     const footnote = (await screen.findAllByRole("button", { name: "Сноска 1: документация заказчика" }))[0];
     expect(footnote).toHaveAttribute("title", "2026-11-11-brief.pdf, стр. 2 — открыть");
-    expect(
-      screen.getByRole("button", { name: "[1] 2026-11-11-brief.pdf, стр. 2 · коммит abc1234 · 2026-11-16 10:00 +02:00" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 2026-11-11-brief.pdf документация заказчика" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "стр. 2 Отчёт о несоответствиях пишется на" })).toHaveAttribute(
+      "title",
+      "Документация заказчика · коммит abc1234 · 16.11.2026, 10:00",
+    );
     await user.click(footnote);
 
     const dialog = await screen.findByRole("dialog", { name: `${brief}, стр. 2` });
@@ -1241,6 +1250,123 @@ describe("ChatPanel picking up a draft it did not start (091)", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  const REFUSAL = "Блокнот недоступен: отказ";
+  const FAILED: DraftFailure = { path: "docs/architecture.md", error: { kind: "provider", message: REFUSAL } };
+  const DOCUMENTS = () => ["README.md", "docs/architecture.md"];
+  const expectFailureShown = () => {
+    const shown = within(docWindow()!);
+    expect(shown.getByRole("alert")).toHaveTextContent(REFUSAL);
+    expect(shown.getByRole("radio", { name: "docs/architecture.md" })).toBeChecked();
+  };
+
+  it("opens «Док» with the file and the reason once the draft it picked up fails (С3)", async () => {
+    vi.useFakeTimers();
+    let running = ["draft"];
+    await openPanel({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      creations_running: () => running,
+      draft_failure: () => (running.length === 0 ? FAILED : null),
+    });
+    expect(docWindow()).not.toBeInTheDocument();
+
+    running = [];
+    await nextPoll();
+
+    expectFailureShown();
+  });
+
+  it("shows a draft's failure kept from before, and has the app forget it once the window is closed (С3)", async () => {
+    const { calls } = await openPanel({ discussion: () => kept, draftable_documents: DOCUMENTS, draft_failure: () => FAILED });
+    expectFailureShown();
+    expect(calls).toContainEqual({ cmd: "draft_failure", args: { root: PROJECT, chat: "c1" } });
+
+    fireEvent.click(within(docWindow()!).getByRole("button", { name: "Закрыть" }));
+    await act(async () => {});
+
+    expect(docWindow()).not.toBeInTheDocument();
+    expect(calls).toContainEqual({ cmd: "forget_draft", args: { root: PROJECT, chat: "c1" } });
+  });
+
+  /** The window mounts a panel anew for each chat, as its key tells. */
+  const panelOf = (chat: string) => <ChatPanel key={chat} chat={chat} root={PROJECT} provider="fake" />;
+
+  it("keeps the window for the failed draft's own chat, also when it ends after that chat is opened again (С3а)", async () => {
+    vi.useFakeTimers();
+    let running = ["draft"];
+    mockCommands({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      creations_running: () => running,
+      draft_failure: (args) => (running.length === 0 && (args as { chat: string }).chat === "c1" ? FAILED : null),
+    });
+    const { rerender } = render(panelOf("c2"));
+    await nextPoll();
+    rerender(panelOf("c1"));
+    await nextPoll();
+    expect(docWindow()).not.toBeInTheDocument();
+
+    running = [];
+    await nextPoll();
+
+    expectFailureShown();
+  });
+
+  it("does not open «Док» in another chat for a failed draft, only back in its own (С3а)", async () => {
+    mockCommands({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      draft_failure: (args) => ((args as { chat: string }).chat === "c1" ? FAILED : null),
+    });
+    const { rerender } = render(panelOf("c2"));
+    await act(async () => {});
+    await act(async () => {});
+    expect(docWindow()).not.toBeInTheDocument();
+
+    rerender(panelOf("c1"));
+    await act(async () => {});
+    await act(async () => {});
+
+    expectFailureShown();
+  });
+
+  it("asks why the draft ended only once told it no longer runs", async () => {
+    let answer: (kinds: string[]) => void = () => {};
+    const { calls } = await openPanel({
+      discussion: () => kept,
+      creations_running: () => new Promise<string[]>((resolve) => (answer = resolve)),
+    });
+    expect(calls.map((call) => call.cmd), "a failure kept meanwhile would be missed").not.toContain("draft_failure");
+
+    await act(async () => answer([]));
+    await act(async () => {});
+
+    expect(calls.map((call) => call.cmd)).toContain("draft_failure");
+  });
+
+  it("has the app forget the failure its own command told, once the window is closed (С3)", async () => {
+    const { calls, lastSet } = await openPanel({
+      discussion: () => kept,
+      draftable_documents: DOCUMENTS,
+      draft_document: () => {
+        throw FAILED.error;
+      },
+    });
+    await act(async () => lastSet()!.actions.find((action) => action.kind === "doc")!.run());
+    await act(async () => {});
+    fireEvent.click(within(docWindow()!).getByRole("radio", { name: "docs/architecture.md" }));
+    fireEvent.submit(docWindow()!.querySelector("form")!);
+    await act(async () => {});
+    await act(async () => {});
+    expectFailureShown();
+    expect(calls.filter((call) => call.cmd === "forget_draft")).toEqual([]);
+
+    fireEvent.click(within(docWindow()!).getByRole("button", { name: "Закрыть" }));
+    await act(async () => {});
+
+    expect(calls).toContainEqual({ cmd: "forget_draft", args: { root: PROJECT, chat: "c1" } });
+  });
+
   it("leaves forgetting to the app when the kept draft is written", async () => {
     const { calls } = await openPanel({ discussion: () => kept, finished_draft: () => DRAFT, write_draft: () => null });
 
@@ -1390,7 +1516,7 @@ const PROPOSAL: EditProposal = {
 const EDITS_WAIT = "Модель правок ищет правки…";
 const editsButton = () => screen.getByRole("button", { name: "Внести договорённости в проект" });
 /** What opening the project reads, which proposing and closing the list must not add to. */
-const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft"];
+const READS = ["discussion", "draftable_documents", "creations_running", "finished_draft", "draft_failure", "chat_question"];
 
 describe("ChatPanel edits from the discussion", () => {
   it("starts an empty chat with three chips instead of «Внести договорённости в проект»", async () => {
@@ -2096,7 +2222,7 @@ const OTHER_SOURCES: AnswerSource[] = [
   { number: 1, path: "src/Shell.tsx", package: "Код: src", kind: "code", lines: [{ from: 1, to: 5 }], footnotes: [1] },
 ];
 
-const sourceChips = () => screen.queryByRole("list", { name: "Источники ответа" });
+const answerSources = () => screen.queryByRole("list", { name: "Источники ответа" });
 
 describe("ChatPanel answer sources", () => {
   it("asks every chat command for the chat the panel is opened for", async () => {
@@ -2110,21 +2236,46 @@ describe("ChatPanel answer sources", () => {
     expect(calls).toContainEqual({ cmd: "ask_in_discussion", args: { root: PROJECT, chat: "c1", question: "Почему ядро на Rust?", attached: [] } });
   });
 
-  it("shows a numbered chip per source under the answer: a file's chip is colored by its kind, one without a file is idle", async () => {
+  it("lists the numbered sources in the answer's own card: a file in the colour of its kind, one without a file idle", async () => {
     mockCommands({ ask_in_discussion: () => SOURCED });
     const user = renderPanel();
 
     await ask(user, "Как синхронизируется проект?");
 
-    const chips = await screen.findByRole("list", { name: "Источники ответа" });
-    const code = within(chips).getByRole("button", { name: "1 sync.rs" });
-    expect(code).toHaveClass("source-chip--code");
+    const sources = await screen.findByRole("list", { name: "Источники ответа" });
+    expect(sources.closest(".chat-answer")).toHaveTextContent("Синхронизация [1] описана в архитектуре [2]");
+    const code = within(sources).getByRole("button", { name: "1 sync.rs код" });
+    expect(code.closest("li")).toHaveClass("answer-source--code");
     expect(code).toHaveAttribute("title", `${SYNC_PATH}:10-20`);
-    expect(within(chips).getByRole("button", { name: "2 architecture.md" })).toHaveClass("source-chip--docs");
-    const unbound = within(chips).getByRole("button", { name: "3 Глоссарий домена" });
+    expect(within(sources).getByRole("button", { name: "2 architecture.md документация" }).closest("li")).toHaveClass("answer-source--docs");
+    const unbound = within(sources).getByRole("button", { name: "3 Глоссарий домена" });
     expect(unbound).toBeDisabled();
     expect(unbound).toHaveAttribute("title", "Сноска не привязана к файлу");
-    expect(unbound).not.toHaveClass("source-chip--docs", "source-chip--code", "source-chip--client");
+    expect(unbound.closest("li")).toHaveClass("answer-source--outside");
+  });
+
+  it("names a file once however many quotes the answer takes from it, and opens the quote clicked", async () => {
+    const quote = (number: number, cited_text: string) => ({ ...decision.citations[0], number, package: "Код: crates", kind: "code" as const, cited_text });
+    const calls = mockCommands({
+      ask_in_discussion: () => ({ ...SOURCED, citations: [quote(1, "fn sync()"), quote(2, "другой файл"), quote(1, "fn later()")] }),
+      open_citation: () => ({ path: SYNC_PATH, kind: "code", page: null, before: "", marked: "fn later()", after: "" }),
+      file_problems: () => ({ text: "", problems: [], notes: [] }),
+    });
+    const user = renderPanel();
+    await ask(user, "Как синхронизируется проект?");
+
+    const sources = await screen.findByRole("list", { name: "Источники ответа" });
+    expect(within(sources).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(sources).getAllByText("sync.rs")).toHaveLength(1);
+    const first = within(sources).getAllByRole("listitem")[0];
+    expect(within(first).getAllByRole("blockquote").map((cited) => cited.textContent)).toEqual(["fn sync()", "fn later()"]);
+    await user.click(within(first).getByRole("button", { name: "fn later()" }));
+
+    expect(await screen.findByRole("dialog", { name: SYNC_PATH })).toBeInTheDocument();
+    expect(calls).toContainEqual({
+      cmd: "open_citation",
+      args: { root: PROJECT, package: "Код: crates", path: SYNC_PATH, citedText: "fn later()" },
+    });
   });
 
   it("names the source of a footnote outside the project «вне проекта»", async () => {
@@ -2137,7 +2288,7 @@ describe("ChatPanel answer sources", () => {
     expect(await screen.findByRole("button", { name: "1 вне проекта" })).toBeDisabled();
   });
 
-  it("shows no chips under an answer without footnotes", async () => {
+  it("lists no sources in an answer without footnotes", async () => {
     const onSourcesChange = vi.fn();
     mockCommands({ ask_in_discussion: () => ({ answer: "Просто ответ.", citations: [], sources: [] }) });
     const user = userEvent.setup();
@@ -2146,11 +2297,11 @@ describe("ChatPanel answer sources", () => {
     await ask(user, "Что нового?");
 
     await screen.findByText("Просто ответ.");
-    expect(sourceChips()).not.toBeInTheDocument();
+    expect(answerSources()).not.toBeInTheDocument();
     expect(onSourcesChange).toHaveBeenLastCalledWith([]);
   });
 
-  it("opens the file over the chat at the first of its lines on a click of its chip", async () => {
+  it("opens the file over the chat at the first of its lines on a click of its name", async () => {
     const quote = (number: number, cited_text: string) => ({ ...decision.citations[0], number, package: "Код: crates", kind: "code" as const, cited_text });
     const calls = mockCommands({
       ask_in_discussion: () => ({ ...SOURCED, citations: [quote(2, "другой файл"), quote(1, "fn sync()"), quote(1, "fn later()")] }),
@@ -2160,7 +2311,7 @@ describe("ChatPanel answer sources", () => {
     const user = renderPanel();
     await ask(user, "Как синхронизируется проект?");
 
-    await user.click(await screen.findByRole("button", { name: "1 sync.rs" }));
+    await user.click(await screen.findByRole("button", { name: "1 sync.rs код" }));
 
     expect(await screen.findByRole("dialog", { name: SYNC_PATH })).toBeInTheDocument();
     expect(calls).toContainEqual({
@@ -2767,5 +2918,273 @@ describe("ChatPanel mismatches and decisions", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(reason);
     expect(questionBox()).toHaveValue("Как поступить?");
     expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
+  });
+});
+
+/** A question the panel finds asked already: after a reload, or on coming back from another chat. */
+describe("ChatPanel question it did not ask", () => {
+  const ASKED_AT = "2026-12-31T10:00:00.123456789+02:00";
+  const ASKED = "Где хранится заказ?";
+  const STEP = { kind: "step", title: "Согласовать скидку", text: "Слои говорят разное." } as const;
+  const EARLIER: Discussion = {
+    remarks: [
+      { kind: "question", text: "Кто выбрал Rust?", citations: [], at: "2026-12-31T09:00:00+02:00" },
+      { kind: "answer", text: "Автор.", citations: [], at: "2026-12-31T09:00:00+02:00" },
+    ],
+  };
+  const WITH_ANSWER: Discussion = {
+    remarks: [
+      ...EARLIER.remarks,
+      { kind: "question", text: ASKED, citations: [], at: ASKED_AT },
+      { kind: "answer", text: "В таблице заказов.", citations: [], at: ASKED_AT },
+    ],
+  };
+  const waitingFor = (error: CommandError | null = null) => ({ question: ASKED, attached: [STEP], at: ASKED_AT, error });
+  const PROVIDER_ERROR: CommandError = { kind: "provider", message: "Блокнот недоступен" };
+  const LOGIN: CommandError = { kind: "login_required", message: "Нужен вход" };
+  const LATER = { timeout: 3_000 };
+
+  /** The app's side: what it tells of the question, and the discussion as the answer left it. */
+  function appWith(first: CommandError | null = null, handlers: Handlers = {}) {
+    const app = { question: waitingFor(first) as ReturnType<typeof waitingFor> | null, discussion: EARLIER };
+    const calls = mockCommands({ chat_question: () => app.question, discussion: () => app.discussion, ...handlers });
+    return { app, calls };
+  }
+
+  const turnsOf = (words: string) => screen.queryAllByText(words);
+
+  it("shows it waiting, with what was attached, and holds what its own would", async () => {
+    appWith();
+    const onAsking = vi.fn();
+    const user = userEvent.setup();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onAsking={onAsking} />);
+
+    const turn = (await screen.findByText(ASKED)).closest(".chat-turn") as HTMLElement;
+    expect(within(turn).getByRole("status")).toHaveTextContent("Блокнот думает…");
+    expect(within(turn).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Согласовать скидку");
+    expect(screen.getByText("Кто выбрал Rust?")).toBeInTheDocument();
+    await user.type(questionBox(), "Ещё вопрос");
+    expect(askButton()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Оформить документ" })).toBeDisabled();
+    await vi.waitFor(() => expect(onAsking).toHaveBeenLastCalledWith(true));
+  });
+
+  it("shows the answer by itself, the question once, and tells the chat changed", async () => {
+    const { app } = appWith();
+    const onChatChanged = vi.fn();
+    const onAsking = vi.fn();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onChatChanged={onChatChanged} onAsking={onAsking} />);
+    await screen.findByText("Блокнот думает…");
+
+    app.discussion = WITH_ANSWER;
+    app.question = null;
+
+    expect(await screen.findByText("В таблице заказов.", {}, LATER)).toBeInTheDocument();
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+    expect(onChatChanged).toHaveBeenCalledWith("c1", true);
+    await vi.waitFor(() => expect(onAsking).toHaveBeenLastCalledWith(false));
+  });
+
+  it("shows why it was refused, when the refusal comes while it is shown waiting", async () => {
+    const { app } = appWith();
+    renderPanel();
+    await screen.findByText("Блокнот думает…");
+
+    app.question = waitingFor(PROVIDER_ERROR);
+
+    expect(await screen.findByRole("alert", {}, LATER)).toHaveTextContent("Блокнот недоступен");
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+  });
+
+  it("shows a question refused already with why, until the next one is asked", async () => {
+    appWith(PROVIDER_ERROR, { ask_in_discussion: () => ({ answer: "Ответ на новый.", citations: [] }) });
+    const user = renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Блокнот недоступен");
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(questionBox()).toHaveValue("");
+    await ask(user, "Что в меню?");
+
+    expect(await screen.findByText("Ответ на новый.")).toBeInTheDocument();
+    expect(turnsOf(ASKED)).toHaveLength(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("gives a question refused as too long back to the field too, with what was attached", async () => {
+    appWith({ kind: "refused", message: "Вопрос слишком длинный" });
+    renderPanel();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Вопрос слишком длинный");
+    expect(questionBox()).toHaveValue(ASKED);
+    expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
+  });
+
+  it("puts a question refused for the login in the field, and leaves it there after a login", async () => {
+    const { calls } = appWith(LOGIN);
+    const onLoginRequired = vi.fn();
+    /* The same card attached already is no obstacle: the field still holds the question whole. */
+    const attach = { attachment: STEP, id: 1 };
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} attach={attach} />);
+
+    await vi.waitFor(() => expect(questionBox()).toHaveValue(ASKED));
+    expect(screen.getByRole("button", { name: "Убрать: Согласовать скидку" })).toBeInTheDocument();
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} loginRestored={1} />);
+
+    await vi.waitFor(() => expect(askButton()).toBeEnabled());
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+    /* The login may have been made since: only a refusal seen as it comes asks for one. */
+    expect(onLoginRequired).not.toHaveBeenCalled();
+  });
+
+  it("asks for a login when the refusal for it comes while it is shown waiting", async () => {
+    const { app } = appWith();
+    const onLoginRequired = vi.fn();
+    render(<ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} />);
+    await screen.findByText("Блокнот думает…");
+
+    app.question = waitingFor(LOGIN);
+
+    await vi.waitFor(() => expect(questionBox()).toHaveValue(ASKED), LATER);
+    expect(onLoginRequired).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+  });
+
+  const OTHER = { kind: "step", title: "Проверить доставку", text: "Нет в коде." } as const;
+  const attachedCards = () => screen.getAllByRole("button", { name: /^Убрать: / }).map((card) => card.getAttribute("aria-label"));
+  const turnOf = async (words: string) => (await screen.findByText(words, { selector: ".chat-question" })).closest(".chat-turn") as HTMLElement;
+
+  /** The refused question stands in the chat with its card and why, and is not sent, a login made or not. */
+  async function expectKeptInChat() {
+    const turn = await turnOf(ASKED);
+    expect(within(turn).getByRole("alert")).toHaveTextContent("Нужен вход");
+    expect(within(turn).getByRole("list", { name: "Прикреплено к вопросу" })).toHaveTextContent("Согласовать скидку");
+  }
+
+  it("keeps a question refused for the login in the chat when something is typed already", async () => {
+    let tell: () => void = () => {};
+    const told = new Promise((done) => (tell = () => done(waitingFor(LOGIN))));
+    const calls = mockCommands({ chat_question: () => told, discussion: () => EARLIER });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+
+    await user.type(questionBox(), "Что в меню?");
+    tell();
+
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("Что в меню?");
+    expect(screen.queryByRole("button", { name: /^Убрать: / })).not.toBeInTheDocument();
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" loginRestored={1} />);
+    await vi.waitFor(() => expect(askButton()).toBeEnabled());
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+  });
+
+  it("keeps it in the chat when something else is attached already, though the field is empty", async () => {
+    const { calls } = appWith(LOGIN);
+    const attach = { attachment: OTHER, id: 1 };
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} />);
+
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("");
+    expect(attachedCards()).toEqual(["Убрать: Проверить доставку"]);
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={1} />);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+  });
+
+  it("keeps it in the chat when the refusal comes while something is typed, until the next question", async () => {
+    const { app, calls } = appWith(null, { ask_in_discussion: () => ({ answer: "Ответ на новый.", citations: [] }) });
+    const onLoginRequired = vi.fn();
+    const user = userEvent.setup();
+    const panel = (more: { loginRestored?: number; reread?: number }) => (
+      <ChatPanel chat="c1" root={PROJECT} provider="fake" onLoginRequired={onLoginRequired} {...more} />
+    );
+    const { rerender } = render(panel({}));
+    await screen.findByText("Блокнот думает…");
+    await user.type(questionBox(), "Что в меню?");
+
+    app.question = waitingFor(LOGIN);
+
+    await screen.findByRole("alert", {}, LATER);
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("Что в меню?");
+    expect(onLoginRequired).toHaveBeenCalledOnce();
+
+    /* Where it stands is settled: an emptied field does not take it from the chat when the chat is read again. */
+    await user.clear(questionBox());
+    rerender(panel({ loginRestored: 1, reread: 1 }));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("");
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+
+    await ask(user, "Что в меню?");
+    expect(await screen.findByText("Ответ на новый.")).toBeInTheDocument();
+    expect(turnsOf(ASKED)).toHaveLength(0);
+  });
+
+  it("keeps it in the chat when the refusal comes while something else is attached", async () => {
+    const { app, calls } = appWith();
+    const panel = (attach?: { attachment: typeof OTHER; id: number }, loginRestored?: number) => (
+      <ChatPanel chat="c1" root={PROJECT} provider="fake" attach={attach} loginRestored={loginRestored} />
+    );
+    const { rerender } = render(panel());
+    await screen.findByText("Блокнот думает…");
+    rerender(panel({ attachment: OTHER, id: 1 }));
+
+    app.question = waitingFor(LOGIN);
+
+    await screen.findByRole("alert", {}, LATER);
+    await expectKeptInChat();
+    expect(questionBox()).toHaveValue("");
+    expect(attachedCards()).toEqual(["Убрать: Проверить доставку"]);
+    rerender(panel({ attachment: OTHER, id: 1 }, 1));
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(calls.filter((call) => call.cmd === "ask_in_discussion")).toEqual([]);
+  });
+
+  it("does not show twice a question whose answer is in the chat already", async () => {
+    mockCommands({ chat_question: () => waitingFor(), discussion: () => WITH_ANSWER });
+    renderPanel();
+
+    await screen.findByText("В таблице заказов.");
+
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.queryByText("Блокнот думает…")).not.toBeInTheDocument();
+  });
+
+  it("shows a question waiting though the same words were asked and answered before", async () => {
+    mockCommands({ chat_question: () => ({ ...waitingFor(), at: "2026-12-31T11:00:00+02:00" }), discussion: () => WITH_ANSWER });
+    renderPanel();
+
+    await screen.findByText("В таблице заказов.");
+
+    expect(turnsOf(ASKED)).toHaveLength(2);
+    expect(screen.getByText("Блокнот думает…")).toBeInTheDocument();
+  });
+
+  it("does not show again its own refused question when the chat is read again", async () => {
+    let asked = false;
+    mockCommands({
+      discussion: () => EARLIER,
+      chat_question: () => (asked ? waitingFor(PROVIDER_ERROR) : null),
+      ask_in_discussion: () => {
+        asked = true;
+        throw PROVIDER_ERROR;
+      },
+    });
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPanel chat="c1" root={PROJECT} provider="fake" />);
+    await screen.findByText("Кто выбрал Rust?");
+    await ask(user, ASKED);
+    await screen.findByRole("alert");
+
+    rerender(<ChatPanel chat="c1" root={PROJECT} provider="fake" reread={1} />);
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+
+    expect(turnsOf(ASKED)).toHaveLength(1);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 });

@@ -212,6 +212,12 @@ function ChoosingStep({
   return (
     <form className="doc-window-form" onSubmit={submit}>
       <div className="doc-window-body">
+        {/* Above the choice: under a long list of documents it would be out of sight. */}
+        {failure !== null && (
+          <p role="alert" className="error">
+            {failure}
+          </p>
+        )}
         <div role="radiogroup" aria-label="Что сделать" className="doc-actions">
           <ActionCard
             name={`${names}-action`}
@@ -277,11 +283,6 @@ function ChoosingStep({
             <input id={`${names}-path`} value={newPath} disabled={draftable.state === "loading"} spellCheck={false} onChange={(event) => setTyped(event.currentTarget.value)} />
             <p className="chat-prepared-note">{named ? `Файл: ${path}` : "Допишите имя файла после папки"}</p>
           </div>
-        )}
-        {failure !== null && (
-          <p role="alert" className="error">
-            {failure}
-          </p>
         )}
       </div>
       <Foot>

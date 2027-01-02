@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { check, copyFolder, data, out, prepare, read, scenario, start, testProject, wait } from "./lib.mjs";
 
 /**
- * The folder and the theme in the settings, and the folder the next start opens. The system's folder dialog is not
+ * The folder, the theme and the layer of a whole folder in the settings, and the folder the next start opens. The system's folder dialog is not
  * driven: its answer is put in its place, everything after it is the program's own.
  */
 await scenario(async () => {
@@ -75,6 +75,31 @@ await scenario(async () => {
     await app.openSettings("Папка");
     const mine = await card("Своя кофейня");
     check("из тестового режима открыта своя папка, уже в обычном", ownSynced && mine?.режим === "обычный режим", mine);
+
+    await app.click("Слои", { role: '[role="tab"]' });
+    const layerOf = (folder, ms) =>
+      app.until(
+        `const row = [...document.querySelectorAll(".layer-folder")].find((e) => e.querySelector(".layer-folder-path").textContent === ${JSON.stringify(folder)});
+         return row && { слой: row.querySelector("select").value, файлов: row.querySelector(".layer-folder-count").innerText };`,
+        ms,
+      );
+    const asCame = await layerOf("docs/client");
+    await app.run(`
+      const row = [...document.querySelectorAll(".layer-folder")].find((e) => e.querySelector(".layer-folder-path").textContent === "docs/client");
+      const choice = row.querySelector("select");
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(choice, "docs");
+      choice.dispatchEvent(new Event("change", { bubbles: true }));`);
+    const marks = join(own, ".livingdocs.json");
+    await app.until(`return [...document.querySelectorAll(".layer-folder select")].some((e) => e.value === "docs" && e.getAttribute("aria-label") === "Слой папки docs/client");`);
+    const asSet = await layerOf("docs/client");
+    const byHand = JSON.parse(read(marks)).layers?.person ?? {};
+    check(
+      "слой папки меняется сразу у всех её файлов и записан в проект",
+      asCame?.слой === "client" && asSet?.слой === "docs" && Object.keys(byHand).join() === "docs" && byHand.docs.length === parseInt(asSet.файлов) && byHand.docs.every((path) => path.startsWith("docs/client/")),
+      { было: asCame, стало: asSet, записано: byHand },
+    );
+    await app.shot("layers");
+    await app.click("Папка", { role: '[role="tab"]' });
 
     await picks(other);
     await app.click("Открыть другую папку…");
