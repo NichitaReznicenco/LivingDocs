@@ -1,6 +1,6 @@
 # После F5 открыт тот же чат, а ошибка медиа видна и в свёрнутой ленте
 
-**Дата:** 2027-01-02 · **Проект:** LivingDocs · fix/open-chat-and-media-failure · PR #179 — ждёт слияния · Бриф open-chat-and-media-failure — сделан
+**Дата:** 2027-01-02 · **Проект:** LivingDocs · fix/open-chat-and-media-failure · PR #179 — слит в develop · Бриф open-chat-and-media-failure — сделан
 
 - **Коммиты:** 3 (с 7c1a4a9)
 - **Файлы:** 11
