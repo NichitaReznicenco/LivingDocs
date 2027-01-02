@@ -201,7 +201,11 @@ fn held() -> (Arc<Held>, mpsc::Receiver<()>, mpsc::Sender<()>) {
     (restorer, started_rx, release_tx)
 }
 
-const PROMPTLY: Duration = Duration::from_secs(1);
+/// For what must end while a restore is held: waiting for it would take for ever, so a short limit
+/// would only judge the speed of the machine.
+const ENDS_WITHIN: Duration = Duration::from_secs(30);
+/// For what must wait for the restore: how long it is watched to be still waiting.
+const SEEN_WAITING_FOR: Duration = Duration::from_secs(1);
 
 #[test]
 fn reading_the_login_does_not_wait_for_a_running_restore() {
@@ -222,7 +226,7 @@ fn reading_the_login_does_not_wait_for_a_running_restore() {
                 .unwrap()
         })
     };
-    let read = read_rx.recv_timeout(PROMPTLY);
+    let read = read_rx.recv_timeout(ENDS_WITHIN);
     release.send(()).unwrap();
     repairing.join().unwrap();
     reader.join().unwrap();
@@ -253,7 +257,7 @@ fn a_renewal_waits_for_a_running_restore() {
             )
         })
     };
-    let during_restore = renewed_rx.recv_timeout(PROMPTLY);
+    let during_restore = renewed_rx.recv_timeout(SEEN_WAITING_FOR);
     release.send(()).unwrap();
     repairing.join().unwrap();
     renewing.join().unwrap();
@@ -262,7 +266,7 @@ fn a_renewal_waits_for_a_running_restore() {
         during_restore.is_err(),
         "the renewal ran while a restore did"
     );
-    assert_eq!(renewed_rx.recv_timeout(PROMPTLY), Ok(()));
+    assert_eq!(renewed_rx.recv_timeout(ENDS_WITHIN), Ok(()));
 }
 
 #[test]
